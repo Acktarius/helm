@@ -10,8 +10,10 @@ cobertura.xml
 tarpaulin-report.html
 *.lcov
 
-# Forge session scratch (orchestration only; specs live under openspec/)
-.forge/
+# Forge session scratch (keep config; ignore orchestration artefacts)
+.forge/*
+!.forge/config.json
+!.forge/README.md
 
 # Editor / OS junk
 .idea/
