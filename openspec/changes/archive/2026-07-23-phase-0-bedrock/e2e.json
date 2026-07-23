@@ -1,0 +1,23 @@
+{
+  "change": "phase-0-bedrock",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "build-cli",
+      "cmd": "cargo build -p helm-cli",
+      "timeoutMs": 600000
+    },
+    {
+      "name": "ls-fixture",
+      "cmd": "cargo run -p helm-cli --quiet -- ls --provider fake --fixture fixtures/phase0-sample.toml --offset 0 --len 50",
+      "expect": "docs",
+      "timeoutMs": 120000
+    },
+    {
+      "name": "ls-fixture-file-row",
+      "cmd": "cargo run -p helm-cli --quiet -- ls --provider fake --fixture fixtures/phase0-sample.toml --offset 0 --len 50",
+      "expect": "readme\\.txt",
+      "timeoutMs": 120000
+    }
+  ]
+}

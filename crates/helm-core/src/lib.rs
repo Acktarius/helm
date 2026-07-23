@@ -1,0 +1,151 @@
+//! Helm core (session, listing engine, commands).
+
+mod error;
+mod listing;
+
+pub use error::{CoreError, Result};
+pub use listing::{list_window, ListingTable};
+
+#[cfg(test)]
+mod listing_tests {
+    use helm_api::{Row, WindowResult};
+    use helm_testkit::FakeVfs;
+    use helm_vfs::{VPath, VfsProvider};
+
+    use crate::{list_window, CoreError, ListingTable};
+
+    fn sample_vfs() -> FakeVfs {
+        FakeVfs::builder()
+            .dir("/")
+            .dir("/zebra")
+            .dir("/alpha")
+            .file("/beta.txt", 10)
+            .file("/aardvark.txt", 3)
+            .build()
+    }
+
+    #[test]
+    fn query_window_returns_bounded_subset() {
+        let vfs = sample_vfs();
+        let path = VPath::parse("/").expect("root");
+        let table = ListingTable::enumerate(&vfs, &path).expect("enumerate");
+
+        let full = table.query_window(0, 100);
+        assert_eq!(full.total, 4);
+        assert_eq!(full.rows.len(), 4);
+
+        let window = table.query_window(1, 2);
+        assert_eq!(window.total, 4);
+        assert!(window.rows.len() <= 2);
+        assert_eq!(window.rows.len(), 2);
+        // Window must be a contiguous subset of the full stable listing.
+        assert_eq!(&window.rows[..], &full.rows[1..3]);
+    }
+
+    #[test]
+    fn stable_order_dirs_first_then_name() {
+        let vfs = sample_vfs();
+        let path = VPath::parse("/").expect("root");
+        let table = ListingTable::enumerate(&vfs, &path).expect("enumerate");
+        let WindowResult { rows, total } = table.query_window(0, 100);
+        assert_eq!(total, 4);
+        let names: Vec<&str> = rows.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(names, vec!["alpha", "zebra", "aardvark.txt", "beta.txt"]);
+        assert!(rows[0].is_dir && rows[1].is_dir);
+        assert!(!rows[2].is_dir && !rows[3].is_dir);
+    }
+
+    #[test]
+    fn list_window_convenience_matches_query_window() {
+        let vfs = sample_vfs();
+        let path = VPath::parse("/").expect("root");
+        let via_table = ListingTable::enumerate(&vfs, &path)
+            .expect("enumerate")
+            .query_window(0, 2);
+        let via_fn = list_window(&vfs as &dyn VfsProvider, &path, 0, 2).expect("list_window");
+        assert_eq!(via_fn, via_table);
+    }
+
+    #[test]
+    fn query_window_past_end_returns_empty() {
+        let vfs = sample_vfs();
+        let path = VPath::parse("/").expect("root");
+        let table = ListingTable::enumerate(&vfs, &path).expect("enumerate");
+        let window = table.query_window(100, 10);
+        assert_eq!(window.total, 4);
+        assert!(window.rows.is_empty());
+    }
+
+    #[test]
+    fn fault_propagates_as_typed_core_error() {
+        use helm_testkit::Fault;
+        use helm_vfs::VfsError;
+
+        let mut vfs = FakeVfs::builder().dir("/").dir("/locked").build();
+        let path = VPath::parse("/locked").expect("path");
+        vfs.inject(
+            &path,
+            Fault::Error(VfsError::Other {
+                message: "injected denial".into(),
+            }),
+        );
+
+        let err = list_window(&vfs as &dyn VfsProvider, &path, 0, 10)
+            .expect_err("must return typed error, not panic");
+        match err {
+            CoreError::Vfs(VfsError::Other { message }) => {
+                assert_eq!(message, "injected denial");
+            }
+            other => panic!("expected CoreError::Vfs(Other), got {other:?}"),
+        }
+    }
+
+    /// Property: for any offset/len, window ⊆ listing, `rows.len() ≤ len`, order preserved.
+    mod properties {
+        use super::*;
+        use proptest::prelude::*;
+
+        fn arb_listing() -> impl Strategy<Value = Vec<Row>> {
+            prop::collection::vec(
+                (any::<bool>(), "[a-z]{1,8}").prop_map(|(is_dir, name)| Row {
+                    name,
+                    size: if is_dir { 0 } else { 1 },
+                    is_dir,
+                    mtime: None,
+                }),
+                0..40,
+            )
+            .prop_map(|mut rows| {
+                rows.sort_by(|a, b| match (a.is_dir, b.is_dir) {
+                    (true, false) => std::cmp::Ordering::Less,
+                    (false, true) => std::cmp::Ordering::Greater,
+                    _ => a.name.cmp(&b.name),
+                });
+                rows.dedup_by(|a, b| a.name == b.name);
+                rows
+            })
+        }
+
+        proptest! {
+            #[test]
+            fn window_is_contiguous_subset_and_bounded(
+                rows in arb_listing(),
+                offset in 0u64..80,
+                len in 0u32..40,
+            ) {
+                let table = ListingTable::from_rows(rows.clone());
+                let window = table.query_window(offset, len);
+                prop_assert_eq!(window.total, rows.len() as u64);
+                prop_assert!(window.rows.len() <= len as usize);
+
+                let start = offset as usize;
+                if start >= rows.len() {
+                    prop_assert!(window.rows.is_empty());
+                } else {
+                    let end = (start + len as usize).min(rows.len());
+                    prop_assert_eq!(&window.rows[..], &rows[start..end]);
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,17 @@
+[package]
+name = "helm-core"
+version = "0.1.0"
+edition = "2021"
+description = "Helm core: session, commands, listing engine, keymaps, config"
+
+[dependencies]
+helm-api = { path = "../helm-api" }
+helm-vfs = { path = "../helm-vfs" }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+helm-testkit = { path = "../helm-testkit" }
+proptest = "1.6"
+
+[lints]
+workspace = true

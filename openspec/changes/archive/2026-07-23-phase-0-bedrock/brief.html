@@ -1,0 +1,105 @@
+<!-- forge-brief-specs-hash:1bb51c3656e0b161 -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Operator brief — Phase 0 Bedrock</title>
+  <style>
+    :root { color-scheme: light; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      line-height: 1.5;
+      color: #1a1a1a;
+      background: #f7f7f5;
+    }
+    main {
+      max-width: 48rem;
+      margin: 0 auto;
+      padding: 2rem 1.25rem 3rem;
+    }
+    h1 { font-size: 1.75rem; margin: 0 0 0.5rem; }
+    h2 { font-size: 1.15rem; margin: 2rem 0 0.75rem; border-bottom: 1px solid #ddd; padding-bottom: 0.25rem; }
+    p, li { font-size: 1rem; }
+    .meta { color: #555; font-size: 0.9rem; margin-bottom: 1.5rem; }
+    ul { padding-left: 1.25rem; }
+    code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.9em; background: #eee; padding: 0.1em 0.35em; border-radius: 3px; }
+    pre.mermaid { background: #fff; border: 1px solid #e0e0e0; border-radius: 6px; padding: 1rem; overflow-x: auto; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Phase 0 Bedrock — tracer-bullet slice</h1>
+    <p class="meta">Change: <code>phase-0-bedrock</code> · Pace: standard · Engine: OpenSpec</p>
+
+    <h2>TL;DR</h2>
+    <p>
+      After this change, Helm is a real Cargo monorepo with a working headless command:
+      <code>helm-cli ls</code> lists a fake in-memory filesystem fixture through the same API → core → VFS path every future frontend will use.
+      That proves the bedrock (layout, contract, harness seed, CI, no-panic rules) before any UI or real disk provider.
+    </p>
+
+    <h2>What you'll get</h2>
+    <ul>
+      <li>Full workspace crates matching the architecture doc (hot path real; desktop/TUI/ops/platform as shells).</li>
+      <li>A bounded list API with a committed schema snapshot so the contract cannot drift silently.</li>
+      <li><code>FakeVfs</code> + a TOML fixture loader and one fault-injection hook (errors, not panics).</li>
+      <li>CI workflow authored for Linux, Windows, and macOS (fires once a remote exists).</li>
+      <li>An executable end-to-end check: CLI lists a sample fixture and asserts the printed names.</li>
+    </ul>
+
+    <h2>How it works</h2>
+    <p>
+      The CLI takes a fixture file, builds an in-memory fake filesystem, asks core for a window of rows via the shared API types, and prints them.
+      The fake provider is temporary; the wiring is permanent.
+    </p>
+    <pre class="mermaid">
+flowchart TD
+  A["helm-cli ls --fixture"] --> B["helm-api Query::ListWindow"]
+  B --> C["helm-core listing engine"]
+  C --> D["VfsProvider::list"]
+  D --> E["FakeVfs from TOML"]
+  E --> C
+  C --> B
+  B --> A
+    </pre>
+
+    <h2>What changes for you</h2>
+    <ul>
+      <li>You can run <code>cargo run -p helm-cli -- ls --provider fake --fixture …</code> and see fixture entries.</li>
+      <li>Local git may be initialized; there is still no remote/push/commit unless you ask.</li>
+      <li>CI YAML lands in-repo; GitHub Actions only run after you add a remote.</li>
+    </ul>
+
+    <h2>Risks and open questions</h2>
+    <ul>
+      <li>Coverage gates on nearly empty skeleton crates may need a temporary exemption so we do not pad with empty tests.</li>
+      <li>Windows path/line-ending quirks — mitigated with ASCII fixtures and normalized assertions.</li>
+      <li>Benchmarks, 100k stress fixtures, and the full fault matrix are deferred to named follow-on changes.</li>
+    </ul>
+
+    <h2>Out of scope</h2>
+    <ul>
+      <li>Real local disk provider, UI pixels, operations engine, archives, remotes.</li>
+      <li>Criterion budget harness and heavy fixture/fault libraries.</li>
+      <li>Creating a GitHub remote, committing, or pushing.</li>
+    </ul>
+
+    <h2>Work overview</h2>
+    <ul>
+      <li>Workspace scaffold — 3 tasks</li>
+      <li>No-panic lints and skeleton crates — 3 tasks</li>
+      <li>helm-api v0 + schema guard — 2 tasks</li>
+      <li>helm-vfs trait + VPath — 2 tasks</li>
+      <li>helm-testkit FakeVfs — 2 tasks</li>
+      <li>helm-core listing engine — 2 tasks</li>
+      <li>helm-cli ls wiring — 2 tasks</li>
+      <li>CI + coverage — 2 tasks</li>
+      <li>Product-loop acceptance (spine + e2e) — 2 tasks</li>
+    </ul>
+  </main>
+  <script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+  <script>mermaid.initialize({ startOnLoad: true });</script>
+</body>
+</html>

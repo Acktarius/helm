@@ -1,0 +1,68 @@
+# Phase 0 CI: fmt, clippy (-D warnings), tests, and per-crate coverage gates.
+#
+# Coverage scoping (ARCHITECTURE §8.4 + design.md exemptions):
+#   - Gated (≥90%): helm-core, helm-vfs, helm-ops
+#   - Gated (≥80%): helm-platform
+#   - Exempt (empty shells — do not pad with assertion-free tests):
+#       apps/helm-desktop, apps/helm-tui
+#   - Not gated here: helm-api, helm-testkit, helm-cli (covered by tests/snapshots;
+#       coverage floors apply when those crates become reliability-critical)
+#
+# Exemptions are temporary until shells gain real logic; never lower gates to
+# greenwash empty crates.
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  ci:
+    name: ci (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy, llvm-tools-preview
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Format
+        run: cargo fmt --check
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Test
+        run: cargo test --workspace
+
+      - name: Install cargo-llvm-cov
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-llvm-cov
+
+      # Per-package gates (not workspace-averaged) so empty shells cannot dilute floors.
+      - name: Coverage gate (helm-core ≥ 90%)
+        run: cargo llvm-cov -p helm-core --fail-under-lines 90 --summary-only
+
+      - name: Coverage gate (helm-vfs ≥ 90%)
+        run: cargo llvm-cov -p helm-vfs --fail-under-lines 90 --summary-only
+
+      - name: Coverage gate (helm-ops ≥ 90%)
+        run: cargo llvm-cov -p helm-ops --fail-under-lines 90 --summary-only
+
+      - name: Coverage gate (helm-platform ≥ 80%)
+        run: cargo llvm-cov -p helm-platform --fail-under-lines 80 --summary-only

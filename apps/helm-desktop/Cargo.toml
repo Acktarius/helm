@@ -1,0 +1,11 @@
+[package]
+name = "helm-desktop"
+version = "0.1.0"
+edition = "2021"
+description = "Helm desktop shell (empty scaffold)"
+
+[[bin]]
+name = "helm-desktop"
+path = "src/main.rs"
+
+[dependencies]

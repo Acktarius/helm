@@ -1,0 +1,11 @@
+[package]
+name = "helm-tui"
+version = "0.1.0"
+edition = "2021"
+description = "Helm TUI shell (empty scaffold)"
+
+[[bin]]
+name = "helm-tui"
+path = "src/main.rs"
+
+[dependencies]

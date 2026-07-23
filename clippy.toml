@@ -1,0 +1,4 @@
+# Allow unwrap/expect/panic in tests and #[cfg(test)] modules (core crates deny them in production).
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true

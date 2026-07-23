@@ -1,0 +1,9 @@
+[entry."/"]
+kind = "dir"
+
+[entry."/docs"]
+kind = "dir"
+
+[entry."/readme.txt"]
+kind = "file"
+size = 12

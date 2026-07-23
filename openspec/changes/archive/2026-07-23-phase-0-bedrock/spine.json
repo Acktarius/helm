@@ -1,0 +1,15 @@
+{
+  "change": "phase-0-bedrock",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "List a directory window through core (Query::ListWindow → FakeVfs)",
+      "library": "crates/helm-core (listing engine), crates/helm-vfs (VfsProvider/VPath), crates/helm-testkit (FakeVfs), crates/helm-api (Query/WindowResult)",
+      "runtimeOwner": "apps/helm-cli `ls` (--provider fake --fixture)",
+      "writes": "WindowResult rows printed to stdout by helm-cli",
+      "reads": "TOML fixture tree via FakeVfs",
+      "uiConsumer": "helm-cli stdout (headless P2 consumer); future desktop/tui via same API types",
+      "evidence": "forge e2e run + cargo test -p helm-cli / helm-core / helm-testkit"
+    }
+  ]
+}

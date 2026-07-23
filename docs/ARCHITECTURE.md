@@ -1,0 +1,400 @@
+# Helm — Founding Architecture
+
+**Status:** Founding document, v1.0 (2026-07-23)
+**Scope:** This document defines the vision, non-negotiable principles, technology choices, and system architecture of Helm. It is the reference against which design decisions are judged. Changes to the *Founding Principles* section require deliberate, documented justification.
+
+---
+
+## 1. Vision
+
+Helm is a modern, cross-platform, dual-pane file manager in the spirit of Total Commander — but focused, cleaner, and better looking. It is not a feature-parity clone. Total Commander's value is its keyboard-driven working model and its "everything is a directory" abstraction; Helm keeps that soul and sheds the accumulated sprawl.
+
+Target platforms: Linux, Windows, macOS — all first-class from day 1.
+
+**What Helm is:**
+
+- Keyboard-first. The mouse always works, but every workflow is complete without it.
+- Dual-pane, tabbed, with a background operation queue.
+- One consistent abstraction: local disks, archives, and (later) remote systems are all browsable directories.
+- Fast. Perceived speed is a feature, measured and enforced (see §3).
+
+**What Helm is not:**
+
+- A file manager with a plugin marketplace bolted on before the core is excellent.
+- An Electron-style everything-app.
+- A reimplementation of every Total Commander menu item.
+
+---
+
+## 2. Founding Principles
+
+These four principles are load-bearing. Every design and code review should ask whether the change honors them.
+
+### P1 — Performance is a foundation, not an optimization pass
+
+Speed, optimized code, and a foundation that supports future optimization and extension are founding stones and get special care **from day 1**.
+
+Consequences:
+
+- **Performance budgets are part of the spec** (§3) and enforced by benchmarks in CI. A regression against a budget is treated like a failing test.
+- **Architecture is chosen for its performance ceiling**, not just its convenience. Data-heavy paths (directory listing, sorting, filtering, searching) live in Rust; the UI layer only ever handles the visible slice of data.
+- **No accidental O(n) over the full listing in the frontend.** The frontend never holds the full contents of a large directory; it requests pages/windows from the core.
+- **Extensibility is designed through narrow, stable interfaces** (VFS provider trait, operation engine, frontend API) so that adding capability never means threading changes through the whole stack.
+- Benchmark harness exists before the first feature is "done". The canonical stress test: a directory with **100,000+ entries** must enumerate, sort, filter, and scroll within budget.
+
+### P2 — Headless backend, swappable frontend
+
+The backend (**helm-core**) can do *everything* and can be run and tested headless, **from day 1**. The frontend is a replaceable client.
+
+Consequences:
+
+- **All product logic lives in `helm-core`**: navigation, selection semantics, VFS, file operations, search, configuration, keybinding resolution, history, session state. If a behavior can be described without pixels, it belongs in core.
+- The frontend is a **thin view layer**: it renders state, forwards input, and owns nothing but presentation concerns (layout, theming, animation).
+- Core is exposed through a **versioned frontend API** (§6) — a well-defined boundary of commands, queries, and event streams. Any client that speaks this API is a valid frontend.
+- **`helm-cli` exists from day 1** as living proof of headlessness: a scriptable client used for integration tests, benchmarks, and debugging. If a feature can't be driven from `helm-cli`, it isn't finished.
+- **Two shipping frontends are planned from the start**: `helm-desktop` (Tauri) and `helm-tui` (ratatui, for bash/ssh sessions and servers). The TUI consumes core **in-process** — same Rust binary, no IPC — which is why the frontend API is Rust-native types first and serialization second. A second real frontend keeps P2 honest in a way a CLI alone cannot.
+- Tests target core directly. UI tests only cover presentation.
+
+### P3 — Total Commander keybindings by default
+
+For the most important commands, Helm uses Total Commander's bindings so a TC user can switch with their muscle memory intact. We deviate **only** when a TC binding genuinely doesn't make sense today and a clearly better alternative exists — and every deviation is recorded in the deviation table (§7.2).
+
+Consequences:
+
+- The default keymap (§7) is a compatibility contract, not a suggestion.
+- Keybindings resolve to **named commands** in core (`file.copy`, `panel.switch`, …). Keymaps are data, fully rebindable, with the TC-compatible map as the shipped default.
+- Deviations require a written rationale in this document (or its successor keymap spec).
+
+### P4 — Nothing ever regresses: excellent coverage and a dedicated core test harness
+
+Helm is a tool people trust with their files. Excellent test coverage and a purpose-built testing harness for the Rust core are founding stones: once a behavior works, it stays working, and reliability is engineered — not hoped for.
+
+Consequences:
+
+- **A dedicated harness crate, `helm-testkit`** (§8.1), exists from day 1 and is treated as a product in its own right: deterministic in-memory filesystems, fault injection, scenario fixtures, and crash-safety simulation for the operation engine.
+- **Every bug fix ships with a regression test that failed first.** The test references the issue; the fix without the test does not merge. The regression suite only ever grows.
+- **Coverage is measured and gated** on the core crates (§8.4) — with the explicit understanding that coverage is a floor, not the goal; property tests, fault injection, and mutation testing are what make the tests *mean* something.
+- **Core has a no-panic policy** (§8.5): a panic in `helm-core`, `helm-vfs`, or `helm-ops` is by definition a bug. All fallible paths return typed errors; `unwrap`/`expect` are lint-denied outside tests.
+- **Correctness under failure is tested, not assumed**: I/O errors, disk-full, permission denials, and process death mid-operation are first-class test scenarios, because that is exactly when a file manager must not lose data.
+
+---
+
+## 3. Performance Budgets
+
+Budgets are measured on mid-range hardware (defined in the benchmark harness), release builds, warm OS cache unless stated. Enforced in CI via `helm-cli` + Criterion benchmarks.
+
+| Metric | Budget |
+|---|---|
+| Cold start to interactive UI | < 500 ms |
+| Warm start to interactive UI | < 200 ms |
+| Enumerate directory, 100k entries (warm) | < 150 ms |
+| Re-sort 100k entries (any column) | < 50 ms |
+| Type-to-filter keystroke response, 100k entries | < 30 ms |
+| Frontend page fetch (one IPC roundtrip, ≤ 200 rows) | < 5 ms |
+| Scrolling the file panel | 60 fps, no dropped frames on page-scroll |
+| Navigation (Enter into an average directory) | < 50 ms perceived |
+| Idle memory (two panes, average dirs) | < 150 MB total incl. webview |
+| Copy throughput (local disk, large files) | ≥ 95% of `cp` / Explorer baseline |
+
+Rules of engagement:
+
+- Budgets may be tightened at any time; loosening one requires the same rigor as changing a founding principle.
+- Every new subsystem ships with its benchmark. No benchmark, no merge.
+- Perceived latency beats raw throughput where they conflict: the UI must never block on I/O. All filesystem work is async or on worker threads; the panel shows partial results immediately when enumeration is slow (network mounts, cold spinning disks).
+
+---
+
+## 4. Technology Stack
+
+| Layer | Choice | Rationale |
+|---|---|---|
+| Core / backend | **Rust** (workspace of crates) | Performance ceiling, memory safety, first-class async, superb ecosystem for fs/archives/watching. Serves P1 and P2 directly. |
+| Desktop shell | **Tauri 2** | ~10 MB binaries, low RAM vs Electron, Rust-native backend boundary, good OS integration surface (menus, tray, DnD). |
+| Frontend | **SolidJS + TypeScript** | Fine-grained reactivity with minimal overhead — the best fit for a high-frequency virtualized list. (Svelte is the accepted fallback; the choice is intentionally low-stakes because of P2.) |
+| Terminal frontend | **ratatui** | Second frontend (`helm-tui`) for bash/ssh and headless servers — pure Rust, consumes core in-process, pairs naturally with the remote/NAS story (run Helm *on* the NAS). |
+| Styling | CSS with design tokens | Theming (light/dark/custom) as data; no heavyweight UI framework. |
+| Testing | `cargo test`, Criterion, `helm-cli`-driven integration tests, Playwright for the webview | Core logic tested headless per P2. |
+| Archives | `zip`, `sevenz-rust`, `unrar` bindings, `tar`/`flate2` | Behind the VFS trait; implementation swappable per format. |
+| FS watching | `notify` crate | Debounced, per-pane subscriptions. |
+| Remote (later) | `russh`/`russh-sftp` | A VFS provider like any other. |
+
+**Deliberately rejected:** Electron (permanent weight tax for no gain), Qt (fighting the toolkit for modern aesthetics), Flutter/Compose (desktop idioms second-class), egui/Iced (innovation budget would be spent on widget infrastructure instead of the product).
+
+**Known risk to design against:** Tauri IPC. The bridge is fast enough only if we never serialize large listings across it. Mitigation is architectural (§6): core owns the data, the frontend requests windows.
+
+---
+
+## 5. System Architecture
+
+```
+┌─────────────────────────────────────────────────────────┐
+│  Frontends (swappable clients)                          │
+│  ┌──────────────────┐ ┌───────────┐ ┌────────────────┐  │
+│  │ helm-desktop      │ │ helm-cli  │ │ helm-tui       │  │
+│  │ (Tauri + SolidJS) │ │ headless  │ │ (terminal/ssh) │  │
+│  └────────┬─────────┘ └─────┬─────┘ └───────┬────────┘  │
+└───────────┼─────────────────┼───────────────┼───────────┘
+            │    Frontend API (versioned: commands,        │
+            │    queries, event streams)  — §6             │
+┌───────────┴─────────────────┴───────────────┴───────────┐
+│  helm-core (the product)                                │
+│  ┌───────────────┐ ┌──────────────┐ ┌────────────────┐  │
+│  │ Session/State │ │ Command      │ │ Keymap         │  │
+│  │ panes, tabs,  │ │ registry     │ │ resolution     │  │
+│  │ selection,    │ │ (named cmds) │ │ (TC default)   │  │
+│  │ history       │ └──────────────┘ └────────────────┘  │
+│  ┌───────────────┐ ┌──────────────┐ ┌────────────────┐  │
+│  │ Listing engine│ │ Operation    │ │ Search         │  │
+│  │ enumerate,    │ │ engine       │ │ engine         │  │
+│  │ sort, filter, │ │ queue, pause │ │                │  │
+│  │ page/window   │ │ resume,      │ │                │  │
+│  └───────────────┘ │ conflicts    │ └────────────────┘  │
+│  ┌─────────────────┴──────────────┴─────────────────┐   │
+│  │ VFS layer — one trait, many providers            │   │
+│  │  local │ zip/7z/tar/rar │ (later: sftp, trash, …)│   │
+│  └──────────────────────────────────────────────────┘   │
+└──────────────────────────┬──────────────────────────────┘
+                           │
+              ┌────────────┴────────────┐
+              │ helm-platform            │
+              │ per-OS integration:      │
+              │ drives/mounts, trash,    │
+              │ elevation, xattrs,       │
+              │ long paths, associations │
+              └─────────────────────────┘
+```
+
+### 5.1 Repository and crate layout
+
+**Helm is a monorepo**: one repository, one Cargo workspace, containing core crates, all frontends (including the TypeScript app inside `apps/helm-desktop`), benchmarks, fixtures, and docs. Rationale: the frontend API (§6) evolves atomically — a core change and every consumer's adaptation land in one reviewable commit, so the API snapshot guard and the P4 regression contract can actually be enforced; one CI pipeline runs the whole budget/coverage gauntlet; `helm-testkit` and fixtures are shared without publishing ceremony. The versioned API boundary is what preserves the *option* to split a frontend out later — but until a concrete need exists (e.g. a community frontend with its own release cadence), splitting only adds drift risk.
+
+```
+helm/
+├── docs/
+├── crates/
+│   ├── helm-core       # session, commands, listing engine, keymaps, config
+│   ├── helm-vfs        # VfsProvider trait + local + archive providers
+│   ├── helm-ops        # operation engine (queue, progress, conflicts)
+│   ├── helm-platform   # OS-specific integration behind portable traits
+│   ├── helm-api        # frontend API types: commands, queries, events (serde)
+│   └── helm-testkit    # test harness: fake VFS, fault injection, fixtures (§8.1)
+├── apps/
+│   ├── helm-desktop    # Tauri shell + SolidJS frontend (first frontend)
+│   ├── helm-tui        # ratatui terminal frontend for bash/ssh (second frontend)
+│   └── helm-cli        # headless client: scripting, integration tests, benches
+└── benches/            # cross-crate benchmark harness + fixture generators
+```
+
+Dependency rule: `helm-api` depends on nothing internal; everything else may depend on it. `helm-core` never depends on Tauri or any UI concern. Frontends depend only on `helm-api` (over IPC) — never on core internals.
+
+### 5.2 The VFS layer
+
+The central abstraction. One trait, roughly:
+
+```rust
+trait VfsProvider {
+    fn list(&self, path: &VPath, opts: ListOptions) -> Result<ListingStream>;
+    fn metadata(&self, path: &VPath) -> Result<Metadata>;
+    fn read(&self, path: &VPath) -> Result<Box<dyn AsyncRead>>;
+    fn write(&self, path: &VPath, opts: WriteOptions) -> Result<Box<dyn AsyncWrite>>;
+    fn mkdir(&self, path: &VPath) -> Result<()>;
+    fn delete(&self, path: &VPath, mode: DeleteMode) -> Result<()>;
+    fn rename(&self, from: &VPath, to: &VPath) -> Result<()>;
+    fn watch(&self, path: &VPath) -> Result<WatchStream>;      // optional capability
+    fn capabilities(&self) -> Capabilities;                     // what this provider supports
+}
+```
+
+Design commitments:
+
+- **`VPath` is a virtual path** that can cross provider boundaries: `/home/irena/backup.zip/photos/` resolves to the zip provider mounted at that node. Entering an archive is ordinary navigation.
+- **Listings are streams**, not vectors — partial results render immediately on slow providers.
+- **Capabilities, not lowest common denominator.** Providers declare what they support (watch, write, permissions, symlinks); core and UI adapt rather than assume.
+- Providers are the extension point for the future (SFTP, cloud, trash-as-directory). The trait is designed once, carefully, and versioned conservatively — this is P1's "extendibility as a founding stone" made concrete.
+
+### 5.3 The listing engine
+
+Owns the data-heavy path, in core, per P1:
+
+- Enumerates via VFS into a compact in-memory table (columnar where it pays: names, sizes, mtimes, flags).
+- Sorting and filtering happen here, incrementally where possible. Type-to-filter operates on the indexed table, never in the frontend.
+- The frontend holds only a **window**: `query_window(pane, offset, len)` returns the visible rows plus overscan. Selection, cursor, and sort state live in core so any frontend sees the same truth.
+- FS watch events patch the table in place; the frontend receives a minimal invalidation event, not a re-listing.
+
+### 5.4 The operation engine
+
+File operations are jobs in a persistent queue, never blocking calls:
+
+- Copy/move/delete/pack/unpack run as cancellable, pausable jobs with per-job and aggregate progress.
+- **Conflict policy is resolved up front where possible** (pre-scan) and interactively otherwise, with "apply to all" semantics; a job never silently overwrites.
+- Jobs survive frontend restarts (queue state is persisted); a crash mid-copy resumes or rolls back cleanly.
+- Operations go through VFS, so copying *out of* an archive *into* an SFTP mount (someday) is the same code path as disk-to-disk. Fast paths (e.g. same-filesystem rename, reflink/CoW copy on Btrfs/APFS/ReFS, kernel copy_file_range) are provider-negotiated optimizations under the same interface.
+
+### 5.5 helm-platform
+
+All OS-specific behavior lives behind portable traits here: drive/mount enumeration, trash (freedesktop spec / Recycle Bin / macOS Trash), elevation (UAC / polkit), Windows long paths and NTFS attributes, macOS quarantine flags, file associations and "open with", shell drag-and-drop bridging. Nothing outside this crate is allowed a `#[cfg(target_os)]`.
+
+---
+
+## 6. Frontend API (the P2 boundary)
+
+The contract between core and any frontend, defined as types in `helm-api`:
+
+- **Commands** — imperative, fire-and-forget-or-await: `execute(command_id, args)`. Everything a user can do is a named command in the registry (`panel.switch`, `file.copy`, `tab.new`, `nav.parent`, …). Keybindings, menus, and the command palette are all just different ways to invoke the same registry.
+- **Queries** — synchronous-feeling reads: `query_window`, `query_job_status`, `query_session`. Small, bounded payloads only.
+- **Events** — subscriptions: listing invalidations, job progress, pane state changes, toasts/errors.
+
+Rules:
+
+- The API is **versioned**; `helm-cli` and the desktop frontend are both ordinary consumers.
+- Payloads are bounded by design — no API call can return an unbounded listing (P1 meets P2: this is what keeps Tauri IPC off the hot path).
+- Transport is pluggable: in-process for Tauri and `helm-cli`, potentially a socket later. The API types don't know the transport.
+- **Definition of done for any feature:** it can be exercised end-to-end through `helm-cli` against a headless core, with tests.
+
+---
+
+## 7. Keybindings
+
+### 7.1 Default keymap — Total Commander compatible (P3)
+
+The bindings a TC user's hands already know, adopted as-is:
+
+| Key | Command |
+|---|---|
+| `Tab` | Switch active pane |
+| `F3` | View file (internal viewer) |
+| `F4` | Edit file |
+| `Shift+F4` | Create new file and edit |
+| `F5` | Copy selection to other pane |
+| `F6` | Move/rename selection to other pane |
+| `Shift+F6` | Rename in place |
+| `F7` | New directory |
+| `F8` / `Del` | Delete (to trash; `Shift` = permanent) |
+| `Enter` | Open / enter directory or archive |
+| `Backspace` | Parent directory |
+| `Ctrl+\` | Root directory |
+| `Ctrl+PgUp` | Parent directory |
+| `Ctrl+PgDn` | Enter directory/archive under cursor |
+| `Alt+F1` / `Alt+F2` | Drive/mount menu, left / right pane |
+| `Ctrl+R` | Refresh pane |
+| `Ctrl+U` | Swap panes |
+| `Ctrl+T` / `Ctrl+W` | New tab / close tab |
+| `Ctrl+D` | Directory hotlist (favorites) |
+| `Alt+Down` | Directory history for active pane |
+| `Insert` | Toggle selection, advance cursor |
+| `Space` | Toggle selection; on a directory, also calculate its size |
+| `Num +` / `Num -` / `Num *` | Select by pattern / deselect by pattern / invert selection |
+| `Ctrl+A` | Select all |
+| `Alt+F7` | Find files |
+| `Ctrl+M` | Multi-rename tool |
+| `Alt+Enter` | Properties |
+| `Ctrl+Left/Right` | Open dir under cursor in other pane |
+
+### 7.2 Deliberate deviations from TC
+
+Per P3, deviations only where the TC binding no longer makes sense, each with rationale — and the TC behavior remains reachable:
+
+| Key | TC meaning | Helm meaning | Rationale |
+|---|---|---|---|
+| `Ctrl+F` | FTP connect | Filter/find in current panel | Three decades of convention now say Ctrl+F = find. FTP-era default serves almost nobody; connections move to the command palette and hotlist. |
+| `Ctrl+P` | Copy path to command line | Command palette | The palette is Helm's discoverability backbone (VS Code convention). "Copy path" stays available as a palette command with a rebindable key (`Ctrl+Shift+C` default). |
+| `Alt+F4` | Exit (Windows) | Left to the OS | The OS owns window-close conventions per platform. |
+
+Everything is rebindable: keymaps are data files mapping chords → command IDs, with the TC-compatible map as the shipped default. A "vanilla TC" overlay that restores even the deviated bindings is a supported preset.
+
+**Terminal keymap variant.** Terminals cannot deliver every desktop chord (`Alt+F1` is often taken by the DE or terminal emulator, `Num +`/`Num −` may not exist, some emulators swallow `Ctrl+PgUp`). Because bindings are data resolved in core, `helm-tui` ships a keymap *variant* — same command IDs, terminal-safe alternates layered over the TC map (e.g. `Alt+F1` → also `Ctrl+D d`, `Num +` → also `+`) — following Midnight Commander conventions where they already match TC muscle memory. F3–F8, Tab, Enter, and Backspace, the heart of the contract, work in every terminal.
+
+### 7.3 The command palette
+
+Not a TC feature, but Helm's answer to TC's discoverability problem: every registry command is searchable and executable from one fuzzy-matching palette, which also displays each command's current binding. The palette is how users discover the keymap instead of reading a manual.
+
+---
+
+## 8. Testing & Reliability (P4)
+
+Testing is not a phase or a percentage — it is infrastructure. This section defines the harness, the test taxonomy, the gates, and the reliability policies that make "nothing ever regresses" enforceable.
+
+### 8.1 `helm-testkit` — the core test harness
+
+A first-class crate, maintained with the same care as the product, providing:
+
+- **`FakeVfs` — a deterministic in-memory filesystem** implementing the full `VfsProvider` trait. Tests construct arbitrary trees declaratively and run entirely in memory: fast, parallel-safe, byte-for-byte reproducible, cross-platform identical. Most core tests run against `FakeVfs`; real-disk tests exist to validate the providers themselves, not the logic above them.
+- **Fault injection.** Any `FakeVfs` node or call can be scripted to fail: `EACCES` on the third write, `ENOSPC` at byte 1 GB, latency spikes, torn/partial writes, a watch stream that drops events. Every operation-engine behavior (retry, skip, rollback, conflict prompt) has tests that *prove* it under injected failure. The fault-injection layer also wraps real providers, so the same scenarios run against actual disks in the nightly suite.
+- **Crash-safety simulation.** The operation engine's persistence is tested by killing the engine at every persisted checkpoint of a job (copy, move, pack) and restarting: the invariant checked is **no data loss, no half-written file presented as complete, queue resumes or rolls back cleanly**. Simulated power-cut at each write barrier, in the spirit of FoundationDB-style deterministic simulation.
+- **Scenario fixtures.** A declarative format (Rust builder + data files) for filesystem trees, including the standard fixture library: the 100k-entry stress directory, deep nesting, symlink cycles, hostile filenames (unicode normalization pairs, emoji, newlines, trailing dots/spaces, reserved Windows names like `CON`), case-collision pairs for case-insensitive filesystems, sparse files, dangling links, and archive fixtures for every supported format including corrupted/truncated variants.
+- **Deterministic time and concurrency.** Core async code runs under a controlled clock in tests (paused/steppable time), so debounce, progress throttling, and timeout logic are tested exactly — no `sleep`-and-hope tests, no flakes tolerated. A flaky test is treated as a bug in the code or the harness, never quarantined indefinitely.
+
+### 8.2 Test taxonomy
+
+| Layer | What | Tools |
+|---|---|---|
+| Unit | Pure core logic: selection semantics, `VPath` resolution, sort/filter, conflict policy, keymap resolution | `cargo test` + `helm-testkit` |
+| Property-based | Invariants that must hold for *all* inputs: path round-tripping (`parse(display(p)) == p`), sort stability and totality, filter ⊆ listing, selection ops compose, copy-then-verify equality | `proptest` |
+| Snapshot | `helm-api` payload shapes, listing-engine output for fixture trees, CLI output | `insta` |
+| Fuzzing | Everything that parses untrusted bytes: archive headers, config/keymap files, path strings | `cargo-fuzz`, corpus in-repo, run continuously in CI |
+| Integration | Full user workflows driven through **`helm-cli` against a headless core** — the P2 boundary is the test boundary | temp dirs + fixtures, all 3 OSes |
+| Real-filesystem matrix | Provider validation on actual FS semantics: case-insensitive (APFS/NTFS) vs sensitive (ext4), long paths on Windows, xattrs, permissions, symlinks | CI matrix + nightly |
+| Benchmarks | Every budget in §3, plus per-subsystem microbenches | Criterion + `helm-cli` |
+| Soak / stress | Nightly: hours-long operation queues, watch storms (10k events/s), memory growth over 10k navigations (leak detection), copy of 1M-file trees | nightly CI job |
+| UI | Rendering and input forwarding only — never product logic | Playwright vs Tauri webview |
+
+### 8.3 The regression contract
+
+- **Every bug fix lands with a test that reproduces the bug and failed before the fix.** The test names the issue. No exceptions — this is what makes "nothing ever regresses" literal rather than aspirational.
+- **The `helm-api` surface is snapshot-guarded.** Any change to API types diffs against the committed schema snapshot; breaking changes require a version bump and an explicit snapshot update in the same PR. Frontends can never be broken silently.
+- **Benchmarks are regression tests** (§3): a budget violation fails CI exactly like a failing assertion.
+- **Mutation testing** (`cargo-mutants`) runs on a schedule against the core crates. Surviving mutants are triaged: either a missing test gets written or the code is dead and gets deleted. This is how we test the tests.
+
+### 8.4 Coverage policy
+
+- Line + branch coverage via `cargo llvm-cov`, reported on every PR.
+- **Gates: ≥ 90% on `helm-core`, `helm-vfs`, `helm-ops`; ≥ 80% on `helm-platform`** (some paths are only reachable on specific OS/hardware). Gates ratchet: they may rise, never fall.
+- Coverage is a floor, not a target. A PR that games coverage with assertion-free tests fails review; mutation testing (§8.3) exists to catch exactly this.
+
+### 8.5 Reliability policies
+
+- **No panics in core.** `helm-core`, `helm-vfs`, `helm-ops` deny `unwrap`/`expect`/`panic!` via Clippy lints (allowed in tests). All fallible paths return typed errors (`thiserror`); every error carries enough context to be actionable in the UI ("what failed, on which file, why, what now").
+- **`unsafe` is exceptional and Miri-clean.** Each `unsafe` block requires a `SAFETY:` comment and is covered by tests that run under Miri in CI. If the count grows beyond a handful, that's an architecture smell to revisit.
+- **Data-safety invariants** are stated and mechanically checked by the harness: a destination file is never visible at its final name until its content is complete and flushed (write-to-temp + rename); delete-to-trash is verified recoverable; a cancelled operation leaves no orphaned partial state; source is never modified by a copy.
+- **Crash reporting with consent**: panics in the shell/frontend (where they can occur) produce local crash reports the user can inspect and choose to submit. Core telemetry does not exist; reliability data comes from tests, not surveillance.
+- **Error-path parity.** Every user-facing operation defines its behavior on failure (retry / skip / abort semantics) in its spec, and the fault-injection suite covers each defined behavior. "Works on the happy path" is half a feature.
+
+### 8.6 CI structure
+
+- **Per-PR (fast, < 10 min):** unit + property (bounded cases) + snapshot + integration on Linux, lint/format, coverage gate, API snapshot diff, fast benchmark smoke.
+- **Merge to main:** full 3-OS matrix (Linux, Windows, macOS), full benchmark suite with budget enforcement, real-filesystem matrix.
+- **Nightly:** soak/stress, mutation testing, extended fuzzing, fault injection against real disks, leak detection.
+- The CI matrix runs all three OSes from the first commit; a platform is either supported and tested or not claimed.
+
+---
+
+## 9. Roadmap Skeleton
+
+Phases gate on the founding principles, not on dates:
+
+1. **Foundation** — workspace scaffolding, `helm-api`, VFS trait + local provider, listing engine, **`helm-testkit` with `FakeVfs` and fault injection**, benchmark harness with budgets in CI, coverage gates, `helm-cli` listing/navigating headless. *Exit: 100k-entry budgets green, headless navigation proven, harness + gates enforcing P1/P4 in CI.*
+2. **The panel** — Tauri shell, virtualized dual panes over windowed queries, TC keymap layer, tabs, selection model. *Exit: scrolling/sort/filter budgets green in the real UI; a TC user can navigate blind.*
+3. **Operations** — operation engine, copy/move/delete with queue UI, conflicts, trash via helm-platform. *Exit: full F5/F6/F7/F8 workflows via both UI and `helm-cli`.*
+4. **Archives & search** — zip/7z/tar/rar providers (enter, unpack, pack), Alt+F7 search, F3 viewer. *Exit: archives indistinguishable from directories.*
+5. **Polish & reach** — multi-rename, hotlist/history, themes, command palette maturity, installers/signing/notarization.
+6. **Extension** — SFTP provider, sync tools, and a considered public plugin story — designed *after* the core has proven the interfaces.
+
+---
+
+## 10. Decision Log
+
+| # | Decision | Status |
+|---|---|---|
+| 1 | Rust core, Tauri 2 shell, SolidJS frontend | Adopted (founding) |
+| 2 | Performance budgets enforced in CI from day 1 | Adopted (founding, P1) |
+| 3 | Headless core + versioned frontend API + `helm-cli` from day 1 | Adopted (founding, P2) |
+| 4 | TC-compatible default keymap with documented deviations | Adopted (founding, P3) |
+| 5 | Windowed listing queries; no unbounded payloads over IPC | Adopted (founding) |
+| 6 | All OS-specific code confined to `helm-platform` | Adopted (founding) |
+| 7 | `helm-testkit` harness: FakeVfs, fault injection, crash-safety simulation | Adopted (founding, P4) |
+| 8 | Regression contract: every bug fix ships with a failed-first test; coverage gates ratchet up only | Adopted (founding, P4) |
+| 9 | No-panic policy in core crates; typed errors everywhere; `unsafe` requires Miri-clean tests | Adopted (founding, P4) |
+| 10 | Monorepo: one repository, one workspace, all frontends included; the versioned API preserves the option to split later | Adopted (founding) |
+| 11 | `helm-tui` (ratatui) is the committed second frontend, consuming core in-process; TUI skeleton lands during MVP as P2 proof, full TUI is the first post-MVP release | Adopted |
+
+Future significant decisions get an entry here or a linked ADR under `docs/adr/`.

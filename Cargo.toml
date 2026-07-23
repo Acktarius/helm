@@ -1,0 +1,25 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/helm-api",
+    "crates/helm-core",
+    "crates/helm-vfs",
+    "crates/helm-ops",
+    "crates/helm-platform",
+    "crates/helm-testkit",
+    "apps/helm-cli",
+    "apps/helm-desktop",
+    "apps/helm-tui",
+]
+
+[workspace.dependencies]
+thiserror = "2"
+serde = { version = "1.0.219", features = ["derive"] }
+serde_json = "1.0.140"
+schemars = { version = "0.8.22", features = ["derive"] }
+insta = "1.42.2"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"

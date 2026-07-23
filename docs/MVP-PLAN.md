@@ -1,0 +1,213 @@
+# Helm — MVP Implementation Plan
+
+**Status:** Planning document, v1.0 (2026-07-23)
+**Companion to:** [ARCHITECTURE.md](ARCHITECTURE.md) — the founding principles (P1–P4), crate layout, budgets, and keymap defined there govern every phase below.
+
+---
+
+## 1. What "MVP" means for Helm
+
+The MVP is the release where a daily Total Commander user can switch to Helm for real work and not switch back. That bar — not a demo, not a feature checklist — decides scope.
+
+Concretely, MVP means:
+
+1. **The TC core loop is complete and fast**: dual panes, tabs, TC keybindings, selection model, copy/move/delete/rename with a proper background queue, quick filter, archives as directories, find files, view files.
+2. **Remote filesystems are first-class, not an afterthought**: NAS shares (SMB), SFTP, and OS-mounted network locations browse and transfer through the same panes, same keybindings, same operation queue as local disks. This is Helm's headline differentiator at launch — TC treats remote as a bolted-on FTP client; Helm treats it as just another directory.
+3. **All founding principles hold**: budgets green in CI (P1), every feature drivable via `helm-cli` (P2), TC keymap contract honored (P3), harness + regression contract enforced (P4).
+
+### MVP scope at a glance
+
+| In MVP | Deliberately not in MVP |
+|---|---|
+| Dual panes, tabs, TC keymap, command palette | Plugin system / public extension API |
+| Full selection model (Insert, Space, Num+/−/*, patterns) | Directory sync / compare-by-content tool |
+| Copy/move/delete/rename/mkdir; queued, pausable, crash-safe | FTP (legacy; SFTP covers the need) |
+| Trash integration, conflict resolution | Cloud object storage (S3, Drive, Dropbox) |
+| Quick filter, directory hotlist, history, drive/mount menu | Spacedrive-style global index/library (see §6.5) |
+| Archives as directories: zip/tar/gz read+write, 7z/rar read | Archive formats beyond those four |
+| Find files (name + content) across any VFS location | Duplicate finder, checksum tools |
+| F3 viewer (text/hex/image), Ctrl+Q quick view panel | Internal editor (F4 opens external editor) |
+| **SMB/NAS + SFTP + OS mounts, discovery, credential store** | Multi-user / sync between Helm instances |
+| Basic multi-rename (Ctrl+M) | Regex-programmable rename scripting |
+| Light/dark themes, session restore | Full theme marketplace / custom widget layouts |
+| `helm-tui` skeleton: browse + core file ops over ssh (§Phase 3½) | Full-featured TUI (viewer, search UI, connection manager) — first post-MVP release |
+
+---
+
+## 2. Phase plan
+
+Phases are sequential gates, not sprints; each has exit criteria tied to the founding principles. Effort is calibrated for one experienced developer full-time; parallelize where noted. Total honest estimate to MVP: **~7–9 months solo**, compressible with a second contributor from Phase 3 (frontend/backend split along the P2 boundary is a natural seam).
+
+### Phase 0 — Bedrock (2–3 weeks)
+
+The infrastructure that makes every later phase honest. Nothing here is skippable; this is P1/P2/P4 made real before feature one.
+
+- **Monorepo** (ARCHITECTURE §5.1, decision 10): one repository, one Cargo workspace: `helm-core`, `helm-vfs`, `helm-ops`, `helm-platform`, `helm-api`, `helm-testkit`, `apps/helm-cli`, `apps/helm-desktop` (empty shell), `apps/helm-tui` (empty shell).
+- CI on Linux + Windows + macOS from the first commit: build, test, clippy (with the no-panic lint set for core crates), format, coverage reporting.
+- `helm-testkit` v0: `FakeVfs` implementing the `VfsProvider` trait, declarative fixture builder, fixture generator for the 100k-entry stress directory.
+- Benchmark harness (Criterion) wired into CI with budget enforcement plumbing (budgets can be provisional numbers until Phase 1 calibrates them on reference hardware).
+- `helm-api` v0: command/query/event type skeleton with schema snapshot guard.
+
+**Exit:** a trivial `helm-cli ls` lists a `FakeVfs` fixture through the full core → API path on all three OSes in CI, with coverage gates and API snapshots active.
+
+### Phase 1 — VFS + listing engine, headless (3–4 weeks)
+
+The performance-critical heart, built and proven without any UI.
+
+- `VfsProvider` trait finalized (streaming listings, capabilities, `VPath` with cross-provider mount points — designed now for archives and remote, implemented for local only).
+- Local disk provider: enumeration, metadata, watch (`notify`), symlink handling, hostile-filename fixtures passing on all OSes.
+- Listing engine: compact columnar table, incremental sort, type-to-filter, windowed queries (`query_window`), watch-driven in-place patching.
+- `helm-cli`: `ls`, `sort`, `filter`, `watch`, `bench` subcommands driving it all headless.
+- Property tests for path resolution and sort/filter invariants; budgets calibrated and enforced: 100k enumerate < 150 ms, re-sort < 50 ms, filter keystroke < 30 ms.
+
+**Exit:** all §3 listing budgets green in CI on real hardware; navigation and filtering fully exercised via `helm-cli`; mutation testing baseline established for `helm-core`/`helm-vfs`.
+
+### Phase 2 — The panel: desktop shell + TC navigation (4–6 weeks)
+
+The first pixels — and the phase where "feels like TC, looks modern" is won or lost.
+
+- Tauri 2 shell; SolidJS app skeleton; design tokens + light/dark themes from the start (retrofitting theming is misery).
+- Virtualized file panel over windowed queries: 60 fps scrolling on the 100k fixture is the acceptance test, measured, on all three OSes.
+- Dual panes + tabs (Ctrl+T/W), active-pane model (Tab), path breadcrumb/editor.
+- TC keymap layer: command registry, keymap resolution in core, full §7.1 navigation set (Enter, Backspace, Ctrl+\, Ctrl+PgUp/PgDn, Alt+F1/F2 drive menu, Ctrl+R, Ctrl+U, Ctrl+Left/Right). Keymaps support **variant layers** from the start (ARCHITECTURE §7) so the terminal-safe alternates for `helm-tui` are a data file, not a code change.
+- Selection model, exactly TC's semantics: Insert advances, Space toggles + computes dir size, Num+/Num−/Num* pattern select/deselect/invert, Ctrl+A.
+- Quick filter (Ctrl+F per §7.2), directory hotlist (Ctrl+D), per-pane history (Alt+Down).
+- Command palette (Ctrl+P): fuzzy search over the full command registry, shows current bindings — Helm's discoverability backbone.
+- `helm-platform` v0: drive/mount enumeration (this is also groundwork for Phase 5 — network mounts appear here).
+
+**Exit:** a TC user can navigate blind — every §7.1 navigation/selection binding works; scrolling/sort/filter budgets green *in the real UI*; session state (panes, tabs, cursor) lives in core and restores on restart; Playwright smoke suite in CI.
+
+### Phase 3 — Operations: the part users must trust (4–5 weeks)
+
+The highest-stakes phase. P4's fault-injection and crash-safety machinery is not optional here — it is the feature.
+
+- `helm-ops` engine: job queue with pause/resume/cancel, per-job + aggregate progress, persisted queue state.
+- F5 copy, F6 move, Shift+F6 inline rename, F7 mkdir, F8/Del to trash (Shift+Del permanent), Shift+F4 new file.
+- Pre-scan + conflict resolution (overwrite/skip/rename/apply-to-all); never a silent overwrite.
+- Data-safety invariants mechanically verified: write-to-temp + rename, no partial file at final name, cancelled jobs leave no orphans, kill-and-restart at every checkpoint resumes or rolls back (harness crash-simulation from ARCHITECTURE §8.1).
+- Fast paths, provider-negotiated: same-device rename, reflink/CoW where available, `copy_file_range`; throughput benchmark ≥ 95% of `cp`/Explorer.
+- Trash via `helm-platform` (freedesktop / Recycle Bin / macOS Trash), verified recoverable.
+- Queue UI: unobtrusive progress strip + expandable job panel; errors actionable (what failed, on which file, why, what now).
+
+**Exit:** full F5/F6/F7/F8 workflows via UI *and* `helm-cli`; entire fault-injection matrix (ENOSPC, EACCES, torn writes, mid-job kill) green; copy throughput budget green.
+
+#### Phase 3½ — `helm-tui` skeleton (1–2 weeks, can run in parallel)
+
+The second frontend starts here, deliberately minimal: dual-pane browsing, TC navigation and selection, F5/F6/F7/F8 driving the Phase-3 operation queue — rendered with ratatui, consuming core in-process, using the terminal keymap variant. No viewer, no config UI, no polish.
+
+This is cheap *because* of P2 — panes, cursor, selection, sorting, and the queue all live in core; the TUI only renders windows of rows and forwards keys — and that is exactly the point: it is the living proof that the frontend is genuinely swappable, and it becomes a daily debugging tool (run Helm over ssh against the real core on any box). If the skeleton is *not* cheap to build, that is a P2 violation to fix in core, caught months before it calcifies.
+
+**Exit:** browse + copy/move/delete on a remote server over plain ssh; every capability shared with the desktop frontend exercised through identical core code paths.
+
+### Phase 4 — Archives as directories (2–3 weeks)
+
+The first proof that the VFS abstraction earns its keep.
+
+- Zip and tar/gz providers: browse (Enter/Ctrl+PgDn descends into the archive), read, and write (pack via Alt+F5-style command, add/delete entries where format allows).
+- 7z and rar providers: read-only browse + unpack.
+- Copying between an archive and anywhere else is the ordinary Phase 3 code path — zero special-casing in the UI.
+- Fuzzing corpus for all archive parsers (truncated/corrupted fixtures); malformed archives fail gracefully, never panic.
+
+**Exit:** archives indistinguishable from directories in daily use; unpack/pack drivable via `helm-cli`; fuzzers running continuously in CI.
+
+### Phase 5 — Remote & NAS: the differentiator (5–7 weeks)
+
+Seamless remote browsing, Spacedrive-style in feel: no separate "FTP client" mode, no modal connection dialog blocking the app — remote locations appear alongside local drives and behave identically. Design details in §3 below.
+
+- **Locations model** in core: a unified registry of browsable roots — local drives, OS network mounts, saved remote connections, discovered NAS devices — surfaced in the Alt+F1/F2 menu, hotlist, and palette.
+- **Tier 1 — OS-mounted network filesystems** (near-free, ships first): UNC paths on Windows, existing SMB/NFS mounts on Linux/macOS through the local provider, with network-aware behavior (streaming listings render partial results; slow-mount detection so a dead NAS never freezes a pane — budgets: UI never blocks, spinner within 50 ms, listing streams within 200 ms of first entry).
+- **Tier 2 — SFTP provider** (`russh`/`russh-sftp`, pure Rust): full VFS provider — browse, transfer, watch-less capability degradation handled by the capabilities system; connection pooling and reconnect-with-backoff in a shared remote-connection layer built to be reused by SMB.
+- **Tier 3 — in-app SMB provider**: browse NAS shares without requiring the user to mount anything. Implementation is spike-gated (§4, R1): pure-Rust SMB2/3 client if viable, else `libsmbclient` bindings, else Tier-1 fallback via assisted OS mounting. Guest and password auth for MVP.
+- **Discovery**: mDNS/DNS-SD (`_smb._tcp`, `_sftp-ssh._tcp`) so NAS boxes on the LAN appear automatically in the drive menu — the "it just shows up" moment.
+- **Credential store**: OS keychain via `keyring` (Secret Service / Windows Credential Manager / macOS Keychain). Helm never writes secrets to its own config files.
+- **Connection manager UI**: saved locations with nickname, auto-reconnect, palette-searchable ("connect nas-media").
+- Operation queue over remote: transfers are ordinary jobs — pausable, resumable after reconnect, with throughput display.
+
+**Exit:** browse a real NAS (SMB) and an SFTP host in a pane next to a local disk; copy both directions through the standard queue; pull the network cable mid-transfer → job pauses and resumes cleanly on reconnect; all of it drivable via `helm-cli connect`/`ls`/`cp`; fault-injection suite extended with latency/disconnect scenarios.
+
+### Phase 6 — Find, view, and power tools (3–4 weeks)
+
+The remaining daily-driver TC features, all VFS-generic so they work on archives and remote for free.
+
+- **Alt+F7 find files**: name patterns + content search, scoped to any VFS location, streaming results into a results panel that acts as a virtual listing (Enter jumps to file; results feed selections/operations — TC's "feed to listbox").
+- **F3 internal viewer**: text (large-file capable, encoding detection), hex, and images; syntax highlighting for common formats.
+- **Ctrl+Q quick view panel**: the inactive pane becomes a live preview of the file under the cursor — one of TC's most-loved features and cheap once the viewer exists.
+- **F4**: opens the user's configured external editor (internal editing is post-MVP).
+- **Ctrl+M multi-rename**, basic: search/replace, counters, case transforms, live preview, undo as a single queued operation.
+- Space-computed directory sizes cached per listing; "open terminal here" command.
+
+**Exit:** search/view/rename drivable headless; viewer handles a 2 GB log without loading it into memory; multi-rename undo verified by the harness.
+
+### Phase 7 — Polish, hardening, release (3–4 weeks)
+
+- Theme polish (light/dark + one signature Helm theme), motion/micro-interaction pass, empty states, first-run experience with keymap intro.
+- Config UI (keymap editor with TC-preset overlay, themes, editor/viewer settings) — config format is versioned and human-readable from Phase 2.
+- Soak: nightly suite promoted to release gate — 1M-file tree copy, watch storms, 10k-navigation leak check, hours-long remote transfers.
+- Packaging: MSI/winget, dmg + notarization, AppImage/deb/rpm/Flatpak; auto-update channel; signing pipeline.
+- Docs: user guide, TC-migration one-pager ("your hands already know Helm"), keymap reference generated from the command registry.
+- Budget hardening pass: every §3 budget re-verified on reference hardware for all three OSes; regressions fixed, not renegotiated.
+
+**Exit — MVP ships when:** all budgets green on all platforms; coverage gates at target; zero known data-loss bugs; the §1 definition holds — a TC user can do a full day's work, including against their NAS, without switching back.
+
+---
+
+## 3. Remote & NAS design notes (the §Phase-5 spec seed)
+
+The model that keeps remote "seamless" rather than "a mode":
+
+- **Everything is a Location.** A Location = a named, iconed, browsable root with a provider, capabilities, and optional credentials. Local drives, `smb://nas/media`, `sftp://box/home`, and OS mounts are the same concept. The drive menu, hotlist, palette, and tab-restore all operate on Locations. Adding a future provider (cloud, MTP devices) is additive.
+- **Capabilities drive the UI, not provider type.** A provider without watch support gets manual-refresh affordances; one without rename gets copy+delete move semantics with a warning; permissions columns appear only where meaningful. No `if smb` branches in the frontend — the capabilities system from ARCHITECTURE §5.2 carries all of it.
+- **The network is hostile; the UI is never hostage.** Every remote call has a deadline; listings stream; a stalled provider degrades its pane (spinner → partial results → actionable error) without touching the other pane or the app. This is enforced by latency fault-injection tests, not code review vigilance.
+- **Reconnect is a first-class state.** Connections drop; jobs and pane state survive it. A resumed SFTP transfer continues from offset; SMB re-auths from keychain silently.
+- **Trust boundaries:** remote listings are untrusted input (hostile filenames, absurd sizes, symlink games) and flow through the same hardened parsing as archive contents; credentials live only in the OS keychain; host keys (SFTP) are TOFU with a clear fingerprint prompt.
+
+**What we take from Spacedrive, and what we don't (yet):** we take the *feel* — devices and locations appearing in one unified sidebar/menu, browsable instantly, no mode switch. We defer the *library*: Spacedrive's global content index enables cross-device search of offline locations but drags in a database, background indexers, and sync complexity that would starve the MVP. Helm MVP is live-browsing; a later opt-in index (fast cross-location search, offline browsing of NAS metadata) is the natural post-MVP flagship — noted in §6.
+
+---
+
+## 4. Risks and de-risking spikes
+
+Run spikes early, timeboxed, before their dependent phase commits to an approach.
+
+| # | Risk | Impact | Spike / mitigation | When |
+|---|---|---|---|---|
+| R1 | **In-app SMB client viability.** Pure-Rust SMB2/3 crates are young; `libsmbclient` bindings add a native dependency and licensing (GPL) questions for distribution | Phase 5 core promise | 1-week spike: connect/browse/read against Samba + a real consumer NAS with candidate crates vs `libsmbclient` vs assisted-OS-mount fallback. Decision recorded as ADR | Before Phase 5, can run during Phase 3 |
+| R2 | **Tauri IPC on the hot path** — windowed queries must stay < 5 ms roundtrip | Phase 2 scrolling feel | Benchmarked in Phase 0/1 plumbing with raw-payload IPC; fallback design (shared-memory ring or local socket) sketched but only built if the budget fails | Phase 1 |
+| R3 | **Webview DnD and shell integration** (drag out to Finder/Explorer) is historically weak in webviews | UX completeness | Timebox: in-app DnD ships in MVP; drag-out to OS is best-effort per platform, honestly documented if deferred | Phase 2 spike |
+| R4 | **macOS signing/notarization + entitlements** for network volumes and keychain | Release | Set up the signing pipeline in Phase 2, not Phase 7 — first notarized dev build early | Phase 2 |
+| R5 | **`unrar` licensing** (freeware license, not FOSS) | Distribution | Isolate behind the VFS provider so it's a build-time feature flag; decide bundling per-channel | Phase 4 |
+| R6 | **Windows long-path + hostile-name edge cases** silently corrupting operations | Data safety | Fixture library covers them from Phase 1; real-FS CI matrix on all OSes from Phase 0 | Continuous |
+| R7 | **Scope creep toward TC parity** | MVP never ships | The §1 out-of-scope table is a contract; additions require removing something or a written decision-log entry | Continuous |
+
+---
+
+## 5. What ships in MVP — the checklist
+
+The release checklist, phrased as user capabilities (each must also pass headless via `helm-cli` where applicable):
+
+- [ ] Navigate dual panes with pure TC muscle memory (full §7.1 keymap)
+- [ ] Scroll a 100k-entry directory at 60 fps; filter it as fast as I can type
+- [ ] Copy/move/delete with a queue I can pause, resume, and trust after a crash
+- [ ] Enter a zip like a folder; copy files in and out of it; pack a selection
+- [ ] See my NAS appear automatically; browse it with a saved password from the OS keychain
+- [ ] Copy from NAS → local → SFTP host through one identical workflow, surviving a disconnect
+- [ ] Find files by name and content anywhere, including inside archives and remote shares
+- [ ] View any file instantly (text/hex/image), quick-view in the other pane with Ctrl+Q
+- [ ] Batch-rename with live preview and single-step undo
+- [ ] Find any command by fuzzy name in the palette and see its keybinding
+- [ ] Restore my exact panes, tabs, and connections on restart
+- [ ] Do all of the above on Linux, Windows, and macOS with signed, installable builds
+
+---
+
+## 6. Post-MVP horizon (direction, not commitment)
+
+Ordered by expected value; each becomes its own planning doc when its time comes:
+
+1. **`helm-tui` v1 — the first post-MVP release:** the Phase-3½ skeleton grown to a full daily driver — viewer, search, connection manager, quick filter, theming within terminal constraints, packaged as a single static binary (`cargo install helm-tui`, or scp it to the NAS). One product, two habitats: Helm on the desktop, Helm in every ssh session. This also courts the Midnight Commander audience alongside TC's.
+2. **Cross-location index (the Spacedrive-inspired flagship):** opt-in background indexing of chosen Locations → instant global search, offline NAS browsing, dir-size analytics. The VFS + Locations design already leaves room for it.
+3. **Directory sync/compare** — TC's other killer tool, high demand among power users.
+4. **Cloud providers** (S3, Drive, Dropbox) as VFS providers over the Phase-5 connection layer.
+5. **Plugin/extension API** — only after internal interfaces have survived real-world churn (per ARCHITECTURE §9 phase 6).
+6. **Internal editor**, checksum tools, duplicate finder, FTP if genuinely demanded.
+7. **Portable mode** (config-on-a-stick) — a beloved TC trait worth honoring.

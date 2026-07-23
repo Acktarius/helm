@@ -1,0 +1,181 @@
+---
+source: crates/helm-api/src/lib.rs
+expression: rendered
+---
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "PublicApiSurface",
+  "description": "Aggregate of the public API surface for JSON Schema snapshotting.",
+  "type": "object",
+  "required": [
+    "command",
+    "event",
+    "path",
+    "query",
+    "row",
+    "window_result"
+  ],
+  "properties": {
+    "command": {
+      "$ref": "#/definitions/Command"
+    },
+    "event": {
+      "$ref": "#/definitions/Event"
+    },
+    "path": {
+      "type": "string"
+    },
+    "query": {
+      "$ref": "#/definitions/Query"
+    },
+    "row": {
+      "$ref": "#/definitions/Row"
+    },
+    "window_result": {
+      "$ref": "#/definitions/WindowResult"
+    }
+  },
+  "definitions": {
+    "Command": {
+      "description": "Imperative frontend commands (fire-and-forget or await).",
+      "oneOf": [
+        {
+          "description": "Navigate a pane to `path`.",
+          "type": "object",
+          "required": [
+            "Navigate"
+          ],
+          "properties": {
+            "Navigate": {
+              "type": "object",
+              "required": [
+                "path"
+              ],
+              "properties": {
+                "path": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "Event": {
+      "description": "Subscription events pushed from core to frontends.",
+      "oneOf": [
+        {
+          "description": "The listing for `path` is no longer valid and should be refreshed.",
+          "type": "object",
+          "required": [
+            "ListingInvalidated"
+          ],
+          "properties": {
+            "ListingInvalidated": {
+              "type": "object",
+              "required": [
+                "path"
+              ],
+              "properties": {
+                "path": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "Query": {
+      "description": "Synchronous-feeling reads with bounded payloads.",
+      "oneOf": [
+        {
+          "description": "Request a bounded window of listing rows.\n\n`len` is required — there is no unbounded list query.",
+          "type": "object",
+          "required": [
+            "ListWindow"
+          ],
+          "properties": {
+            "ListWindow": {
+              "type": "object",
+              "required": [
+                "len",
+                "offset",
+                "path"
+              ],
+              "properties": {
+                "len": {
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0.0
+                },
+                "offset": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                },
+                "path": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "Row": {
+      "description": "One row in a directory listing window.",
+      "type": "object",
+      "required": [
+        "is_dir",
+        "name",
+        "size"
+      ],
+      "properties": {
+        "is_dir": {
+          "type": "boolean"
+        },
+        "mtime": {
+          "description": "Unix epoch seconds; `None` when the provider has no mtime.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64"
+        },
+        "name": {
+          "type": "string"
+        },
+        "size": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        }
+      }
+    },
+    "WindowResult": {
+      "description": "Bounded listing window returned for [`Query::ListWindow`].\n\n`rows.len()` MUST NOT exceed the requested `len` (enforced by core).",
+      "type": "object",
+      "required": [
+        "rows",
+        "total"
+      ],
+      "properties": {
+        "rows": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/Row"
+          }
+        },
+        "total": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        }
+      }
+    }
+  }
+}

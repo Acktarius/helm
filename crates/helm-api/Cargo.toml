@@ -1,0 +1,13 @@
+[package]
+name = "helm-api"
+version = "0.1.0"
+edition = "2021"
+description = "Helm frontend API types: commands, queries, events"
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+schemars = { workspace = true }
+
+[dev-dependencies]
+insta = { workspace = true }

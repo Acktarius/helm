@@ -1,0 +1,23 @@
+# Rust / Cargo
+/target/
+
+# Coverage artefacts
+*.profraw
+*.profdata
+lcov.info
+coverage/
+cobertura.xml
+tarpaulin-report.html
+*.lcov
+
+# Forge session scratch (orchestration only; specs live under openspec/)
+.forge/
+
+# Editor / OS junk
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+.DS_Store
+*.rs.bk

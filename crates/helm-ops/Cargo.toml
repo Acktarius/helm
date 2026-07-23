@@ -1,0 +1,11 @@
+[package]
+name = "helm-ops"
+version = "0.1.0"
+edition = "2021"
+description = "Helm operation engine (queue, progress, conflicts)"
+
+[dependencies]
+thiserror = { workspace = true }
+
+[lints]
+workspace = true

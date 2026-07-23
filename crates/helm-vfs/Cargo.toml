@@ -1,0 +1,14 @@
+[package]
+name = "helm-vfs"
+version = "0.1.0"
+edition = "2021"
+description = "Helm VFS: VfsProvider trait and providers"
+
+[dependencies]
+thiserror = { workspace = true }
+
+[dev-dependencies]
+proptest = "1.6"
+
+[lints]
+workspace = true

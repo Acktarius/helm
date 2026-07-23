@@ -1,0 +1,8 @@
+[package]
+name = "helm-platform"
+version = "0.1.0"
+edition = "2021"
+description = "Helm OS-specific integration behind portable traits"
+
+[dependencies]
+thiserror = { workspace = true }
