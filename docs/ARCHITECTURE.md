@@ -3,6 +3,8 @@
 **Status:** Founding document, v1.0 (2026-07-23)
 **Scope:** This document defines the vision, non-negotiable principles, technology choices, and system architecture of Helm. It is the reference against which design decisions are judged. Changes to the *Founding Principles* section require deliberate, documented justification.
 
+**Agent companions** (prefer these for day-to-day orientation; this file remains authoritative for P1–P4, budgets, keymap, and reliability): [architecture.md](architecture.md) · [monorepo.md](monorepo.md) · [tech-stack.md](tech-stack.md) · [AGENT-INDEX.md](AGENT-INDEX.md) · [../AGENTS.md](../AGENTS.md).
+
 ---
 
 ## 1. Vision

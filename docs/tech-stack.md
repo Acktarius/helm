@@ -1,0 +1,104 @@
+# Helm tech stack
+
+> Canonical list of technology choices for Helm. This file is the **current values**;
+> the **rationale** for locking a choice (and any later direction change) is recorded as
+> an ADR under [adr/](adr/) — see [decisions.md](decisions.md). Patch/minor bumps edit
+> this file. Direction changes (swap a vendor, change a runtime, drop a layer) deserve a
+> short ADR.
+>
+> Founding narrative and rejected alternatives: [ARCHITECTURE.md](ARCHITECTURE.md) §4.
+> Workspace layout: [monorepo.md](monorepo.md).
+
+---
+
+## 1. Baseline
+
+### Shared / workspace
+
+| Layer | Choice | Pin / notes |
+| ----- | ------ | ----------- |
+| Language (core) | Rust | edition `2021`; toolchain `stable` (`rust-toolchain.toml`) |
+| Build | Cargo workspace | root `Cargo.toml`; resolver `"2"` |
+| Errors | `thiserror` | workspace dep |
+| Serde | `serde` + `serde_json` | workspace; API types |
+| JSON Schema | `schemars` | API schema / snapshots |
+| Snapshots | `insta` | API and CLI output guards |
+| Lint policy | Clippy workspace lints | deny `unwrap` / `expect` / `panic` in core crates; allowed in tests via `clippy.toml` |
+
+### Core crates (`crates/`)
+
+| Layer | Choice | Notes |
+| ----- | ------ | ----- |
+| Product logic | `helm-core` | Session, commands, listing, keymaps, config |
+| VFS | `helm-vfs` | `VfsProvider` trait + providers |
+| Operations | `helm-ops` | Queue, progress, conflicts |
+| OS integration | `helm-platform` | Only crate allowed `#[cfg(target_os)]` |
+| Frontend API | `helm-api` | Commands, queries, events — no internal crate deps |
+| Test harness | `helm-testkit` | FakeVfs, fixtures (`toml`), fault injection |
+| Property tests | `proptest` | Where present (e.g. core, vfs) |
+| FS watching (planned) | `notify` | Debounced per-pane subscriptions |
+| Archives (planned) | `zip`, `tar`/`flate2`, `sevenz-rust`, `unrar` bindings | Behind VFS |
+| Remote (later) | `russh` / `russh-sftp` | VFS providers |
+
+### Apps
+
+| App | Choice | Notes |
+| --- | ------ | ----- |
+| `helm-cli` | Rust + `clap` | Headless client; `dev-fixtures` feature wires `helm-testkit` |
+| `helm-desktop` | **Tauri 2** + **SolidJS** + TypeScript | First shipping UI; CSS design tokens (no heavy UI kit) |
+| `helm-tui` | **ratatui** | Second frontend; core in-process |
+
+### Testing & CI
+
+| Layer | Choice | Notes |
+| ----- | ------ | ----- |
+| Unit / integration | `cargo test` | Prefer FakeVfs via testkit |
+| Coverage | `cargo llvm-cov` | Gates: ≥90% core/vfs/ops; ≥80% platform |
+| Benchmarks | Criterion + `helm-cli` | Performance budgets (ARCHITECTURE §3) |
+| UI (later) | Playwright vs Tauri webview | Presentation only |
+| Fuzz (planned) | `cargo-fuzz` | Parsers: archives, config, paths |
+| Mutation (planned) | `cargo-mutants` | Scheduled against core |
+
+Pin policy: workspace `[workspace.dependencies]` for shared crates; path deps for
+internal crates. Prefer versions already used in the workspace over introducing a
+parallel stack.
+
+---
+
+## 2. Not in the stack
+
+Explicitly **out** unless a future ADR adopts them. Don’t add them ad-hoc.
+
+- **Electron** — permanent weight tax; Tauri is the desktop shell.
+- **Qt / Flutter / Compose / egui / Iced** as the primary UI — rejected at founding.
+- **Redux / Zustand / TanStack Query in the desktop app** — keep the UI thin; core owns
+  session truth (SolidJS reactivity for view state only).
+- **Unbounded listing payloads over IPC** — architectural prohibition, not a library.
+- **`#[cfg(target_os)]` outside `helm-platform`.**
+- **Panicking APIs in `helm-core` / `helm-vfs` / `helm-ops` production paths.**
+- **Second package manager at repo root** without an ADR.
+
+---
+
+## 3. Known divergences
+
+Workspaces or crates out of step with the baseline land here with a one-line action.
+
+- `helm-desktop` and `helm-tui` are **empty scaffolds** until Phase 2 / 3½ — no SolidJS
+  or ratatui deps wired yet; don’t treat their Cargo.toml as the final frontend stack
+  until those phases land.
+- Coverage gates intentionally **exempt** empty UI shells (see CI workflow comments).
+
+---
+
+## 4. How to propose a change
+
+1. **Patch/minor bump** of an existing crate — edit this file plus the relevant
+   `Cargo.toml` / lockfile. No ADR needed.
+2. **Major bump that touches the API or VFS contract** — short ADR + edit this file in
+   the same change; update `insta` snapshots deliberately.
+3. **Add or remove a layer** (new UI framework, new primary archive crate, swap desktop
+   shell) — new ADR; on acceptance, add/remove the row here.
+
+The lock means: the answer to "what should I use for X?" is this file. The answer to
+"can I introduce Y?" is "record a decision first."

@@ -1,0 +1,63 @@
+# Agent documentation map (Helm)
+
+Use these tables to **open only** what the task needs. Do **not** load all of `docs/`
+into context. Combine one or two scoped docs with the relevant rows.
+
+Paths are relative to the repo root unless noted.
+
+## Start here
+
+| Topic | Path | When to read |
+| ----- | ---- | ------------ |
+| Agent instructions (canonical) | [../AGENTS.md](../AGENTS.md) | Any agent, any task — behavioral rules, tests, ecosystem impact, git, OpenSpec |
+| Conceptual architecture | [architecture.md](architecture.md) | High-level structure, layering, how pieces fit |
+| Founding architecture | [ARCHITECTURE.md](ARCHITECTURE.md) | Principles P1–P4, budgets, keymap, reliability, roadmap skeleton |
+| Repository layout | [monorepo.md](monorepo.md) | Workspace layout, cargo commands, what not to do |
+| Tech stack baseline | [tech-stack.md](tech-stack.md) | Locked technology choices; before adding a dependency |
+| Decision process (ADRs) | [decisions.md](decisions.md) | Writing, superseding, or linking decisions; after an `openspec archive` |
+| ADR index | [adr/README.md](adr/README.md) | Which ADRs exist and their status |
+| MVP implementation plan | [MVP-PLAN.md](MVP-PLAN.md) | Phase scope, exit criteria, what’s in/out of MVP |
+
+## Architecture decisions (ADRs)
+
+| Topic | Path | When to read |
+| ----- | ---- | ------------ |
+| Phase 0 tracer-bullet spine | [adr/0001-tracer-bullet-phase0-spine.md](adr/0001-tracer-bullet-phase0-spine.md) | Why the vertical slice exists |
+| Bounded API list window | [adr/0002-bounded-api-list-window.md](adr/0002-bounded-api-list-window.md) | Listing/query payload bounds + snapshot guard |
+| Dev fixtures / fake provider | [adr/0003-dev-fixtures-fake-provider.md](adr/0003-dev-fixtures-fake-provider.md) | `dev-fixtures` feature and FakeVfs wiring |
+
+## Core subsystems
+
+| Topic | Path | When to read |
+| ----- | ---- | ------------ |
+| VFS trait & providers | [ARCHITECTURE.md](ARCHITECTURE.md) §5.2 · [openspec/specs/vfs-provider](../openspec/specs/vfs-provider) | Changing or implementing `VfsProvider` |
+| Listing engine | [ARCHITECTURE.md](ARCHITECTURE.md) §5.3 · [openspec/specs/listing-engine](../openspec/specs/listing-engine) | Sort, filter, windowed queries |
+| Frontend API | [ARCHITECTURE.md](ARCHITECTURE.md) §6 · [openspec/specs/frontend-api](../openspec/specs/frontend-api) | Commands, queries, events, snapshots |
+| Operation engine | [ARCHITECTURE.md](ARCHITECTURE.md) §5.4 | Copy/move/delete queue (as it lands) |
+| Keybindings / TC map | [ARCHITECTURE.md](ARCHITECTURE.md) §7 | Adding commands or changing bindings |
+| Performance budgets | [ARCHITECTURE.md](ARCHITECTURE.md) §3 | Before claiming perf work done; adding benches |
+| Testing & reliability | [ARCHITECTURE.md](ARCHITECTURE.md) §8 · [openspec/specs/fake-vfs-harness](../openspec/specs/fake-vfs-harness) · [openspec/specs/ci-reliability](../openspec/specs/ci-reliability) | Harness, gates, regression contract |
+| Cargo workspace | [monorepo.md](monorepo.md) · [openspec/specs/cargo-workspace](../openspec/specs/cargo-workspace) | Members, dependency rule |
+| CLI (`helm-cli`) | [openspec/specs/helm-cli-ls](../openspec/specs/helm-cli-ls) · `apps/helm-cli/` | Headless product loop |
+
+## Testing & CI
+
+| Topic | Path | When to read |
+| ----- | ---- | ------------ |
+| How to run tests | [monorepo.md](monorepo.md) §2 · [../AGENTS.md](../AGENTS.md) § Tests | Local narrow vs workspace commands |
+| Product-loop policy | [../AGENTS.md](../AGENTS.md) § Product loop | When to drive `helm-cli` / later Playwright |
+| CI workflow | [../.github/workflows/ci.yml](../.github/workflows/ci.yml) | Gates, OS matrix, coverage exemptions |
+
+## OpenSpec
+
+Capabilities live under [`../openspec/specs/`](../openspec/specs/) and in-flight changes
+under [`../openspec/changes/`](../openspec/changes/). Read **only** the capability the
+task touches (plus what it directly consumes). Capabilities are flat, domain-named —
+e.g. `vfs-provider`, `listing-engine`, `frontend-api`, `fake-vfs-harness`,
+`helm-cli-ls`, `ci-reliability`, `cargo-workspace`. See [../AGENTS.md](../AGENTS.md) §
+OpenSpec workflow.
+
+| In flight / recent | Path | When to read |
+| ------------------ | ---- | ------------ |
+| Phase 1 VFS + listing | [../openspec/changes/phase-1-vfs-listing](../openspec/changes/phase-1-vfs-listing) | Active Phase 1 implementation |
+| Phase 0 bedrock (archived) | [../openspec/changes/archive/2026-07-23-phase-0-bedrock](../openspec/changes/archive/2026-07-23-phase-0-bedrock) | Historical Phase 0 story |

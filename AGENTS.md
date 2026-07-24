@@ -1,0 +1,351 @@
+# Helm — agent instructions
+
+This file is read by Claude Code, Cursor, Codex CLI, and other coding agents when
+working in the Helm repository. It is the **canonical, agent-agnostic** instruction
+set.
+
+Repo layout: [`docs/monorepo.md`](docs/monorepo.md).
+Conceptual architecture: [`docs/architecture.md`](docs/architecture.md).
+Founding document (principles, budgets, keymap, reliability): [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
+
+## What Helm is
+
+Helm is a modern, cross-platform, dual-pane file manager in the spirit of Total
+Commander — keyboard-first, focused, and fast. It is **not** a feature-parity clone.
+
+It ships as a **Cargo workspace monorepo** with a headless Rust core and swappable
+frontends:
+
+| Piece | Role |
+| ----- | ---- |
+| `crates/helm-core` (+ `helm-vfs`, `helm-ops`, `helm-platform`, `helm-api`) | Product logic: VFS, listing, operations, commands, keymaps |
+| `apps/helm-cli` | Headless client — integration tests, benches, scripting (P2 proof) |
+| `apps/helm-desktop` | Tauri 2 + SolidJS desktop UI (first shipping frontend) |
+| `apps/helm-tui` | ratatui terminal UI (second frontend; core in-process) |
+| `crates/helm-testkit` | Fake VFS, fault injection, fixtures |
+
+**Rules of the product** (full detail in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)):
+
+- **P1** — Performance budgets are enforced; data-heavy paths stay in Rust; frontends hold windows, not full listings.
+- **P2** — Headless backend, swappable frontend. If it can’t be driven via `helm-cli`, it isn’t finished.
+- **P3** — Total Commander keybindings by default (documented deviations only).
+- **P4** — Regression contract + `helm-testkit`; no panics in core crates.
+
+## Documentation contract
+
+Written decisions and references live under [`docs/`](docs/). **Do not bulk-read all
+of `docs/`.** Use the map and pull only what the task needs:
+
+1. **Map** — [`docs/AGENT-INDEX.md`](docs/AGENT-INDEX.md) (topic → path → when to read).
+2. **Architecture** — [`docs/architecture.md`](docs/architecture.md) for structure;
+   [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for founding principles, budgets,
+   keymap, and reliability policy; [`docs/monorepo.md`](docs/monorepo.md) for layout
+   and day-to-day commands.
+3. **Tech stack** — [`docs/tech-stack.md`](docs/tech-stack.md) before adding a dependency.
+4. **Decisions** — skim [`docs/decisions.md`](docs/decisions.md) before contradicting a
+   recorded decision, or when creating/superseding an ADR.
+5. **MVP plan** — [`docs/MVP-PLAN.md`](docs/MVP-PLAN.md) when scoping phase work.
+
+Combine **one or two scoped docs** with the relevant rows from the index — not the
+entire tree.
+
+## Configuration: ENV vs structured config
+
+Helm settings should stay reviewable and typed. Prefer:
+
+1. **Structured settings in committed or example data files** (TOML/JSON) owned by
+   core — keymaps, themes, defaults. Schema lives next to the loader; fail fast on
+   malformed input.
+2. **Environment variables for secrets, machine-local paths, and feature toggles**
+   that rotate independently of code. Document every one in a checked-in
+   `.env.example` (or equivalent) when introduced.
+3. **Always ship an `.example` for both.** Real secrets and local overlays are
+   gitignored.
+4. **Loader contract.** Resolve paths relative to a documented root; clear errors if
+   a path is set but missing/malformed; document the schema next to the loader.
+
+When in doubt: if you’d want to diff, code-review, or hand-edit the value, it’s
+structured — keep it out of a single opaque env var.
+
+## Coding guidelines (behavioral)
+
+Behavioral guidelines to reduce common LLM coding mistakes. Merge with task-specific
+instructions as needed.
+
+**Tradeoff:** These guidelines bias toward caution over speed. For trivial tasks, use
+judgment.
+
+### 1. Think before coding
+
+**Don't assume. Don't hide confusion. Surface tradeoffs.**
+
+Before implementing:
+
+- State your assumptions explicitly. If uncertain, ask.
+- If multiple interpretations exist, present them — don't pick silently.
+- If a simpler approach exists, say so. Push back when warranted.
+- If something is unclear, stop. Name what's confusing. Ask.
+
+### 2. Simplicity first
+
+**Minimum code that solves the problem. Nothing speculative.**
+
+- No features beyond what was asked.
+- No abstractions for single-use code.
+- No "flexibility" or "configurability" that wasn't requested.
+- No error handling for impossible scenarios.
+- If you write 200 lines and it could be 50, rewrite it.
+
+Ask yourself: "Would a senior engineer say this is overcomplicated?" If yes, simplify.
+
+### 3. Surgical changes
+
+**Touch only what you must. Clean up only your own mess.**
+
+When editing existing code:
+
+- Don't "improve" adjacent code, comments, or formatting.
+- Don't refactor things that aren't broken.
+- Match existing style, even if you'd do it differently.
+- If you notice unrelated dead code, mention it — don't delete it.
+
+When your changes create orphans:
+
+- Remove imports/items that **your** changes made unused.
+- Don't remove pre-existing dead code unless asked.
+
+The test: every changed line should trace directly to the user's request.
+
+### 4. Goal-driven execution
+
+**Define success criteria. Loop until verified.**
+
+Transform tasks into verifiable goals:
+
+- "Add validation" → write tests for invalid inputs, then make them pass
+- "Fix the bug" → write a test that reproduces it, then make it pass
+- "Refactor X" → ensure tests pass before and after
+
+For multi-step tasks, state a brief plan:
+
+```
+1. [Step] → verify: [check]
+2. [Step] → verify: [check]
+3. [Step] → verify: [check]
+```
+
+Strong success criteria let you loop independently. Weak criteria ("make it work")
+require constant clarification.
+
+**These guidelines are working if:** fewer unnecessary changes in diffs, fewer rewrites
+due to overcomplication, and clarifying questions come before implementation rather than
+after mistakes.
+
+## Technical decisions
+
+When choosing between approaches — architecture, crates, APIs, refactors — **do not
+optimize for short-term development cost**. Time-to-ship and "quick hack" convenience
+are weak tie-breakers.
+
+**Prefer instead:** quality, simplicity, robustness, scalability, and long-term
+maintainability — aligned with founding principles P1–P4. Pick the design that stays
+correct and easy to evolve; invest the extra implementation effort when it buys lasting
+clarity or reliability.
+
+Honor [`docs/tech-stack.md`](docs/tech-stack.md) and existing ADRs. Direction changes
+(new major dependency, swap a layer) get an ADR.
+
+## Tests
+
+When you **add** behavior or **materially change** existing logic (not typo-only,
+comment-only, or purely cosmetic edits), **add or update tests** in the same change.
+Refactors should keep tests green; update tests when behavior or contracts change.
+
+**Bug fixes:** every fix ships with a regression test that failed first (P4). Name or
+reference the issue in the test.
+
+**Definition of done = the tests you added/updated pass for the code you changed.** Run
+the **narrowest** command for the affected surface — you do not need the full workspace
+suite after every edit.
+
+| Surface | Runner | Narrow command (repo root) |
+| ------- | ------ | -------------------------- |
+| Library crate | `cargo test` | `cargo test -p helm-core` (or `helm-vfs`, `helm-ops`, …) |
+| CLI | `cargo test` + manual | `cargo test -p helm-cli`; exercise via `cargo run -p helm-cli -- …` |
+| Property tests | `proptest` (dev-dep where present) | included in `cargo test -p <crate>` |
+| API snapshots | `insta` | `cargo test -p helm-api` / `helm-cli`; `cargo insta review` if needed |
+| Coverage gates | `cargo llvm-cov` | see CI: ≥90% `helm-core`/`helm-vfs`/`helm-ops`, ≥80% `helm-platform` |
+
+Prefer **`helm-testkit` / `FakeVfs`** for core logic. Real-disk tests validate providers,
+not the logic above them. See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) §8.
+
+## Product loop (headless first; UI e2e later)
+
+Unit tests cannot see **wiring**. Features with real seams must be proven through the
+**product entry point** once:
+
+1. **Primary loop today:** drive the capability end-to-end via **`helm-cli` against a
+   headless core** (P2 definition of done). Assert the **domain side effect** (listing
+   window, sort order, job outcome), not that a string merely printed.
+2. **Desktop UI loop (when the panel exists):** Playwright against the Tauri webview —
+   presentation and input forwarding only; product logic stays in core tests.
+3. **Do not skip the loop because the feature is complicated.** Many seams are exactly
+   when wiring breaks silently.
+4. **Stop and ask the user first** when the loop needs *new infrastructure* (no harness
+   yet for that surface, third-party service the harness can’t drive, setup with no API
+   path). That is a project, not a test — give rough cost and let the user decide.
+
+In an OpenSpec change, record e2e outcome explicitly (`notApplicable` with a real reason
+is fine; silence is not).
+
+**Keeping runs honest:**
+
+- Prefer package-scoped `cargo test -p …` while iterating; run `cargo test --workspace`
+  before claiming a cross-cutting change done.
+- Don’t “fix” a red product-loop assertion by relaxing it to match broken behavior.
+- A flaky test is a bug in code or harness — never quarantine indefinitely (P4).
+
+## Linting and formatting
+
+Code must stay **clippy- and rustfmt-clean**. Treat Clippy errors like failing tests.
+
+| Check | Narrow command |
+| ----- | -------------- |
+| Format | `cargo fmt` (CI: `cargo fmt --check`) |
+| Lint | `cargo clippy -p <crate> --all-targets -- -D warnings` |
+| Workspace lint | `cargo clippy --workspace --all-targets -- -D warnings` |
+
+**Core policy (P4):** `helm-core`, `helm-vfs`, and `helm-ops` deny `unwrap` / `expect` /
+`panic!` via workspace Clippy lints (allowed in tests per `clippy.toml`). Prefer typed
+errors (`thiserror`) with actionable context.
+
+Don’t broaden lint policy or mass-reformat the tree as a side effect. If an error is
+pre-existing and unrelated to your change, leave it and note it.
+
+## Ecosystem impact (update downstream consumers)
+
+Helm shares contracts across crates and frontends even when code is split. **When a
+change could affect anything outside the crate or app you are editing, update every
+affected part in the same change** unless the user explicitly scopes narrower.
+
+### When this applies
+
+Treat a change as cross-cutting when it alters any of:
+
+- **`helm-api` shapes** — commands, queries, events, schemas (snapshot-guarded).
+- **VFS / listing / ops semantics** consumed by core and CLI (and later desktop/TUI).
+- **Keymap / command IDs** — bindings are data; command registry is shared.
+- **Performance budgets** or CI gates (§3 / §8 of the founding doc).
+- **Fixtures / FakeVfs** contracts used by multiple crates.
+
+Local-only refactors (private helper rename, comment fix, internal logic with no
+contract change) do **not** trigger this rule.
+
+### What to update
+
+Before claiming done, trace consumers:
+
+1. **All frontends that exist** — at minimum `helm-cli`; later `helm-desktop` and
+   `helm-tui` when they consume the surface.
+2. **Tests** — crate tests **and** CLI/integration coverage for the path.
+3. **Docs** — `docs/`, ADRs when architectural, `.env.example` / config examples when
+   config changes.
+4. **OpenSpec** — specs under `openspec/specs/` when implementing or modifying a
+   capability.
+5. **API snapshots** — update `insta` snapshots deliberately in the same change; a
+   breaking API change needs a version bump narrative.
+
+State briefly which downstream areas you checked. If something is intentionally out of
+scope because the user said so, say that explicitly.
+
+## Logging
+
+Prefer structured logging when introduced (likely `tracing` in Rust crates). Do not
+sprinkle ad-hoc `println!` in library crates for shipped paths. Frontends may use
+devtools/`console` sparingly for UI-only diagnostics.
+
+Until a logging ADR lands, match whatever the touched crate already does; don’t invent
+a parallel system.
+
+## Git commits and pull requests
+
+Agents **commit their work.** When you finish a coherent unit of work, run `git commit`
+with an appropriate message — don't leave your changes uncommitted for the user to clean
+up. Stage the files your change touched and commit them; keep **one change = one coherent
+commit** and split unrelated concerns into separate commits rather than lumping them
+together.
+
+Write an **appropriate commit message**: a concise, imperative subject line (≈50–72 chars)
+saying what changed, plus a short body explaining the *why* whenever it isn't obvious from
+the diff. Match the conventions already visible in `git log`.
+
+Never commit secrets, credentials, or local env overlays.
+
+**Pushing and opening PRs still require an explicit request.** Do **not** run `git push`,
+`gh pr create`, or equivalent unless the user asks in the current message (e.g. "push
+this", "open a PR"). Branch hygiene and the rest of the git workflow are in
+[`docs/monorepo.md`](docs/monorepo.md) § Working in this repo.
+
+## OpenSpec workflow
+
+Substantial features and fixes go through **OpenSpec** (`openspec/`). Specs live under
+[`openspec/specs/`](openspec/specs/) and in-flight changes under
+[`openspec/changes/`](openspec/changes/); archived changes under
+`openspec/changes/archive/YYYY-MM-DD-<slug>/`.
+
+- **Capabilities are flat, domain-named** (e.g. `vfs-provider`, `listing-engine`,
+  `frontend-api`, `fake-vfs-harness`, `helm-cli-ls`, `ci-reliability`). Helm is a
+  **single product** — name a capability after the domain concern it owns.
+- When working on a capability, read **only** the spec(s) that capability touches plus
+  any it directly consumes.
+- Archive folders follow `YYYY-MM-DD-<slug>/`.
+- OpenSpec skills/commands (`openspec-*`, `opsx:*`) are vendor-managed — **do not
+  hand-edit** them. Helm-specific behavior lives in `AGENTS.md` and these docs.
+
+For substantial work, the **`forge`** skill orchestrates triage → brainstorm → OpenSpec
+plan → subagent-driven TDD → verify → review → finish — invoke with `/forge` (or skip
+with `/forge:skip` for trivial work). See § Available skills.
+
+Prefer **DEFERRED** notes over scope creep. Account explicitly for pre-existing issues
+vs. regressions when reporting status.
+
+**Finish a change by archiving it** when every task is done and tests pass —
+`openspec archive <slug> --yes` (or equivalent `mv` into
+`openspec/changes/archive/YYYY-MM-DD-<slug>/`). Then run the archive-to-adr judgment
+below.
+
+## After archiving an OpenSpec change
+
+Whenever an `openspec archive` (or equivalent move into
+`openspec/changes/archive/YYYY-MM-DD-…/`) succeeds:
+
+1. Follow **archive-to-adr**: decide whether the change warrants an ADR per
+   [`docs/decisions.md`](docs/decisions.md) § 2, then either create
+   `docs/adr/NNNN-<topic>.md` (and update `docs/adr/README.md`) and add a
+   `## Decision record` section to the archived `proposal.md`, **or** stamp
+   `No ADR — non-architectural change` on that `proposal.md`.
+2. **Commit the archive** with a clear subject line (push only if the user asked):
+
+   ```text
+   openspec: archive <change-slug>
+   ```
+
+Use the **`archive-to-adr`** skill when available; hooks may remind you, but run the
+judgment yourself after archiving.
+
+## Available skills (this repo)
+
+Agent skills live under `.claude/skills/`, `.cursor/skills/`, and `.opencode/skill/`
+(and user-level Forge / archive-to-adr installs). Reach for a skill when the task
+matches:
+
+| Skill | Use for | Trigger |
+| ----- | ------- | ------- |
+| **`forge`** | Disciplined workflow for substantial features/fixes | `/forge` (skip with `/forge:skip`) |
+| **`archive-to-adr`** | Distill an archived OpenSpec change into an ADR (or stamp `No ADR`) | After an `openspec archive` |
+| `openspec-propose` / `openspec-apply-change` / `openspec-archive-change` / `openspec-explore` (`opsx:*`) | Vendor OpenSpec workflow `forge` builds on | Planning / implementing / archiving / exploring |
+| `code-review`, `security-review` (Cursor) | Review passes | Quick or thorough review requests |
+
+Do not invent skills that aren’t present; check the directories above and user skill
+installs. Forge workflow skills are orchestrated by Forge — don’t edit vendor planning
+engine copies.
