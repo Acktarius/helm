@@ -6,5 +6,8 @@
     "enabled": true,
     "dir": "docs/adr",
     "decisionsDoc": "docs/decisions.md"
+  },
+  "git": {
+    "checkpoint": "per-group"
   }
 }
