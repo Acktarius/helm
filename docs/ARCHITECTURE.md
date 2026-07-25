@@ -83,7 +83,7 @@ Consequences:
 
 ## 3. Performance Budgets
 
-Budgets are measured on mid-range hardware (defined in the benchmark harness), release builds, warm OS cache unless stated. Enforced in CI via `helm-cli` + Criterion benchmarks.
+Budgets are measured on mid-range hardware, release builds, warm OS cache unless stated. The reference machine, the measured numbers, and the measurement rules are recorded in [benchmarks.md](benchmarks.md) — read it before claiming a budget is met or missed. Enforced in CI by `helm-cli bench --check` (budget × `HELM_BENCH_MULTIPLIER`); the Criterion benches are the calibration instrument and run in CI as a smoke gate only, so they enforce nothing on their own.
 
 | Metric | Budget |
 |---|---|

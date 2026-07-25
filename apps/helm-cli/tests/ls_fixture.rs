@@ -25,24 +25,37 @@ fn ls_fake_fixture_output_snapshot() {
     insta::assert_snapshot!(out);
 }
 
+/// Every dependency that exists only to serve the `dev-fixtures` surface
+/// (`--provider fake`, `bench`'s stress tree) must be optional AND listed in the
+/// feature, so `--no-default-features` keeps them out of the shipped binary's
+/// dependency graph entirely. Asserted on the feature *line* rather than an
+/// exact string match so adding another gated dep doesn't spuriously fail here.
 #[test]
-fn cargo_toml_gates_helm_testkit_behind_dev_fixtures() {
+fn cargo_toml_gates_dev_only_deps_behind_dev_fixtures() {
     let manifest =
         include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml")).replace("\r\n", "\n");
     assert!(
         manifest.contains("default = [\"dev-fixtures\"]"),
         "dev-fixtures must be a default feature in Phase 0"
     );
-    assert!(
-        manifest.contains("dev-fixtures = [\"dep:helm-testkit\"]"),
-        "dev-fixtures must enable the optional helm-testkit dep"
-    );
-    let helm_testkit_line = manifest
+    let feature_line = manifest
         .lines()
-        .find(|l| l.trim_start().starts_with("helm-testkit"))
-        .expect("helm-testkit dependency line");
-    assert!(
-        helm_testkit_line.contains("optional = true"),
-        "helm-testkit must be optional, got: {helm_testkit_line}"
-    );
+        .find(|l| l.trim_start().starts_with("dev-fixtures ="))
+        .expect("dev-fixtures feature line");
+    for dep in ["helm-testkit", "tempfile"] {
+        assert!(
+            feature_line.contains(&format!("dep:{dep}")),
+            "dev-fixtures must enable the optional {dep} dep, got: {feature_line}"
+        );
+        // First match wins: `[dependencies]` precedes `[dev-dependencies]`, and
+        // it is the *runtime* entry that must carry `optional = true`.
+        let line = manifest
+            .lines()
+            .find(|l| l.trim_start().starts_with(dep))
+            .expect("dependency line");
+        assert!(
+            line.contains("optional = true"),
+            "{dep} must be optional, got: {line}"
+        );
+    }
 }

@@ -1,0 +1,21 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc b2582b530c811f42fb850c7c37eacecb1e3667f167b7e15537797f12261e1110 # shrinks to rows = [Row { name: "a", size: 0, is_dir: false, is_symlink: false, is_hidden: false, mtime: None }, Row { name: "a", size: 0, is_dir: false, is_symlink: false, is_hidden: false, mtime: None }, Row { name: ".", size: 0, is_dir: false, is_symlink: false, is_hidden: false, mtime: None }, Row { name: "0", size: 0, is_dir: false, is_symlink: false, is_hidden: false, mtime: None }, Row { name: "B", size: 0, is_dir: false, is_symlink: false, is_hidden: false, mtime: None }, Row { name: "a", size: 0, is_dir: false, is_symlink: false, is_hidden: false, mtime: None }, Row { name: ".", size: 0, is_dir: false, is_symlink: false, is_hidden: false, mtime: None }, Row { name: "0", size: 0, is_dir: false, is_symlink: false, is_hidden: false, mtime: None }, Row { name: ".", size: 0, is_dir: false, is_symlink: false, is_hidden: false, mtime: None }, Row { name: "a", size: 0, is_dir: false, is_symlink: false, is_hidden: false, mtime: None }], batch = 1
+cc 2e7db9f1092e464164c3f28798b18945c8e13febf632cae96fc0d77e479aac56 # shrinks to rows = [Row { name: "2", size: 0, is_dir: true, is_symlink: false, is_hidden: false, mtime: None }, Row { name: ".", size: 0, is_dir: false, is_symlink: false, is_hidden: false, mtime: None }, Row { name: "a", size: 0, is_dir: false, is_symlink: false, is_hidden: false, mtime: None }, Row { name: "0", size: 0, is_dir: false, is_symlink: false, is_hidden: false, mtime: None }, Row { name: "0", size: 0, is_dir: false, is_symlink: false, is_hidden: false, mtime: None }, Row { name: ".", size: 0, is_dir: false, is_symlink: false, is_hidden: false, mtime: None }, Row { name: "B", size: 0, is_dir: false, is_symlink: false, is_hidden: false, mtime: None }, Row { name: "B", size: 0, is_dir: false, is_symlink: false, is_hidden: false, mtime: None }, Row { name: "2", size: 0, is_dir: true, is_symlink: false, is_hidden: false, mtime: None }], batch = 1, pattern = "0"
+cc 0fb2f9a4cf6666ed78644a57a044875857b987c89d6685866542e859367ce06b # shrinks to a = "0", b = "00"
+cc e3555b6dbdd2168480824998869e03001d462193add330bd0b2e9e3f3f7c772f # shrinks to (a, b) = ("0000a0a", "0000a00a")
+cc d774fc9db0eae4ff68d015d62f844f21f26c1f7cfbcfd75efc57adb08cd773a7 # shrinks to names = ["", "00a", "", "", "", "", "0é"], dirs = [false, true, false, false, false, false, true]
+cc b7f2e3f2e62228dd412ab95e5157aef59cf57c5f1eae8d45192b73b5df459bc0 # shrinks to (a, b) = ("00000a007", "00000a10")
+cc b1d04143816839e792d50c3253a9f8555403dbd8506a1fb797e71369d2b6c78a # shrinks to (a, b) = ("000000", "000000\0")
+cc c7f163e38e843bd2445aa2ff21b675f7cb74a9f731ada1084f2a384b460e0dd8 # shrinks to name = [0]
+cc 8128b4552c6c4b9f6fcb736ec0f002968a9088566bcb2227ac1c4437c4ba05a7 # shrinks to names = ["", "", "", "", "", "", "\0", "", "", "", "", "", "", "", "", ""], dirs = []
+cc 8a2b4f62bf9c4ec1691ea27677c7a6d7abbd7bca42fdc8957c4044b4a76defed # shrinks to (a, b) = ("00000a00", "00000a9")
+cc e750509f60a6f0afc98394ec1877f0a2803b1e886e916a13f11d3462d733002e # shrinks to (a, b) = ("00000a0", "00000a/0")
+cc 99afbf451366767a554e4c0322c414c6c4c104b81700a60fa903da349a8932d9 # shrinks to a = "0", b = ":"
+cc 6b87704ffae83d0e993ef1c88903bcb7e96e32c3016810b0cbf2f943e9aba821 # shrinks to (a, b) = ("00000a0", "00000a:")
+cc da4b034368b3b0f466a4d6a87b9371addb389ab1135f2fa4eeb8044a49fb9510 # shrinks to names = ["", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "-0", "", "", "", "", "-:"], dirs = [false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, true, false, false, false, false, true]
+cc 2b3ce905947750d12c16755c5003c7e0a84cf4f3c2c9eb369219e62b00f20700 # shrinks to (a, b) = ("00710100é10éa日éa", "00710100é10éa日é")

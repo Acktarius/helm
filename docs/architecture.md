@@ -79,7 +79,9 @@ or UI crates. Frontends speak `helm-api` (in-process or IPC) — not core intern
   `query_window` for a bounded page only.
 
 Touch VFS/listing with [ARCHITECTURE.md](ARCHITECTURE.md) §5.2–5.3 and the
-`vfs-provider` / `listing-engine` OpenSpec capabilities open.
+`vfs-provider` / `listing-engine` OpenSpec capabilities open. For the working
+API — opening a session, sort/filter/watch semantics, and the test harness —
+see [core-guide.md](core-guide.md).
 
 ---
 

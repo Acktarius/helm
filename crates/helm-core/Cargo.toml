@@ -12,6 +12,12 @@ thiserror = { workspace = true }
 [dev-dependencies]
 helm-testkit = { path = "../helm-testkit" }
 proptest = "1.6"
+criterion = "0.5"
+tempfile = "3"
+
+[[bench]]
+name = "listing"
+harness = false
 
 [lints]
 workspace = true

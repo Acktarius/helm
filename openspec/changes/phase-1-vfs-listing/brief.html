@@ -1,0 +1,86 @@
+<!-- forge-brief-specs-hash:bda2e398650ed007 -->
+<meta charset="utf-8">
+<title>Phase 1 — VFS + listing engine (operator brief)</title>
+<style>
+  body { max-width: 48rem; margin: 2rem auto; padding: 0 1rem;
+         font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+         line-height: 1.55; color: #1a1a1a; background: #fdfdfd; }
+  h1 { font-size: 1.5rem; } h2 { font-size: 1.15rem; margin-top: 2rem; }
+  li { margin: 0.3rem 0; }
+  code { background: #f0f0f0; padding: 0.1em 0.3em; border-radius: 3px; font-size: 0.9em; }
+  .risk { color: #8a4b00; }
+</style>
+<script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+<script>mermaid.initialize({ startOnLoad: true });</script>
+
+<h1>Phase 1 — VFS + listing engine, headless</h1>
+
+<h2>TL;DR</h2>
+<p>After this change Helm can actually read your disk: a real local-filesystem
+provider behind the virtual-filesystem interface, and a listing engine fast
+enough to browse a 100,000-entry directory, re-sort it, and filter it as you
+type — all proven from the command line, before any UI exists. This is the
+performance heart of the product; every later phase builds on it.</p>
+
+<h2>What you'll get</h2>
+<ul>
+  <li><code>helm ls</code> lists any real directory on Linux, Windows, and macOS — including files with broken symlinks, hidden flags, emoji, and even names that aren't valid text.</li>
+  <li><code>helm sort</code> re-orders by name, extension, size, or date — directories first, "file2" before "file10", case-insensitive.</li>
+  <li><code>helm filter</code> narrows a listing as you type (substring match, wildcards supported).</li>
+  <li><code>helm watch</code> shows the listing updating live when files change on disk — updates are applied in place, never by re-reading the whole directory.</li>
+  <li><code>helm bench</code> measures the speed targets and fails CI when they regress: enumerate 100k entries &lt; 150 ms, re-sort &lt; 50 ms, filter keystroke &lt; 30 ms.</li>
+  <li>Slow disks never freeze anything: listings stream in, and partial results are visible immediately.</li>
+</ul>
+
+<h2>How it works</h2>
+<p>A path like <code>/home/you/photos</code> goes through a mount table that
+picks the right filesystem provider (today: local disk; later: archives and
+network shares use the same slot). The provider streams entries to the listing
+engine, which stores them in a compact column-oriented table and keeps sorted
+and filtered "views" over it. The command line (and later the UI) only ever
+asks for a small window of rows — so the amount of data crossing the boundary
+stays tiny no matter how big the directory is. A watcher thread feeds file
+change events into the same table as small in-place edits.</p>
+
+<pre class="mermaid">
+flowchart LR
+  CLI["helm-cli<br/>(ls / sort / filter / watch / bench)"] --> API["frontend API<br/>(windowed queries)"]
+  API --> ENG["listing engine<br/>columnar table + sort/filter views"]
+  ENG --> MT["mount table"]
+  MT --> LP["local disk provider"]
+  LP --> FS[("real filesystem")]
+  FS -. change events .-> LP
+  LP -. watch stream .-> ENG
+</pre>
+
+<h2>What changes for you</h2>
+<ul>
+  <li>Four new CLI subcommands (<code>sort</code>, <code>filter</code>, <code>watch</code>, <code>bench</code>); <code>ls</code> now works on real directories, not just test fixtures.</li>
+  <li>CI gets a hard speed gate: a change that makes listing slower than budget (with a tolerance for noisy CI machines) fails the build.</li>
+  <li>You'll run one calibration of the strict budgets on your own machine; results get recorded in <code>docs/benchmarks.md</code>.</li>
+</ul>
+
+<h2>Risks and open questions</h2>
+<ul>
+  <li class="risk">File-watching behaves differently per OS; anything ambiguous is treated as "re-scan this directory", trading a little efficiency for correctness.</li>
+  <li class="risk">Names that aren't valid text can't even be created on macOS, so that corner is covered by the in-memory fake filesystem plus Linux/Windows real-disk tests.</li>
+  <li class="risk">The CI speed gate uses a ~3× tolerance on shared runners — a subtle slowdown could hide until the strict check on reference hardware; benchmark trend history is the backstop.</li>
+</ul>
+
+<h2>Out of scope</h2>
+<ul>
+  <li>No UI, no graphics — everything is command-line driven this phase.</li>
+  <li>No archives, no network/remote filesystems (the interface is shaped for them, nothing more).</li>
+  <li>No copy/move/delete operations engine changes.</li>
+</ul>
+
+<h2>Work overview</h2>
+<ul>
+  <li>Finalize the virtual-filesystem types (names, paths, mounts, watch) — 5 tasks</li>
+  <li>Upgrade the test harness (fake filesystem, scripted watches, hostile-name fixtures) — 5 tasks</li>
+  <li>Build the local disk provider — 5 tasks</li>
+  <li>Rebuild the listing engine (columnar table, sort, filter, streaming, live patching) — 6 tasks</li>
+  <li>Version 1 of the frontend API — 2 tasks</li>
+  <li>CLI subcommands — 4 tasks</li>
+  <li>Budgets, CI gates, mutation-testing baseline — 5 tasks</li>
+</ul>

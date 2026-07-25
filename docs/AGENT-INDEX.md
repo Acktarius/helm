@@ -35,7 +35,9 @@ Paths are relative to the repo root unless noted.
 | Frontend API | [ARCHITECTURE.md](ARCHITECTURE.md) §6 · [openspec/specs/frontend-api](../openspec/specs/frontend-api) | Commands, queries, events, snapshots |
 | Operation engine | [ARCHITECTURE.md](ARCHITECTURE.md) §5.4 | Copy/move/delete queue (as it lands) |
 | Keybindings / TC map | [ARCHITECTURE.md](ARCHITECTURE.md) §7 | Adding commands or changing bindings |
-| Performance budgets | [ARCHITECTURE.md](ARCHITECTURE.md) §3 | Before claiming perf work done; adding benches |
+| Performance budgets | [ARCHITECTURE.md](ARCHITECTURE.md) §3 · [benchmarks.md](benchmarks.md) | Before claiming perf work done; adding benches |
+| Benchmark calibration | [benchmarks.md](benchmarks.md) | Reference hardware, measured numbers, how to measure honestly, why the CI multiplier exists |
+| Using / testing the core | [core-guide.md](core-guide.md) | Driving the listing engine, sort/filter/watch semantics, `helm-cli` commands, `FakeVfs` / scripted watches / test clock / hostile + stress fixtures |
 | Testing & reliability | [ARCHITECTURE.md](ARCHITECTURE.md) §8 · [openspec/specs/fake-vfs-harness](../openspec/specs/fake-vfs-harness) · [openspec/specs/ci-reliability](../openspec/specs/ci-reliability) | Harness, gates, regression contract |
 | Cargo workspace | [monorepo.md](monorepo.md) · [openspec/specs/cargo-workspace](../openspec/specs/cargo-workspace) | Members, dependency rule |
 | CLI (`helm-cli`) | [openspec/specs/helm-cli-ls](../openspec/specs/helm-cli-ls) · `apps/helm-cli/` | Headless product loop |
@@ -47,6 +49,7 @@ Paths are relative to the repo root unless noted.
 | How to run tests | [monorepo.md](monorepo.md) §2 · [../AGENTS.md](../AGENTS.md) § Tests | Local narrow vs workspace commands |
 | Product-loop policy | [../AGENTS.md](../AGENTS.md) § Product loop | When to drive `helm-cli` / later Playwright |
 | CI workflow | [../.github/workflows/ci.yml](../.github/workflows/ci.yml) | Gates, OS matrix, coverage exemptions |
+| Mutation testing | [mutation-testing.md](mutation-testing.md) | `cargo-mutants` baseline, survivor triage, why it is not a CI gate yet |
 
 ## OpenSpec
 

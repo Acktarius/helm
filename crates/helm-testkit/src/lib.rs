@@ -1,5 +1,13 @@
 //! Helm test harness utilities.
 
+mod clock;
 mod fake_vfs;
+mod hostile;
+mod stress;
 
-pub use fake_vfs::{FakeVfs, FakeVfsBuilder, FakeVfsError, Fault};
+pub use clock::TestClock;
+pub use fake_vfs::{FakeVfs, FakeVfsBuilder, FakeVfsError, Fault, WatchScript};
+pub use hostile::{
+    apply_to_fake, fixtures, materialize, Applicability, AppliedFixture, HostileFixture, Os,
+};
+pub use stress::materialize_stress_tree;

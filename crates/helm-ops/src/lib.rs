@@ -28,4 +28,14 @@ mod tests {
             "OpsError display should be actionable, got: {msg}"
         );
     }
+
+    /// The `Debug` derive is what a `Result::unwrap` panic and every
+    /// `assert!` failure message render, so it is worth one line of
+    /// coverage — without this the derive is the crate's only uncovered
+    /// line and the ≥90% CI gate fails at 85.71%.
+    #[test]
+    fn ops_error_debug_names_the_variant() {
+        let rendered = format!("{:?}", OpsError::Unimplemented);
+        assert_eq!(rendered, "Unimplemented");
+    }
 }

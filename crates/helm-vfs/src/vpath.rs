@@ -1,6 +1,9 @@
 //! Virtual path type with parse/display round-trip.
 
 use std::fmt;
+use std::path::{Component, Path, Prefix};
+
+use crate::name::VfsName;
 
 /// Error returned when a string cannot be parsed as a [`VPath`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -31,7 +34,7 @@ impl std::error::Error for VPathError {}
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct VPath {
     /// Path segments after the leading `/`. Empty means the root.
-    segments: Vec<String>,
+    segments: Vec<VfsName>,
 }
 
 impl VPath {
@@ -47,28 +50,95 @@ impl VPath {
             return Err(VPathError::new("path must be absolute (start with '/')"));
         }
 
-        let segments: Vec<String> = input
+        let segments: Vec<VfsName> = input
             .split('/')
             .filter(|s| !s.is_empty())
-            .map(str::to_owned)
+            .map(VfsName::from)
             .collect();
 
         Ok(Self { segments })
     }
 
-    /// Display this path in canonical absolute form.
+    /// Build a [`VPath`] from an absolute OS path, preserving non-UTF-8
+    /// segments exactly (see [`VfsName`]).
+    ///
+    /// Unix absolute paths (`/foo/bar`) split on `/` with each segment kept
+    /// as its exact `OsStr` bytes. Windows drive-rooted paths (`C:\foo\bar`)
+    /// map the drive letter to an uppercase first segment with no colon
+    /// (`/C/foo/bar`); verbatim prefixes (`\\?\C:\`) map the same way. UNC
+    /// paths (`\\server\share\...`) and relative/empty paths are rejected
+    /// with a typed error.
+    pub fn from_os_path(path: &Path) -> Result<Self, VPathError> {
+        let mut segments: Vec<VfsName> = Vec::new();
+        let mut saw_root = false;
+
+        for component in path.components() {
+            match component {
+                Component::Prefix(prefix_component) => {
+                    segments.push(drive_segment(prefix_component.kind())?);
+                }
+                Component::RootDir => saw_root = true,
+                Component::Normal(os_str) => segments.push(VfsName::from(os_str)),
+                Component::CurDir | Component::ParentDir => {
+                    return Err(VPathError::new(
+                        "from_os_path requires a normalized absolute path (no '.' or '..' components)",
+                    ));
+                }
+            }
+        }
+
+        if !saw_root {
+            return Err(VPathError::new("from_os_path requires an absolute path"));
+        }
+
+        Ok(Self { segments })
+    }
+
+    /// Append one segment to this path.
+    pub fn push(&mut self, name: VfsName) {
+        self.segments.push(name);
+    }
+
+    /// Build a [`VPath`] from an already-split segment list (empty means root).
+    ///
+    /// No validation beyond taking ownership of the segments: callers are
+    /// expected to have derived them from another `VPath` (e.g. a slice of
+    /// `segments()`), not from unchecked user input.
+    pub fn from_segments(segments: Vec<VfsName>) -> Self {
+        Self { segments }
+    }
+
+    /// Display this path in canonical absolute form (lossy UTF-8 per segment).
     pub fn display(&self) -> String {
         if self.segments.is_empty() {
             return "/".to_owned();
         }
         let mut out = String::from("/");
-        out.push_str(&self.segments.join("/"));
+        let rendered: Vec<String> = self.segments.iter().map(VfsName::display).collect();
+        out.push_str(&rendered.join("/"));
         out
     }
 
     /// Borrow the path segments (empty for root).
-    pub fn segments(&self) -> &[String] {
+    pub fn segments(&self) -> &[VfsName] {
         &self.segments
+    }
+}
+
+/// Map a Windows path prefix to its `VPath` drive segment.
+///
+/// Disk and verbatim-disk prefixes (`C:`, `\\?\C:`) become a single
+/// uppercase-letter segment. UNC prefixes are unsupported for now and return
+/// a typed error (documented as such until a later phase).
+fn drive_segment(prefix: Prefix<'_>) -> Result<VfsName, VPathError> {
+    match prefix {
+        Prefix::Disk(letter) | Prefix::VerbatimDisk(letter) => {
+            let upper = (letter as char).to_ascii_uppercase();
+            Ok(VfsName::from(upper.to_string()))
+        }
+        _ => Err(VPathError::new(
+            "unsupported path prefix (UNC paths are not yet supported by from_os_path)",
+        )),
     }
 }
 
@@ -97,10 +167,10 @@ mod tests {
         assert_eq!(
             p.segments(),
             &[
-                "home".to_owned(),
-                "irena".to_owned(),
-                "backup.zip".to_owned(),
-                "photos".to_owned()
+                VfsName::from("home"),
+                VfsName::from("irena"),
+                VfsName::from("backup.zip"),
+                VfsName::from("photos"),
             ]
         );
     }
@@ -121,13 +191,126 @@ mod tests {
         assert!(VPath::parse("").is_err());
     }
 
+    #[test]
+    fn push_appends_segment() {
+        let mut p = VPath::parse("/foo").expect("path");
+        p.push(VfsName::from("bar"));
+        assert_eq!(p.display(), "/foo/bar");
+    }
+
+    /// Mutation-testing finding (docs/mutation-testing.md, task 8.4): both
+    /// `Display` impls in this module could be replaced by a no-op that
+    /// renders the empty string without any test noticing. They are not
+    /// cosmetic: `helm_core::dispatch` builds its `PathMismatch` error out
+    /// of `VPath::to_string()`, and `VPathError`'s message is the entire
+    /// payload of a parse failure — §8.5 requires an error to say what
+    /// failed and why.
+    #[test]
+    fn display_impls_render_the_same_text_the_accessors_return() {
+        for input in ["/", "/foo", "/home/irena/backup.zip/photos"] {
+            let p = VPath::parse(input).expect("path");
+            assert_eq!(
+                format!("{p}"),
+                input,
+                "Display must render the canonical form"
+            );
+            assert_eq!(
+                p.to_string(),
+                p.display(),
+                "Display must agree with display()"
+            );
+        }
+
+        let err = VPath::parse("relative/path").expect_err("must reject a relative path");
+        let rendered = err.to_string();
+        assert!(
+            rendered.contains("absolute"),
+            "a parse error must carry an actionable message, got {rendered:?}"
+        );
+
+        let empty = VPath::parse("").expect_err("must reject an empty path");
+        assert_eq!(empty.to_string(), "empty path");
+    }
+
+    #[test]
+    fn from_os_path_rejects_relative() {
+        assert!(VPath::from_os_path(Path::new("foo/bar")).is_err());
+    }
+
+    #[test]
+    fn from_os_path_rejects_empty() {
+        assert!(VPath::from_os_path(Path::new("")).is_err());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn from_os_path_unix_absolute() {
+        let p = VPath::from_os_path(Path::new("/home/irena/docs")).expect("absolute path");
+        assert_eq!(p.display(), "/home/irena/docs");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn unix_non_utf8_from_os_path_preserves_bytes() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+        // "/He\xffllo" as raw bytes: a root plus one non-UTF-8 segment.
+        let mut bytes = vec![b'/'];
+        bytes.extend_from_slice(&[0x48, 0x65, 0xff, 0x6c, 0x6c, 0x6f]);
+        let os_str = OsStr::from_bytes(&bytes);
+        let path = Path::new(os_str);
+
+        let vpath = VPath::from_os_path(path).expect("absolute unix path");
+        assert_eq!(vpath.segments().len(), 1);
+        assert_eq!(
+            vpath.segments()[0].as_os_str().as_bytes(),
+            &[0x48, 0x65, 0xff, 0x6c, 0x6c, 0x6f]
+        );
+    }
+
+    #[test]
+    fn drive_segment_maps_disk_prefix_to_uppercase_segment() {
+        let seg = drive_segment(Prefix::Disk(b'c')).expect("disk prefix");
+        assert_eq!(seg, VfsName::from("C"));
+    }
+
+    #[test]
+    fn drive_segment_rejects_unc_prefix() {
+        use std::ffi::OsStr;
+        let unc = Prefix::UNC(OsStr::new("server"), OsStr::new("share"));
+        assert!(drive_segment(unc).is_err());
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn windows_drive_prefix_maps_to_segment() {
+        let p = VPath::from_os_path(Path::new(r"C:\foo\bar")).expect("windows path");
+        assert_eq!(p.display(), "/C/foo/bar");
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn windows_verbatim_prefix_matches_non_verbatim() {
+        let verbatim = VPath::from_os_path(Path::new(r"\\?\C:\foo")).expect("verbatim path");
+        let plain = VPath::from_os_path(Path::new(r"C:\foo")).expect("plain path");
+        assert_eq!(verbatim, plain);
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn windows_unc_path_rejected() {
+        assert!(VPath::from_os_path(Path::new(r"\\server\share\foo")).is_err());
+    }
+
     /// Strategy for valid [`VPath`] values used in the round-trip property.
     fn arb_vpath() -> impl Strategy<Value = VPath> {
         prop::collection::vec(
             prop::string::string_regex("[A-Za-z0-9._-]{1,16}").expect("segment regex"),
             0..8,
         )
-        .prop_map(|segments| VPath { segments })
+        .prop_map(|segments| VPath {
+            segments: segments.into_iter().map(VfsName::from).collect(),
+        })
     }
 
     proptest! {

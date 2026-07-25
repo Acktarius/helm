@@ -1,0 +1,159 @@
+# Benchmarks and budget calibration
+
+Phase 1 calibration of the [§3 performance budgets](ARCHITECTURE.md#3-performance-budgets)
+for the listing engine. Budgets are spec, and a violation fails CI like a
+failing test — so this file records what was actually measured, on what, and
+how, rather than an assertion that things are fast.
+
+Last calibrated: 2026-07-25 (change `phase-1-vfs-listing`).
+
+## Verdict
+
+**All three Phase-1 budgets stand as written.** They are met with 2.5× headroom
+at the tightest (enumerate) on the reference machine below, and no budget was
+changed during this change. The [decision to revisit them after the optimization work landed](#history)
+is closed on that basis.
+
+| Metric (100 000 entries, warm, release) | Budget | Measured (min of 7) | Headroom |
+|---|---|---|---|
+| Enumerate directory | < 150 ms | **60.2 ms** | 2.5× |
+| Re-sort (any column) | < 50 ms | **18.0 ms** | 2.8× |
+| Type-to-filter keystroke | < 30 ms | **4.3 ms** | 6.9× |
+
+## Reference hardware
+
+| | |
+|---|---|
+| CPU | 11th Gen Intel Core i7-1165G7 @ 2.80 GHz, 4 cores / 8 threads |
+| RAM | 12 GB |
+| Storage | ext4 on SATA SSD (`/dev/sda3`) — **not** tmpfs |
+| OS | Linux 6.8.0 (Linux Mint) |
+| Toolchain | rustc 1.91.1, cargo 1.91.1, `--release` |
+
+This is a working laptop, not a dedicated benchmark host. That matters — see
+[Methodology](#methodology).
+
+## Full results
+
+`helm-cli bench --entries N`, release build, **7 separate invocations** per size (the subcommand takes one sample per run; the min/median below are across invocations), warm OS cache
+(the subcommand does an untimed warm-up enumeration before the timed one).
+Fixture: `helm_testkit::materialize_stress_tree` (`stress_{i:06}.dat`, flat).
+
+| entries | enumerate min / median | re-sort min / median | filter-keystroke min / median |
+|---------|------------------------|----------------------|-------------------------------|
+| 1 000   | 1.60 / 1.93 ms         | 0.10 / 0.13 ms       | 0.02 / 0.03 ms                |
+| 10 000  | 6.50 / 7.74 ms         | 1.54 / 1.57 ms       | 0.27 / 0.34 ms                |
+| 100 000 | 60.2 / 67.7 ms         | 18.0 / 18.9 ms       | 4.33 / 5.08 ms                |
+
+Scaling from 10k to 100k is 9.3× / 11.7× / 16.0× for a 10× increase in entries
+— linear for enumerate and re-sort. Filter's super-linear look is an artefact of
+its tiny absolute numbers (sub-millisecond at 10k, where fixed overhead
+dominates), not a quadratic term; the filtered-enumeration scaling guard below
+is what actually pins that.
+
+### What is inside each measurement
+
+- **enumerate** — `ListingSession::open` through enumeration complete: `readdir`,
+  a per-entry `lstat` (parallelised across a bounded pool), building the columnar
+  table, and merging each landed batch into the sorted view. The fixture creation
+  itself is outside the timed window.
+- **re-sort** — one `handle_command(SetSort)` dispatch on the fully-enumerated
+  table, sorting by `Name`/`Desc`. The stress fixture is uniform in size and
+  extension, so `Size`/`Mtime`/`Ext` would tie-break straight back to
+  name-ascending — i.e. measure a no-op. Reversing the one column that varies is
+  the only honest choice here.
+- **filter-keystroke** — one `handle_command(SetFilter)` dispatch on the settled
+  table with a pattern matching exactly one entry of N.
+
+### Costs worth knowing about
+
+- **`SortKey::Ext` is ~3× `SortKey::Name`** (32.3 ms vs 10.7 ms at 100k on a
+  shuffled table), because an extension cannot be recovered from the encoded
+  name key and so falls back to the columns. Still comfortably inside the 50 ms
+  budget, and only because extension values collide heavily — almost every
+  comparison resolves through the fast cached-key name tie-break instead.
+- **Sort-key truncation**: names are encoded into a 26-byte inline key; longer
+  keys keep their prefix and fall back to a full `natural_cmp` only when two
+  entries tie across the whole prefix. Truncation rate is 0 % on the stress
+  fixture but **22 % on a system-filename corpus (110 167 distinct names under
+  `/usr/{share,lib,bin,include}`) and 42 % on a home-directory corpus (64 999
+  names)** — so the fallback is a real path on real data, not a corner case.
+  These two figures came from temporary instrumentation during task 7.5 and are
+  not reproducible from anything committed; treat them as indicative, unlike
+  every other number in this file.
+  Widening the inline key to 58 bytes was built and measured: re-sort +26 %,
+  enumerate +21 %. The narrower key wins.
+- **Filtering *during* enumeration** was quadratic until late in this change
+  (100k with `*.dat` took 732 ms). It is now incremental: 100k costs 57–59 ms
+  filtered vs 46 ms unfiltered, growing 2.0–2.1× per doubling, the same as the
+  unfiltered path. Note that neither `enumerate` nor `filter-keystroke` measures
+  this — `filter-keystroke` filters an already-settled table. The guard is a
+  deterministic counter test in `helm-core` (`filtered_enumeration_scaling`),
+  not a timing threshold.
+
+## Methodology
+
+Read this before adding a number to the table above.
+
+**Absolute timings on this host are only trustworthy as a minimum-of-N.** The
+machine runs a browser and other tooling; the same binary has produced 141 ms
+and 1070 ms for the identical 100k workload minutes apart. The minimum is the
+least-contaminated sample, so it is the estimator used here; medians are
+reported alongside so the spread is visible.
+
+Rules that produced the numbers above, and that a re-calibration should follow:
+
+1. **Check the host is quiet first** (`uptime`, and `pgrep -af "bench|listing-"`
+   for orphaned runs). An orphaned Criterion process once inflated an entire
+   round of measurements by ~2× before it was noticed — the numbers looked
+   plausible, which is exactly what made it dangerous.
+2. **Never compare across sessions.** To compare two versions, build both and
+   run them **interleaved in the same minutes**, alternating which goes first.
+   Host drift then hits both arms equally. Every performance claim in this
+   change's history was established that way, not by comparing yesterday's
+   number to today's.
+3. **Use Criterion for confidence intervals** when the question is "did this
+   change help": `cargo bench -p helm-core --bench listing -- --save-baseline X`
+   then `-- --baseline X`. It reports a percentage change with a CI and a
+   p-value.
+4. **Prefer a counter to a stopwatch for regression guards.** Anything asserted
+   in `cargo test` should count algorithmic work (comparisons, filter
+   evaluations, landed batches), not elapsed time — those assertions are exact
+   and cannot flake on a loaded runner.
+
+## CI enforcement
+
+`helm-cli bench --check` is the gate. It runs the same three measurements and
+exits non-zero naming any metric that exceeds its budget × `HELM_BENCH_MULTIPLIER`.
+
+`HELM_BENCH_MULTIPLIER` exists because GitHub-hosted runners are shared,
+virtualised, and noisier than any developer machine; enforcing strict budgets
+there would produce a flaky red build, which trains people to ignore the
+benchmark — the failure mode a budget gate exists to prevent. The multiplier is
+**3** on CI. Strict (multiplier 1) numbers are the ones in this file, verified on
+the reference hardware above.
+
+A regression that stays under 3× the budget will therefore pass CI and has to be
+caught here, by re-calibrating. That is the deliberate trade: CI catches
+catastrophic regressions reliably, and this document catches slow drift.
+
+## History
+
+The Phase-1 budgets were written before any real-hardware measurement existed.
+They were first measured against a real filesystem only when `helm-cli bench`
+landed (task 6.4), which immediately exposed that enumeration was O(n²) —
+100 000 entries projected to **tens of minutes** (36–68 min depending on which datapoint the quadratic is extrapolated from) against a 150 ms budget,
+with every test passing. Five tasks (§7 of the change's task list) took it to
+the numbers above:
+
+| stage | 100k enumerate | 100k re-sort |
+|---|---|---|
+| as first measured | ~36 min (extrapolated) | — |
+| batching + incremental view merge | ~270 ms | ~104 ms |
+| parallel per-entry `lstat` | ~150 ms | ~64 ms |
+| cached sort-key column | ~136 ms | ~62 ms |
+| encoded natural-order key | ~104 ms | ~23 ms |
+| incremental filter merge | **~70 ms** | **~19 ms** |
+
+The decision on whether the budgets themselves should change was deliberately
+deferred until this data existed. With 2.5×/2.8×/6.9× headroom, they stand.

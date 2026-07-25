@@ -5,10 +5,12 @@ edition = "2021"
 description = "Helm test harness: fake VFS, fault injection, fixtures"
 
 [dependencies]
+helm-core = { path = "../helm-core" }
 helm-vfs = { path = "../helm-vfs" }
 serde = { workspace = true }
 toml = "0.8"
 thiserror = { workspace = true }
+tempfile = "3"
 
 [lints]
 workspace = true

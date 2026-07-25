@@ -1,0 +1,382 @@
+# Using and testing the core
+
+A practical guide to the Phase-1 core: `helm-vfs` (providers and paths),
+`helm-core` (the listing engine), `helm-api` (the frontend boundary), and
+`helm-testkit` (the harness). For *why* it is shaped this way, read
+[ARCHITECTURE.md](ARCHITECTURE.md) §5; this file is about how to drive it.
+
+Every code block below is compile-checked and was executed against the real
+crates before being pasted here.
+
+## The shape of it
+
+```
+helm-cli  ─┐
+frontends ─┼──►  helm-api  ──►  helm-core  ──►  helm-vfs  ──►  disk / archive / remote
+           │    (wire types)   (listing engine)  (providers)
+```
+
+Three rules the layering exists to enforce:
+
+- **Frontends never touch `helm-vfs`.** They send `helm-api` commands and
+  queries; `helm-core` owns everything below.
+- **Queries never block on I/O.** Enumeration runs on worker threads; a query
+  answers from whatever has landed.
+- **Frontends read a bounded window**, never a whole directory. A 100k-entry
+  directory and a 10-entry one cost the frontend the same.
+
+---
+
+## Part 1 — Using the core
+
+### Listing a real directory
+
+```rust
+let absolute = std::fs::canonicalize(".")?;
+let vpath = VPath::from_os_path(&absolute)?;
+
+// Resolve which provider owns that path, and the path relative to its mount.
+let mounts = MountTable::platform_local();
+let (provider, relative) = mounts.resolve(&vpath)?;
+
+// Enumeration starts on a worker thread; `open` returns immediately.
+let session = ListingSession::open(provider, relative)?;
+
+// Queries never block on I/O — they answer from whatever has landed so
+// far. Querying right here is valid and returns a partial listing; wait
+// for `is_complete()` when you need the final total (see below).
+while !session.is_complete() {
+    std::thread::yield_now();
+}
+
+let window = session.query_window(0, 50);
+println!("{} of {} rows", window.rows.len(), window.total);
+for row in &window.rows {
+    println!("{}{}", row.name, if row.is_dir { "/" } else { "" });
+}
+```
+
+`canonicalize` rather than `std::path::absolute` is deliberate: it collapses
+`..` (which `VPath::from_os_path` rejects) and resolves symlinks, including the
+macOS `/var` → `/private/var` case that would otherwise make every watch event
+degrade to a full rescan.
+
+**Partial results are the normal case.** `open` returns before enumeration
+finishes, and each landed batch bumps the generation. Spinning until
+`is_complete()` as above is fine for a CLI; a UI should instead render what it
+has and re-query when a `ListingUpdated` arrives. If you do wait, bound it —
+a real disk can be slow, and a CLI must not hang forever:
+
+```rust
+let deadline = std::time::Instant::now() + Duration::from_secs(30);
+while !session.is_complete() {
+    if std::time::Instant::now() >= deadline {
+        break;
+    }
+    std::thread::sleep(Duration::from_millis(1));
+}
+```
+
+### Sorting and filtering
+
+Directly on the session:
+
+```rust
+use helm_core::{SortDirection as CoreDir, SortKey as CoreKey};
+
+session.set_sort(CoreKey::Size, CoreDir::Desc);
+session.set_filter("report");
+let hits = session.query_window(0, 50);
+println!("{} matches", hits.total);
+
+session.clear_filter();
+```
+
+Semantics worth knowing before you rely on them:
+
+- **Dirs first, always** — the sort key orders *within* the directory/file
+  partition, never across it.
+- **Natural, case-insensitive names** — `file2` before `file10`.
+- **Ties are a deterministic total order**, not "previous order preserved":
+  equal keys fall back to natural name *ascending* (regardless of the
+  requested direction), then to `EntryId`. Switching to a descending key
+  therefore does not preserve the tie order the previous view happened to show.
+- **Filter is a case-insensitive substring** — unless the pattern contains `*`
+  or `?`, in which case it is a **whole-name glob** (`*.txt` matches `a.txt`,
+  not `a.txt.bak`). Appending characters narrows incrementally; backspacing
+  recomputes.
+- **An empty pattern clears the filter.**
+
+### Going through the API boundary
+
+This is what a frontend does — the same operations as wire-level commands:
+
+```rust
+handle_command(
+    session,
+    Command::SetSort {
+        key: SortKey::Size,
+        direction: SortDirection::Desc,
+    },
+)?;
+handle_command(
+    session,
+    Command::SetFilter {
+        pattern: "report".to_owned(),
+    },
+)?;
+
+let window = handle_query(
+    session,
+    Query::ListWindow {
+        path: session.path().display().into(),
+        offset: 0,
+        len: 50,
+    },
+)?;
+println!("generation {}", window.generation);
+```
+
+`Query::ListWindow`'s `path` must match the session's own path or you get
+`CoreError::PathMismatch` — a session holds exactly one directory, so a
+mismatch is a caller bug rather than a silent query against the wrong place.
+The comparison is on the *rendered* path, because the wire type is a `String`
+and non-UTF-8 names render lossily; see `handle_query`'s doc comment.
+
+`helm-api`'s types are snapshot-guarded (`insta`). Changing them requires
+updating `crates/helm-api/src/snapshots/` in the same change — that is the
+P2 regression contract, not an inconvenience.
+
+### Watching for changes
+
+```rust
+let session = ListingSession::open_with_watch(provider, relative, Arc::new(SystemClock))?;
+let events = session.events();
+
+// One event per landed enumeration batch, then one per debounced change.
+for update in events.iter().take(2) {
+    let helm_api::Event::ListingUpdated { generation, total } = to_api_event(update) else {
+        continue;
+    };
+    println!("generation={generation} total={total}");
+}
+```
+
+Three things that surprise people:
+
+1. **Enumeration batches emit events too.** Partial results *are* listing
+   updates. The first event you receive is almost never the change you were
+   waiting for — on an empty directory it is the completed (empty)
+   enumeration, reporting `total=0`.
+2. **Changes are debounced ~50 ms** and coalesced, so a burst of writes
+   produces one patch and one event.
+3. **Ambiguous or overflowing backend events become `Rescan`**, which
+   re-enumerates and **reassigns every `EntryId`**. Stable ids survive in-place
+   patching, not a rescan — re-resolve anything you were holding.
+
+Dropping the session cancels the workers and releases the OS watcher.
+
+---
+
+## Part 2 — Driving it from the CLI
+
+`helm-cli` is the headless product loop: every core capability is reachable
+without a UI, which is what makes the engine testable at all in Phase 1.
+
+```bash
+cargo run -p helm-cli -- ls /some/dir --offset 0 --len 50
+cargo run -p helm-cli -- sort /some/dir --key size --desc
+cargo run -p helm-cli -- filter /some/dir 'rep'
+cargo run -p helm-cli -- filter /some/dir '*.txt'
+cargo run -p helm-cli -- watch /some/dir --take 2
+cargo run -p helm-cli -- bench --check
+```
+
+- `ls`/`sort`/`filter` take `--offset`/`--len` (default `0`/`50`) and print one
+  name per line, dirs first.
+- `sort --key` accepts `name|ext|size|mtime`; add `--desc` to reverse.
+- `watch` prints `ListingUpdated generation=<g> total=<t>` per event and exits
+  after `--take N`. Remember that enumeration events count toward `N`.
+- `bench` runs the §3 budget suite against a generated stress tree. `--check`
+  exits non-zero naming every violated budget; `--entries N` shrinks the tree
+  for fast iteration (CI always runs the default 100 000).
+
+There is also a fixture mode behind the default-on `dev-fixtures` feature:
+`ls --provider fake --fixture <toml>` lists a `FakeVfs` built from TOML.
+
+---
+
+## Part 3 — Testing against the core
+
+### Which command to run
+
+Run the **narrowest** command for what you changed; the full workspace suite
+belongs at verify time, not after every edit.
+
+| Change | Command |
+|---|---|
+| Engine logic | `cargo test -p helm-core` |
+| Provider / paths | `cargo test -p helm-vfs` |
+| CLI | `cargo test -p helm-cli` |
+| Wire types | `cargo test -p helm-api` (then `cargo insta review`) |
+| Anything, before finishing | `cargo test --workspace` |
+
+Gates that CI enforces and you can reproduce locally are listed in
+[monorepo.md §2](monorepo.md#2-installing-and-running).
+
+### `FakeVfs` — the default harness
+
+Test core logic against `FakeVfs`, not a real disk. Real-disk tests exist to
+validate *providers*, not the engine above them.
+
+```rust
+let vfs = FakeVfs::builder()
+    .dir("/")
+    .dir("/src")
+    .file("/report.pdf", 5_000)
+    .file("/notes.txt", 120)
+    .hidden_file("/.secret", 1)
+    .build();
+
+let session = ListingSession::open(Arc::new(vfs), VPath::parse("/")?)?;
+while !session.is_complete() {
+    std::thread::yield_now();
+}
+assert_eq!(session.len(), 4);
+```
+
+`FakeVfs::from_toml` loads a committed fixture instead. The `*_named` builder
+methods take a `VfsName`, which is how you get **non-UTF-8 names on any host
+OS** — including Windows and macOS, where you cannot create such a file:
+
+```rust
+use std::ffi::OsString;
+use std::os::unix::ffi::OsStringExt;
+
+let raw = OsString::from_vec(vec![b'b', 0xFF, b'd']);
+let vfs = FakeVfs::builder()
+    .dir("/")
+    .file_named("/", helm_vfs::VfsName::from(raw), 10)
+    .build();
+```
+
+### Deterministic watch tests
+
+Pair a scripted watch stream with a stepped clock and debounce becomes exact
+rather than timing-dependent:
+
+```rust
+let vfs = FakeVfs::builder().dir("/").file("/a.txt", 1).build();
+let root = VPath::parse("/")?;
+let script = vfs.watch_script(&root);
+let clock = Arc::new(TestClock::new(Duration::ZERO));
+
+let session = ListingSession::open_with_watch(Arc::new(vfs), root, clock.clone())?;
+
+script.emit(WatchEvent {
+    kind: WatchEventKind::Created,
+    path: VPath::parse("/b.txt")?,
+});
+// Nothing is applied until the debounce window elapses on the injected clock.
+clock.advance(Duration::from_millis(60));
+
+let _ = session.generation();
+script.close();
+```
+
+`WatchScript` also has `emit_error` (a mid-stream provider failure) and
+`close` (stream termination). Bursts are just several `emit` calls before one
+`advance`.
+
+> **Caveat.** `helm-core`'s own tests cannot use `helm_testkit::TestClock`:
+> helm-testkit depends on helm-core, so as a dev-dependency it is a *second*
+> instance of the crate and its `Clock` impl is a different trait. `helm-core`
+> defines a local `LocalTestClock` for this reason — see the comment on it in
+> `session.rs`. Tests **outside** helm-core use `TestClock` normally.
+
+### Fault injection
+
+```rust
+let mut vfs = FakeVfs::builder().dir("/").dir("/locked").build();
+vfs.inject(
+    &VPath::parse("/locked")?,
+    Fault::Error(VfsError::Io {
+        message: "permission denied: /locked".to_owned(),
+    }),
+);
+
+let err = vfs
+    .list(&VPath::parse("/locked")?, Default::default())
+    .expect_err("injected fault must surface");
+```
+
+Per-entry errors during enumeration are *recorded*, not fatal — check
+`session.error_count()` / `session.first_error()`. A directory with one
+unreadable entry still lists the rest.
+
+### Hostile filenames on a real filesystem
+
+```rust
+let dir = tempfile::tempdir()?;
+let applied = helm_testkit::materialize(dir.path())?;
+println!("{} fixtures apply on this OS", applied.len());
+
+let provider = LocalProvider::new(dir.path().to_path_buf());
+let entries: Vec<_> = provider
+    .list(&VPath::parse("/")?, Default::default())
+    .expect("list")
+    .collect();
+assert_eq!(entries.len(), applied.len());
+```
+
+`materialize` creates only the fixtures that are legal on the host and returns
+what it created, so the exact-set assertion above holds on all three OSes.
+`apply_to_fake` does the same against a `FakeVfs` builder, where every fixture
+applies regardless of host. Coverage includes Unicode normalization pairs,
+emoji, embedded newlines, trailing dots and spaces, reserved Windows device
+names, case-collision pairs, and raw non-UTF-8 bytes.
+
+### Stress fixtures and benchmarks
+
+```rust
+let dir = tempfile::tempdir()?;
+helm_testkit::materialize_stress_tree(dir.path(), 100_000)?;
+
+// Pin the stat pool for reproducible measurement.
+let provider = LocalProvider::new(dir.path().to_path_buf()).with_stat_workers(4);
+```
+
+Creating 100 000 files takes real wall-clock time — build the tree once,
+outside anything you are timing.
+
+### Writing regression guards that don't flake
+
+The hard-won lesson of Phase 1: **count work, don't time it.**
+
+Anything asserted in `cargo test` should assert an algorithmic quantity —
+filter evaluations, landed batches, comparison counts — not elapsed
+milliseconds. Counter assertions are exact and cannot flake on a loaded CI
+runner; timing assertions can, and a flaky gate gets ignored, which is worse
+than no gate. Wall-clock belongs in `helm-cli bench --check` and
+[benchmarks.md](benchmarks.md), not in unit tests.
+
+Two live examples: `filtered_enumeration_scaling` counts per-entry filter
+evaluations to prove filtering during enumeration is not quadratic, and the
+batch-count guard asserts an absolute cap on `ListingUpdated` emissions to
+prove batching happens at all.
+
+And make failures loud. A test that can silently skip — because a privilege is
+missing, or a platform check bailed early — must fail in CI rather than pass
+vacuously; `helm-vfs`'s `skip_unless_ci` helper is the pattern.
+
+---
+
+## Related reading
+
+| Topic | Where |
+|---|---|
+| Why the layering is this way | [ARCHITECTURE.md](ARCHITECTURE.md) §5 |
+| Performance budgets and how to measure honestly | [benchmarks.md](benchmarks.md) |
+| Mutation-testing baseline and survivor triage | [mutation-testing.md](mutation-testing.md) |
+| Everyday commands, CI gates, coverage floors | [monorepo.md](monorepo.md) §2 |
+| Testing philosophy and the regression contract | [ARCHITECTURE.md](ARCHITECTURE.md) §8 |

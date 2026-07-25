@@ -1,60 +1,1882 @@
-//! Listing engine: enumerate → in-memory table → windowed query.
+//! Listing engine: enumerate → columnar table → windowed query.
+//!
+//! [`ListingTable`] is a struct-of-arrays table keyed by stable [`EntryId`]s
+//! (Task 4.1). This is the foundation filter/streaming/watch tasks build
+//! on: mutation (`insert`/`remove_by_name`) never changes another live
+//! entry's [`EntryId`], so higher layers (views, watch patches) can cache ids
+//! across edits. `query_window`/`list_window` signatures are unchanged;
+//! ordering is now driven by [`SortKey`]/[`SortDirection`] (Task 4.2) via
+//! [`ListingTable::set_sort`], re-sorting the same maintained view through
+//! [`rebuild_view`](ListingTable::rebuild_view)'s comparator hook. The
+//! default (`Name`/`Asc`) reproduces Phase-0 order — dirs first, then
+//! display name — except name comparison is now natural and
+//! case-insensitive.
+//!
+//! [`ListingTable::set_filter`] (Task 4.3) layers a second, narrower view on
+//! top: `filtered` is always a subset of the sorted `view`, in the same
+//! order. `query_window` reads `filtered` when a filter is active, else
+//! `view`; [`rebuild_view`](ListingTable::rebuild_view) re-derives `filtered`
+//! from the freshly sorted `view` whenever one is active, so `set_sort` and
+//! mutation (`insert`/`remove_by_name`) keep the subset-in-sorted-order
+//! invariant for free.
+
+use std::cmp::Ordering;
 
 use helm_api::{Row, WindowResult};
-use helm_vfs::{ListOptions, VPath, VfsProvider};
+use helm_vfs::{DirEntry, FileType, ListOptions, Metadata, VPath, VfsName, VfsProvider};
 
 use crate::error::{CoreError, Result};
 
-/// In-memory listing table built from a [`VfsProvider`] enumeration.
+/// Stable identifier for one entry in a [`ListingTable`].
 ///
-/// Rows are stored in stable Phase-0 order: directories first, then files,
-/// lexicographic by name within each group.
+/// Wraps a `u32` index into the table's parallel column vectors. Ids are
+/// never reused while the entry they name is alive; a freed slot is only
+/// recycled by a later [`ListingTable::insert`], which is why removing or
+/// inserting *other* entries never changes a surviving entry's id.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct EntryId(u32);
+
+impl EntryId {
+    fn index(self) -> usize {
+        self.0 as usize
+    }
+}
+
+/// Hand-rolled bitflags for entry attributes (dir / symlink / hidden).
+///
+/// Three bits fit comfortably in a `u8`; a `bitflags`-style dependency isn't
+/// warranted for this. Not `pub` fields — go through the accessors.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct EntryFlags(u8);
+
+impl EntryFlags {
+    const DIR: u8 = 1 << 0;
+    const SYMLINK: u8 = 1 << 1;
+    const HIDDEN: u8 = 1 << 2;
+
+    fn new(is_dir: bool, is_symlink: bool, is_hidden: bool) -> Self {
+        let mut bits = 0u8;
+        if is_dir {
+            bits |= Self::DIR;
+        }
+        if is_symlink {
+            bits |= Self::SYMLINK;
+        }
+        if is_hidden {
+            bits |= Self::HIDDEN;
+        }
+        Self(bits)
+    }
+
+    pub fn is_dir(self) -> bool {
+        self.0 & Self::DIR != 0
+    }
+
+    pub fn is_symlink(self) -> bool {
+        self.0 & Self::SYMLINK != 0
+    }
+
+    pub fn is_hidden(self) -> bool {
+        self.0 & Self::HIDDEN != 0
+    }
+}
+
+impl From<&Metadata> for EntryFlags {
+    fn from(metadata: &Metadata) -> Self {
+        Self::new(metadata.is_dir(), metadata.is_symlink(), metadata.is_hidden)
+    }
+}
+
+/// Borrowed view of one live entry's data.
+///
+/// Returned by [`ListingTable::get`]; accessors mirror [`Row`] plus the
+/// symlink/hidden flags `Row` doesn't carry yet.
+#[derive(Debug, Clone, Copy)]
+pub struct RowRef<'a> {
+    name: &'a str,
+    size: u64,
+    mtime: Option<i64>,
+    flags: EntryFlags,
+}
+
+impl<'a> RowRef<'a> {
+    /// Cached lossy display name (see [`VfsName::display`]).
+    pub fn name(&self) -> &str {
+        self.name
+    }
+
+    pub fn size(&self) -> u64 {
+        self.size
+    }
+
+    pub fn mtime(&self) -> Option<i64> {
+        self.mtime
+    }
+
+    pub fn is_dir(&self) -> bool {
+        self.flags.is_dir()
+    }
+
+    pub fn is_symlink(&self) -> bool {
+        self.flags.is_symlink()
+    }
+
+    pub fn is_hidden(&self) -> bool {
+        self.flags.is_hidden()
+    }
+}
+
+/// Sort key for [`ListingTable::set_sort`].
+///
+/// Plain core type — no `serde` here; helm-api's wire variants (Task 5.2)
+/// map onto this.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SortKey {
+    /// Natural, case-insensitive display name (see `natural_cmp`).
+    Name,
+    /// Casefolded extension — substring after the last `.` not at position
+    /// 0 (`".bashrc"` has none; `"archive.tar.gz"` → `"gz"`).
+    Ext,
+    Size,
+    Mtime,
+}
+
+/// Sort direction for [`ListingTable::set_sort`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SortDirection {
+    Asc,
+    Desc,
+}
+
+/// Active filter pattern plus its precomputed matching state.
+///
+/// `casefolded`/`is_glob` are derived once per [`ListingTable::set_filter`]
+/// call (not per entry) — the per-entry match loop only ever reads them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FilterState {
+    /// Original pattern text, as passed to `set_filter` — what
+    /// [`ListingTable::filter`] returns.
+    pattern: String,
+    /// `pattern.to_lowercase()`, computed once.
+    casefolded: String,
+    /// Glob mode iff `pattern` contains `*` or `?`.
+    is_glob: bool,
+}
+
+/// Struct-of-arrays column storage, indexed by [`EntryId`].
+///
+/// # Invariants
+/// - All `Vec`s (except `free_list`, owned by [`ListingTable`]) have equal
+///   length; index `i` across every column describes one slot.
+/// - `occupied[i]` is `true` iff slot `i` holds a live entry. A `false` slot's
+///   other column values are stale leftovers from whatever last occupied it
+///   (or default-constructed, if never used) — never read without checking
+///   `occupied` first.
+/// - `casefolded[i]` is `display_names[i].to_lowercase()`. This is
+///   `str::to_lowercase()` casefolding (simple 1:1 Unicode lowercase), not
+///   full Unicode default-casefold (`CaseFolding.txt`) — good enough for
+///   Phase-0/4.x sort-key comparisons; documented here as an explicit
+///   out-of-scope simplification.
+/// - `keys[i]` is `NameKey::new(flags[i].is_dir(), &casefolded[i])` — a
+///   redundant, comparison-ready RE-ENCODING (see [`encode_natural_key`])
+///   of data already in `flags` and `casefolded`, maintained by the same
+///   two writers
+///   ([`ListingTable::push_entry`] and [`ListingTable::overwrite_slot`]).
+///   `cached_keys_agree_with_the_columns_only_reference` guards the
+///   redundancy.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Columns {
+    /// Raw OS-native name — exact round-trip, keyed for `remove_by_name`.
+    raw_names: Vec<VfsName>,
+    /// Cached lossy UTF-8 display form (`Row::name`, sort/render source).
+    display_names: Vec<String>,
+    /// Cached casefolded display form (case-insensitive sort key, Task 4.2).
+    casefolded: Vec<String>,
+    /// Cached [`NameKey`] — everything a view-order comparison needs for
+    /// the common case, in one contiguous 28-byte record (Task 7.4).
+    keys: Vec<NameKey>,
+    sizes: Vec<u64>,
+    mtimes: Vec<Option<i64>>,
+    flags: Vec<EntryFlags>,
+    /// Occupied bitmap — see struct-level invariants.
+    occupied: Vec<bool>,
+}
+
+/// In-memory listing table: columnar storage keyed by stable [`EntryId`]s,
+/// plus one maintained view, ordered by the active [`SortKey`]/
+/// [`SortDirection`], for windowed reads.
+///
+/// # Invariants
+/// - `view` always contains exactly the ids with `columns.occupied[id] ==
+///   true`, ordered by the active `sort` (default: dirs first, then natural
+///   case-insensitive display name).
+/// - `live_count == view.len() ==` number of `true` entries in
+///   `columns.occupied`.
+/// - `free_list` holds recycled slot indices available for reuse by the next
+///   `insert`; a slot never appears in both `free_list` and as `occupied`.
+/// - `filtered` is `Some` iff a filter is active (`filter_state.is_some()`
+///   iff `filtered.is_some()`); when present it is always a subsequence of
+///   `view` (same relative order, entries removed).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ListingTable {
-    rows: Vec<Row>,
+    columns: Columns,
+    /// Recycled slot indices, popped by `insert` before extending the columns.
+    free_list: Vec<u32>,
+    live_count: usize,
+    /// One maintained view (sort/filter, Task 4.2+ is a `rebuild_view`-shaped
+    /// extension), ordered per `sort`.
+    view: Vec<EntryId>,
+    /// Active sort key/direction; default `(Name, Asc)`.
+    sort: (SortKey, SortDirection),
+    /// Active filter pattern/mode, if any (Task 4.3). See struct invariants.
+    filter_state: Option<FilterState>,
+    /// Active filtered view — a subset of `view` in the same order, or
+    /// `None` when no filter is active. `query_window` reads this when
+    /// present, else `view`.
+    filtered: Option<Vec<EntryId>>,
 }
 
 impl ListingTable {
-    /// Build a table from already-ordered rows (tests / property strategies).
-    pub fn from_rows(rows: Vec<Row>) -> Self {
-        Self { rows }
+    /// Build an empty table (default sort, no filter). `pub(crate)` so
+    /// [`crate::session::ListingSession`] can start from an empty table and
+    /// land the provider stream into it batch-by-batch, without going
+    /// through [`Self::from_rows`]'s `Row` round-trip.
+    pub(crate) fn empty() -> Self {
+        Self {
+            columns: Columns::default(),
+            free_list: Vec::new(),
+            live_count: 0,
+            view: Vec::new(),
+            sort: (SortKey::Name, SortDirection::Asc),
+            filter_state: None,
+            filtered: None,
+        }
     }
 
-    /// Enumerate `path` via `provider` into a stably ordered in-memory table.
+    /// Build a table from already-ordered rows (tests / property strategies).
+    ///
+    /// Rows are inserted as-is (no re-sort of the input order) and the view
+    /// is (re)built from the Phase-0 comparator afterward; callers that pass
+    /// rows already in Phase-0 order (as the existing tests/proptest strategy
+    /// do) get back exactly that order, since sorting an already-sorted
+    /// sequence with a stable sort is a no-op.
+    ///
+    /// `Row.is_hidden` carries straight into `Metadata::is_hidden`.
+    /// `Row.is_symlink` takes priority over `Row.is_dir` when picking
+    /// `FileType` — `FileType` is exclusive (Dir XOR File XOR Symlink), the
+    /// same invariant `Metadata::is_dir`/`is_symlink` document (a
+    /// symlink-to-dir is `is_symlink: true`, `is_dir: false`), so a row
+    /// claiming both is treated as a symlink. The casefold key is derived
+    /// from `row.name`.
+    pub fn from_rows(rows: Vec<Row>) -> Self {
+        let mut table = Self::empty();
+        for row in rows {
+            table.push_entry(entry_from_row(row));
+        }
+        table.rebuild_view();
+        table
+    }
+
+    /// Enumerate `path` via `provider` into a columnar table, view built in
+    /// Phase-0 stable order (dirs first, then lexicographic by name).
+    ///
+    /// Real `DirEntry` metadata (`is_symlink`, `is_hidden`) is captured into
+    /// each entry's flags, even though `Row`/`from_rows` can't express them
+    /// yet — 5.1 threads that through the public API.
     pub fn enumerate(provider: &dyn VfsProvider, path: &VPath) -> Result<Self> {
         let stream = provider.list(path, ListOptions::default())?;
-        let mut rows = Vec::new();
+        let mut table = Self::empty();
         for entry in stream {
             let entry = entry.map_err(CoreError::from)?;
-            rows.push(Row {
-                name: entry.name,
-                size: entry.metadata.size,
-                is_dir: entry.metadata.is_dir,
-                mtime: entry.metadata.mtime,
-            });
+            table.push_entry(entry);
         }
-        sort_stable(&mut rows);
-        Ok(Self { rows })
+        table.rebuild_view();
+        Ok(table)
     }
 
-    /// Return a bounded contiguous window of the listing.
+    /// Insert one entry, returning its (newly assigned or recycled) id.
     ///
-    /// `rows.len()` never exceeds `len`. Order matches the full table.
+    /// Never changes the [`EntryId`] of any other live entry.
+    pub fn insert(&mut self, entry: DirEntry) -> EntryId {
+        let id = self.push_entry(entry);
+        self.rebuild_view();
+        id
+    }
+
+    /// Insert a batch of entries, MERGING them into the existing sorted
+    /// view rather than re-sorting the accumulated view (Task 7.2).
+    ///
+    /// `pub(crate)` for [`crate::session::ListingSession`]'s batching
+    /// thread: it accumulates entries from the provider stream into a local
+    /// buffer, then lands a whole buffer here under a single lock hold.
+    ///
+    /// # Why a merge, not a re-sort
+    /// A full [`Self::rebuild_view`] per landed batch is O(n log n) in the
+    /// entries accumulated SO FAR, so enumerating n entries in batches of B
+    /// costs `(n/B)·O(n log n)` — quadratic, and for a 100k directory that
+    /// is ~98 full sorts of an average 50k entries. Merging instead sorts
+    /// only the newly landed batch (B log B) and splices it into the
+    /// already-sorted view via [`Self::merge_into_view`], which is
+    /// B·log n comparisons plus an O(n) block move. The comparison count
+    /// across a whole enumeration lands at roughly one full sort's worth in
+    /// total, not one per batch.
+    ///
+    /// The result is byte-identical to a full re-sort — same ids, same
+    /// order — because the merge uses [`view_order_total`], the same total
+    /// order the stable full sort is equivalent to (see that function's doc
+    /// comment). The `incremental_merge_properties` property tests hold
+    /// that equivalence for every sort key/direction, batch size, and
+    /// active filter.
+    pub(crate) fn insert_batch(&mut self, entries: impl IntoIterator<Item = DirEntry>) {
+        let mut landed = Vec::new();
+        for entry in entries {
+            landed.push(self.push_entry(entry));
+        }
+        if landed.is_empty() {
+            return;
+        }
+        self.merge_into_view(landed);
+    }
+
+    /// Splice `landed` (ids already pushed into `columns`, in push order,
+    /// none of them present in `view`) into the sorted `view`, leaving it
+    /// exactly as a full [`Self::rebuild_view`] would.
+    ///
+    /// Three steps, none of which re-compares the existing view against
+    /// itself:
+    /// 1. sort `landed` by [`view_order_total`] (B log B). Unstable is
+    ///    safe and faster here precisely because that comparator is a
+    ///    strict total order over distinct ids — there are no ties for
+    ///    stability to resolve.
+    /// 2. binary-search each landed id's insertion index in the old view,
+    ///    and 3. move the old view's blocks right to open the gaps — both
+    ///    in [`splice_sorted`], see there for the cost argument.
+    ///
+    /// Steps 2 and 3 live in that free function rather than here because an
+    /// active `filtered` view is maintained by the *same* splice over the
+    /// *same* comparator ([`Self::merge_into_filtered`]) rather than by
+    /// re-deriving it from the whole merged view.
+    fn merge_into_view(&mut self, mut landed: Vec<EntryId>) {
+        let (key, direction) = self.sort;
+
+        {
+            // NOT decorated the way `rebuild_view` is, deliberately: a
+            // landed batch's ids were just pushed, so they are contiguous
+            // and their column data is still cache-warm — measured, the
+            // decoration's extra copy cost more than the locality it bought
+            // (100k enumerate went from ~265 ms to ~285 ms). The locality
+            // problem this task fixed lives in sorts over the WHOLE
+            // accumulated view, not in a 1024-entry tail. Task 7.4's cached
+            // [`NameKey`]s keep that true from the other side too: the
+            // comparator already reads one compact record per entry, so
+            // decorating here would buy nothing a `keys` lookup does not
+            // already have — re-measured after 7.4, this batch sort is
+            // unchanged at ~35 ms per 100k enumeration.
+            let columns = &self.columns;
+            landed.sort_unstable_by(|a, b| view_order_total(columns, key, direction, *a, *b));
+        }
+
+        splice_sorted(&mut self.view, &landed, &self.columns, key, direction);
+
+        self.merge_into_filtered(&landed);
+    }
+
+    /// Splice the ids of `landed` that MATCH the active filter into
+    /// `filtered`, leaving it exactly what a full [`filter_ids`] pass over
+    /// the freshly merged `view` would produce. A no-op when no filter is
+    /// active.
+    ///
+    /// `landed` must already be sorted by the active [`view_order_total`]
+    /// and must not overlap `filtered`.
+    ///
+    /// # Why incremental, not a re-derive (group-7 fix round)
+    /// Re-deriving `filtered` from the whole accumulated `view` after every
+    /// landed batch is the exact quadratic shape [`Self::merge_into_view`]
+    /// exists to remove, just moved one call deeper: over ⌈n/B⌉ batches it
+    /// runs `n²/2B` per-entry matches, each dereferencing a scattered
+    /// `String` (and, in glob mode, collecting one `Vec<char>` per entry per
+    /// pass). Measured on a 100k Vec-backed enumeration, filtering during
+    /// enumeration cost 475 ms (substring) / 1136 ms (glob) against 42 ms
+    /// unfiltered, and grew ~5x per doubling of n rather than ~2x.
+    ///
+    /// Filtering only the landed ids and splicing the survivors in with the
+    /// same galloping merge `view` uses evaluates each entry against the
+    /// pattern exactly ONCE over a whole enumeration — which is what
+    /// `filtered_enumeration_scaling` pins, by counting those evaluations
+    /// directly.
+    ///
+    /// A subsequence of a sorted sequence is sorted, so `filtered` is
+    /// ordered by the same total order as `view` and can take the identical
+    /// splice.
+    fn merge_into_filtered(&mut self, landed: &[EntryId]) {
+        let (key, direction) = self.sort;
+        let Some(state) = self.filter_state.as_ref() else {
+            return;
+        };
+        let matched = filter_ids(&self.columns, landed, &state.casefolded, state.is_glob);
+        if matched.is_empty() {
+            return;
+        }
+        if let Some(filtered) = self.filtered.as_mut() {
+            splice_sorted(filtered, &matched, &self.columns, key, direction);
+        }
+    }
+
+    /// Recompute `filtered` from the current `view` when a filter is
+    /// active; a no-op otherwise.
+    ///
+    /// The full-pass path, for the callers that genuinely need one: a
+    /// re-sort or a rebuild ([`Self::rebuild_view`]) can move every
+    /// surviving id, and a removal ([`Self::remove_by_name_sorted`]) has to
+    /// drop an id that may be anywhere in `filtered`. The
+    /// *additive* callers ([`Self::merge_into_view`],
+    /// [`Self::insert_sorted`]) go through [`Self::merge_into_filtered`]
+    /// instead, which is linear in what actually landed.
+    fn rederive_filter(&mut self) {
+        if let Some(state) = &self.filter_state {
+            self.filtered = Some(filter_ids(
+                &self.columns,
+                &self.view,
+                &state.casefolded,
+                state.is_glob,
+            ));
+        }
+    }
+
+    /// Remove the live entry named `name` (exact `VfsName` match), if any.
+    ///
+    /// Never changes the [`EntryId`] of any other live entry; the freed slot
+    /// is only reused by a later [`Self::insert`].
+    pub fn remove_by_name(&mut self, name: &VfsName) -> Option<EntryId> {
+        let idx = self
+            .columns
+            .raw_names
+            .iter()
+            .zip(self.columns.occupied.iter())
+            .position(|(n, occupied)| *occupied && n == name)?;
+        let id = EntryId(idx as u32);
+        if self.remove_at(id) {
+            self.rebuild_view();
+            Some(id)
+        } else {
+            None
+        }
+    }
+
+    /// Borrow one live entry's data, or `None` if `id` is stale/out-of-range.
+    pub fn get(&self, id: EntryId) -> Option<RowRef<'_>> {
+        let idx = id.index();
+        if !*self.columns.occupied.get(idx)? {
+            return None;
+        }
+        Some(RowRef {
+            name: self.columns.display_names.get(idx)?.as_str(),
+            size: *self.columns.sizes.get(idx)?,
+            mtime: *self.columns.mtimes.get(idx)?,
+            flags: *self.columns.flags.get(idx)?,
+        })
+    }
+
+    /// Live entry count (occupied slots), not the column vectors' capacity.
+    pub fn len(&self) -> usize {
+        self.live_count
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.live_count == 0
+    }
+
+    /// Return a bounded contiguous window of the active view: the filtered
+    /// view when a filter is active (see [`Self::set_filter`]), else the
+    /// sorted view.
+    ///
+    /// `rows.len()` never exceeds `len`. Order matches the active view.
+    /// `total` is the ACTIVE view's length — the filtered count when
+    /// filtering, else the full sorted count — not [`Self::len`] (frontends
+    /// showing "N of M" use `total` for N and `len()` for M).
+    ///
+    /// `generation` is always `0` here: a bare [`ListingTable`] has no
+    /// session context to source a real counter from (that's
+    /// [`crate::session::ListingSession`]'s job — its own `query_window`
+    /// OVERWRITES this `0` with [`crate::session::ListingSession::generation`]
+    /// before returning, so the session is the single source of truth for
+    /// `generation` whenever one exists). Calling this method directly
+    /// (outside a session — e.g. [`list_window`], or these unit tests) is the
+    /// documented "no session context" case.
     pub fn query_window(&self, offset: u64, len: u32) -> WindowResult {
-        let total = self.rows.len() as u64;
+        let active = self.active_view();
+        let total = active.len() as u64;
         let start = offset as usize;
-        if start >= self.rows.len() || len == 0 {
+        if start >= active.len() || len == 0 {
             return WindowResult {
                 rows: Vec::new(),
                 total,
+                generation: 0,
             };
         }
-        let end = start.saturating_add(len as usize).min(self.rows.len());
+        let end = start.saturating_add(len as usize).min(active.len());
+        let rows = active
+            .get(start..end)
+            .map(|ids| ids.iter().filter_map(|id| self.row_for(*id)).collect())
+            .unwrap_or_default();
         WindowResult {
-            rows: self.rows[start..end].to_vec(),
+            rows,
             total,
+            generation: 0,
         }
     }
+
+    /// The view `query_window` reads: `filtered` when a filter is active,
+    /// else the full sorted `view`.
+    fn active_view(&self) -> &[EntryId] {
+        self.filtered.as_deref().unwrap_or(&self.view)
+    }
+
+    /// Set the active filter pattern; matches against the cached casefolded
+    /// display name.
+    ///
+    /// **Semantics**: case-insensitive substring match anywhere in the name
+    /// (pattern casefolded once, here — never per entry). If `pattern`
+    /// contains `*` or `?`, glob semantics take over instead: `*` matches any
+    /// run of chars (including empty), `?` matches exactly one char, and the
+    /// pattern must match the ENTIRE name (so `"*.txt"` behaves as users
+    /// expect, not as an anywhere-substring). An empty `pattern` is
+    /// equivalent to [`Self::clear_filter`].
+    ///
+    /// **Incremental narrowing**: if `pattern` extends the previous pattern
+    /// by appended characters (`pattern.starts_with(previous)`, compared
+    /// casefolded) and neither pattern uses wildcards, the new filter is
+    /// computed over the CURRENT filtered subset rather than the full sorted
+    /// view — cheaper, and correct because substring containment is
+    /// monotone under appending characters (a name that no longer contains
+    /// the shorter pattern can't contain the longer one either). Any other
+    /// transition (a shorter pattern, a switch into/out of glob mode, or no
+    /// prior filter) recomputes from the full sorted view.
+    pub fn set_filter(&mut self, pattern: &str) {
+        if pattern.is_empty() {
+            self.clear_filter();
+            return;
+        }
+        let is_glob = pattern.contains('*') || pattern.contains('?');
+        let casefolded = pattern.to_lowercase();
+
+        let can_narrow = self.filtered.is_some()
+            && !is_glob
+            && self
+                .filter_state
+                .as_ref()
+                .is_some_and(|prev| !prev.is_glob && casefolded.starts_with(&prev.casefolded));
+
+        let source: &[EntryId] = if can_narrow {
+            self.filtered.as_deref().unwrap_or(&[])
+        } else {
+            &self.view
+        };
+        let filtered = filter_ids(&self.columns, source, &casefolded, is_glob);
+
+        self.filter_state = Some(FilterState {
+            pattern: pattern.to_owned(),
+            casefolded,
+            is_glob,
+        });
+        self.filtered = Some(filtered);
+    }
+
+    /// Clear the active filter, reverting `query_window` to the full sorted
+    /// view.
+    pub fn clear_filter(&mut self) {
+        self.filter_state = None;
+        self.filtered = None;
+    }
+
+    /// The active filter pattern (original text passed to
+    /// [`Self::set_filter`]), or `None` when no filter is active.
+    pub fn filter(&self) -> Option<&str> {
+        self.filter_state.as_ref().map(|f| f.pattern.as_str())
+    }
+
+    /// Re-sort the view by `key`/`direction`. Dirs-first is invariant under
+    /// direction (direction applies only within the dirs/files partitions);
+    /// ties on `Ext`/`Size`/`Mtime` always break by natural
+    /// case-insensitive name ascending, regardless of `direction`.
+    pub fn set_sort(&mut self, key: SortKey, direction: SortDirection) {
+        self.sort = (key, direction);
+        self.rebuild_view();
+    }
+
+    /// Current active sort key/direction (default `(Name, Asc)`).
+    pub fn sort(&self) -> (SortKey, SortDirection) {
+        self.sort
+    }
+
+    /// Binary-search the current view (via the active comparator, including
+    /// the [`EntryId`]-ascending tie-break a stable full re-sort would apply)
+    /// for the index at which `id` belongs.
+    ///
+    /// `id` must already be a live entry in `columns` (its row data is read
+    /// to compare), but is assumed **not yet present** in `view` — callers
+    /// (e.g. Task 4.5's watch patches) `push_entry` first, then splice `id`
+    /// into `view` at the returned index rather than re-sorting from
+    /// scratch.
+    pub fn view_insert_position(&self, id: EntryId) -> usize {
+        let (key, direction) = self.sort;
+        self.view.partition_point(|existing| {
+            view_order_total(&self.columns, key, direction, *existing, id) != Ordering::Greater
+        })
+    }
+
+    /// Insert `entry`, splicing its id into the sorted `view` at the
+    /// position [`Self::view_insert_position`] computes, instead of a full
+    /// [`Self::rebuild_view`] re-sort.
+    ///
+    /// `pub(crate)` for the watch-patch path (Task 4.5): applying a
+    /// single-entry batch this way costs O(log n) placement plus an O(n)
+    /// `Vec::insert` shift, never re-running the sort comparator over every
+    /// other entry the way `insert` (via `rebuild_view`) does. Every OTHER
+    /// live entry's [`EntryId`] and relative view order is left untouched —
+    /// only `id`'s own (new-or-recycled) slot and its own view index are
+    /// touched — which is exactly the stable-id guarantee watch patches
+    /// depend on.
+    ///
+    /// If a filter is active, the new id is matched against the pattern and
+    /// spliced into `filtered` the same way it was spliced into `view`
+    /// ([`Self::merge_into_filtered`] over a one-element batch) — O(1)
+    /// pattern matches, not a full [`filter_ids`] pass over the whole view.
+    /// A watch stream delivering k single-entry patches is otherwise k full
+    /// filter passes, the same quadratic shape the enumeration merge avoids.
+    pub(crate) fn insert_sorted(&mut self, entry: DirEntry) -> EntryId {
+        let id = self.push_entry(entry);
+        let pos = self.view_insert_position(id);
+        self.view.insert(pos, id);
+        self.merge_into_filtered(&[id]);
+        id
+    }
+
+    /// Remove the live entry named `name`, splicing it out of `view`
+    /// directly instead of a full [`Self::rebuild_view`].
+    ///
+    /// `pub(crate)` for the watch-patch path (Task 4.5), for the same
+    /// reason as [`Self::insert_sorted`]. Behaves like [`Self::remove_by_name`]
+    /// otherwise (same lookup, same `None` on a stale/absent name, same
+    /// stable-id guarantee for every other live entry).
+    pub(crate) fn remove_by_name_sorted(&mut self, name: &VfsName) -> Option<EntryId> {
+        let idx = self
+            .columns
+            .raw_names
+            .iter()
+            .zip(self.columns.occupied.iter())
+            .position(|(n, occupied)| *occupied && n == name)?;
+        let id = EntryId(idx as u32);
+        if !self.remove_at(id) {
+            return None;
+        }
+        if let Some(pos) = self.view.iter().position(|&existing| existing == id) {
+            self.view.remove(pos);
+        }
+        self.rederive_filter();
+        Some(id)
+    }
+
+    /// Apply a watch-patch batch that crossed the session's resort
+    /// threshold: remove every name in `removals`, then upsert every entry
+    /// in `upserts` (each upsert first removes any existing same-name entry,
+    /// so a `Modified` event's "replace in place" semantics and a `Created`
+    /// event's plain insert both flow through the same call), then rebuild
+    /// the view exactly ONCE at the end — the same one-rebuild-per-batch
+    /// shape as [`Self::insert_batch`], and cheaper than
+    /// [`Self::insert_sorted`]/[`Self::remove_by_name_sorted`] per entry
+    /// once a batch is large enough that repeated O(n) splices cost more
+    /// than one O(n log n) sort.
+    ///
+    /// `pub(crate)` for the same reason [`Self::insert_batch`] is.
+    pub(crate) fn apply_patch_batch(
+        &mut self,
+        removals: impl IntoIterator<Item = VfsName>,
+        upserts: impl IntoIterator<Item = DirEntry>,
+    ) {
+        for name in removals {
+            if let Some(idx) = self
+                .columns
+                .raw_names
+                .iter()
+                .zip(self.columns.occupied.iter())
+                .position(|(n, occupied)| *occupied && *n == name)
+            {
+                self.remove_at(EntryId(idx as u32));
+            }
+        }
+        for entry in upserts {
+            if let Some(idx) = self
+                .columns
+                .raw_names
+                .iter()
+                .zip(self.columns.occupied.iter())
+                .position(|(n, occupied)| *occupied && *n == entry.name)
+            {
+                self.remove_at(EntryId(idx as u32));
+            }
+            self.push_entry(entry);
+        }
+        self.rebuild_view();
+    }
+
+    /// Build the wire [`Row`] for `id` from its live [`RowRef`] — the point
+    /// where the columnar table's real `is_symlink`/`is_hidden` flags (stored
+    /// since Task 4.1) finally cross into the public API shape (Task 5.1).
+    fn row_for(&self, id: EntryId) -> Option<Row> {
+        let row_ref = self.get(id)?;
+        Some(Row {
+            name: row_ref.name().to_owned(),
+            size: row_ref.size(),
+            is_dir: row_ref.is_dir(),
+            is_symlink: row_ref.is_symlink(),
+            is_hidden: row_ref.is_hidden(),
+            mtime: row_ref.mtime(),
+        })
+    }
+
+    /// Insert `entry` into the columns (reusing a free slot if one exists)
+    /// without touching the view — batch builders (`from_rows`/`enumerate`)
+    /// call this in a loop and rebuild the view once at the end.
+    fn push_entry(&mut self, entry: DirEntry) -> EntryId {
+        let DirEntry { name, metadata } = entry;
+        let display = name.display();
+        let casefolded = display.to_lowercase();
+        let flags = EntryFlags::from(&metadata);
+        let key = NameKey::new(flags.is_dir(), &casefolded);
+        let size = metadata.size;
+        let mtime = metadata.mtime;
+
+        let idx = if let Some(slot) = self.free_list.pop() {
+            let i = slot as usize;
+            self.overwrite_slot(i, name, display, casefolded, key, size, mtime, flags);
+            i
+        } else {
+            self.columns.raw_names.push(name);
+            self.columns.display_names.push(display);
+            self.columns.casefolded.push(casefolded);
+            self.columns.keys.push(key);
+            self.columns.sizes.push(size);
+            self.columns.mtimes.push(mtime);
+            self.columns.flags.push(flags);
+            self.columns.occupied.push(true);
+            self.columns.occupied.len().saturating_sub(1)
+        };
+        self.live_count += 1;
+        EntryId(idx as u32)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn overwrite_slot(
+        &mut self,
+        i: usize,
+        name: VfsName,
+        display: String,
+        casefolded: String,
+        key: NameKey,
+        size: u64,
+        mtime: Option<i64>,
+        flags: EntryFlags,
+    ) {
+        if let Some(v) = self.columns.raw_names.get_mut(i) {
+            *v = name;
+        }
+        if let Some(v) = self.columns.display_names.get_mut(i) {
+            *v = display;
+        }
+        if let Some(v) = self.columns.casefolded.get_mut(i) {
+            *v = casefolded;
+        }
+        if let Some(v) = self.columns.keys.get_mut(i) {
+            *v = key;
+        }
+        if let Some(v) = self.columns.sizes.get_mut(i) {
+            *v = size;
+        }
+        if let Some(v) = self.columns.mtimes.get_mut(i) {
+            *v = mtime;
+        }
+        if let Some(v) = self.columns.flags.get_mut(i) {
+            *v = flags;
+        }
+        if let Some(v) = self.columns.occupied.get_mut(i) {
+            *v = true;
+        }
+    }
+
+    /// Mark slot `id` free. Returns `false` if it was already free/out of
+    /// range. Does not rebuild the view — callers do that once, after any
+    /// other bookkeeping.
+    fn remove_at(&mut self, id: EntryId) -> bool {
+        let idx = id.index();
+        match self.columns.occupied.get_mut(idx) {
+            Some(occupied) if *occupied => {
+                *occupied = false;
+                self.free_list.push(idx as u32);
+                self.live_count = self.live_count.saturating_sub(1);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Rebuild `view` from scratch: every occupied id, ordered by the active
+    /// `sort`. If a filter is active, `filtered` is re-derived from the
+    /// freshly sorted `view` too (a full recompute, not incremental
+    /// narrowing — cheap enough here, and the only way to keep the
+    /// subset-in-sorted-order invariant across a re-sort or mutation).
+    ///
+    /// Sorted with [`sort_unstable_by`](slice::sort_unstable_by), not a
+    /// stable sort: [`SortRow`]'s order is [`view_order_total`], which
+    /// already breaks exactly the ties a stable sort would resolve by
+    /// ascending id (see that function's doc comment), so the two produce
+    /// the identical sequence and the unstable sort needs no scratch
+    /// allocation.
+    ///
+    /// # Why it sorts [`SortRow`]s, not [`EntryId`]s (Task 7.2)
+    /// Sorting a `Vec<EntryId>` means every one of the ~1.7M comparisons a
+    /// 100k re-sort runs dereferences two ids into the columns — and the
+    /// whole point of a sort is that it visits ids in an order unrelated to
+    /// their layout, so those are two effectively random accesses, each
+    /// landing in a different `String` allocation. Measured on a 100k
+    /// directory in `readdir` (hash) order, that is where ~95% of a re-sort
+    /// went: the identical table pushed in name order — where id order
+    /// happens to match view order, so the accesses are sequential —
+    /// re-sorted 20x faster.
+    ///
+    /// So this decorates first: one sequential pass builds a contiguous
+    /// array of [`SortRow`]s carrying the sort key inline, the sort runs
+    /// over that (a quicksort partitions by scanning linearly, so inline
+    /// keys are read sequentially and prefetched), and the ids are read back
+    /// out afterwards. The comparator only falls back to the columns for a
+    /// pair whose encoded keys agree across the whole inline prefix (see
+    /// [`key_name_cmp`]) and, by construction, for the `Ext`/`Size`/`Mtime`
+    /// keys' primary comparison — those read a contiguous
+    /// `Vec<u64>`/`Vec<Option<i64>>`, not a scattered `String`.
+    fn rebuild_view(&mut self) {
+        let (key, direction) = self.sort;
+        let columns = &self.columns;
+
+        let mut rows: Vec<SortRow> = columns
+            .occupied
+            .iter()
+            .enumerate()
+            .filter(|(_, occupied)| **occupied)
+            .map(|(i, _)| SortRow::for_id(columns, EntryId(i as u32)))
+            .collect();
+        rows.sort_unstable_by(|a, b| sort_row_order(columns, key, direction, a, b));
+
+        self.view.clear();
+        self.view.extend(rows.iter().map(|row| EntryId(row.id)));
+
+        self.rederive_filter();
+    }
+}
+
+/// How many bytes of an entry's ENCODED natural-order key (see
+/// [`encode_natural_key`]) a [`NameKey`] carries inline.
+///
+/// Sized so [`SortRow`] is exactly 32 bytes (a half cache line, two rows
+/// per line) while still covering the overwhelming majority of real
+/// filenames whole. A name whose key is longer keeps only this prefix and
+/// is flagged [`NameKey::TRUNCATED`] — still sorted correctly, because a
+/// difference inside the prefix already decides a byte-lexicographic
+/// comparison, and the rare pair that agrees for a whole 26-byte prefix
+/// falls back to the columns.
+///
+/// # Why it was not widened for the encoding (Task 7.5)
+/// The encoding expands (+3 bytes per digit run without leading zeros; it
+/// SHRINKS zero-padded ones), so more names cross the boundary than when
+/// the buffer held the raw name: measured over ~110k distinct system
+/// filenames, 22.8% truncate where 17.9% used to spill; over the 100k
+/// stress fixture, 0% either way. Truncation is nearly free here, though,
+/// because it costs a fallback only for a PAIR that ties across the whole
+/// prefix — 6.9% of those names share their 26-byte prefix with any other
+/// name at all, and a sort compares only a handful of such pairs.
+/// Widening to 58 (a 64-byte `SortRow`) was built and measured against
+/// this: on the 100k stress tree, where it can only cost and never save,
+/// it was ~26% slower on re-sort and ~21% slower on enumerate — the sort's
+/// memory traffic dominates what a lower truncation rate could buy back.
+const INLINE_KEY: usize = 26;
+
+/// Marker byte introducing an encoded numeric run (see
+/// [`encode_natural_key`]).
+///
+/// `b'0'` deliberately: [`natural_cmp_bytes`] compares a digit against a
+/// NON-digit by plain byte value, and every ASCII digit lies in
+/// `0x30..=0x39`, so a non-digit byte is below the whole digit class iff it
+/// is `< 0x30` and above it iff it is `> 0x39`. Any marker inside
+/// `0x30..=0x39` therefore reproduces that boundary exactly — and no
+/// non-digit content byte can ever equal it, so it needs no escaping.
+const DIGIT_MARK: u8 = b'0';
+
+/// Escape byte for the two content bytes an encoded key may not contain
+/// verbatim (see [`encode_natural_key`]'s "zero-free" rule).
+const KEY_ESCAPE: u8 = 0x01;
+
+/// Run lengths below this are written as one biased byte (`len + 1`);
+/// anything longer takes [`LONG_RUN_MARK`]'s escape form.
+const LONG_RUN: usize = 254;
+
+/// First byte of the long form of a run length — above every short form's
+/// `len + 1` (which tops out at `LONG_RUN`), so a long run always orders
+/// after a short one.
+const LONG_RUN_MARK: u8 = u8::MAX;
+
+/// Everything a view-order comparison needs about one entry in the common
+/// case, packed into 28 contiguous bytes: the dirs-first rank and the
+/// entry's encoded natural-order key inline.
+///
+/// # Why it is cached per slot (Task 7.4)
+/// The enumeration merge ([`ListingTable::merge_into_view`]) is bound by
+/// comparisons against entries already in the view, and a binary search
+/// visits those at unpredictable ids by construction. Deriving the key from
+/// the columns at comparison time costs three random loads — `flags[id]`,
+/// the `casefolded[id]` string header, and that header's heap payload, the
+/// last two a dependent pointer chase. Caching the key per slot collapses
+/// that to ONE load, after which the comparison reads bytes already in the
+/// cache line it just pulled in. Measured on the 100k stress tree, back to
+/// back against the uncached comparator on the same host, that is ~145 ms →
+/// ~60 ms of [`gallop_position`], and a ~45% cut in the whole `enumerate`
+/// budget line.
+///
+/// # Why it holds an ENCODED key (Task 7.5)
+/// 7.4 cached the casefolded name itself, so every comparison still ran
+/// [`natural_cmp_bytes`] — re-deriving digit runs on each of a 100k
+/// re-sort's ~1.7M comparisons. This holds [`encode_natural_key`]'s output
+/// instead: a byte string whose PLAIN byte order is `natural_cmp`'s order,
+/// so the hot comparison is a fixed-width [`inline_key_cmp`] (three `u64`
+/// plus one `u16` big-endian word compare, no memcmp call, no parsing).
+///
+/// It is redundant state (see [`Columns`]' invariants), so it has exactly
+/// two writers — [`ListingTable::push_entry`] and
+/// [`ListingTable::overwrite_slot`] — and a property test
+/// (`cached_keys_agree_with_the_columns_only_reference`) pins it against a
+/// comparator that reads nothing but the underlying columns.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct NameKey {
+    /// `0` for directories, `1` for files — directories sort first, and
+    /// that is invariant under sort direction, so it is a plain leading
+    /// comparison rather than part of the key.
+    dir_rank: u8,
+    /// Encoded-key length, or [`Self::TRUNCATED`] when the encoding did not
+    /// fit in [`INLINE_KEY`] bytes and `key` holds only its prefix.
+    key_len: u8,
+    /// The encoded key ([`encode_natural_key`]), zero-padded — or its first
+    /// [`INLINE_KEY`] bytes when `key_len` is [`Self::TRUNCATED`].
+    ///
+    /// Padding with `0x00` is what makes the fixed-width [`inline_key_cmp`]
+    /// exact rather than an approximation: the encoding never emits `0x00`,
+    /// so a padding byte is strictly below every real key byte and "key A
+    /// ended where key B continues" orders A first, exactly as comparing
+    /// the two variable-length keys would.
+    key: [u8; INLINE_KEY],
+}
+
+impl NameKey {
+    /// `key_len` sentinel: the encoded key was longer than [`INLINE_KEY`],
+    /// so `key` holds a prefix. Unambiguous because `INLINE_KEY` is far
+    /// below `u8::MAX`, so no real key length can collide with it.
+    const TRUNCATED: u8 = u8::MAX;
+
+    /// The key for an id that names no slot at all — a file with an empty
+    /// name, matching exactly what the columns-only readers fall back to
+    /// for an out-of-range id (`is_dir` → `false`, `casefolded_name` → `""`,
+    /// which encodes to the empty key).
+    const MISSING: Self = Self {
+        dir_rank: 1,
+        key_len: 0,
+        key: [0u8; INLINE_KEY],
+    };
+
+    fn new(is_dir: bool, casefolded: &str) -> Self {
+        let mut out = InlineKey::default();
+        encode_natural_key(casefolded.as_bytes(), &mut out);
+        Self {
+            dir_rank: u8::from(!is_dir),
+            key_len: if out.overflowed {
+                Self::TRUNCATED
+            } else {
+                // `out.len <= INLINE_KEY`, far below `u8::MAX`.
+                out.len as u8
+            },
+            key: out.buf,
+        }
+    }
+
+    /// Whether `key` is only a prefix of this entry's encoded key — the one
+    /// case where an `Equal` [`inline_key_cmp`] does not already settle the
+    /// comparison (see [`key_name_cmp`]).
+    fn is_truncated(&self) -> bool {
+        self.key_len == Self::TRUNCATED
+    }
+}
+
+/// Byte sink [`encode_natural_key`] writes into.
+///
+/// Exists so the encoder has exactly ONE implementation shared by the
+/// production path (an [`InlineKey`], which stops at [`INLINE_KEY`] bytes)
+/// and the tests' unbounded `Vec<u8>` sink. A test-only second copy of the
+/// encoder would be worse than no test at all: it could agree with itself
+/// while both disagreed with [`natural_cmp`].
+trait KeyOut {
+    fn put(&mut self, byte: u8);
+    /// `true` once further bytes would be dropped, so the encoder can stop
+    /// walking a long name it can no longer record.
+    fn is_full(&self) -> bool;
+}
+
+/// Fixed-capacity [`KeyOut`] backing [`NameKey::key`].
+#[derive(Default)]
+struct InlineKey {
+    buf: [u8; INLINE_KEY],
+    len: usize,
+    /// Set the first time a byte did not fit — the key is a prefix.
+    overflowed: bool,
+}
+
+impl KeyOut for InlineKey {
+    fn put(&mut self, byte: u8) {
+        match self.buf.get_mut(self.len) {
+            Some(slot) => {
+                *slot = byte;
+                self.len += 1;
+            }
+            None => self.overflowed = true,
+        }
+    }
+
+    fn is_full(&self) -> bool {
+        self.overflowed
+    }
+}
+
+/// Encode `name` (already casefolded BYTES) into `out` such that plain
+/// byte-lexicographic comparison of two encodings reproduces
+/// [`natural_cmp_bytes`] on the two names, sign for sign.
+///
+/// # Why (Task 7.5)
+/// `natural_cmp_bytes` re-derives digit runs on every comparison, and a
+/// 100k re-sort runs ~1.7M of them. Everything it derives depends only on
+/// one name, so it can be derived ONCE per entry instead — at which point
+/// the hot comparison is a memcmp-shaped [`inline_key_cmp`].
+///
+/// # The encoding
+/// `name` is walked as the alternating sequence of maximal ASCII-digit runs
+/// and maximal non-digit runs that `natural_cmp_bytes` compares (see the
+/// module tests' `natural_cmp_reference` for the same tokenization spelled
+/// out directly). Each byte of a non-digit run is emitted as ITSELF —
+/// byte order is already the right order there, and multi-byte UTF-8 and
+/// non-UTF-8 bytes alike need no special handling, since UTF-8 is
+/// order-preserving and an ASCII digit can never be a continuation byte.
+/// The two exceptions are `0x00` and [`KEY_ESCAPE`] (`0x01`), emitted as
+/// `01 01` and `01 02`: that keeps the encoding zero-free (so `0x00` can
+/// serve as the end-of-key padding [`inline_key_cmp`] relies on) while
+/// preserving their order relative to each other and to every other byte.
+///
+/// A digit run `R` is emitted as
+/// `DIGIT_MARK ++ len(T) ++ T ++ len(R)`, where `T` is `R` with leading
+/// zeros trimmed. That is exactly [`compare_digit_runs`]' tuple:
+/// - **value**: `len(T)` FIRST, so `9` (`len 1`) sorts below `10` (`len 2`)
+///   however long either run is; equal lengths then compare `T`'s ASCII
+///   digits, where byte order is numeric order.
+/// - **leading zeros**: they are not part of `T`, so `"1"` and `"01"` tie on
+///   value and are separated by the trailing `len(R)` — shorter run first
+///   (`file2` < `file02`), matching `compare_digit_runs`' third field. The
+///   fourth (raw bytes) is redundant: given `T` and `len(R)`, `R` is
+///   `'0' * (len(R) - len(T)) ++ T`.
+/// - **digit/non-digit boundary**: [`DIGIT_MARK`] is `b'0'`, inside the
+///   digit class, so a numeric run compares against a following non-digit
+///   byte exactly as `natural_cmp_bytes`' plain byte compare does — and a
+///   maximal run can never be adjacent to another numeric run, so runs can
+///   never merge or split under the encoding.
+///
+/// Lengths go through [`put_run_len`], which is order-preserving,
+/// prefix-free and zero-free, so a numeric run's encoding can never be a
+/// prefix of a different run's — the comparison is always decided inside
+/// the run that differs, never by whatever follows it.
+fn encode_natural_key(name: &[u8], out: &mut impl KeyOut) {
+    let mut at = 0usize;
+    while at < name.len() && !out.is_full() {
+        let Some(&byte) = name.get(at) else { break };
+        if byte.is_ascii_digit() {
+            let run = digit_run(name, at);
+            let trimmed = trim_leading_zeros(run);
+            out.put(DIGIT_MARK);
+            put_run_len(out, trimmed.len());
+            for &digit in trimmed {
+                out.put(digit);
+            }
+            put_run_len(out, run.len());
+            at += run.len().max(1);
+        } else {
+            match byte {
+                0x00 => {
+                    out.put(KEY_ESCAPE);
+                    out.put(0x01);
+                }
+                KEY_ESCAPE => {
+                    out.put(KEY_ESCAPE);
+                    out.put(0x02);
+                }
+                other => out.put(other),
+            }
+            at += 1;
+        }
+    }
+}
+
+/// Write `len` in an order-preserving, prefix-free, zero-free form (see
+/// [`encode_natural_key`]).
+///
+/// Short form (`len < LONG_RUN`): one byte, `len + 1`, so it is never
+/// `0x00` and never [`LONG_RUN_MARK`]. Long form: `LONG_RUN_MARK`, then the
+/// decimal digit COUNT (biased by 1, so also never `0x00`), then the ASCII
+/// decimal digits. Every short form is below every long form (`len + 1 <=
+/// LONG_RUN < LONG_RUN_MARK`); within the long form a longer decimal is a
+/// bigger number, and equal-length decimals compare digit-wise, which for
+/// ASCII digits is numeric order. The first one or two bytes fix the total
+/// width, which is what makes it prefix-free.
+fn put_run_len(out: &mut impl KeyOut, len: usize) {
+    if len < LONG_RUN {
+        // `len < 254`, so `len + 1` cannot overflow a `u8`.
+        out.put(len as u8 + 1);
+        return;
+    }
+    out.put(LONG_RUN_MARK);
+    let mut digits = [0u8; MAX_DECIMAL_DIGITS];
+    let count = decimal_digits(len, &mut digits);
+    // A `usize` never needs more than `MAX_DECIMAL_DIGITS` digits, so
+    // `count + 1` cannot overflow a `u8` either.
+    out.put(count as u8 + 1);
+    for &digit in digits.get(MAX_DECIMAL_DIGITS - count..).unwrap_or(&[]) {
+        out.put(digit);
+    }
+}
+
+/// Decimal digits of the widest `usize` (`u64::MAX` has 20).
+const MAX_DECIMAL_DIGITS: usize = 20;
+
+/// Render `value` as ASCII decimal into the TAIL of `buf`, returning the
+/// digit count. Allocation-free (this runs once per entry, on the
+/// enumeration path) and total: no `unwrap`, no panic on any `usize`.
+fn decimal_digits(mut value: usize, buf: &mut [u8; MAX_DECIMAL_DIGITS]) -> usize {
+    let mut count = 0usize;
+    loop {
+        let digit = b'0' + (value % 10) as u8;
+        value /= 10;
+        count += 1;
+        if let Some(slot) = MAX_DECIMAL_DIGITS
+            .checked_sub(count)
+            .and_then(|i| buf.get_mut(i))
+        {
+            *slot = digit;
+        }
+        if value == 0 {
+            return count;
+        }
+    }
+}
+
+/// Byte-lexicographic comparison of two inline encoded keys, as three
+/// `u64`s plus a `u16`, all big-endian.
+///
+/// Big-endian is what makes a word compare a byte compare: slice index `i`
+/// lands in bits `56 - 8i ..` of the word, so the numerically larger word
+/// is exactly the one whose first differing BYTE is larger, on every host.
+/// Fixed width (no length operand) is the point — the trailing `0x00`
+/// padding is strictly below every byte the encoder can emit, so it
+/// compares as end-of-key by itself, and the whole comparison inlines into
+/// a handful of loads, byte-swaps and compares with no memcmp call and no
+/// length bookkeeping.
+fn inline_key_cmp(a: &[u8; INLINE_KEY], b: &[u8; INLINE_KEY]) -> Ordering {
+    let mut at = 0usize;
+    while at + 8 <= INLINE_KEY {
+        let (x, y) = (key_word_be(a, at), key_word_be(b, at));
+        if x != y {
+            return x.cmp(&y);
+        }
+        at += 8;
+    }
+    key_tail_be(a, at).cmp(&key_tail_be(b, at))
+}
+
+/// Big-endian `u64` at `at` in an inline key; `0` if it does not fit (which
+/// [`inline_key_cmp`]'s bounds make unreachable — this stays total rather
+/// than panicking).
+fn key_word_be(key: &[u8; INLINE_KEY], at: usize) -> u64 {
+    key.get(at..at + 8)
+        .and_then(|bytes| <[u8; 8]>::try_from(bytes).ok())
+        .map(u64::from_be_bytes)
+        .unwrap_or(0)
+}
+
+/// The `< 8` bytes of an inline key left over after [`inline_key_cmp`]'s
+/// word loop, packed big-endian into a `u64` so they compare byte-wise too.
+fn key_tail_be(key: &[u8; INLINE_KEY], from: usize) -> u64 {
+    let mut acc = 0u64;
+    for &byte in key.get(from..).unwrap_or(&[]) {
+        acc = (acc << 8) | u64::from(byte);
+    }
+    acc
+}
+
+/// The cached [`NameKey`] for `id`, or [`NameKey::MISSING`] if `id` names
+/// no slot.
+///
+/// Borrowed, not copied: the comparators call this twice per comparison and
+/// a `NameKey` is 28 bytes, so returning by value would hand a good part of
+/// the cache win straight back in `memcpy`.
+fn key_of(columns: &Columns, id: EntryId) -> &NameKey {
+    columns.keys.get(id.index()).unwrap_or(&NameKey::MISSING)
+}
+
+/// One entry decorated for sorting: its cached [`NameKey`] plus the
+/// [`EntryId`] to read back out afterwards. See
+/// [`ListingTable::rebuild_view`] for why the sort runs over these rather
+/// than over bare ids.
+///
+/// Deliberately `Copy` and exactly [`INLINE_KEY`]` + 6` = 32 bytes: the
+/// sort moves these by value, so their size is a direct multiplier on its
+/// memory traffic.
+#[derive(Clone, Copy)]
+struct SortRow {
+    key: NameKey,
+    id: u32,
+}
+
+impl SortRow {
+    fn for_id(columns: &Columns, id: EntryId) -> Self {
+        Self {
+            key: *key_of(columns, id),
+            id: id.0,
+        }
+    }
+}
+
+/// The single definition of view order, over already-fetched [`NameKey`]s.
+///
+/// Both comparator entry points — [`sorted_view_order`], which fetches the
+/// keys by id, and [`sort_row_order`], which reads them out of
+/// already-decorated [`SortRow`]s — are thin wrappers over this, so
+/// "directories first, then `key` under `direction`, with `Ext`/`Size`/
+/// `Mtime` ties broken by natural name ascending" is written down exactly
+/// once.
+///
+/// The fallbacks — two truncated-and-so-far-identical keys, or the
+/// `Ext`/`Size`/`Mtime` primary key — go back to the columns through the
+/// same helpers (`name_cmp`/`ext_cmp`/`size_cmp`/`mtime_cmp`), which
+/// consult no cached key at all.
+fn key_order(
+    columns: &Columns,
+    key: SortKey,
+    direction: SortDirection,
+    (a_key, a): (&NameKey, EntryId),
+    (b_key, b): (&NameKey, EntryId),
+) -> Ordering {
+    match a_key.dir_rank.cmp(&b_key.dir_rank) {
+        Ordering::Equal => {}
+        other => return other,
+    }
+    let primary = match key {
+        SortKey::Name => key_name_cmp(columns, (a_key, a), (b_key, b)),
+        // `Ext` reads the columns, not the cached key: since Task 7.5 the
+        // key holds the ENCODED name (see [`encode_natural_key`]), and an
+        // extension cannot be read back out of it — digit runs are
+        // rewritten, so the last `.` in the key need not be the last `.` in
+        // the name. Sorting by `Ext` is not a §3 budget line, and its ties
+        // (every entry sharing one extension, the common case) still break
+        // through the fast cached-key name comparison below.
+        SortKey::Ext => ext_cmp(columns, a, b),
+        SortKey::Size => size_cmp(columns, a, b),
+        SortKey::Mtime => mtime_cmp(columns, a, b),
+    };
+    let primary = match direction {
+        SortDirection::Asc => primary,
+        SortDirection::Desc => primary.reverse(),
+    };
+    if key == SortKey::Name || primary != Ordering::Equal {
+        return primary;
+    }
+    // `Ext`/`Size`/`Mtime` ties break by natural name ASCENDING regardless
+    // of direction.
+    key_name_cmp(columns, (a_key, a), (b_key, b))
+}
+
+/// Natural casefolded-name comparison — THE hot path of the whole listing
+/// engine, and since Task 7.5 a plain byte comparison of two precomputed
+/// keys rather than a re-parse of two names.
+///
+/// The fallback is narrower than 7.4's "either name spilled": a difference
+/// anywhere inside the inline prefix already decides a byte-lexicographic
+/// comparison, so a truncated key is only inconclusive when the two keys
+/// agree across ALL [`INLINE_KEY`] bytes. Only then does this go back to
+/// the `casefolded` column and run [`natural_cmp`] over the full names —
+/// which is also why truncation costs comparisons, not correctness.
+fn key_name_cmp(
+    columns: &Columns,
+    (a_key, a): (&NameKey, EntryId),
+    (b_key, b): (&NameKey, EntryId),
+) -> Ordering {
+    match inline_key_cmp(&a_key.key, &b_key.key) {
+        Ordering::Equal if a_key.is_truncated() || b_key.is_truncated() => name_cmp(columns, a, b),
+        decided => decided,
+    }
+}
+
+/// [`view_order_total`] over decorated [`SortRow`]s: identical ordering,
+/// but reading each entry's key straight out of the row instead of
+/// re-fetching it from the columns.
+fn sort_row_order(
+    columns: &Columns,
+    key: SortKey,
+    direction: SortDirection,
+    a: &SortRow,
+    b: &SortRow,
+) -> Ordering {
+    key_order(
+        columns,
+        key,
+        direction,
+        (&a.key, EntryId(a.id)),
+        (&b.key, EntryId(b.id)),
+    )
+    .then_with(|| a.id.cmp(&b.id))
+}
+
+/// Splice `landed` — already sorted by the same `key`/`direction` total
+/// order, and disjoint from `target` — into the sorted `target`, leaving it
+/// exactly what sorting the union from scratch would.
+///
+/// The shared engine behind both maintained sequences: `view`
+/// ([`ListingTable::merge_into_view`]) and, when a filter is active,
+/// `filtered` ([`ListingTable::merge_into_filtered`]). Two steps, neither
+/// of which re-compares `target` against itself:
+///
+/// 1. binary-search each landed id's insertion index. Because `landed` is
+///    sorted, each search starts where the previous one ended
+///    ([`gallop_position`]), so the whole pass costs `B·log(n/B)`-ish
+///    comparisons rather than the O(n + B) a plain two-pointer merge would
+///    spend (that variant is what would re-introduce a quadratic term,
+///    `n²/B` comparisons, in a different disguise).
+/// 2. move `target`'s blocks right by [`slice::copy_within`], from the
+///    back, dropping each landed id into the gap it opened. Every surviving
+///    element moves at most once: O(n) `u32` moves, no comparisons at all.
+fn splice_sorted(
+    target: &mut Vec<EntryId>,
+    landed: &[EntryId],
+    columns: &Columns,
+    key: SortKey,
+    direction: SortDirection,
+) {
+    let old_len = target.len();
+    let added = landed.len();
+    if added == 0 {
+        return;
+    }
+
+    // Insertion index of each landed id within `target[..old_len]`,
+    // non-decreasing because `landed` is sorted.
+    let mut positions = Vec::with_capacity(added);
+    {
+        let mut lower = 0usize;
+        for &id in landed {
+            let at = gallop_position(
+                target.get(..old_len).unwrap_or(&[]),
+                lower,
+                columns,
+                key,
+                direction,
+                id,
+            );
+            positions.push(at);
+            lower = at;
+        }
+    }
+
+    // Grow once, then fill from the back. Invariant entering iteration
+    // `k`: `write == src_end + k + 1`, i.e. the slots at and after
+    // `write` are final and everything below `src_end` is untouched.
+    target.resize(old_len + added, EntryId(0));
+    let mut write = old_len + added;
+    let mut src_end = old_len;
+    for k in (0..added).rev() {
+        let at = positions.get(k).copied().unwrap_or(src_end).min(src_end);
+        let block = src_end - at;
+        if block > 0 {
+            target.copy_within(at..src_end, write - block);
+        }
+        write -= block + 1;
+        if let (Some(slot), Some(id)) = (target.get_mut(write), landed.get(k)) {
+            *slot = *id;
+        }
+        src_end = at;
+    }
+}
+
+/// Index in `view` at which `id` belongs, searching only `view[lower..]`.
+///
+/// Exponential ("galloping") probe outward from `lower`, then a binary
+/// search inside the bracket it finds. [`ListingTable::merge_into_view`]
+/// calls this once per landed entry with `lower` set to the previous
+/// entry's position, so each search costs `log2(gap)` comparisons where
+/// `gap` is the distance to the previous insertion point — for a batch of B
+/// entries spread evenly through n, `log2(n/B)` rather than the `log2(n)` a
+/// plain binary search over the whole remaining range would spend. On a
+/// 100k directory in 1024-entry batches that is ~7 comparisons per entry
+/// instead of ~16, and comparisons are what the merge is bound by.
+///
+/// `view[..]` must be sorted by the same `key`/`direction` total order, and
+/// `id` must not already be in it.
+fn gallop_position(
+    view: &[EntryId],
+    lower: usize,
+    columns: &Columns,
+    key: SortKey,
+    direction: SortDirection,
+    id: EntryId,
+) -> usize {
+    let end = view.len();
+    let precedes = |candidate: EntryId| {
+        view_order_total(columns, key, direction, candidate, id) == Ordering::Less
+    };
+
+    // Widen until `view[lower + step]` is past `id` (or off the end): the
+    // boundary is then bracketed by `(lower + step/2, lower + step]`.
+    let mut step = 1usize;
+    while lower + step < end && view.get(lower + step).copied().is_some_and(precedes) {
+        step *= 2;
+    }
+
+    let search_lo = lower + step / 2;
+    let search_hi = (lower + step).min(end);
+    search_lo
+        + view
+            .get(search_lo..search_hi)
+            .unwrap_or(&[])
+            .partition_point(|&existing| precedes(existing))
+}
+
+/// Build the [`DirEntry`] a [`Row`] describes — the shared conversion
+/// [`ListingTable::from_rows`] and the property tests both use.
+///
+/// `Row.is_symlink` takes priority over `Row.is_dir`: `FileType` is
+/// exclusive (Dir XOR File XOR Symlink), so a row claiming both is treated
+/// as a symlink (see [`ListingTable::from_rows`]'s doc comment).
+fn entry_from_row(row: Row) -> DirEntry {
+    DirEntry {
+        name: VfsName::from(row.name),
+        metadata: Metadata {
+            file_type: if row.is_symlink {
+                FileType::Symlink { target: None }
+            } else if row.is_dir {
+                FileType::Dir
+            } else {
+                FileType::File
+            },
+            is_hidden: row.is_hidden,
+            size: row.size,
+            mtime: row.mtime,
+        },
+    }
+}
+
+/// Cached casefolded display name for `id`, or `""` if out of range.
+fn casefolded_name(columns: &Columns, id: EntryId) -> &str {
+    columns
+        .casefolded
+        .get(id.index())
+        .map(String::as_str)
+        .unwrap_or("")
+}
+
+/// Filter `source` (assumed already in view order) down to ids whose cached
+/// casefolded name matches `casefolded_pattern`, preserving relative order.
+///
+/// `casefolded_pattern` is casefolded once by the caller. All other
+/// pattern- and buffer-derived state is hoisted out of the per-entry loop by
+/// [`FilterMatcher`], so a pass allocates O(1) times regardless of mode.
+fn filter_ids(
+    columns: &Columns,
+    source: &[EntryId],
+    casefolded_pattern: &str,
+    is_glob: bool,
+) -> Vec<EntryId> {
+    let mut matcher = FilterMatcher::new(casefolded_pattern, is_glob);
+    source
+        .iter()
+        .copied()
+        .filter(|&id| matcher.matches(columns, id))
+        .collect()
+}
+
+/// One filter pattern, compiled once, matched against many entries.
+///
+/// Exists so nothing pattern-shaped happens per entry. In substring mode a
+/// match is a plain `str::contains` against the cached casefolded column —
+/// no allocation at all, which is what §3's budget note singles out. In glob
+/// mode, matching needs indexed backtracking ([`glob_match`]), so the
+/// pattern is converted to `Vec<char>` ONCE here and each entry's name is
+/// decoded into a REUSED scratch buffer rather than a fresh `Vec<char>` per
+/// entry per pass (group-7 fix round: at 100k entries that was ~100k
+/// allocate/free pairs per filter pass, and one pass per landed batch).
+struct FilterMatcher<'a> {
+    /// The casefolded pattern, for substring mode.
+    casefolded_pattern: &'a str,
+    /// `Some` iff glob mode: the pattern's `char`s, converted once.
+    pattern_chars: Option<Vec<char>>,
+    /// Glob-mode scratch: the current entry's name as `char`s. Cleared, not
+    /// reallocated, per entry — it converges on the longest name's capacity
+    /// after a handful of entries.
+    name_chars: Vec<char>,
+}
+
+impl<'a> FilterMatcher<'a> {
+    fn new(casefolded_pattern: &'a str, is_glob: bool) -> Self {
+        Self {
+            casefolded_pattern,
+            pattern_chars: is_glob.then(|| casefolded_pattern.chars().collect()),
+            name_chars: Vec::new(),
+        }
+    }
+
+    /// Whether `id`'s cached casefolded name matches the pattern.
+    fn matches(&mut self, columns: &Columns, id: EntryId) -> bool {
+        #[cfg(test)]
+        note_filter_match();
+        // Destructured so the scratch buffer can be filled while the
+        // pattern is borrowed — they are disjoint fields.
+        let Self {
+            casefolded_pattern,
+            pattern_chars,
+            name_chars,
+        } = self;
+        let name = casefolded_name(columns, id);
+        match pattern_chars {
+            Some(pattern) => {
+                name_chars.clear();
+                name_chars.extend(name.chars());
+                glob_match(pattern, name_chars)
+            }
+            None => name.contains(*casefolded_pattern),
+        }
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Per-entry filter-match counter, test builds only — see
+    /// `filtered_enumeration_scaling`, which asserts on it directly.
+    ///
+    /// Thread-local, not a global: `cargo test` runs test functions in
+    /// parallel threads, and each table under test is built and queried
+    /// entirely on its own thread, so a thread-local counter is exactly
+    /// scoped to one test with no cross-test interference and no
+    /// synchronization in the hot loop.
+    static FILTER_MATCH_CALLS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn note_filter_match() {
+    FILTER_MATCH_CALLS.with(|calls| calls.set(calls.get().saturating_add(1)));
+}
+
+/// Number of per-entry filter matches evaluated on THIS thread since the
+/// last [`reset_filter_match_calls`].
+#[cfg(test)]
+fn filter_match_calls() -> u64 {
+    FILTER_MATCH_CALLS.with(std::cell::Cell::get)
+}
+
+#[cfg(test)]
+fn reset_filter_match_calls() {
+    FILTER_MATCH_CALLS.with(|calls| calls.set(0));
+}
+
+/// Whole-string glob match: `pattern`/`name` are assumed already casefolded
+/// `char`s (case-insensitivity is the caller's responsibility). `*` matches
+/// any run of chars, including empty; `?` matches exactly one char. The
+/// match must cover the ENTIRE `name` (so `"*.txt"` behaves the way a user
+/// typing a filter expects — matching `report.txt` but not
+/// `report.txt.bak` — rather than as an anywhere-substring).
+///
+/// Classic iterative two-pointer star-backtracking algorithm (the textbook
+/// wildcard-matching approach, akin to POSIX `fnmatch`): on a pattern
+/// mismatch, backtrack to the most recent `*` and retry with one more
+/// character of `name` consumed by it. Worst case is O(n·m) — pathological
+/// patterns like `"a*a*a*a*b"` against a long run of `a`s re-scan
+/// repeatedly — which is acceptable for filename-length inputs.
+fn glob_match(pattern: &[char], name: &[char]) -> bool {
+    let (mut pi, mut ni) = (0usize, 0usize);
+    // (pattern index just past the most recent '*', name index it has
+    // consumed up to so far).
+    let mut star: Option<(usize, usize)> = None;
+
+    while ni < name.len() {
+        // `*` is tested BEFORE the literal-equality arm, and the order is
+        // load-bearing: with the arms the other way round, a pattern `*`
+        // meeting a literal `*` in the NAME took the equality branch and
+        // consumed one character each, so the pattern's wildcard silently
+        // degraded to a literal — filter `*` then failed to match a file
+        // named `*a`. There is no escaping syntax, so a `*` in the pattern is
+        // always a wildcard, never a literal.
+        if pi < pattern.len() && pattern[pi] == '*' {
+            star = Some((pi + 1, ni));
+            pi += 1;
+        } else if pi < pattern.len() && (pattern[pi] == '?' || pattern[pi] == name[ni]) {
+            pi += 1;
+            ni += 1;
+        } else if let Some((sp, sn)) = star {
+            pi = sp;
+            ni = sn + 1;
+            star = Some((sp, ni));
+        } else {
+            return false;
+        }
+    }
+    pattern[pi..].iter().all(|&c| c == '*')
+}
+
+/// Casefolded extension: the substring after the last `.` in `name`, unless
+/// that `.` is at position 0 (`".bashrc"` → no extension) or absent
+/// (`"archive.tar.gz"` → `"gz"`).
+///
+/// Takes and returns BYTES, not `&str`. That signature is now vestigial: it
+/// existed so the decorated comparator (`row_ext_cmp`, which held only
+/// inline bytes) could call it alongside the id-based `ext_cmp`, and 7.5
+/// removed `row_ext_cmp` — both remaining callers pass
+/// `casefolded_name(..).as_bytes()`. It is kept because byte-slice
+/// comparison orders identically to `str` comparison (UTF-8 is
+/// order-preserving), so the signature costs nothing and narrowing it would
+/// be churn.
+///
+/// `name` is assumed already casefolded (the
+/// dot's byte position is ASCII-stable under the simple-lowercase folding
+/// this crate uses, so extracting from the cached casefolded name avoids a
+/// second lowercase pass per comparison).
+fn extension_casefolded(name: &[u8]) -> &[u8] {
+    match name.iter().rposition(|&byte| byte == b'.') {
+        None | Some(0) => &[],
+        Some(idx) => name.get(idx + 1..).unwrap_or(&[]),
+    }
+}
+
+/// Natural, case-insensitive name comparator: `a`/`b` are assumed already
+/// casefolded (see [`casefolded_name`]) so this never re-lowercases —
+/// comparing on the fly per-comparison is fine (no allocation), but folding
+/// case on the fly for every comparison would not be.
+///
+/// Digit runs compare as numbers (`"file2"` < `"file10"`); equal numeric
+/// value with different digit-run lengths breaks ties shorter-first
+/// (`"file2"` < `"file02"`), then falls back to plain string comparison for
+/// total-order stability. Locale collation is out of scope.
+///
+/// # Why bytes, not chars
+/// This is THE hot path of the whole listing engine — a 100k re-sort runs
+/// it ~1.7M times, and every enumeration batch merge runs it too — so it
+/// skips the shared prefix with a word-at-a-time byte scan (see
+/// [`first_difference`]) instead of decoding both sides char by char.
+///
+/// That is a pure speedup, not a semantic change: UTF-8 is order-preserving,
+/// so the first differing BYTE orders two strings exactly as the first
+/// differing CODE POINT does; and ASCII digits (`0x30..=0x39`) can never
+/// appear as a UTF-8 continuation byte, so scanning back to the start of a
+/// digit run can never land inside a multi-byte character. The
+/// `natural_cmp_matches_char_wise_reference` property test pins that
+/// equivalence against a straightforward char-by-char implementation.
+fn natural_cmp(a: &str, b: &str) -> Ordering {
+    natural_cmp_bytes(a.as_bytes(), b.as_bytes())
+}
+
+/// [`natural_cmp`] over already-`&[u8]` operands — the real implementation
+/// (see that function's doc comment for semantics and for why comparing
+/// bytes is equivalent to comparing code points).
+fn natural_cmp_bytes(a: &[u8], b: &[u8]) -> Ordering {
+    let shared = a.len().min(b.len());
+
+    let at = first_difference(a, b, shared);
+
+    // If that position sits in (or immediately after) a digit run, the run
+    // must be compared as a NUMBER — and from its start, not from `at`:
+    // "file12" vs "file13" differ at the `2`/`3`, but the run being
+    // compared is `12` vs `13`. Everything before `at` is common to both, so
+    // backing up over `a`'s digits backs up over `b`'s identically.
+    let mut run_start = at;
+    while run_start > 0 && a[run_start - 1].is_ascii_digit() {
+        run_start -= 1;
+    }
+    let in_digit_run =
+        run_start < at || (at < shared && a[at].is_ascii_digit() && b[at].is_ascii_digit());
+    if in_digit_run {
+        // `Equal` means both runs are byte-identical, so the real
+        // difference lies past them and the comparison below settles it.
+        match compare_digit_runs(digit_run(a, run_start), digit_run(b, run_start)) {
+            Ordering::Equal => {}
+            other => return other,
+        }
+    }
+
+    match (a.get(at), b.get(at)) {
+        (None, None) => Ordering::Equal,
+        (None, Some(_)) => Ordering::Less,
+        (Some(_), None) => Ordering::Greater,
+        (Some(x), Some(y)) => x.cmp(y),
+    }
+}
+
+/// Index of the first byte at which `a` and `b` differ, or `shared` (the
+/// shorter length) if neither differs within it.
+///
+/// Eight bytes at a time: a 100k re-sort runs [`natural_cmp_bytes`] ~1.7M
+/// times and filenames in one directory routinely share long prefixes
+/// (`stress_000001` … `stress_099999`), so a byte-at-a-time scan re-walks a
+/// prefix it already knows is common. Measured on the 100k stress tree the
+/// win is real but small (within run-to-run noise on its own) — the
+/// comparator is bound by memory latency, not by this loop, which is what
+/// [`ListingTable::rebuild_view`]'s decoration addresses. Kept because it is
+/// strictly cheaper and costs nothing in clarity.
+///
+/// [`u64::from_le_bytes`] fixes the byte-to-bit mapping regardless of host
+/// endianness — slice index `i` always lands in bits `8i..8i+8` — so
+/// `trailing_zeros() / 8` on the XOR of two chunks names the first differing
+/// byte on every platform. The scalar tail handles the final `< 8` bytes.
+fn first_difference(a: &[u8], b: &[u8], shared: usize) -> usize {
+    const CHUNK: usize = 8;
+    let mut at = 0;
+    while at + CHUNK <= shared {
+        let (Some(x), Some(y)) = (
+            a.get(at..at + CHUNK).map(chunk_word),
+            b.get(at..at + CHUNK).map(chunk_word),
+        ) else {
+            break;
+        };
+        if x != y {
+            return at + (x ^ y).trailing_zeros() as usize / 8;
+        }
+        at += CHUNK;
+    }
+    while at < shared && a.get(at) == b.get(at) {
+        at += 1;
+    }
+    at
+}
+
+/// Read an 8-byte slice as a little-endian `u64` (see [`first_difference`]).
+/// A short slice can't occur at the one call site, which slices exactly 8;
+/// it folds to `0` rather than panicking, keeping this total.
+fn chunk_word(bytes: &[u8]) -> u64 {
+    let mut buf = [0u8; 8];
+    let len = bytes.len().min(8);
+    if let (Some(dst), Some(src)) = (buf.get_mut(..len), bytes.get(..len)) {
+        dst.copy_from_slice(src);
+    }
+    u64::from_le_bytes(buf)
+}
+
+/// The maximal ASCII-digit run of `s` starting at `from`; empty if `from` is
+/// past the end or does not name a digit.
+fn digit_run(s: &[u8], from: usize) -> &[u8] {
+    let mut end = from;
+    while end < s.len() && s[end].is_ascii_digit() {
+        end += 1;
+    }
+    s.get(from..end).unwrap_or(&[])
+}
+
+/// Compare two digit runs as numbers (ignoring leading zeros), tie-breaking
+/// equal values shorter-run-first, then by raw bytes as a last resort. The
+/// runs are ASCII digits, so byte comparison and string comparison agree.
+fn compare_digit_runs(a: &[u8], b: &[u8]) -> Ordering {
+    let a_trim = trim_leading_zeros(a);
+    let b_trim = trim_leading_zeros(b);
+    a_trim
+        .len()
+        .cmp(&b_trim.len())
+        .then_with(|| a_trim.cmp(b_trim))
+        .then_with(|| a.len().cmp(&b.len()))
+        .then_with(|| a.cmp(b))
+}
+
+fn trim_leading_zeros(run: &[u8]) -> &[u8] {
+    let start = run
+        .iter()
+        .position(|&byte| byte != b'0')
+        .unwrap_or(run.len());
+    run.get(start..).unwrap_or(&[])
+}
+
+fn name_cmp(columns: &Columns, a: EntryId, b: EntryId) -> Ordering {
+    natural_cmp(casefolded_name(columns, a), casefolded_name(columns, b))
+}
+
+fn ext_cmp(columns: &Columns, a: EntryId, b: EntryId) -> Ordering {
+    extension_casefolded(casefolded_name(columns, a).as_bytes())
+        .cmp(extension_casefolded(casefolded_name(columns, b).as_bytes()))
+}
+
+fn size_cmp(columns: &Columns, a: EntryId, b: EntryId) -> Ordering {
+    let a_size = columns.sizes.get(a.index()).copied().unwrap_or(0);
+    let b_size = columns.sizes.get(b.index()).copied().unwrap_or(0);
+    a_size.cmp(&b_size)
+}
+
+/// `Mtime` primary comparator under `Asc` semantics: `None` sorts after all
+/// `Some`. `Desc` is produced by reversing this whole ordering (so `None`
+/// ends up first, and `Some` values invert too) rather than special-casing
+/// `None` placement per direction.
+fn mtime_cmp(columns: &Columns, a: EntryId, b: EntryId) -> Ordering {
+    let a_m = columns.mtimes.get(a.index()).copied().flatten();
+    let b_m = columns.mtimes.get(b.index()).copied().flatten();
+    match (a_m, b_m) {
+        (Some(x), Some(y)) => x.cmp(&y),
+        (Some(_), None) => Ordering::Less,
+        (None, Some(_)) => Ordering::Greater,
+        (None, None) => Ordering::Equal,
+    }
+}
+
+/// Active view order: directories always before files (invariant under
+/// `direction`); within a partition, `key` compared under `direction`, with
+/// `Ext`/`Size`/`Mtime` ties always broken by natural case-insensitive name
+/// ascending (regardless of `direction`). `Name` has no separate tie-break —
+/// it *is* the natural-name comparator, so equal (case-insensitive
+/// duplicate) names fall through to `sort_by`'s stability.
+///
+/// This is intentionally not a strict total order on its own (equal names
+/// under `Name`, or equal keys+names under the other sort keys, compare
+/// `Equal`) — [`ListingTable::rebuild_view`]'s stable sort resolves those
+/// ties by original (ascending id) order, which is exactly what
+/// [`view_order_total`] replicates for binary search.
+fn sorted_view_order(
+    columns: &Columns,
+    key: SortKey,
+    direction: SortDirection,
+    a: EntryId,
+    b: EntryId,
+) -> Ordering {
+    key_order(
+        columns,
+        key,
+        direction,
+        (key_of(columns, a), a),
+        (key_of(columns, b), b),
+    )
+}
+
+/// [`sorted_view_order`] plus an [`EntryId`]-ascending tie-break, making it a
+/// strict total order over distinct ids. Because `rebuild_view` feeds
+/// `sort_by` (stable) ids in ascending-index order before sorting, stable
+/// sort by `sorted_view_order` alone is equivalent to sorting by this total
+/// order — so [`ListingTable::view_insert_position`] can binary-search for
+/// exactly the index a full re-sort would place `id` at.
+fn view_order_total(
+    columns: &Columns,
+    key: SortKey,
+    direction: SortDirection,
+    a: EntryId,
+    b: EntryId,
+) -> Ordering {
+    sorted_view_order(columns, key, direction, a, b).then_with(|| a.0.cmp(&b.0))
 }
 
 /// Enumerate `path` and return a bounded window — the CLI entry point.
@@ -67,10 +1889,2263 @@ pub fn list_window(
     Ok(ListingTable::enumerate(provider, path)?.query_window(offset, len))
 }
 
-fn sort_stable(rows: &mut [Row]) {
-    rows.sort_by(|a, b| match (a.is_dir, b.is_dir) {
-        (true, false) => std::cmp::Ordering::Less,
-        (false, true) => std::cmp::Ordering::Greater,
-        _ => a.name.cmp(&b.name),
-    });
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use helm_vfs::{Capabilities, ListingStream, TargetKind};
+
+    /// Whether `id` names a directory, read straight from the `flags`
+    /// column — the source [`NameKey::dir_rank`] caches a copy of.
+    fn columns_is_dir(columns: &Columns, id: EntryId) -> bool {
+        columns
+            .flags
+            .get(id.index())
+            .map(|f| f.is_dir())
+            .unwrap_or(false)
+    }
+
+    /// Reference implementation of [`sorted_view_order`] that reads ONLY
+    /// the underlying columns (`flags` + `casefolded`) and never the cached
+    /// [`NameKey`]s — i.e. the comparator this module had before task 7.4
+    /// introduced the key cache.
+    ///
+    /// Every production ordering path now goes through those cached keys,
+    /// so without an independent reference a stale or wrongly-derived key
+    /// would simply redefine "correct" for the whole comparator family and
+    /// every ordering test with it. This is that independent reference;
+    /// `cached_keys_agree_with_the_columns_only_reference` and
+    /// `rebuild_view_matches_the_column_reference_comparator` hold the two
+    /// against each other.
+    fn reference_sorted_view_order(
+        columns: &Columns,
+        key: SortKey,
+        direction: SortDirection,
+        a: EntryId,
+        b: EntryId,
+    ) -> Ordering {
+        match (columns_is_dir(columns, a), columns_is_dir(columns, b)) {
+            (true, false) => return Ordering::Less,
+            (false, true) => return Ordering::Greater,
+            _ => {}
+        }
+        let primary = match key {
+            SortKey::Name => name_cmp(columns, a, b),
+            SortKey::Ext => ext_cmp(columns, a, b),
+            SortKey::Size => size_cmp(columns, a, b),
+            SortKey::Mtime => mtime_cmp(columns, a, b),
+        };
+        let primary = match direction {
+            SortDirection::Asc => primary,
+            SortDirection::Desc => primary.reverse(),
+        };
+        if key == SortKey::Name || primary != Ordering::Equal {
+            return primary;
+        }
+        name_cmp(columns, a, b)
+    }
+
+    /// [`view_order_total`]'s columns-only reference (see
+    /// [`reference_sorted_view_order`]).
+    fn reference_view_order_total(
+        columns: &Columns,
+        key: SortKey,
+        direction: SortDirection,
+        a: EntryId,
+        b: EntryId,
+    ) -> Ordering {
+        reference_sorted_view_order(columns, key, direction, a, b).then_with(|| a.0.cmp(&b.0))
+    }
+
+    fn dir_entry(name: &str, size: u64, is_dir: bool, is_hidden: bool) -> DirEntry {
+        DirEntry {
+            name: VfsName::from(name),
+            metadata: Metadata {
+                file_type: if is_dir {
+                    FileType::Dir
+                } else {
+                    FileType::File
+                },
+                is_hidden,
+                size,
+                mtime: None,
+            },
+        }
+    }
+
+    fn file_entry_with_mtime(name: &str, size: u64, mtime: Option<i64>) -> DirEntry {
+        DirEntry {
+            name: VfsName::from(name),
+            metadata: Metadata {
+                file_type: FileType::File,
+                is_hidden: false,
+                size,
+                mtime,
+            },
+        }
+    }
+
+    #[test]
+    fn insert_then_get_round_trips_all_fields() {
+        let mut table = ListingTable::from_rows(Vec::new());
+        let id = table.insert(dir_entry("readme.txt", 42, false, true));
+
+        let row = table.get(id).expect("just-inserted entry must be live");
+        assert_eq!(row.name(), "readme.txt");
+        assert_eq!(row.size(), 42);
+        assert_eq!(row.mtime(), None);
+        assert!(!row.is_dir());
+        assert!(row.is_hidden());
+        assert!(!row.is_symlink());
+        assert_eq!(table.len(), 1);
+        assert!(!table.is_empty());
+    }
+
+    #[test]
+    fn get_returns_none_for_removed_or_out_of_range_id() {
+        let mut table = ListingTable::from_rows(Vec::new());
+        let id = table.insert(dir_entry("a", 0, false, false));
+        assert!(table.remove_by_name(&VfsName::from("a")).is_some());
+        assert!(table.get(id).is_none());
+        assert!(table.is_empty());
+
+        // Never-assigned id (table is empty, so index 5 was never pushed).
+        assert!(table.get(EntryId(5)).is_none());
+    }
+
+    #[test]
+    fn remove_by_name_returns_none_when_absent() {
+        let mut table = ListingTable::from_rows(Vec::new());
+        table.insert(dir_entry("a", 0, false, false));
+        assert!(table.remove_by_name(&VfsName::from("missing")).is_none());
+        assert_eq!(table.len(), 1);
+    }
+
+    /// An entry's real `mtime` must survive the whole path from `DirEntry`
+    /// through the columns and back out as a [`Row`].
+    ///
+    /// Mutation-testing finding (docs/mutation-testing.md, task 8.4):
+    /// `RowRef::mtime -> None` survived, because the ONLY assertion on
+    /// `RowRef::mtime` anywhere was `assert_eq!(row.mtime(), None)` — an
+    /// entry that had no mtime to begin with. A `Some` value was never
+    /// checked through this accessor or through `query_window`'s rows.
+    #[test]
+    fn mtime_round_trips_through_row_ref_and_query_window() {
+        let mut table = ListingTable::from_rows(Vec::new());
+        let dated = table.insert(file_entry_with_mtime("dated.txt", 7, Some(1_700_000_000)));
+        let undated = table.insert(file_entry_with_mtime("undated.txt", 7, None));
+
+        assert_eq!(
+            table.get(dated).expect("live entry").mtime(),
+            Some(1_700_000_000),
+            "a real mtime must survive the column round-trip"
+        );
+        assert_eq!(table.get(undated).expect("live entry").mtime(), None);
+
+        let rows = table.query_window(0, 10).rows;
+        let mtimes: Vec<(String, Option<i64>)> =
+            rows.into_iter().map(|row| (row.name, row.mtime)).collect();
+        assert_eq!(
+            mtimes,
+            vec![
+                ("dated.txt".to_owned(), Some(1_700_000_000)),
+                ("undated.txt".to_owned(), None),
+            ],
+            "query_window must carry each entry's own mtime, not a constant"
+        );
+    }
+
+    /// `remove_at` is the one place that hands a slot back to `free_list`,
+    /// and its documented contract is that a slot which is already free (or
+    /// out of range) is refused — otherwise the same index would be pushed
+    /// onto `free_list` twice and `insert` would later hand out one live
+    /// slot as two [`EntryId`]s.
+    ///
+    /// Mutation-testing finding (docs/mutation-testing.md, task 8.4):
+    /// replacing the `if *occupied` match guard with `true` survived,
+    /// because every caller looks the index up through an `occupied` filter
+    /// first, so no public path can reach the guard. It is a real invariant
+    /// nonetheless, so it is pinned directly rather than left to chance.
+    #[test]
+    fn remove_at_refuses_a_slot_that_is_already_free_or_out_of_range() {
+        let mut table = ListingTable::from_rows(Vec::new());
+        let id = table.insert(dir_entry("a", 0, false, false));
+
+        assert!(table.remove_at(id), "the first removal must take the slot");
+        assert_eq!(table.free_list, vec![id.0]);
+
+        assert!(
+            !table.remove_at(id),
+            "removing an already-free slot must be refused"
+        );
+        assert_eq!(
+            table.free_list,
+            vec![id.0],
+            "a refused removal must not push the slot onto free_list again"
+        );
+        assert_eq!(table.live_count, 0);
+
+        assert!(
+            !table.remove_at(EntryId(99)),
+            "an out-of-range id must be refused"
+        );
+        assert_eq!(table.free_list, vec![id.0]);
+    }
+
+    /// Stable-ID invariant: inserting/removing OTHER entries never changes a
+    /// surviving entry's `EntryId` — including across a freed-slot recycle.
+    #[test]
+    fn insert_and_remove_of_other_entries_preserves_existing_entry_ids() {
+        let mut table = ListingTable::from_rows(Vec::new());
+        let alpha = table.insert(dir_entry("alpha", 0, false, false));
+        let beta = table.insert(dir_entry("beta", 1, false, false));
+        let gamma = table.insert(dir_entry("gamma", 2, false, false));
+        assert_eq!(table.len(), 3);
+
+        let removed = table.remove_by_name(&VfsName::from("beta"));
+        assert_eq!(removed, Some(beta));
+        assert!(table.get(beta).is_none());
+        assert_eq!(
+            table.get(alpha).map(|r| r.name().to_owned()),
+            Some("alpha".to_owned())
+        );
+        assert_eq!(
+            table.get(gamma).map(|r| r.name().to_owned()),
+            Some("gamma".to_owned())
+        );
+        assert_eq!(table.len(), 2);
+
+        // A later insert may recycle beta's freed slot, but must not disturb
+        // alpha/gamma's ids or data.
+        let delta = table.insert(dir_entry("delta", 3, false, false));
+        assert_eq!(
+            table.get(alpha).map(|r| r.name().to_owned()),
+            Some("alpha".to_owned())
+        );
+        assert_eq!(
+            table.get(gamma).map(|r| r.name().to_owned()),
+            Some("gamma".to_owned())
+        );
+        assert_eq!(
+            table.get(delta).map(|r| r.name().to_owned()),
+            Some("delta".to_owned())
+        );
+        assert_eq!(table.len(), 3);
+        assert_ne!(delta, alpha);
+        assert_ne!(delta, gamma);
+    }
+
+    #[test]
+    fn from_rows_carries_symlink_and_hidden_flags_through() {
+        let rows = vec![
+            Row {
+                name: "adir".into(),
+                size: 0,
+                is_dir: true,
+                is_symlink: false,
+                is_hidden: false,
+                mtime: None,
+            },
+            Row {
+                name: "afile".into(),
+                size: 7,
+                is_dir: false,
+                is_symlink: false,
+                is_hidden: false,
+                mtime: Some(123),
+            },
+        ];
+        let table = ListingTable::from_rows(rows);
+        let window = table.query_window(0, 10);
+        assert_eq!(window.rows.len(), 2);
+
+        // Neither input row set symlink/hidden: neither should come back set.
+        for id in [EntryId(0), EntryId(1)] {
+            let row = table.get(id).expect("entry present");
+            assert!(!row.is_symlink());
+            assert!(!row.is_hidden());
+        }
+
+        // A row that DOES set them must carry both through `from_rows`,
+        // round-tripping via `query_window`'s `Row` output too.
+        let flagged = vec![Row {
+            name: ".secret_link".into(),
+            size: 0,
+            is_dir: false,
+            is_symlink: true,
+            is_hidden: true,
+            mtime: None,
+        }];
+        let flagged_table = ListingTable::from_rows(flagged);
+        let flagged_row_ref = flagged_table
+            .get(EntryId(0))
+            .expect("flagged entry present");
+        assert!(flagged_row_ref.is_symlink());
+        assert!(flagged_row_ref.is_hidden());
+
+        let flagged_row = flagged_table
+            .query_window(0, 10)
+            .rows
+            .into_iter()
+            .next()
+            .expect("flagged row present");
+        assert!(flagged_row.is_symlink);
+        assert!(flagged_row.is_hidden);
+    }
+
+    /// Minimal hard-coded provider exercising real `DirEntry` metadata
+    /// through `enumerate`. `helm-testkit`'s `FakeVfs` doesn't model symlinks
+    /// yet (only dir/file/hidden), so this in-module stand-in supplies a
+    /// symlink entry alongside a hidden one and a plain dir, keeping the
+    /// diff for this task scoped to `listing.rs`.
+    struct FlagFixtureVfs;
+
+    impl VfsProvider for FlagFixtureVfs {
+        fn capabilities(&self) -> Capabilities {
+            Capabilities {
+                list: true,
+                ..Capabilities::default()
+            }
+        }
+
+        fn list(&self, _path: &VPath, _opts: ListOptions) -> helm_vfs::Result<ListingStream> {
+            Ok(ListingStream::from_entries(vec![
+                DirEntry {
+                    name: VfsName::from("docs"),
+                    metadata: Metadata {
+                        file_type: FileType::Dir,
+                        is_hidden: false,
+                        size: 0,
+                        mtime: None,
+                    },
+                },
+                DirEntry {
+                    name: VfsName::from(".secret"),
+                    metadata: Metadata {
+                        file_type: FileType::File,
+                        is_hidden: true,
+                        size: 3,
+                        mtime: None,
+                    },
+                },
+                DirEntry {
+                    name: VfsName::from("link"),
+                    metadata: Metadata {
+                        file_type: FileType::Symlink {
+                            target: Some(TargetKind::File),
+                        },
+                        is_hidden: false,
+                        size: 0,
+                        mtime: None,
+                    },
+                },
+            ]))
+        }
+    }
+
+    #[test]
+    fn enumerate_captures_real_symlink_and_hidden_flags_from_provider_metadata() {
+        let vfs = FlagFixtureVfs;
+        let path = VPath::parse("/").expect("root path");
+        let table = ListingTable::enumerate(&vfs, &path).expect("enumerate must succeed");
+        assert_eq!(table.len(), 3);
+
+        fn find_by_name<'a>(table: &'a ListingTable, name: &str) -> RowRef<'a> {
+            (0..3u32)
+                .map(EntryId)
+                .find_map(|id| table.get(id).filter(|r| r.name() == name))
+                .unwrap_or_else(|| panic!("entry `{name}` must be present"))
+        }
+
+        let dir = find_by_name(&table, "docs");
+        assert!(dir.is_dir());
+        assert!(!dir.is_symlink());
+        assert!(!dir.is_hidden());
+
+        let hidden = find_by_name(&table, ".secret");
+        assert!(!hidden.is_dir());
+        assert!(!hidden.is_symlink());
+        assert!(hidden.is_hidden());
+
+        let link = find_by_name(&table, "link");
+        assert!(!link.is_dir());
+        assert!(link.is_symlink());
+        assert!(!link.is_hidden());
+
+        // Same real flags must survive the `RowRef` -> `Row` boundary
+        // (`query_window`, the public-API path) — 5.1's whole point.
+        fn find_row(window: &helm_api::WindowResult, name: &str) -> helm_api::Row {
+            window
+                .rows
+                .iter()
+                .find(|r| r.name == name)
+                .cloned()
+                .unwrap_or_else(|| panic!("row `{name}` must be present"))
+        }
+        let window = table.query_window(0, 10);
+        assert_eq!(window.rows.len(), 3);
+
+        let dir_row = find_row(&window, "docs");
+        assert!(dir_row.is_dir);
+        assert!(!dir_row.is_symlink);
+        assert!(!dir_row.is_hidden);
+
+        let hidden_row = find_row(&window, ".secret");
+        assert!(!hidden_row.is_dir);
+        assert!(!hidden_row.is_symlink);
+        assert!(hidden_row.is_hidden);
+
+        let link_row = find_row(&window, "link");
+        assert!(!link_row.is_dir);
+        assert!(link_row.is_symlink);
+        assert!(!link_row.is_hidden);
+    }
+
+    // -- Task 4.2: sort views -------------------------------------------
+
+    #[test]
+    fn extension_casefolded_extracts_last_dot_substring_or_empty() {
+        assert_eq!(extension_casefolded(b"archive.tar.gz"), b"gz");
+        assert_eq!(extension_casefolded(b".bashrc"), b"");
+        assert_eq!(extension_casefolded(b"noext"), b"");
+        assert_eq!(extension_casefolded(b"trailing."), b"");
+    }
+
+    #[test]
+    fn natural_cmp_orders_digit_runs_numerically() {
+        assert_eq!(natural_cmp("file2", "file10"), Ordering::Less);
+        assert_eq!(natural_cmp("file10", "file2"), Ordering::Greater);
+    }
+
+    #[test]
+    fn natural_cmp_breaks_equal_numeric_value_ties_shorter_run_first() {
+        // "file02" and "file2" are the same number (2) with different digit
+        // widths — shorter run sorts first, deterministically.
+        assert_eq!(natural_cmp("file2", "file02"), Ordering::Less);
+        assert_eq!(natural_cmp("file02", "file2"), Ordering::Greater);
+    }
+
+    #[test]
+    fn natural_cmp_assumes_pre_casefolded_input() {
+        // `natural_cmp` itself never lowercases (see doc comment) — the
+        // case-insensitivity guarantee comes from comparing the cached
+        // casefolded column, not from folding on every comparison.
+        assert_ne!(natural_cmp("File", "file"), Ordering::Equal);
+        assert_eq!(
+            natural_cmp(&"File".to_lowercase(), &"file".to_lowercase()),
+            Ordering::Equal
+        );
+    }
+
+    #[test]
+    fn sort_accessor_defaults_to_name_asc_and_reflects_set_sort() {
+        let mut table = ListingTable::from_rows(Vec::new());
+        assert_eq!(table.sort(), (SortKey::Name, SortDirection::Asc));
+        table.set_sort(SortKey::Size, SortDirection::Desc);
+        assert_eq!(table.sort(), (SortKey::Size, SortDirection::Desc));
+    }
+
+    #[test]
+    fn set_sort_name_asc_is_natural_and_case_insensitive() {
+        let mut table = ListingTable::from_rows(Vec::new());
+        for name in ["File10", "file2", "FILE1"] {
+            table.insert(dir_entry(name, 0, false, false));
+        }
+        table.set_sort(SortKey::Name, SortDirection::Asc);
+        let names: Vec<String> = table
+            .query_window(0, 10)
+            .rows
+            .into_iter()
+            .map(|r| r.name)
+            .collect();
+        assert_eq!(names, vec!["FILE1", "file2", "File10"]);
+    }
+
+    #[test]
+    fn set_sort_ext_groups_by_extension_dirs_first_ties_by_name() {
+        let mut table = ListingTable::from_rows(Vec::new());
+        table.insert(dir_entry("zdir", 0, true, false));
+        table.insert(dir_entry("adir", 0, true, false));
+        table.insert(dir_entry("b.txt", 0, false, false));
+        table.insert(dir_entry("a.txt", 0, false, false));
+        table.insert(dir_entry("archive.tar.gz", 0, false, false));
+        table.insert(dir_entry("noext", 0, false, false));
+        table.set_sort(SortKey::Ext, SortDirection::Asc);
+
+        let names: Vec<String> = table
+            .query_window(0, 10)
+            .rows
+            .into_iter()
+            .map(|r| r.name)
+            .collect();
+        // Dirs first, no extension so tied — broken by name asc among
+        // themselves. Files: "" (noext) < "gz" < "tar"/"txt" tied — broken
+        // by name asc.
+        assert_eq!(
+            names,
+            vec!["adir", "zdir", "noext", "archive.tar.gz", "a.txt", "b.txt"]
+        );
+    }
+
+    #[test]
+    fn set_sort_size_ties_break_by_name_asc_regardless_of_direction() {
+        let mut table = ListingTable::from_rows(Vec::new());
+        table.insert(dir_entry("bravo", 10, false, false));
+        table.insert(dir_entry("alpha", 10, false, false));
+        table.insert(dir_entry("zulu", 5, false, false));
+
+        table.set_sort(SortKey::Size, SortDirection::Asc);
+        let asc: Vec<String> = table
+            .query_window(0, 10)
+            .rows
+            .into_iter()
+            .map(|r| r.name)
+            .collect();
+        assert_eq!(asc, vec!["zulu", "alpha", "bravo"]);
+
+        table.set_sort(SortKey::Size, SortDirection::Desc);
+        let desc: Vec<String> = table
+            .query_window(0, 10)
+            .rows
+            .into_iter()
+            .map(|r| r.name)
+            .collect();
+        // Size order reverses, but the size-10 tie still breaks name-asc
+        // (alpha before bravo) rather than also reversing.
+        assert_eq!(desc, vec!["alpha", "bravo", "zulu"]);
+    }
+
+    #[test]
+    fn set_sort_mtime_none_sorts_last_in_asc_and_first_in_desc() {
+        let mut table = ListingTable::from_rows(Vec::new());
+        table.insert(file_entry_with_mtime("has_time", 0, Some(100)));
+        table.insert(file_entry_with_mtime("no_time", 0, None));
+        table.insert(file_entry_with_mtime("earlier", 0, Some(50)));
+
+        table.set_sort(SortKey::Mtime, SortDirection::Asc);
+        let asc: Vec<String> = table
+            .query_window(0, 10)
+            .rows
+            .into_iter()
+            .map(|r| r.name)
+            .collect();
+        assert_eq!(asc, vec!["earlier", "has_time", "no_time"]);
+
+        table.set_sort(SortKey::Mtime, SortDirection::Desc);
+        let desc: Vec<String> = table
+            .query_window(0, 10)
+            .rows
+            .into_iter()
+            .map(|r| r.name)
+            .collect();
+        assert_eq!(desc, vec!["no_time", "has_time", "earlier"]);
+    }
+
+    #[test]
+    fn view_insert_position_matches_full_resort_for_default_sort() {
+        let mut table = ListingTable::from_rows(Vec::new());
+        for name in ["bravo", "alpha", "delta"] {
+            table.insert(dir_entry(name, 0, false, false));
+        }
+        let new_id = table.push_entry(dir_entry("charlie", 0, false, false));
+        let pos = table.view_insert_position(new_id);
+
+        let mut expected = table.view.clone();
+        expected.insert(pos, new_id);
+
+        table.rebuild_view();
+        assert_eq!(table.view, expected);
+    }
+
+    #[test]
+    fn view_insert_position_matches_full_resort_for_size_desc() {
+        let mut table = ListingTable::from_rows(Vec::new());
+        table.set_sort(SortKey::Size, SortDirection::Desc);
+        for (name, size) in [("bravo", 20), ("alpha", 5), ("delta", 15)] {
+            table.insert(dir_entry(name, size, false, false));
+        }
+        let new_id = table.push_entry(dir_entry("charlie", 12, false, false));
+        let pos = table.view_insert_position(new_id);
+
+        let mut expected = table.view.clone();
+        expected.insert(pos, new_id);
+
+        table.rebuild_view();
+        assert_eq!(table.view, expected);
+    }
+
+    // -- Task 4.5: watch-patch table helpers -----------------------------
+
+    #[test]
+    fn insert_sorted_places_entry_at_same_position_a_full_resort_would() {
+        let mut table = ListingTable::from_rows(Vec::new());
+        for name in ["bravo", "alpha", "delta"] {
+            table.insert(dir_entry(name, 0, false, false));
+        }
+        table.insert_sorted(dir_entry("charlie", 0, false, false));
+
+        let names: Vec<String> = table
+            .query_window(0, 10)
+            .rows
+            .into_iter()
+            .map(|r| r.name)
+            .collect();
+        assert_eq!(names, vec!["alpha", "bravo", "charlie", "delta"]);
+    }
+
+    /// Stable-ID invariant, table-level (session doesn't expose ids, so this
+    /// is the direct check the Task 4.5 brief calls for): `insert_sorted`/
+    /// `remove_by_name_sorted` on ONE entry never disturb another live
+    /// entry's [`EntryId`] or its data.
+    #[test]
+    fn insert_sorted_and_remove_by_name_sorted_preserve_other_entry_ids() {
+        let mut table = ListingTable::from_rows(Vec::new());
+        let alpha = table.insert(dir_entry("alpha", 0, false, false));
+        let beta = table.insert(dir_entry("beta", 1, false, false));
+        let gamma = table.insert(dir_entry("gamma", 2, false, false));
+
+        table.insert_sorted(dir_entry("almost", 3, false, false));
+        assert_eq!(
+            table.get(alpha).map(|r| r.name().to_owned()),
+            Some("alpha".to_owned())
+        );
+        assert_eq!(
+            table.get(beta).map(|r| r.name().to_owned()),
+            Some("beta".to_owned())
+        );
+        assert_eq!(
+            table.get(gamma).map(|r| r.name().to_owned()),
+            Some("gamma".to_owned())
+        );
+
+        let removed = table.remove_by_name_sorted(&VfsName::from("beta"));
+        assert_eq!(removed, Some(beta));
+        assert!(table.get(beta).is_none());
+        assert_eq!(
+            table.get(alpha).map(|r| r.name().to_owned()),
+            Some("alpha".to_owned())
+        );
+        assert_eq!(
+            table.get(gamma).map(|r| r.name().to_owned()),
+            Some("gamma".to_owned())
+        );
+        assert_eq!(names_in_window(&table), vec!["almost", "alpha", "gamma"]);
+    }
+
+    #[test]
+    fn remove_by_name_sorted_returns_none_when_absent() {
+        let mut table = ListingTable::from_rows(Vec::new());
+        table.insert(dir_entry("alpha", 0, false, false));
+        assert!(table
+            .remove_by_name_sorted(&VfsName::from("missing"))
+            .is_none());
+        assert_eq!(table.len(), 1);
+    }
+
+    #[test]
+    fn insert_sorted_re_derives_active_filter() {
+        let mut table = ListingTable::from_rows(Vec::new());
+        table.insert(dir_entry("report.pdf", 0, false, false));
+        table.set_filter("rep");
+        assert_eq!(table.query_window(0, 10).total, 1);
+
+        table.insert_sorted(dir_entry("reportx", 0, false, false));
+        assert_eq!(names_in_window(&table), vec!["report.pdf", "reportx"]);
+        assert_eq!(table.query_window(0, 10).total, 2);
+
+        // A non-matching insert must not appear in the filtered window.
+        table.insert_sorted(dir_entry("unrelated", 0, false, false));
+        assert_eq!(names_in_window(&table), vec!["report.pdf", "reportx"]);
+    }
+
+    /// `apply_patch_batch` (the RESORT_THRESHOLD fallback used by the watch
+    /// worker for large batches) must reach the same final state a
+    /// sequence of individual `insert`/`remove_by_name` calls would.
+    #[test]
+    fn apply_patch_batch_matches_sequential_insert_and_remove() {
+        let mut via_batch = ListingTable::from_rows(Vec::new());
+        for name in ["alpha", "beta", "gamma"] {
+            via_batch.insert(dir_entry(name, 0, false, false));
+        }
+        via_batch.apply_patch_batch(
+            [VfsName::from("beta")],
+            [
+                dir_entry("gamma", 99, false, false), // update
+                dir_entry("delta", 5, false, false),  // new
+            ],
+        );
+
+        let mut via_sequential = ListingTable::from_rows(Vec::new());
+        for name in ["alpha", "beta", "gamma"] {
+            via_sequential.insert(dir_entry(name, 0, false, false));
+        }
+        via_sequential.remove_by_name(&VfsName::from("beta"));
+        via_sequential.remove_by_name(&VfsName::from("gamma"));
+        via_sequential.insert(dir_entry("gamma", 99, false, false));
+        via_sequential.insert(dir_entry("delta", 5, false, false));
+
+        assert_eq!(
+            names_in_window(&via_batch),
+            names_in_window(&via_sequential)
+        );
+        let batch_row = via_batch
+            .query_window(0, 10)
+            .rows
+            .into_iter()
+            .find(|r| r.name == "gamma")
+            .expect("gamma present");
+        assert_eq!(batch_row.size, 99);
+    }
+
+    /// Property: natural_cmp is a total order (antisymmetric, produces
+    /// sorted output when used as a sort comparator) and every
+    /// `(SortKey, SortDirection)` combo keeps the dirs-first invariant and
+    /// yields a view that is sorted per its own comparator.
+    mod sort_properties {
+        use super::*;
+        use proptest::prelude::*;
+
+        fn arb_name() -> impl Strategy<Value = String> {
+            "[a-zA-Z0-9]{1,8}".prop_map(|s| s.to_lowercase())
+        }
+
+        /// Straightforward char-by-char reference implementation of the
+        /// natural comparator — the shape [`natural_cmp`] had before it was
+        /// rewritten to scan bytes for speed. Kept ONLY as the oracle for
+        /// `natural_cmp_matches_char_wise_reference`; production code must
+        /// never call it.
+        fn natural_cmp_reference(a: &str, b: &str) -> Ordering {
+            fn take_run<'a>(
+                s: &'a str,
+                iter: &mut std::iter::Peekable<std::str::CharIndices<'a>>,
+            ) -> &'a str {
+                let Some(&(start, first)) = iter.peek() else {
+                    return "";
+                };
+                if !first.is_ascii_digit() {
+                    return "";
+                }
+                let mut end = start;
+                while let Some(&(idx, ch)) = iter.peek() {
+                    if ch.is_ascii_digit() {
+                        end = idx + ch.len_utf8();
+                        iter.next();
+                    } else {
+                        break;
+                    }
+                }
+                &s[start..end]
+            }
+
+            let mut ac = a.char_indices().peekable();
+            let mut bc = b.char_indices().peekable();
+            loop {
+                match (ac.peek().copied(), bc.peek().copied()) {
+                    (None, None) => return Ordering::Equal,
+                    (None, Some(_)) => return Ordering::Less,
+                    (Some(_), None) => return Ordering::Greater,
+                    (Some((_, ca)), Some((_, cb))) => {
+                        if ca.is_ascii_digit() && cb.is_ascii_digit() {
+                            let a_run = take_run(a, &mut ac);
+                            let b_run = take_run(b, &mut bc);
+                            match compare_digit_runs(a_run.as_bytes(), b_run.as_bytes()) {
+                                Ordering::Equal => continue,
+                                other => return other,
+                            }
+                        } else if ca != cb {
+                            return ca.cmp(&cb);
+                        } else {
+                            ac.next();
+                            bc.next();
+                        }
+                    }
+                }
+            }
+        }
+
+        /// Names built from a deliberately tiny, collision-heavy alphabet:
+        /// digits (so digit runs, leading zeros and run-length ties are
+        /// common), a couple of letters, a dot, and multi-byte characters
+        /// that share leading UTF-8 bytes (`é`/`è`, `日`/`本`) — the case
+        /// where a byte-wise comparison would diverge from a char-wise one
+        /// if UTF-8 were not order-preserving.
+        fn arb_tricky_name() -> impl Strategy<Value = String> {
+            prop::collection::vec(
+                prop::sample::select(vec![
+                    "0", "1", "2", "9", "a", "b", ".", "é", "è", "日", "本",
+                ]),
+                0..8,
+            )
+            .prop_map(|parts| parts.concat())
+        }
+
+        proptest! {
+            /// The byte-scanning [`natural_cmp`] must order every pair
+            /// exactly as the char-by-char reference does.
+            #[test]
+            fn natural_cmp_matches_char_wise_reference(
+                a in arb_tricky_name(),
+                b in arb_tricky_name(),
+            ) {
+                prop_assert_eq!(
+                    natural_cmp(&a, &b),
+                    natural_cmp_reference(&a, &b),
+                    "byte-wise natural_cmp diverged from the char-wise reference on \
+                     {:?} vs {:?}", a, b
+                );
+            }
+
+            #[test]
+            fn natural_cmp_is_antisymmetric_on_tricky_names(
+                a in arb_tricky_name(),
+                b in arb_tricky_name(),
+            ) {
+                prop_assert_eq!(natural_cmp(&a, &b), natural_cmp(&b, &a).reverse());
+            }
+
+            #[test]
+            fn natural_cmp_is_antisymmetric(a in arb_name(), b in arb_name()) {
+                prop_assert_eq!(natural_cmp(&a, &b), natural_cmp(&b, &a).reverse());
+            }
+
+            #[test]
+            fn natural_cmp_sorted_output_is_sorted(
+                mut names in prop::collection::vec(arb_name(), 0..30),
+            ) {
+                names.sort_by(|a, b| natural_cmp(a, b));
+                prop_assert!(
+                    names.windows(2).all(|w| natural_cmp(&w[0], &w[1]) != Ordering::Greater)
+                );
+            }
+        }
+
+        fn arb_row() -> impl Strategy<Value = Row> {
+            (
+                any::<bool>(),
+                "[a-zA-Z0-9]{1,6}",
+                0u64..10_000,
+                prop::option::of(0i64..10_000),
+            )
+                .prop_map(|(is_dir, name, size, mtime)| Row {
+                    name,
+                    size: if is_dir { 0 } else { size },
+                    is_dir,
+                    is_symlink: false,
+                    is_hidden: false,
+                    mtime,
+                })
+        }
+
+        const ALL_KEYS: [SortKey; 4] = [SortKey::Name, SortKey::Ext, SortKey::Size, SortKey::Mtime];
+        const ALL_DIRECTIONS: [SortDirection; 2] = [SortDirection::Asc, SortDirection::Desc];
+
+        proptest! {
+            #[test]
+            fn all_eight_combos_keep_dirs_first_and_stay_sorted(
+                rows in prop::collection::vec(arb_row(), 0..25),
+            ) {
+                for key in ALL_KEYS {
+                    for direction in ALL_DIRECTIONS {
+                        let mut table = ListingTable::from_rows(rows.clone());
+                        table.set_sort(key, direction);
+
+                        // Dirs-first: once a file is seen, no dir may follow.
+                        let mut seen_file = false;
+                        for &id in &table.view {
+                            if columns_is_dir(&table.columns, id) {
+                                prop_assert!(
+                                    !seen_file,
+                                    "dir found after a file for {:?}/{:?}", key, direction
+                                );
+                            } else {
+                                seen_file = true;
+                            }
+                        }
+
+                        // Sorted per the active comparator: no adjacent pair inverted.
+                        for pair in table.view.windows(2) {
+                            let ord = sorted_view_order(&table.columns, key, direction, pair[0], pair[1]);
+                            prop_assert_ne!(
+                                ord, Ordering::Greater,
+                                "unsorted pair for {:?}/{:?}", key, direction
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Task 7.5: the precomputed natural-order sort key.
+    ///
+    /// [`encode_natural_key`]'s entire contract is that PLAIN byte order
+    /// over its output is [`natural_cmp_bytes`]'s order. A wrong key would
+    /// neither crash nor look obviously wrong — it would silently reorder
+    /// the product's primary sort — so these hold the encoding against the
+    /// comparator sign for sign over adversarial input, rather than merely
+    /// checking that a sorted list came back sorted.
+    ///
+    /// The comparator on the right-hand side of every assertion is the
+    /// untouched, columns-only [`natural_cmp_bytes`]: the key is never
+    /// allowed to define its own correctness.
+    mod natural_key_properties {
+        use super::*;
+        use proptest::prelude::*;
+
+        /// Unbounded [`KeyOut`]: these tests compare WHOLE keys, with no
+        /// inline truncation, so an encoding bug cannot hide behind the
+        /// columns fallback. Production's bounded sink ([`InlineKey`]) runs
+        /// the exact same encoder.
+        impl KeyOut for Vec<u8> {
+            fn put(&mut self, byte: u8) {
+                self.push(byte);
+            }
+
+            fn is_full(&self) -> bool {
+                false
+            }
+        }
+
+        fn encoded(name: &[u8]) -> Vec<u8> {
+            let mut out = Vec::new();
+            encode_natural_key(name, &mut out);
+            out
+        }
+
+        /// Order of two names by their encoded keys alone — a plain byte
+        /// comparison, exactly what the production comparator runs over the
+        /// inline prefix.
+        fn key_cmp(a: &[u8], b: &[u8]) -> Ordering {
+            encoded(a).cmp(&encoded(b))
+        }
+
+        /// Fragments chosen for the encoding's every structural decision:
+        /// bare digits and multi-digit runs (value ordering), leading-zero
+        /// runs (`0` vs `00` vs `007`), letters and punctuation on both
+        /// sides of the ASCII digit block, the two escaped control bytes,
+        /// and multi-byte UTF-8.
+        ///
+        /// `/` (`0x2f`) and `:` (`0x3a`) are in here deliberately and are
+        /// not decoration: they are the bytes IMMEDIATELY below and above
+        /// the digit class, so they are the only inputs that can catch a
+        /// [`DIGIT_MARK`] which drifted one byte off the class it stands
+        /// for. Without them, moving the marker to `0x2f` passes every
+        /// other property in this module.
+        fn arb_key_fragment() -> impl Strategy<Value = String> {
+            prop::sample::select(vec![
+                "0", "00", "007", "1", "01", "9", "10", "99", "100", "a", "b", ".", "_", "!", "-",
+                "/", ":", "é", "日", "\u{0}", "\u{1}", "\u{2}",
+            ])
+            .prop_map(str::to_owned)
+        }
+
+        fn arb_key_name() -> impl Strategy<Value = String> {
+            prop::collection::vec(arb_key_fragment(), 0..10).prop_map(|parts| parts.concat())
+        }
+
+        /// Names long enough that their key straddles [`INLINE_KEY`], built
+        /// from a shared prefix so that pairs which differ ONLY past the
+        /// inline boundary (the case the truncation fallback exists for)
+        /// are common instead of astronomically unlikely.
+        fn arb_boundary_pair() -> impl Strategy<Value = (String, String)> {
+            (
+                prop::collection::vec(arb_key_fragment(), 6..14),
+                prop::collection::vec(arb_key_fragment(), 0..6),
+                prop::collection::vec(arb_key_fragment(), 0..6),
+            )
+                .prop_map(|(shared, a_tail, b_tail)| {
+                    let prefix = shared.concat();
+                    (
+                        format!("{prefix}{}", a_tail.concat()),
+                        format!("{prefix}{}", b_tail.concat()),
+                    )
+                })
+        }
+
+        proptest! {
+            /// THE equivalence property, over arbitrary bytes — including
+            /// sequences that are not valid UTF-8 at all, which real Linux
+            /// filenames can be.
+            #[test]
+            fn encoded_key_order_matches_natural_cmp_on_arbitrary_bytes(
+                a in prop::collection::vec(any::<u8>(), 0..24),
+                b in prop::collection::vec(any::<u8>(), 0..24),
+            ) {
+                prop_assert_eq!(
+                    key_cmp(&a, &b),
+                    natural_cmp_bytes(&a, &b),
+                    "encoded-key order diverged from natural_cmp on {:?} vs {:?}", a, b
+                );
+            }
+
+            /// The same equivalence over the collision-heavy alphabet: raw
+            /// random bytes almost never share a prefix, so digit runs,
+            /// leading zeros and digit/letter boundaries only get real
+            /// coverage from a narrow alphabet.
+            #[test]
+            fn encoded_key_order_matches_natural_cmp_on_digit_heavy_names(
+                a in arb_key_name(),
+                b in arb_key_name(),
+            ) {
+                prop_assert_eq!(
+                    key_cmp(a.as_bytes(), b.as_bytes()),
+                    natural_cmp(&a, &b),
+                    "encoded-key order diverged from natural_cmp on {:?} vs {:?}", a, b
+                );
+            }
+
+            /// Pairs sharing a long prefix — where the comparison is
+            /// decided (if at all) deep inside the key, past the inline
+            /// buffer.
+            #[test]
+            fn encoded_key_order_matches_natural_cmp_past_the_inline_boundary(
+                (a, b) in arb_boundary_pair(),
+            ) {
+                prop_assert_eq!(
+                    key_cmp(a.as_bytes(), b.as_bytes()),
+                    natural_cmp(&a, &b),
+                    "encoded-key order diverged from natural_cmp on {:?} vs {:?}", a, b
+                );
+            }
+
+            /// The invariant [`NameKey`]'s zero padding rests on: no
+            /// encoded key byte is ever `0x00`, so padding is strictly
+            /// below every real byte and "the key ended here" orders first.
+            #[test]
+            fn encoded_keys_never_contain_a_zero_byte(
+                name in prop::collection::vec(any::<u8>(), 0..40),
+            ) {
+                prop_assert!(
+                    !encoded(&name).contains(&0),
+                    "encoded key for {:?} contains a 0x00 byte", name
+                );
+            }
+
+            /// Distinct names must never encode to the same key: an
+            /// aliasing pair would compare `Equal` where `natural_cmp`
+            /// separates them, and the id tie-break would then decide a
+            /// user-visible order that the name comparison should have.
+            #[test]
+            fn distinct_names_never_alias_to_the_same_key(
+                a in arb_key_name(),
+                b in arb_key_name(),
+            ) {
+                prop_assume!(a != b);
+                prop_assert_ne!(
+                    encoded(a.as_bytes()), encoded(b.as_bytes()),
+                    "{:?} and {:?} encode to the same key", a, b
+                );
+            }
+
+            /// The CACHED key path (inline buffer, zero padding, truncation
+            /// fallback), not just the encoder: two entries, compared
+            /// through the production comparator, must order exactly as
+            /// `natural_cmp` over their casefolded names does. Names run
+            /// long enough that truncated-vs-inline and truncated-vs-
+            /// truncated pairs both occur.
+            #[test]
+            fn cached_key_comparison_matches_natural_cmp_including_truncated_keys(
+                (a, b) in arb_boundary_pair(),
+            ) {
+                let table = ListingTable::from_rows(vec![
+                    Row { name: a.clone(), size: 0, is_dir: false, is_symlink: false,
+                          is_hidden: false, mtime: None },
+                    Row { name: b.clone(), size: 0, is_dir: false, is_symlink: false,
+                          is_hidden: false, mtime: None },
+                ]);
+                let columns = &table.columns;
+                let expected = natural_cmp(&a.to_lowercase(), &b.to_lowercase());
+                prop_assert_eq!(
+                    sorted_view_order(columns, SortKey::Name, SortDirection::Asc,
+                                      EntryId(0), EntryId(1)),
+                    expected,
+                    "cached-key comparator diverged from natural_cmp on {:?} vs {:?}", a, b
+                );
+                prop_assert_eq!(
+                    sort_row_order(columns, SortKey::Name, SortDirection::Asc,
+                                   &SortRow::for_id(columns, EntryId(0)),
+                                   &SortRow::for_id(columns, EntryId(1))),
+                    expected.then(Ordering::Less),
+                    "decorated comparator diverged from natural_cmp on {:?} vs {:?}", a, b
+                );
+            }
+
+            /// Full-sort equivalence over digit-heavy, boundary-length
+            /// names: the view a real `set_sort` produces must equal the
+            /// one the columns-only reference comparator produces, for
+            /// every sort key and direction.
+            #[test]
+            fn sorting_by_encoded_keys_equals_sorting_by_the_reference_comparator(
+                names in prop::collection::vec(arb_key_name(), 0..40),
+                dirs in prop::collection::vec(any::<bool>(), 0..40),
+            ) {
+                let rows: Vec<Row> = names
+                    .iter()
+                    .enumerate()
+                    .map(|(i, name)| Row {
+                        name: name.clone(),
+                        size: (i % 3) as u64,
+                        is_dir: dirs.get(i).copied().unwrap_or(false),
+                        is_symlink: false,
+                        is_hidden: false,
+                        mtime: Some((i % 4) as i64),
+                    })
+                    .collect();
+
+                for key in [SortKey::Name, SortKey::Ext, SortKey::Size, SortKey::Mtime] {
+                    for direction in [SortDirection::Asc, SortDirection::Desc] {
+                        let mut table = ListingTable::from_rows(rows.clone());
+                        table.set_sort(key, direction);
+
+                        let mut reference: Vec<EntryId> = table
+                            .columns
+                            .occupied
+                            .iter()
+                            .enumerate()
+                            .filter_map(|(i, live)| live.then_some(EntryId(i as u32)))
+                            .collect();
+                        let columns = &table.columns;
+                        reference.sort_unstable_by(|a, b| {
+                            reference_view_order_total(columns, key, direction, *a, *b)
+                        });
+
+                        prop_assert_eq!(
+                            &table.view, &reference,
+                            "key-sorted view diverged from the reference for {:?}/{:?}",
+                            key, direction
+                        );
+                    }
+                }
+            }
+        }
+
+        /// The digit-run rules, pinned as literal examples so the report's
+        /// description of the encoding stays checkable: value before
+        /// length, leading zeros as a tie-break only, and a digit run
+        /// ordering against a neighbouring letter by plain byte class.
+        #[test]
+        fn encoded_key_pins_the_digit_run_rules() {
+            let cases: [(&str, &str, Ordering); 11] = [
+                // Value first: a longer number is a bigger number.
+                ("file9", "file10", Ordering::Less),
+                // ...regardless of how the digits are padded.
+                ("file0009", "file10", Ordering::Less),
+                // Equal value, different run length: shorter run first.
+                ("file2", "file02", Ordering::Less),
+                ("file02", "file002", Ordering::Less),
+                // All-zero runs have value zero and still tie-break by length.
+                ("a0", "a00", Ordering::Less),
+                ("a00", "a1", Ordering::Less),
+                // Digit/non-digit boundary: the run compares by byte class
+                // against the neighbour — including the two bytes that
+                // bracket the digit block, '/' (0x2f) and ':' (0x3a).
+                ("a1", "a_", Ordering::Less),
+                ("a1", "a!", Ordering::Greater),
+                ("a1", "a:", Ordering::Less),
+                ("a1", "a/", Ordering::Greater),
+                // A longer run outranks a letter that ends the other run.
+                ("a12", "a1c", Ordering::Greater),
+            ];
+            for (a, b, expected) in cases {
+                assert_eq!(
+                    natural_cmp(a, b),
+                    expected,
+                    "the reference comparator changed: {a:?} vs {b:?}"
+                );
+                assert_eq!(
+                    key_cmp(a.as_bytes(), b.as_bytes()),
+                    expected,
+                    "encoded-key order disagrees on {a:?} vs {b:?}"
+                );
+            }
+        }
+
+        /// [`put_run_len`]'s LONG form and [`decimal_digits`] — the branch
+        /// no generator in this suite otherwise reaches, because none of
+        /// them produces a digit run longer than ~30 bytes.
+        ///
+        /// It is reachable in practice and it is not an equivalent branch:
+        /// ext4 caps a name at 255 bytes, so 254 consecutive digits is a
+        /// legal filename, and a run's length bytes land inside the first
+        /// [`INLINE_KEY`] bytes, where they decide ordering outright. Delete
+        /// the long form (raise [`LONG_RUN`] above every length tested here)
+        /// and the short form's `len as u8 + 1` wraps at `len >= 255`,
+        /// emitting `0x00` — which both destroys the zero-free invariant the
+        /// trailing-zero padding argument rests on and, at `len == 254`,
+        /// collides with [`LONG_RUN_MARK`].
+        ///
+        /// Every ordered pair of the corpus, both directions, against
+        /// [`natural_cmp_bytes`].
+        #[test]
+        fn encoded_key_order_matches_natural_cmp_on_very_long_digit_runs() {
+            fn digits(digit: char, len: usize, zeros: usize) -> String {
+                let mut name = String::new();
+                name.extend(std::iter::repeat_n('0', zeros));
+                name.extend(std::iter::repeat_n(digit, len.saturating_sub(zeros)));
+                name
+            }
+
+            let mut names: Vec<String> = vec!["0".to_owned(), "9".to_owned(), "a".to_owned()];
+            // Run lengths bracketing every boundary the encoding has: the
+            // last short form (253), the first long form (254), the length
+            // whose short form would wrap a `u8` (255), and two lengths
+            // whose decimal digit COUNT differs (999 / 1000), so
+            // `decimal_digits`' own width handling is exercised too.
+            for len in [253usize, 254, 255, 999, 1000] {
+                for zeros in [0usize, 1, len / 2] {
+                    for digit in ['1', '7'] {
+                        let run = digits(digit, len, zeros);
+                        names.push(run.clone());
+                        names.push(format!("a{run}"));
+                        names.push(format!("{run}a"));
+                        names.push(format!("a{run}b"));
+                    }
+                }
+            }
+
+            for a in &names {
+                for b in &names {
+                    assert_eq!(
+                        key_cmp(a.as_bytes(), b.as_bytes()),
+                        natural_cmp(a, b),
+                        "encoded-key order diverged from natural_cmp on a {}-byte name \
+                         vs a {}-byte name",
+                        a.len(),
+                        b.len()
+                    );
+                }
+            }
+
+            // The zero-free invariant, stated directly: it is what lets
+            // `inline_key_cmp` treat `0x00` padding as end-of-key.
+            for name in &names {
+                assert!(
+                    !encoded(name.as_bytes()).contains(&0u8),
+                    "a {}-byte name's encoded key must stay zero-free",
+                    name.len()
+                );
+            }
+        }
+
+        /// [`decimal_digits`] alone, at the widths [`put_run_len`]'s long
+        /// form feeds it — including `usize::MAX`, which is what makes the
+        /// [`MAX_DECIMAL_DIGITS`] buffer's width claim checkable.
+        #[test]
+        fn decimal_digits_renders_into_the_tail_of_the_buffer() {
+            for value in [0usize, 1, 9, 10, 254, 255, 999, 1_000, usize::MAX] {
+                let mut buf = [0u8; MAX_DECIMAL_DIGITS];
+                let count = decimal_digits(value, &mut buf);
+                let rendered = buf
+                    .get(MAX_DECIMAL_DIGITS - count..)
+                    .map(|tail| String::from_utf8_lossy(tail).into_owned())
+                    .unwrap_or_default();
+                assert_eq!(rendered, value.to_string(), "wrong decimal for {value}");
+                assert!(count <= MAX_DECIMAL_DIGITS, "{value} overflowed the buffer");
+            }
+        }
+
+        /// The hostile-filename fixtures (`helm_testkit::hostile`) as an
+        /// adversarial corpus: embedded newlines, trailing dots/spaces,
+        /// NFC/NFD pairs, emoji, and (on Linux) genuinely non-UTF-8 bytes.
+        /// Every ordered pair, both directions, against the reference.
+        #[test]
+        fn encoded_key_order_matches_natural_cmp_on_hostile_fixture_names() {
+            let names: Vec<String> = helm_testkit::fixtures()
+                .iter()
+                .map(|fixture| fixture.name.display().to_lowercase())
+                .chain([
+                    "stress_000001.dat".to_owned(),
+                    "img_20230115_143022.jpg".to_owned(),
+                ])
+                .collect();
+            assert!(names.len() > 5, "the hostile corpus should not be empty");
+
+            for a in &names {
+                for b in &names {
+                    assert_eq!(
+                        key_cmp(a.as_bytes(), b.as_bytes()),
+                        natural_cmp(a, b),
+                        "encoded-key order diverged from natural_cmp on {a:?} vs {b:?}"
+                    );
+                }
+            }
+        }
+
+        /// Truncation (spill) rate on the two corpora the §3 budgets are
+        /// measured against. The stress fixture is the one that matters for
+        /// the budget: its keys must all fit inline, or the re-sort would
+        /// pay a columns fallback on entries that used to be handled
+        /// entirely from cache. The hostile corpus is checked for
+        /// correctness, not fit — a truncated key there is fine, and this
+        /// records that they in fact fit too.
+        #[test]
+        fn budget_corpus_names_encode_within_the_inline_key() {
+            for i in [0usize, 1, 999, 99_999] {
+                let name = format!("stress_{i:06}.dat");
+                let key = NameKey::new(false, &name);
+                assert!(
+                    !key.is_truncated(),
+                    "stress fixture name {name:?} must encode within {INLINE_KEY} bytes"
+                );
+            }
+
+            for fixture in helm_testkit::fixtures() {
+                let name = fixture.name.display().to_lowercase();
+                let key = NameKey::new(false, &name);
+                assert!(
+                    !key.is_truncated(),
+                    "hostile fixture {name:?} unexpectedly truncated"
+                );
+            }
+        }
+    }
+
+    // -- Task 7.2: incremental sorted-view maintenance -------------------
+
+    /// The safety net for landing enumeration batches by MERGING each batch
+    /// into the already-sorted view instead of re-sorting the whole
+    /// accumulation: the incrementally-built view must be byte-identical to
+    /// the one a single full [`ListingTable::rebuild_view`] produces — same
+    /// ids, same order — for every sort key/direction, every batch size, and
+    /// with or without an active filter.
+    ///
+    /// Byte-identical (not merely "equivalently ordered") is the right bar:
+    /// both tables push the same rows in the same order, so they assign the
+    /// same [`EntryId`]s, and the merge comparator ([`view_order_total`]) is
+    /// the same total order the stable full sort is equivalent to. Any
+    /// divergence — a mis-placed tie, a dropped id, a stale filter — shows
+    /// up here.
+    mod incremental_merge_properties {
+        use super::*;
+        use proptest::prelude::*;
+
+        const ALL_KEYS: [SortKey; 4] = [SortKey::Name, SortKey::Ext, SortKey::Size, SortKey::Mtime];
+        const ALL_DIRECTIONS: [SortDirection; 2] = [SortDirection::Asc, SortDirection::Desc];
+
+        /// Deliberately narrow name/size/mtime alphabets: collisions (equal
+        /// names, equal sizes, absent mtimes) are exactly where a merge can
+        /// place a tie differently from a full re-sort, so they must be
+        /// common, not rare.
+        fn arb_row() -> impl Strategy<Value = Row> {
+            (
+                any::<bool>(),
+                "[aB0-2.]{1,4}",
+                0u64..4,
+                prop::option::of(0i64..4),
+                any::<bool>(),
+            )
+                .prop_map(|(is_dir, name, size, mtime, is_hidden)| Row {
+                    name,
+                    size: if is_dir { 0 } else { size },
+                    is_dir,
+                    is_symlink: false,
+                    is_hidden,
+                    mtime,
+                })
+        }
+
+        /// Land `rows` into a fresh table `batch` entries at a time, with
+        /// `sort` (and optionally `filter`) active THROUGHOUT — the shape
+        /// `ListingSession`'s worker produces.
+        fn landed_in_batches(
+            rows: &[Row],
+            batch: usize,
+            key: SortKey,
+            direction: SortDirection,
+            filter: Option<&str>,
+        ) -> ListingTable {
+            let mut table = ListingTable::empty();
+            table.set_sort(key, direction);
+            if let Some(pattern) = filter {
+                table.set_filter(pattern);
+            }
+            for chunk in rows.chunks(batch.max(1)) {
+                table.insert_batch(chunk.iter().cloned().map(entry_from_row));
+            }
+            table
+        }
+
+        /// The reference: every row present up front, one full re-sort.
+        fn built_at_once(
+            rows: &[Row],
+            key: SortKey,
+            direction: SortDirection,
+            filter: Option<&str>,
+        ) -> ListingTable {
+            let mut table = ListingTable::from_rows(rows.to_vec());
+            table.set_sort(key, direction);
+            if let Some(pattern) = filter {
+                table.set_filter(pattern);
+            }
+            table
+        }
+
+        proptest! {
+            #[test]
+            fn batched_landing_equals_one_full_rebuild(
+                rows in prop::collection::vec(arb_row(), 0..160),
+                batch in 1usize..48,
+            ) {
+                for key in ALL_KEYS {
+                    for direction in ALL_DIRECTIONS {
+                        let incremental = landed_in_batches(&rows, batch, key, direction, None);
+                        let reference = built_at_once(&rows, key, direction, None);
+                        prop_assert_eq!(
+                            &incremental.view, &reference.view,
+                            "batched landing diverged from a full re-sort for {:?}/{:?} \
+                             at batch size {}", key, direction, batch
+                        );
+                        prop_assert_eq!(incremental.len(), reference.len());
+                    }
+                }
+            }
+
+            /// Glob patterns take a different matcher (indexed backtracking
+            /// over `char`s, whole-name rather than substring semantics), so
+            /// the incremental splice has to be pinned separately: a
+            /// substring pattern that happened to be monotone in a way glob
+            /// is not would sail through the test above.
+            #[test]
+            fn batched_landing_under_an_active_glob_filter_equals_full_rebuild(
+                rows in prop::collection::vec(arb_row(), 0..160),
+                batch in 1usize..48,
+                pattern in "[aB0-2.]{0,2}[*?][aB0-2.*?]{0,2}",
+            ) {
+                for key in ALL_KEYS {
+                    for direction in ALL_DIRECTIONS {
+                        let incremental =
+                            landed_in_batches(&rows, batch, key, direction, Some(&pattern));
+                        let reference = built_at_once(&rows, key, direction, Some(&pattern));
+                        prop_assert_eq!(&incremental.view, &reference.view);
+                        prop_assert_eq!(
+                            &incremental.filtered, &reference.filtered,
+                            "the active glob filter must stay correct across merged \
+                             batches for {:?}/{:?} at batch size {}", key, direction, batch
+                        );
+                    }
+                }
+            }
+
+            #[test]
+            fn batched_landing_under_an_active_filter_equals_full_rebuild(
+                rows in prop::collection::vec(arb_row(), 0..160),
+                batch in 1usize..48,
+                pattern in "[aB0-2.]{1,2}",
+            ) {
+                for key in ALL_KEYS {
+                    for direction in ALL_DIRECTIONS {
+                        let incremental =
+                            landed_in_batches(&rows, batch, key, direction, Some(&pattern));
+                        let reference = built_at_once(&rows, key, direction, Some(&pattern));
+                        prop_assert_eq!(&incremental.view, &reference.view);
+                        prop_assert_eq!(
+                            &incremental.filtered, &reference.filtered,
+                            "the active filter must stay correct across merged batches \
+                             for {:?}/{:?}", key, direction
+                        );
+                    }
+                }
+            }
+        }
+
+        /// Recycled slots are the one case where a merged batch can carry an
+        /// [`EntryId`] LOWER than ids already in the view — so the merge's
+        /// tie-break must be [`view_order_total`]'s id order, exactly as the
+        /// stable full re-sort's is, not "appended last wins".
+        #[test]
+        fn batch_landing_into_a_table_with_recycled_slots_matches_full_rebuild() {
+            let mut table = ListingTable::empty();
+            for name in ["b", "d", "f", "h"] {
+                table.insert(dir_entry(name, 0, false, false));
+            }
+            // Frees slots 1 and 2, which the next pushes will recycle.
+            table.remove_by_name(&VfsName::from("d"));
+            table.remove_by_name(&VfsName::from("f"));
+
+            table.insert_batch([
+                dir_entry("a", 0, false, false),
+                dir_entry("d", 0, false, false),
+                dir_entry("g", 0, false, false),
+            ]);
+
+            let incremental = table.view.clone();
+            table.rebuild_view();
+            assert_eq!(
+                incremental, table.view,
+                "merging a batch into a table with recycled slots must match a full re-sort"
+            );
+            assert_eq!(names_in_window(&table), vec!["a", "b", "d", "g", "h"]);
+        }
+
+        /// The same recycled-slot case with a filter active: `filtered` is
+        /// now spliced incrementally too, so a recycled id landing BELOW ids
+        /// already in `filtered` has to find its place by the same
+        /// comparator, not by arrival order.
+        #[test]
+        fn batch_landing_with_recycled_slots_and_an_active_filter_matches_full_rebuild() {
+            for pattern in ["a", "*a*", "?a"] {
+                let mut table = ListingTable::empty();
+                for name in ["ba", "da", "fa", "ha"] {
+                    table.insert(dir_entry(name, 0, false, false));
+                }
+                table.remove_by_name(&VfsName::from("da"));
+                table.remove_by_name(&VfsName::from("fa"));
+                table.set_filter(pattern);
+
+                table.insert_batch([
+                    dir_entry("aa", 0, false, false),
+                    dir_entry("da", 0, false, false),
+                    dir_entry("zz", 0, false, false),
+                ]);
+
+                let incremental = table.filtered.clone();
+                let mut reference = table.clone();
+                reference.rebuild_view();
+                assert_eq!(
+                    incremental, reference.filtered,
+                    "incremental filtered view diverged from a full recompute for {pattern:?}"
+                );
+                assert!(
+                    incremental.is_some_and(|ids| ids.iter().all(|id| table.view.contains(id))),
+                    "filtered must stay a subset of view for {pattern:?}"
+                );
+            }
+        }
+    }
+
+    /// The safety net for the group-7 fix round's MAJOR finding: an active
+    /// filter must be maintained by the same incremental splice the sorted
+    /// view is, not re-derived from the whole accumulated view per landed
+    /// batch.
+    ///
+    /// This counts per-entry pattern evaluations
+    /// ([`FilterMatcher::matches`]) instead of timing anything, so it is a
+    /// deterministic assertion about ALGORITHMIC work — no wall clock, no
+    /// tolerance, nothing for a loaded CI host to make flaky. Restoring
+    /// `rederive_filter` in [`ListingTable::merge_into_view`] fails it
+    /// immediately: landing n entries in batches of B re-evaluates the whole
+    /// accumulated view every batch, i.e. `n²/2B` matches instead of n
+    /// (at n = 8000, B = 128 that is 258 048 against 8 000).
+    mod filtered_enumeration_scaling {
+        use super::*;
+
+        const BATCH: usize = 128;
+
+        /// `n` rows, half of them matching both patterns under test and half
+        /// matching neither, in scrambled order — a filter that matched
+        /// everything (or nothing) could hide a cost that scales with the
+        /// SURVIVING subset rather than with the view.
+        fn scaling_rows(n: usize) -> Vec<Row> {
+            (0..n)
+                .map(|i| {
+                    let name = if i % 2 == 0 {
+                        format!("stress_{:06}.dat", n - i)
+                    } else {
+                        format!("other_{:06}.bin", n - i)
+                    };
+                    Row {
+                        name,
+                        size: i as u64,
+                        is_dir: false,
+                        is_symlink: false,
+                        is_hidden: false,
+                        mtime: None,
+                    }
+                })
+                .collect()
+        }
+
+        /// Land `n` rows `BATCH` at a time with `pattern` active throughout,
+        /// returning the table and the number of per-entry pattern
+        /// evaluations that took.
+        fn land_filtered(n: usize, pattern: &str) -> (ListingTable, u64) {
+            let rows = scaling_rows(n);
+            let mut table = ListingTable::empty();
+            table.set_filter(pattern);
+            reset_filter_match_calls();
+            for chunk in rows.chunks(BATCH) {
+                table.insert_batch(chunk.iter().cloned().map(entry_from_row));
+            }
+            let calls = filter_match_calls();
+            (table, calls)
+        }
+
+        #[test]
+        fn landing_a_batch_evaluates_the_filter_once_per_landed_entry_not_once_per_view_entry() {
+            for pattern in ["dat", "*.dat"] {
+                let mut counts = Vec::new();
+                for n in [1_000usize, 2_000, 4_000, 8_000] {
+                    let (table, calls) = land_filtered(n, pattern);
+                    assert_eq!(
+                        calls, n as u64,
+                        "landing {n} entries under {pattern:?} in batches of {BATCH} must \
+                         evaluate the pattern exactly {n} times; {calls} means the filter is \
+                         being re-derived from the accumulated view per batch (n²/2B)"
+                    );
+
+                    // ...and the cheap answer must still be the right one.
+                    let incremental = table.filtered.clone();
+                    let mut reference = table.clone();
+                    reference.rebuild_view();
+                    assert_eq!(
+                        incremental, reference.filtered,
+                        "incrementally spliced filtered view diverged from a full \
+                         recompute at n = {n} under {pattern:?}"
+                    );
+                    assert_eq!(
+                        table.query_window(0, u32::MAX).total,
+                        n as u64 / 2,
+                        "half the fixture names match {pattern:?}"
+                    );
+                    counts.push(calls);
+                }
+
+                for pair in counts.windows(2) {
+                    let (small, large) = (pair[0], pair[1]);
+                    assert!(
+                        large <= small.saturating_mul(2),
+                        "doubling the entry count must at most double the filter work \
+                         under {pattern:?}, got {small} -> {large}"
+                    );
+                }
+            }
+        }
+
+        /// The same property for the watch-patch path
+        /// ([`ListingTable::insert_sorted`]): k single-entry inserts under an
+        /// active filter must cost k pattern evaluations, not k full passes.
+        #[test]
+        fn a_single_sorted_insert_evaluates_the_filter_once_not_once_per_view_entry() {
+            for pattern in ["dat", "*.dat"] {
+                let (mut table, _) = land_filtered(2_000, pattern);
+                reset_filter_match_calls();
+                for i in 0..16 {
+                    table.insert_sorted(entry_from_row(Row {
+                        name: format!("patched_{i:03}.dat"),
+                        size: 0,
+                        is_dir: false,
+                        is_symlink: false,
+                        is_hidden: false,
+                        mtime: None,
+                    }));
+                }
+                assert_eq!(
+                    filter_match_calls(),
+                    16,
+                    "16 watch-patch inserts under {pattern:?} must evaluate the pattern 16 \
+                     times, not once per entry in the view"
+                );
+
+                let incremental = table.filtered.clone();
+                let mut reference = table.clone();
+                reference.rebuild_view();
+                assert_eq!(
+                    incremental, reference.filtered,
+                    "insert_sorted's incremental filtered splice diverged from a full \
+                     recompute under {pattern:?}"
+                );
+            }
+        }
+    }
+
+    /// The safety net for [`ListingTable::rebuild_view`] sorting decorated
+    /// [`SortRow`]s instead of bare [`EntryId`]s: the two comparators —
+    /// [`sort_row_order`] over inline keys and [`view_order_total`] over
+    /// ids — must impose the *same* order, so the optimization can never
+    /// change what a user sees.
+    ///
+    /// Names are drawn long enough to straddle [`INLINE_KEY`], because the
+    /// one case where the two comparators can genuinely diverge is a name
+    /// whose encoded key was truncated: [`key_name_cmp`] then has to fall
+    /// back to the columns for any pair that agrees across the whole inline
+    /// prefix. A generator that only produced short names would never
+    /// exercise that branch — nor the mixed truncated/inline pairs, which
+    /// are the subtlest case of all.
+    mod decorated_sort_properties {
+        use super::*;
+        use proptest::prelude::*;
+
+        const ALL_KEYS: [SortKey; 4] = [SortKey::Name, SortKey::Ext, SortKey::Size, SortKey::Mtime];
+        const ALL_DIRECTIONS: [SortDirection; 2] = [SortDirection::Asc, SortDirection::Desc];
+
+        /// Names spanning 1..=`INLINE_KEY * 2` bytes over a narrow
+        /// alphabet: short (inline), exactly at the boundary, and truncated
+        /// keys all occur, and collisions are frequent so ties are common.
+        /// The alphabet keeps digits in it (`0-2`) so digit runs, leading
+        /// zeros and run-length ties — the parts of the key encoding with
+        /// real structure — are common rather than incidental.
+        fn arb_row() -> impl Strategy<Value = Row> {
+            (
+                any::<bool>(),
+                "[aB0-2.]{1,52}",
+                0u64..4,
+                prop::option::of(0i64..4),
+            )
+                .prop_map(|(is_dir, name, size, mtime)| Row {
+                    name,
+                    size: if is_dir { 0 } else { size },
+                    is_dir,
+                    is_symlink: false,
+                    is_hidden: false,
+                    mtime,
+                })
+        }
+
+        proptest! {
+            #[test]
+            fn rebuild_view_matches_the_column_reference_comparator(
+                rows in prop::collection::vec(arb_row(), 0..80),
+            ) {
+                for key in ALL_KEYS {
+                    for direction in ALL_DIRECTIONS {
+                        let mut table = ListingTable::from_rows(rows.clone());
+                        table.set_sort(key, direction);
+
+                        // Reference: the columns-only comparator (never the
+                        // cached `NameKey`s), over exactly the same
+                        // occupied ids.
+                        let mut reference: Vec<EntryId> = table
+                            .columns
+                            .occupied
+                            .iter()
+                            .enumerate()
+                            .filter_map(|(i, live)| live.then_some(EntryId(i as u32)))
+                            .collect();
+                        let columns = &table.columns;
+                        reference.sort_unstable_by(|a, b| {
+                            reference_view_order_total(columns, key, direction, *a, *b)
+                        });
+
+                        prop_assert_eq!(
+                            &table.view, &reference,
+                            "decorated sort diverged from the column reference for {:?}/{:?}",
+                            key, direction
+                        );
+                    }
+                }
+            }
+
+            /// The same equivalence stated at the level of the comparators
+            /// themselves, pair by pair — a sharper failure signal than a
+            /// whole-view mismatch when it does break — and stated for BOTH
+            /// cached-key routes: [`view_order_total`], which fetches keys
+            /// by id (what the enumeration merge's binary searches run),
+            /// and [`sort_row_order`], which reads them out of decorated
+            /// rows (what a full re-sort runs). A stale or wrongly-derived
+            /// `NameKey` fails here even though both cached routes would
+            /// happily agree with each other.
+            #[test]
+            fn cached_keys_agree_with_the_columns_only_reference(
+                rows in prop::collection::vec(arb_row(), 2..24),
+            ) {
+                let table = ListingTable::from_rows(rows);
+                let columns = &table.columns;
+                let ids: Vec<EntryId> = columns
+                    .occupied
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, live)| live.then_some(EntryId(i as u32)))
+                    .collect();
+
+                for key in ALL_KEYS {
+                    for direction in ALL_DIRECTIONS {
+                        for &a in &ids {
+                            for &b in &ids {
+                                let reference =
+                                    reference_view_order_total(columns, key, direction, a, b);
+                                let via_ids = view_order_total(columns, key, direction, a, b);
+                                let via_rows = sort_row_order(
+                                    columns,
+                                    key,
+                                    direction,
+                                    &SortRow::for_id(columns, a),
+                                    &SortRow::for_id(columns, b),
+                                );
+                                prop_assert_eq!(
+                                    via_ids, reference,
+                                    "cached-key comparator disagrees with the column \
+                                     reference on {:?} vs {:?} for {:?}/{:?}",
+                                    a, b, key, direction
+                                );
+                                prop_assert_eq!(
+                                    via_rows, reference,
+                                    "decorated comparator disagrees with the column \
+                                     reference on {:?} vs {:?} for {:?}/{:?}",
+                                    a, b, key, direction
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        /// Slot recycling is the one path that mutates an existing slot's
+        /// cached [`NameKey`] rather than pushing a fresh one, so it is the
+        /// one path where the cache can go stale while every column around
+        /// it is correct. Exercised across BOTH cached fields — a
+        /// long-enough-to-truncate file name becomes a short directory
+        /// name — so a missed refresh shows up as a wrong `dir_rank`, a
+        /// wrong encoded key, or a stale [`NameKey::TRUNCATED`] marker.
+        #[test]
+        fn a_recycled_slot_refreshes_its_cached_key() {
+            let spilled = "z".repeat(INLINE_KEY + 4);
+
+            let mut table = ListingTable::empty();
+            table.insert(dir_entry(&spilled, 0, false, false));
+            table.insert(dir_entry("beta.txt", 0, false, false));
+
+            let freed = table
+                .remove_by_name(&VfsName::from(spilled.as_str()))
+                .expect("the long-named entry must be removable by name");
+            let reused = table.insert(dir_entry("alpha", 0, true, false));
+            assert_eq!(reused, freed, "the freed slot must be the one reused");
+
+            assert_eq!(
+                *key_of(&table.columns, reused),
+                NameKey::new(true, "alpha"),
+                "a recycled slot must carry the NEW entry's cached key"
+            );
+
+            // ...and the resulting order must match the columns-only
+            // reference, i.e. the recycled entry sorts as a directory named
+            // `alpha`, not as the long-named file it replaced.
+            let mut reference: Vec<EntryId> = table
+                .columns
+                .occupied
+                .iter()
+                .enumerate()
+                .filter_map(|(i, live)| live.then_some(EntryId(i as u32)))
+                .collect();
+            let columns = &table.columns;
+            reference.sort_unstable_by(|a, b| {
+                reference_view_order_total(columns, SortKey::Name, SortDirection::Asc, *a, *b)
+            });
+            assert_eq!(table.view, reference);
+            assert_eq!(
+                names_in_window(&table),
+                vec!["alpha".to_owned(), "beta.txt".to_owned()]
+            );
+        }
+
+        /// A key exactly at, one under, and one over [`INLINE_KEY`] — the
+        /// boundary the property generator hits only by chance, pinned
+        /// explicitly so an off-by-one in [`InlineKey`]'s overflow test
+        /// fails deterministically rather than flakily. Digit-free names
+        /// encode 1:1, so their key length IS their byte length.
+        #[test]
+        fn encoded_keys_truncate_exactly_past_the_inline_capacity() {
+            let columns = {
+                let mut table = ListingTable::empty();
+                for len in [INLINE_KEY - 1, INLINE_KEY, INLINE_KEY + 1] {
+                    table.insert(dir_entry(&"a".repeat(len), 0, false, false));
+                }
+                table.columns
+            };
+
+            let under = SortRow::for_id(&columns, EntryId(0));
+            let exact = SortRow::for_id(&columns, EntryId(1));
+            let over = SortRow::for_id(&columns, EntryId(2));
+
+            assert_eq!(under.key.key_len as usize, INLINE_KEY - 1);
+            assert!(!under.key.is_truncated());
+            assert_eq!(exact.key.key_len as usize, INLINE_KEY);
+            assert!(
+                !exact.key.is_truncated(),
+                "a key filling the inline buffer exactly must NOT be marked truncated"
+            );
+            assert!(
+                over.key.is_truncated(),
+                "a key one byte past the inline capacity must be marked truncated"
+            );
+        }
+    }
+
+    // -- Task 4.3: filter views -----------------------------------------
+
+    fn names_in_window(table: &ListingTable) -> Vec<String> {
+        table
+            .query_window(0, u32::MAX)
+            .rows
+            .into_iter()
+            .map(|r| r.name)
+            .collect()
+    }
+
+    #[test]
+    fn substring_filter_matches_anywhere_case_insensitively() {
+        let mut table = ListingTable::from_rows(Vec::new());
+        for name in ["report.pdf", "MyReport.doc", "unrelated.txt"] {
+            table.insert(dir_entry(name, 0, false, false));
+        }
+        table.set_filter("rep");
+        assert_eq!(table.filter(), Some("rep"));
+        assert_eq!(names_in_window(&table), vec!["MyReport.doc", "report.pdf"]);
+    }
+
+    #[test]
+    fn glob_star_txt_matches_whole_name_not_substring() {
+        let mut table = ListingTable::from_rows(Vec::new());
+        for name in ["report.txt", "report.txt.bak", "notes.TXT"] {
+            table.insert(dir_entry(name, 0, false, false));
+        }
+        table.set_filter("*.txt");
+        // Whole-name match: "report.txt.bak" contains ".txt" but doesn't
+        // *end* the match there, so it must not match. Case-insensitive:
+        // "notes.TXT" must match.
+        assert_eq!(names_in_window(&table), vec!["notes.TXT", "report.txt"]);
+    }
+
+    #[test]
+    fn glob_question_mark_matches_exactly_one_char() {
+        let mut table = ListingTable::from_rows(Vec::new());
+        for name in ["a.txt", "ab.txt", "abc.txt"] {
+            table.insert(dir_entry(name, 0, false, false));
+        }
+        table.set_filter("a?.txt");
+        assert_eq!(names_in_window(&table), vec!["ab.txt"]);
+    }
+
+    #[test]
+    fn pattern_with_wildcard_switches_to_glob_mode_others_stay_substring() {
+        let mut table = ListingTable::from_rows(Vec::new());
+        for name in ["report.pdf", "reportx"] {
+            table.insert(dir_entry(name, 0, false, false));
+        }
+        // Substring mode: "report" is contained in both names.
+        table.set_filter("report");
+        assert_eq!(names_in_window(&table), vec!["report.pdf", "reportx"]);
+
+        // Switch to glob mode: "report?" needs exactly one more char after
+        // "report", matching only "reportx".
+        table.set_filter("report?");
+        assert_eq!(names_in_window(&table), vec!["reportx"]);
+    }
+
+    #[test]
+    fn empty_pattern_clears_filter() {
+        let mut table = ListingTable::from_rows(Vec::new());
+        table.insert(dir_entry("alpha", 0, false, false));
+        table.insert(dir_entry("beta", 0, false, false));
+        table.set_filter("alpha");
+        assert_eq!(table.query_window(0, 10).total, 1);
+
+        table.set_filter("");
+        assert_eq!(table.filter(), None);
+        assert_eq!(table.query_window(0, 10).total, 2);
+    }
+
+    #[test]
+    fn query_window_total_reflects_filtered_count_not_len() {
+        let mut table = ListingTable::from_rows(Vec::new());
+        for name in ["alpha", "beta", "alpine"] {
+            table.insert(dir_entry(name, 0, false, false));
+        }
+        table.set_filter("al");
+        let window = table.query_window(0, 10);
+        assert_eq!(window.total, 2);
+        assert_eq!(table.len(), 3);
+    }
+
+    #[test]
+    fn filter_survives_set_sort_and_stays_subset_of_new_order() {
+        let mut table = ListingTable::from_rows(Vec::new());
+        table.insert(dir_entry("bravo", 20, false, false));
+        table.insert(dir_entry("alpha", 5, false, false));
+        table.insert(dir_entry("cabbage", 15, false, false));
+        table.set_filter("a"); // matches bravo, alpha, cabbage (all contain 'a')
+
+        table.set_sort(SortKey::Size, SortDirection::Asc);
+        assert_eq!(table.filter(), Some("a"));
+        // Re-derived over the new (size-asc) sorted order.
+        assert_eq!(names_in_window(&table), vec!["alpha", "cabbage", "bravo"]);
+    }
+
+    #[test]
+    fn filter_survives_insert_and_remove() {
+        let mut table = ListingTable::from_rows(Vec::new());
+        table.insert(dir_entry("alpha", 0, false, false));
+        table.insert(dir_entry("beta", 0, false, false));
+        table.set_filter("al");
+        assert_eq!(names_in_window(&table), vec!["alpha"]);
+
+        // Insert a newly-matching entry: filter re-derives on mutation.
+        table.insert(dir_entry("almond", 0, false, false));
+        assert_eq!(names_in_window(&table), vec!["almond", "alpha"]);
+
+        // Remove a matching entry.
+        table.remove_by_name(&VfsName::from("alpha"));
+        assert_eq!(names_in_window(&table), vec!["almond"]);
+    }
+
+    #[test]
+    fn incremental_narrowing_matches_fresh_recompute_directly() {
+        let rows = vec![
+            Row {
+                name: "report.pdf".into(),
+                size: 0,
+                is_dir: false,
+                is_symlink: false,
+                is_hidden: false,
+                mtime: None,
+            },
+            Row {
+                name: "reportx".into(),
+                size: 0,
+                is_dir: false,
+                is_symlink: false,
+                is_hidden: false,
+                mtime: None,
+            },
+            Row {
+                name: "unrelated".into(),
+                size: 0,
+                is_dir: false,
+                is_symlink: false,
+                is_hidden: false,
+                mtime: None,
+            },
+        ];
+        let mut narrowed = ListingTable::from_rows(rows.clone());
+        narrowed.set_filter("rep");
+        narrowed.set_filter("repo"); // extends "rep" -> narrows
+
+        let mut fresh = ListingTable::from_rows(rows);
+        fresh.set_filter("repo"); // no prior filter -> full recompute
+
+        assert_eq!(narrowed.filtered, fresh.filtered);
+    }
+
+    /// The mirror of `incremental_narrowing_matches_fresh_recompute_directly`:
+    /// every transition that is NOT "append characters to a wildcard-free
+    /// pattern" must recompute from the full sorted view, because substring
+    /// containment is only monotone under appending.
+    ///
+    /// Mutation-testing finding (docs/mutation-testing.md, task 8.4): the
+    /// suite passed with several conjuncts of `set_filter`'s `can_narrow`
+    /// guard individually broken — every narrowing test only exercised the
+    /// case where narrowing IS legal, so nothing observed the guard saying
+    /// "no". Each case below is a transition after which narrowing would
+    /// drop entries the new pattern genuinely matches.
+    #[test]
+    fn set_filter_recomputes_from_the_full_view_when_the_pattern_does_not_extend() {
+        let names = [
+            "report.pdf", // contains "rep", "repo"
+            "reportx",    // contains "rep" but not "repo"
+            "unrelated",  // contains "un", but neither "rep" nor "repo"
+            "*.txtx",     // a name containing a literal '*'
+            "notes.txt",  // whole-name match for the glob "*.txt"
+        ];
+        let rows: Vec<Row> = names
+            .iter()
+            .map(|name| Row {
+                name: (*name).to_owned(),
+                size: 0,
+                is_dir: false,
+                is_symlink: false,
+                is_hidden: false,
+                mtime: None,
+            })
+            .collect();
+
+        let transitions: [(&str, &str, &str); 5] = [
+            ("unrelated pattern", "rep", "un"),
+            ("shorter pattern", "repo", "rep"),
+            ("substring -> glob", "rep", "*.txt"),
+            ("glob -> substring", "*.txt", "txt"),
+            // The previous pattern is a glob, so its filtered set is a
+            // whole-name match set, not a containment set — narrowing from
+            // it is unsound even though the text extends it.
+            ("glob -> extended text", "*.txt", "*.txtx"),
+        ];
+
+        for (label, first, second) in transitions {
+            let mut narrowed = ListingTable::from_rows(rows.clone());
+            narrowed.set_filter(first);
+            narrowed.set_filter(second);
+
+            let mut fresh = ListingTable::from_rows(rows.clone());
+            fresh.set_filter(second);
+
+            assert_eq!(
+                names_in_window(&narrowed),
+                names_in_window(&fresh),
+                "{label}: {first:?} -> {second:?} must recompute from the full \
+                 sorted view, not narrow the previous filtered subset"
+            );
+            assert_eq!(narrowed.filtered, fresh.filtered, "{label}: view mismatch");
+        }
+    }
+
+    #[test]
+    fn glob_match_matches_whole_string_semantics() {
+        let star: Vec<char> = "*.txt".chars().collect();
+        assert!(glob_match(&star, &"a.txt".chars().collect::<Vec<_>>()));
+        assert!(!glob_match(&star, &"a.txt.bak".chars().collect::<Vec<_>>()));
+
+        let question: Vec<char> = "a?c".chars().collect();
+        assert!(glob_match(&question, &"abc".chars().collect::<Vec<_>>()));
+        assert!(!glob_match(&question, &"ac".chars().collect::<Vec<_>>()));
+        assert!(!glob_match(&question, &"abbc".chars().collect::<Vec<_>>()));
+    }
+
+    /// `*` and `?` are ordinary, legal characters in a filename on every
+    /// platform Helm targets, so a pattern's wildcard can be asked to match
+    /// a name that itself contains one — and no test put a literal `*` or `?`
+    /// in a NAME until mutation testing (docs/mutation-testing.md, task 8.4)
+    /// pointed at this area.
+    ///
+    /// What the cases below pin is `glob_match`'s **arm ordering**: a `*` in
+    /// the pattern is always a wildcard, never a literal. There is no escaping
+    /// syntax, so there is no reading under which it could be one — but the
+    /// literal-equality arm used to be tested first, which made a pattern `*`
+    /// match a name's `*` one-for-one and then run out of pattern with name
+    /// left over. Filter `*` therefore did not match a file named `*a`.
+    ///
+    /// Note what this test does NOT do: it does not kill the mutation that
+    /// stores the star's own index instead of the one past it. After the arm
+    /// reorder that mutation is *equivalent* — resuming at the star re-enters
+    /// the `*` arm for one extra iteration and reaches the same answer (0 of
+    /// 609 961 pattern/name pairs disagree). The mutation-testing doc records
+    /// that, and the point generalises: a behaviour fix can retire a mutant
+    /// that a test was originally written to catch.
+    ///
+    /// (The 0/609 961 figure comes from an exhaustive differential run
+    /// against a reference implementation during review — it is not what the
+    /// literal cases below execute; they are a targeted table.)
+    #[test]
+    fn glob_match_handles_literal_wildcards_inside_the_name() {
+        fn chars(s: &str) -> Vec<char> {
+            s.chars().collect()
+        }
+
+        // Each case is decided by how the pattern's `*` resumes after a
+        // failed tail match against a name that itself contains `*`/`?`.
+        // `("*?", "a*")` is the one that pins the resume index directly: the
+        // `*` must absorb the name's `a` and leave its literal `*` to the
+        // trailing `?`.
+        let cases: [(&str, &str, bool); 14] = [
+            ("*?", "a*", true),
+            ("*?", "ab", true),
+            ("*b", "a*b", true),
+            ("*b", "a*c", false),
+            ("?*", "*a", true),
+            ("*?*", "a*b", true),
+            ("a*b", "a*b", true),
+            ("*.txt", "*.txt", true),
+            ("*.txt", "?.txt.bak", false),
+            // A pattern `*` is a wildcard even when the name has a literal
+            // `*` where it lands. Before the arm-ordering fix in
+            // `glob_match`, every one of these returned the wrong answer:
+            // the pattern's `*` matched the name's `*` as a literal and then
+            // ran out of pattern with name left over.
+            ("*", "*a", true),
+            ("*", "*", true),
+            ("*", "a*b", true),
+            ("*a", "*a", true),
+            ("*a", "**a", true),
+        ];
+
+        for (pattern, name, expected) in cases {
+            assert_eq!(
+                glob_match(&chars(pattern), &chars(name)),
+                expected,
+                "glob_match({pattern:?}, {name:?})"
+            );
+        }
+
+        // The same property end-to-end through `set_filter`, so the
+        // wildcard-in-a-name case is pinned at the API too.
+        let mut table = ListingTable::from_rows(Vec::new());
+        for name in ["a*b", "a*c", "ab"] {
+            table.insert(dir_entry(name, 0, false, false));
+        }
+        table.set_filter("*b");
+        assert_eq!(names_in_window(&table), vec!["a*b", "ab"]);
+    }
+
+    /// Property tests for the filter view: subset-of-sorted-view containment,
+    /// incremental-narrowing equivalence to a full recompute, and empty
+    /// pattern being a no-op (same as no filter).
+    mod filter_properties {
+        use super::*;
+        use proptest::prelude::*;
+
+        fn arb_row() -> impl Strategy<Value = Row> {
+            (any::<bool>(), "[a-zA-Z0-9]{1,6}", 0u64..10_000).prop_map(|(is_dir, name, size)| Row {
+                name,
+                size: if is_dir { 0 } else { size },
+                is_dir,
+                is_symlink: false,
+                is_hidden: false,
+                mtime: None,
+            })
+        }
+
+        fn arb_pattern() -> impl Strategy<Value = String> {
+            "[a-zA-Z0-9]{1,4}"
+        }
+
+        proptest! {
+            /// (a) Every filtered id exists in the sorted view, in the same
+            /// relative order (a subsequence, not just a subset).
+            #[test]
+            fn filtered_is_a_subsequence_of_the_sorted_view(
+                rows in prop::collection::vec(arb_row(), 0..25),
+                pattern in arb_pattern(),
+            ) {
+                let mut table = ListingTable::from_rows(rows);
+                table.set_filter(&pattern);
+                let Some(filtered) = table.filtered.clone() else {
+                    prop_assert!(false, "set_filter with a non-empty pattern must activate a filter");
+                    return Ok(());
+                };
+
+                let mut view_iter = table.view.iter();
+                for id in &filtered {
+                    prop_assert!(
+                        view_iter.by_ref().any(|v| v == id),
+                        "filtered id {:?} missing from (or out of order in) the sorted view",
+                        id
+                    );
+                }
+            }
+
+            /// (b) Narrowing (appending characters to a wildcard-free
+            /// pattern) must yield byte-identical results to filtering the
+            /// full sorted view directly with the longer pattern.
+            #[test]
+            fn narrowing_equals_fresh_recompute(
+                rows in prop::collection::vec(arb_row(), 0..25),
+                base in arb_pattern(),
+                suffix in "[a-zA-Z0-9]{0,3}",
+            ) {
+                let extended = format!("{base}{suffix}");
+
+                let mut narrowed = ListingTable::from_rows(rows.clone());
+                narrowed.set_filter(&base);
+                narrowed.set_filter(&extended);
+
+                let mut fresh = ListingTable::from_rows(rows);
+                fresh.set_filter(&extended);
+
+                prop_assert_eq!(narrowed.filtered, fresh.filtered);
+            }
+
+            /// (c) An empty pattern is equivalent to no filter at all.
+            #[test]
+            fn empty_pattern_matches_no_filter_state(
+                rows in prop::collection::vec(arb_row(), 0..25),
+            ) {
+                let mut with_clear = ListingTable::from_rows(rows.clone());
+                with_clear.set_filter("x");
+                with_clear.set_filter("");
+
+                let never_filtered = ListingTable::from_rows(rows);
+
+                prop_assert_eq!(with_clear.filtered, never_filtered.filtered);
+                prop_assert_eq!(with_clear.filter_state, never_filtered.filter_state);
+                prop_assert_eq!(with_clear.view, never_filtered.view);
+            }
+        }
+    }
 }

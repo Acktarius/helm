@@ -27,6 +27,23 @@ pub enum VfsError {
         /// Human-readable failure description.
         message: String,
     },
+
+    /// Underlying I/O failure that doesn't map to a more specific variant
+    /// (e.g. permission denied, not-a-directory). [`std::io::Error`] isn't
+    /// `PartialEq`/`Eq`/`Clone`, so the message is captured as a string.
+    #[error("I/O error: {message}")]
+    Io {
+        /// Human-readable I/O failure description (includes the failing
+        /// path when known).
+        message: String,
+    },
+
+    /// [`crate::MountTable::resolve`] found no mount covering the path.
+    #[error("no mount covers path: {path}")]
+    NoMount {
+        /// Display form of the unresolvable path.
+        path: String,
+    },
 }
 
 /// Result alias for VFS fallible paths.

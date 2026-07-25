@@ -1,0 +1,51 @@
+{
+  "change": "phase-1-vfs-listing",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "local-provider + vfs-provider (list/metadata via MountTable)",
+      "library": "crates/helm-vfs/src/local.rs, crates/helm-vfs/src/mount.rs",
+      "runtimeOwner": "helm-cli ls <path> (real local-disk mode)",
+      "writes": "N/A (read-only listing)",
+      "reads": "real filesystem directories",
+      "uiConsumer": "helm-cli stdout rows via helm-api ListWindow",
+      "evidence": "apps/helm-cli/tests/ls_local.rs, 12 binary-level tests (10 against real temp dirs, 2 through the dev-fixtures fake provider): ls_real_directory_lists_names_via_core_api_path, dirs-first ordering, offset/len windowing, ls_relative_path_is_resolved_against_cwd, ls_parent_dotdot_lists_parent_directory (canonicalize collapses `..`), ls_non_utf8_directory_name_lists_successfully (cfg(unix), 0xFF byte in the directory name \u2014 the round-trip VfsName exists for), ls_invalid_provider_exits_non_zero, and error exits that must name the offending path in stderr \u2014 cargo test -p helm-cli exit 0"
+    },
+    {
+      "capability": "listing-engine sort + frontend-api SetSort",
+      "library": "crates/helm-core/src/listing.rs (sort views)",
+      "runtimeOwner": "helm-cli sort <path> --key ...",
+      "writes": "N/A (view ordering)",
+      "reads": "columnar listing table",
+      "uiConsumer": "helm-cli stdout via SetSort + ListWindow",
+      "evidence": "apps/helm-cli/tests/sort_filter.rs (binary-level: sort_by_size_desc_orders_files_non_increasing_after_dirs \u2014 sizes disagree with name order, dirs-first preserved; sort_by_name_default_direction_shows_natural_order \u2014 file2 before file10; sort_invalid_key_exits_non_zero) \u2014 cargo test -p helm-cli exit 0"
+    },
+    {
+      "capability": "listing-engine filter + frontend-api SetFilter",
+      "library": "crates/helm-core/src/listing.rs (filter views)",
+      "runtimeOwner": "helm-cli filter <path> <pattern>",
+      "writes": "N/A (view subset)",
+      "reads": "columnar listing table casefold cache",
+      "uiConsumer": "helm-cli stdout via SetFilter + ListWindow",
+      "evidence": "apps/helm-cli/tests/sort_filter.rs (binary-level: filter_substring_matches_case_insensitively, filter_glob_matches_whole_name \u2014 *.txt matches keep.txt but not keep.txtx, filter_narrows_row_count) \u2014 cargo test -p helm-cli exit 0"
+    },
+    {
+      "capability": "listing-engine watch patching + ListingUpdated event",
+      "library": "crates/helm-core/src/listing.rs (session + debounce), crates/helm-vfs/src/local.rs (notify watch)",
+      "runtimeOwner": "helm-cli watch <path> --take N",
+      "writes": "in-place listing table patches (generation bumps)",
+      "reads": "provider WatchStream events",
+      "uiConsumer": "helm-cli printed ListingUpdated events",
+      "evidence": "apps/helm-cli/tests/watch.rs, watch_bounded_take_two_observes_create_and_exits_zero \u2014 binary-level, real notify watch on a real temp dir. Its discriminating power rests on a handshake, not a sleep: the test reads the child's FIRST stdout line before creating any file (the print loop is only reachable after open_with_watch returned, which is strictly after watcher.watch() succeeded), asserts that line reports total=0, THEN creates the file and reads the second line, asserting a strictly higher generation and total exactly 1. The earlier sleep-based version was flaky-GREEN \u2014 if the child lost the startup race, enumeration alone emitted two events and every assertion still passed with the watcher uninvolved (reviewer reproduced 3/3 and 10/10). Every failure direction is now loud (missing line -> bounded timeout -> kill + panic). cargo test -p helm-cli exit 0; 15/15 consecutive runs green, and 15/15 under 8x CPU saturation"
+    },
+    {
+      "capability": "budget enforcement (ci-reliability bench gate)",
+      "library": "apps/helm-cli (bench suite), benches via criterion",
+      "runtimeOwner": "helm-cli bench --check in CI (HELM_BENCH_MULTIPLIER)",
+      "writes": "N/A (measurement + exit code)",
+      "reads": "100k stress fixture",
+      "uiConsumer": "CI job status + docs/benchmarks.md",
+      "evidence": "apps/helm-cli/tests/bench.rs. The gate is proven live by a pair: bench_check_fails_when_multiplier_is_absurdly_low (names the violated metric, exits non-zero) and bench_check_passes_with_generous_multiplier (exits 0) \u2014 a hardcoded exit 1 fails the second, a hardcoded exit 0 fails the first. The gate is proven to use the RIGHT numbers by EXPECTED_STRICT_BUDGETS, which pins 150.000/50.000/30.000 ms from docs/ARCHITECTURE.md \u00a73 against the printed report lines: without it, inflating a budget 150 ms -> 15000 ms left all four tests passing (reviewer-verified). Plus bench_invalid_multiplier_exits_non_zero_with_stderr_message, covering the inf/NaN parse hole that would have silently disabled the gate. cargo test -p helm-cli exit 0. CI job wiring landed in task 8.2 (.github/workflows/ci.yml: `helm-cli bench --check` with HELM_BENCH_MULTIPLIER=3)"
+    }
+  ]
+}

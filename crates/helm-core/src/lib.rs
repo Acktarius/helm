@@ -1,10 +1,16 @@
 //! Helm core (session, listing engine, commands).
 
+mod clock;
+mod dispatch;
 mod error;
 mod listing;
+mod session;
 
+pub use clock::{Clock, SystemClock};
+pub use dispatch::{handle_command, handle_query, to_api_event};
 pub use error::{CoreError, Result};
-pub use listing::{list_window, ListingTable};
+pub use listing::{list_window, EntryFlags, EntryId, ListingTable, RowRef, SortDirection, SortKey};
+pub use session::{ListingSession, ListingUpdated};
 
 #[cfg(test)]
 mod listing_tests {
@@ -47,7 +53,11 @@ mod listing_tests {
         let vfs = sample_vfs();
         let path = VPath::parse("/").expect("root");
         let table = ListingTable::enumerate(&vfs, &path).expect("enumerate");
-        let WindowResult { rows, total } = table.query_window(0, 100);
+        let WindowResult {
+            rows,
+            total,
+            generation: _,
+        } = table.query_window(0, 100);
         assert_eq!(total, 4);
         let names: Vec<&str> = rows.iter().map(|r| r.name.as_str()).collect();
         assert_eq!(names, vec!["alpha", "zebra", "aardvark.txt", "beta.txt"]);
@@ -111,6 +121,8 @@ mod listing_tests {
                     name,
                     size: if is_dir { 0 } else { 1 },
                     is_dir,
+                    is_symlink: false,
+                    is_hidden: false,
                     mtime: None,
                 }),
                 0..40,

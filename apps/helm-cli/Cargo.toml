@@ -10,7 +10,7 @@ path = "src/main.rs"
 
 [features]
 default = ["dev-fixtures"]
-dev-fixtures = ["dep:helm-testkit"]
+dev-fixtures = ["dep:helm-testkit", "dep:tempfile"]
 
 [dependencies]
 clap = { version = "4.5", features = ["derive"] }
@@ -18,10 +18,12 @@ helm-api = { path = "../../crates/helm-api" }
 helm-core = { path = "../../crates/helm-core" }
 helm-vfs = { path = "../../crates/helm-vfs" }
 helm-testkit = { path = "../../crates/helm-testkit", optional = true }
+tempfile = { version = "3", optional = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
 insta = { workspace = true }
+tempfile = "3"
 
 [lints]
 workspace = true

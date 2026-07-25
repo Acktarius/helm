@@ -1,0 +1,2099 @@
+//! Streaming enumeration sessions (Task 4.4).
+//!
+//! [`ListingSession`] is the stateful unit that owns one [`ListingTable`] and
+//! streams enumeration into it on a background worker thread, so windowed
+//! queries return partial results immediately instead of blocking on
+//! provider I/O until the whole directory has been read. This is the type
+//! helm-api dispatch (5.2) and helm-cli (6.x) hold onto for `ls`/sort/filter
+//! against a directory that may still be enumerating.
+//!
+//! # Enumeration threads (Task 7.1)
+//! Enumeration runs on TWO threads, not one: [`pump_loop`] owns the
+//! provider's `ListingStream` and does nothing but forward pulled entries
+//! down a channel, and [`batch_loop`] accumulates from that channel into
+//! [`BATCH_SIZE`] batches — closing a batch early, after
+//! [`BATCH_IDLE_FLUSH`], only when nothing new has arrived. That split
+//! is what lets a fast directory batch properly while a stalled provider
+//! still surfaces what it has already produced; see [`worker_loop`] for the
+//! full argument.
+//!
+//! # Lock discipline
+//! The pump thread never touches the table at all. The batching thread
+//! accumulates entries in a local buffer OUTSIDE the lock, and only takes
+//! the shared table lock briefly to land one batch
+//! ([`ListingTable::insert_batch`], an incremental merge into the sorted
+//! view — Task 7.2). Every query method on [`ListingSession`]
+//! (`query_window`, `set_sort`, `set_filter`, `clear_filter`, `len`, ...)
+//! takes that same lock and nothing else — never provider I/O — so a query
+//! can never block behind a slow provider. This is enforced structurally:
+//! nothing in this module locks `table` around a `stream.next()` call.
+//!
+//! # Cancellation / Drop
+//! Dropping a [`ListingSession`] sets a shared cancel flag and returns
+//! immediately — it does **not** join any worker thread. The workers only
+//! hold `Arc`s (no borrow of `Self`), so they keep running independently of
+//! the handle. The batching thread notices cancellation within at most
+//! [`IDLE_POLL_TICK`] and returns, dropping its `Receiver`; the pump's next
+//! `send` then fails and it returns too. A provider whose `next()` blocks
+//! indefinitely (e.g. a hung network mount) means the PUMP thread leaks
+//! until that call finally returns — that is by design, so `Drop` itself
+//! can never hang waiting on provider I/O.
+//!
+//! # Watch-driven patching (Tasks 4.5 + 4.6)
+//! [`ListingSession::open_with_watch`] additionally spawns a second worker
+//! ([`watch_worker_loop`]) that consumes the provider's `WatchStream`,
+//! debounces under an injected [`Clock`], and patches the table in place —
+//! per-event binary-search insert/remove/update
+//! ([`ListingTable::insert_sorted`]/[`ListingTable::remove_by_name_sorted`])
+//! with a full re-sort fallback ([`ListingTable::apply_patch_batch`]) past
+//! [`RESORT_THRESHOLD`] pending changes, or a full re-enumeration
+//! ([`rescan`]) on a `Rescan` event. Every applied batch — enumeration or
+//! watch-patch — plus every `set_sort`/`set_filter`/`clear_filter` call
+//! bumps [`ListingSession::generation`] and sends a minimal
+//! [`ListingUpdated`] (`generation`/`total` only, never a re-listing) to
+//! whoever's subscribed via [`ListingSession::events`].
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use helm_api::WindowResult;
+use helm_vfs::{
+    DirEntry, ListOptions, ListingStream, TryRecvResult, VPath, VfsError, VfsName, VfsProvider,
+    WatchEvent, WatchEventKind, WatchStream,
+};
+
+use crate::clock::Clock;
+use crate::error::{CoreError, Result};
+use crate::listing::{ListingTable, SortDirection, SortKey};
+
+/// Entries pulled from the provider stream per lock acquisition: the worker
+/// fills a local buffer of up to this many entries, then lands the whole
+/// buffer in one [`ListingTable::insert_batch`] call — one view merge per
+/// batch, not per entry.
+const BATCH_SIZE: usize = 1024;
+
+/// How long a partially-filled batch waits through provider SILENCE before
+/// it is landed anyway (Task 7.1).
+///
+/// Measured from the last entry that arrived, not from the batch's first
+/// entry: a provider that keeps delivering is never interrupted mid-batch
+/// just because the batching thread momentarily caught up with it, which is
+/// what keeps the landed-batch count at ⌈entries / [`BATCH_SIZE`]⌉ for any
+/// steadily-producing provider regardless of how the two threads happen to
+/// interleave. [`MAX_BATCH_AGE`] is the backstop for the other direction.
+const BATCH_IDLE_FLUSH: Duration = Duration::from_millis(4);
+
+/// Hard cap on how long an open batch may accumulate before being landed,
+/// however steadily entries keep arriving.
+///
+/// Without it, a provider trickling one entry every
+/// `BATCH_IDLE_FLUSH - ε` could hold a batch open for
+/// `BATCH_SIZE ×` that interval — minutes of invisible partial results.
+/// Deliberately far above the ~1.5 ms a local directory takes to fill a
+/// whole [`BATCH_SIZE`] batch, so it never fires on the fast path; it only
+/// bounds the pathological one.
+const MAX_BATCH_AGE: Duration = Duration::from_millis(32);
+
+/// Capacity of the channel between the enumeration pump and the batching
+/// loop — a BOUNDED channel, deliberately.
+///
+/// The pump can outrun the batching thread (pulling a `readdir` entry is
+/// cheaper than merging it into a sorted view), and an unbounded channel
+/// would let it buffer an entire directory in memory ahead of the table.
+/// Blocking the pump instead costs nothing in throughput (the batcher is
+/// the bottleneck by construction whenever the queue is full) and keeps the
+/// in-flight entry count flat no matter how large the directory is.
+/// Several batches deep, so a brief hiccup on either side never starves the
+/// other.
+const PUMP_QUEUE_DEPTH: usize = BATCH_SIZE * 4;
+
+/// How long the batching loop blocks waiting for the FIRST entry of a batch
+/// before re-checking [`Shared::cancel`]. Nothing is pending at that point,
+/// so this costs no latency — it only bounds how long a dropped session's
+/// batching thread lingers before exiting.
+const IDLE_POLL_TICK: Duration = Duration::from_millis(5);
+
+/// Watch-patch debounce window (Task 4.5, ~50 ms per spec). Measured via
+/// the injected [`Clock`] — `SystemClock` in production (real elapsed
+/// time), `TestClock` (stepped explicitly by tests) in deterministic tests.
+const DEBOUNCE: Duration = Duration::from_millis(50);
+
+/// Wall-clock sleep between the watch worker's `try_recv` polls. This only
+/// bounds LATENCY (how promptly an already-elapsed debounce window gets
+/// noticed) — correctness comes entirely from the injected [`Clock`]
+/// deciding whether [`DEBOUNCE`] has elapsed, never from this sleep's
+/// timing. See [`watch_worker_loop`]'s docs for the full determinism
+/// argument (this is the "poll-tick" the task brief calls for).
+const WATCH_POLL_TICK: Duration = Duration::from_millis(5);
+
+/// Above this many events in one debounce-coalesced batch, apply via one
+/// full view rebuild ([`ListingTable::apply_patch_batch`]) instead of
+/// per-entry binary-search splicing ([`ListingTable::insert_sorted`] /
+/// [`ListingTable::remove_by_name_sorted`]) — past this size, a single
+/// O(n log n) re-sort costs less than that many O(n) splices.
+const RESORT_THRESHOLD: usize = 64;
+
+/// Lock a [`Mutex`], recovering the inner value even if a prior panic
+/// poisoned it — the same recovery precedent used in helm-testkit
+/// (`fake_vfs::lock_or_recover`). A panic anywhere else in the process must
+/// not turn every subsequent session query into a panic too.
+fn lock_or_recover<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Error bookkeeping for per-entry stream errors: a running count plus the
+/// first error seen, so a mid-stream failure never aborts the rest of the
+/// enumeration.
+#[derive(Default)]
+struct ErrorLog {
+    count: u64,
+    first: Option<CoreError>,
+}
+
+impl ErrorLog {
+    fn record(&mut self, err: CoreError) {
+        self.count += 1;
+        if self.first.is_none() {
+            self.first = Some(err);
+        }
+    }
+}
+
+/// Minimal invalidation event (Task 4.6): [`ListingSession::events`]
+/// subscribers get `generation`/`total` only, never a re-listing —
+/// consumers re-query (`query_window`) if they want the actual rows. Sent
+/// after every landed enumeration batch, every applied watch-patch batch
+/// (Task 4.5), and every `set_sort`/`set_filter`/`clear_filter` call.
+///
+/// Core-side type only (helm-api's wire mapping is Task 5.2's job).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ListingUpdated {
+    pub generation: u64,
+    pub total: u64,
+}
+
+/// State shared between a [`ListingSession`] handle and its worker thread(s).
+struct Shared {
+    table: Mutex<ListingTable>,
+    /// Bumped after each landed batch and after every view mutation
+    /// (`set_sort`/`set_filter`/`clear_filter`) — sort/filter changes are
+    /// view changes too, so callers polling for "something changed" only
+    /// need to watch this one counter.
+    generation: AtomicU64,
+    /// Set by [`ListingSession::drop`]; checked by the worker(s) between
+    /// pulls (and between entries within a pulled batch) so they can stop
+    /// promptly without the dropper waiting on them.
+    cancel: AtomicBool,
+    /// Set once the provider stream is exhausted. Never unset.
+    complete: AtomicBool,
+    errors: Mutex<ErrorLog>,
+    /// Sender half of the `ListingUpdated` channel (Task 4.6). `Sender` is
+    /// `Send + Sync` (unlike `Receiver`), so it's stored bare, not behind a
+    /// `Mutex`. Sending after the paired `Receiver` (see `event_rx`) is
+    /// dropped is a documented no-op: [`Sender::send`] returns `Err`, which
+    /// [`Shared::emit`] discards.
+    event_tx: Sender<ListingUpdated>,
+    /// Receiver half. `pub` API only allows a single subscriber
+    /// ([`ListingSession::events`], `std::sync::mpsc` is not broadcast) —
+    /// `None` once taken.
+    event_rx: Mutex<Option<Receiver<ListingUpdated>>>,
+}
+
+impl Shared {
+    /// Bump the generation counter. Prefer [`Self::bump_and_emit`] at call
+    /// sites that also need to notify subscribers (nearly all of them) —
+    /// this bare bump exists only where a caller deliberately wants the
+    /// counter to move without an event (there is currently no such call
+    /// site, but keeping the primitive separate from `emit` keeps their
+    /// concerns — "did state change" vs. "notify a subscriber" — distinct).
+    fn bump_generation(&self) {
+        self.generation.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// Current active-view length (`WindowResult.total`) — the `total`
+    /// value [`Self::emit`] needs. Cheap: `query_window(0, 0)` computes
+    /// `total` but short-circuits before touching `rows` (see its doc
+    /// comment), so this never allocates.
+    fn current_total(&self) -> u64 {
+        lock_or_recover(&self.table).query_window(0, 0).total
+    }
+
+    /// Send a [`ListingUpdated`] for the current generation and `total`.
+    /// Non-blocking; if [`Self::event_rx`] was never taken, or its
+    /// `Receiver` has since been dropped, the send is silently discarded —
+    /// nobody is left to observe it.
+    fn emit(&self, total: u64) {
+        let generation = self.generation.load(Ordering::SeqCst);
+        let _ = self.event_tx.send(ListingUpdated { generation, total });
+    }
+
+    /// Bump the generation counter and emit a [`ListingUpdated`] carrying
+    /// it plus the current `total` in one call — the shape every "state
+    /// changed" call site (landed batch, applied watch patch, sort/filter
+    /// change) wants.
+    fn bump_and_emit(&self) {
+        self.bump_generation();
+        let total = self.current_total();
+        self.emit(total);
+    }
+}
+
+/// A live directory listing being enumerated in the background.
+///
+/// Construct with [`Self::open`]; query with `query_window`/`set_sort`/
+/// `set_filter` while enumeration is still running (or after it has
+/// finished — the same calls work either way). Progress is observable via
+/// [`Self::generation`] (bumped as batches land or the view changes) and
+/// [`Self::is_complete`].
+pub struct ListingSession {
+    shared: Arc<Shared>,
+    /// The path this session was opened on ([`Self::open`]/
+    /// [`Self::open_with_watch`]) — a session always answers queries for
+    /// this one directory. `helm_core::dispatch` (Task 5.2) reads this to
+    /// reject a [`Query::ListWindow`] whose `path` targets somewhere else.
+    ///
+    /// [`Query::ListWindow`]: helm_api::Query::ListWindow
+    path: VPath,
+}
+
+impl std::fmt::Debug for ListingSession {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ListingSession")
+            .field("generation", &self.generation())
+            .field("len", &self.len())
+            .field("is_complete", &self.is_complete())
+            .finish_non_exhaustive()
+    }
+}
+
+/// Build the `Arc<Shared>` common to [`ListingSession::open`] and
+/// [`ListingSession::open_with_watch`]: an empty table plus a fresh
+/// `ListingUpdated` channel (Task 4.6), sender kept in `Shared`, receiver
+/// tucked behind a `Mutex<Option<_>>` for [`ListingSession::events`] to take.
+fn new_shared() -> Arc<Shared> {
+    let (event_tx, event_rx) = mpsc::channel();
+    Arc::new(Shared {
+        table: Mutex::new(ListingTable::empty()),
+        generation: AtomicU64::new(0),
+        cancel: AtomicBool::new(false),
+        complete: AtomicBool::new(false),
+        errors: Mutex::new(ErrorLog::default()),
+        event_tx,
+        event_rx: Mutex::new(Some(event_rx)),
+    })
+}
+
+impl ListingSession {
+    /// Start enumerating `path` via `provider`.
+    ///
+    /// Calls `provider.list(&path, ..)` synchronously, so an immediate error
+    /// (e.g. `NotFound`) is returned here rather than discovered later. Once
+    /// that call succeeds, one worker thread is spawned to pull the returned
+    /// stream into the table in the background; this method returns as soon
+    /// as the thread is spawned, without waiting for any entries to land.
+    ///
+    /// Never starts a watch worker, even if the provider supports watching —
+    /// use [`Self::open_with_watch`] for that.
+    pub fn open(provider: Arc<dyn VfsProvider + Send + Sync>, path: VPath) -> Result<Self> {
+        let stream = provider
+            .list(&path, ListOptions::default())
+            .map_err(CoreError::from)?;
+
+        let shared = new_shared();
+
+        let worker_shared = Arc::clone(&shared);
+        thread::spawn(move || worker_loop(&worker_shared, stream));
+
+        Ok(Self { shared, path })
+    }
+
+    /// Like [`Self::open`], plus watch-driven in-place patching (Task 4.5):
+    /// if `provider.capabilities().watch` is `true`, also calls
+    /// `provider.watch(&path)` and spawns a second worker thread consuming
+    /// the returned `WatchStream`, debouncing (~`DEBOUNCE`) under `clock`
+    /// before applying each coalesced batch of changes directly to the
+    /// table (see `watch_worker_loop`/`apply_watch_batch`).
+    ///
+    /// `clock` should be [`crate::SystemClock`] in production and a
+    /// deterministic test clock (`helm_testkit::TestClock`) in tests — it's
+    /// the sole source of the debounce window's timing, so tests can step
+    /// it explicitly instead of racing real wall-clock sleeps.
+    ///
+    /// Graceful degradation, not an error: if the provider doesn't support
+    /// watching (`capabilities().watch == false`) or `provider.watch(&path)`
+    /// itself returns `Err`, no watch worker is spawned and this still
+    /// returns `Ok` — the session behaves exactly like [`Self::open`], just
+    /// without live patching.
+    pub fn open_with_watch(
+        provider: Arc<dyn VfsProvider + Send + Sync>,
+        path: VPath,
+        clock: Arc<dyn Clock>,
+    ) -> Result<Self> {
+        let stream = provider
+            .list(&path, ListOptions::default())
+            .map_err(CoreError::from)?;
+
+        let shared = new_shared();
+
+        let worker_shared = Arc::clone(&shared);
+        thread::spawn(move || worker_loop(&worker_shared, stream));
+
+        if provider.capabilities().watch {
+            if let Ok(watch_stream) = provider.watch(&path) {
+                let watch_shared = Arc::clone(&shared);
+                let watch_provider = Arc::clone(&provider);
+                let watch_path = path.clone();
+                thread::spawn(move || {
+                    watch_worker_loop(
+                        &watch_shared,
+                        watch_stream,
+                        watch_provider.as_ref(),
+                        &watch_path,
+                        clock.as_ref(),
+                    );
+                });
+            }
+            // `provider.watch` erroring is the same graceful degradation as
+            // an unsupported capability: no worker, no error surfaced here.
+        }
+
+        Ok(Self { shared, path })
+    }
+
+    /// Subscribe to [`ListingUpdated`] notifications.
+    ///
+    /// Single-subscriber only (`std::sync::mpsc`, not a broadcast channel):
+    /// calling this more than once on the same session returns an
+    /// already-disconnected `Receiver` (immediate `Err` from `recv`/
+    /// `try_recv`) for every call after the first, rather than panicking —
+    /// misuse here shouldn't crash a caller, it just means only the first
+    /// subscriber ever sees anything.
+    pub fn events(&self) -> Receiver<ListingUpdated> {
+        let mut slot = lock_or_recover(&self.shared.event_rx);
+        slot.take().unwrap_or_else(|| mpsc::channel().1)
+    }
+
+    /// Bounded window over the current (possibly still-landing) view. Never
+    /// blocks on provider I/O — only takes the table lock.
+    ///
+    /// `generation`: [`ListingTable::query_window`] always fills this with
+    /// `0` (it has no session context) — this method OVERWRITES that `0`
+    /// with [`Self::generation`], the session's real monotonically
+    /// increasing counter. A session is the single source of truth for
+    /// `generation` once one exists; the table-level `0` only ever surfaces
+    /// when a `ListingTable` is queried with no owning session (documented
+    /// there).
+    pub fn query_window(&self, offset: u64, len: u32) -> WindowResult {
+        let mut result = lock_or_recover(&self.shared.table).query_window(offset, len);
+        result.generation = self.generation();
+        result
+    }
+
+    /// Re-sort the current view. A view change, so it bumps [`Self::generation`]
+    /// and emits a [`ListingUpdated`], just like a landed batch does.
+    pub fn set_sort(&self, key: SortKey, direction: SortDirection) {
+        lock_or_recover(&self.shared.table).set_sort(key, direction);
+        self.shared.bump_and_emit();
+    }
+
+    /// Current active sort key/direction.
+    pub fn sort(&self) -> (SortKey, SortDirection) {
+        lock_or_recover(&self.shared.table).sort()
+    }
+
+    /// Narrow the current view to entries matching `pattern` (see
+    /// [`ListingTable::set_filter`] for pattern semantics). A view change,
+    /// so it bumps [`Self::generation`] and emits a [`ListingUpdated`].
+    pub fn set_filter(&self, pattern: &str) {
+        lock_or_recover(&self.shared.table).set_filter(pattern);
+        self.shared.bump_and_emit();
+    }
+
+    /// Clear the active filter, reverting to the full sorted view. A view
+    /// change, so it bumps [`Self::generation`] and emits a [`ListingUpdated`].
+    pub fn clear_filter(&self) {
+        lock_or_recover(&self.shared.table).clear_filter();
+        self.shared.bump_and_emit();
+    }
+
+    /// The active filter pattern, if any.
+    pub fn filter(&self) -> Option<String> {
+        lock_or_recover(&self.shared.table)
+            .filter()
+            .map(str::to_owned)
+    }
+
+    /// Monotonically increasing counter, bumped once per landed batch and
+    /// once per view mutation (`set_sort`/`set_filter`/`clear_filter`).
+    /// Callers poll this to detect "something changed" without re-reading
+    /// the whole window.
+    pub fn generation(&self) -> u64 {
+        self.shared.generation.load(Ordering::SeqCst)
+    }
+
+    /// The path this session was opened on ([`Self::open`]/
+    /// [`Self::open_with_watch`]). Never changes for the lifetime of the
+    /// session — there is no "re-point an existing session" operation.
+    pub fn path(&self) -> &VPath {
+        &self.path
+    }
+
+    /// Live entry count landed so far (grows as enumeration proceeds).
+    pub fn len(&self) -> usize {
+        lock_or_recover(&self.shared.table).len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Whether the provider stream has been fully consumed. Once `true`,
+    /// always `true` — enumeration never restarts on its own.
+    pub fn is_complete(&self) -> bool {
+        self.shared.complete.load(Ordering::SeqCst)
+    }
+
+    /// Count of per-entry stream errors seen so far. A stream error never
+    /// aborts enumeration — it's recorded here and the worker moves on to
+    /// the next entry.
+    pub fn error_count(&self) -> u64 {
+        lock_or_recover(&self.shared.errors).count
+    }
+
+    /// The first per-entry stream error seen, if any.
+    pub fn first_error(&self) -> Option<CoreError> {
+        lock_or_recover(&self.shared.errors).first.clone()
+    }
+}
+
+impl Drop for ListingSession {
+    /// Signal the worker to stop; does **not** join it (see module docs) —
+    /// a worker blocked inside a provider's `stream.next()` must never make
+    /// the dropper hang.
+    fn drop(&mut self) {
+        self.shared.cancel.store(true, Ordering::SeqCst);
+    }
+}
+
+/// Enumeration worker: split the "pull from the provider" and "land a
+/// batch" halves across two threads, then run the landing half here.
+///
+/// # Why two threads (Task 7.1)
+/// Batching and prompt partial results are in direct tension for a
+/// **blocking** `Iterator`: the only way to discover that the next entry
+/// isn't ready yet is to call `next()` and be stuck in it. A single thread
+/// therefore cannot both fill 1024-entry batches from a fast directory AND
+/// flush a half-filled batch when a slow provider stalls — whatever it has
+/// already pulled stays invisible for as long as the provider blocks. (The
+/// previous shape avoided the stall by consulting `stream.size_hint()`,
+/// which for `std::fs::ReadDir` is always `(0, None)` — so it closed EVERY
+/// batch after ONE entry, making enumeration quadratic: one full view
+/// rebuild and one `ListingUpdated` per entry.)
+///
+/// Splitting the two halves resolves it without guessing: [`pump_loop`]
+/// owns the stream and does nothing but forward entries down a channel, so
+/// it is the only thing that ever blocks on provider I/O; [`batch_loop`]
+/// accumulates from that channel with a *timed* receive, so it can always
+/// tell "nothing more has arrived within [`BATCH_IDLE_FLUSH`]" from
+/// "more is coming right now", and batches accordingly.
+///
+/// # Cancellation
+/// [`batch_loop`] returns as soon as it observes `shared.cancel` (at worst
+/// [`IDLE_POLL_TICK`] later), dropping the `Receiver`; the pump's next
+/// `send` then fails and it returns too. A pump stuck inside a provider's
+/// `next()` still leaks until that call returns — unchanged, and by design
+/// (see module docs) — but the batching thread, which owns the table work,
+/// no longer leaks with it.
+///
+/// No panics: per-entry stream errors are recorded in `shared.errors`
+/// instead of aborting; mutex poisoning is recovered via
+/// [`lock_or_recover`], never propagated as a panic.
+fn worker_loop(shared: &Arc<Shared>, stream: ListingStream) {
+    let (tx, rx) = mpsc::sync_channel(PUMP_QUEUE_DEPTH);
+    thread::spawn(move || pump_loop(stream, &tx));
+    batch_loop(shared, &rx);
+}
+
+/// Pull `stream` to exhaustion, forwarding every item (entry or per-entry
+/// error) to [`batch_loop`] untouched.
+///
+/// This thread holds no locks and touches no shared state, so a provider
+/// that blocks here — the "hung network mount" case — can only delay
+/// entries, never a query or a `Drop`. A failed `send` means the batching
+/// side is gone (session dropped / cancelled), which is the signal to stop
+/// pulling.
+///
+/// `send` on a full ([`PUMP_QUEUE_DEPTH`]) channel blocks until the
+/// batching thread drains one — deliberate backpressure, not a stall: the
+/// queue only fills when the batcher is already the bottleneck, and
+/// blocking here is what keeps in-flight memory flat instead of buffering a
+/// whole directory ahead of the table.
+fn pump_loop(stream: ListingStream, tx: &SyncSender<helm_vfs::Result<DirEntry>>) {
+    for item in stream {
+        if tx.send(item).is_err() {
+            return;
+        }
+    }
+}
+
+/// Accumulate pumped entries into batches and land each batch into
+/// `shared.table` under one lock hold, bumping `shared.generation` and
+/// emitting a [`ListingUpdated`] per landed batch (Task 4.6 — partial
+/// results are "listing updated" too).
+///
+/// A batch closes on whichever comes first:
+/// - it reaches [`BATCH_SIZE`] — the fast-directory case, which is what
+///   keeps the number of view merges at ⌈entries / [`BATCH_SIZE`]⌉ rather
+///   than one per entry;
+/// - the provider goes quiet for [`BATCH_IDLE_FLUSH`] — the slow-provider
+///   case, so already-pulled entries surface promptly instead of waiting on
+///   entries that have not arrived;
+/// - the batch has been open for [`MAX_BATCH_AGE`] — the backstop for a
+///   provider that trickles just fast enough to never look idle;
+/// - the stream ends (channel disconnects), which also marks the session
+///   complete.
+///
+/// Per-entry stream errors are recorded into `shared.errors` immediately;
+/// they never enter a batch and never delay a flush.
+fn batch_loop(shared: &Arc<Shared>, rx: &Receiver<helm_vfs::Result<DirEntry>>) {
+    let mut buffer: Vec<DirEntry> = Vec::with_capacity(BATCH_SIZE);
+    // `Some(instant)` once the current batch has its first entry — what
+    // [`MAX_BATCH_AGE`] is measured from. Idleness needs no instant of its
+    // own: "the provider went quiet" is precisely "the channel drained and
+    // the timed receive below expired".
+    let mut batch_opened: Option<Instant> = None;
+
+    loop {
+        if shared.cancel.load(Ordering::SeqCst) {
+            return;
+        }
+
+        // Fast path: take whatever is already queued without consulting the
+        // clock at all. Only when the channel drains does timing matter.
+        match rx.try_recv() {
+            Ok(item) => {
+                accept(shared, item, &mut buffer, &mut batch_opened);
+                continue;
+            }
+            Err(mpsc::TryRecvError::Disconnected) => {
+                finish(shared, &mut buffer);
+                return;
+            }
+            Err(mpsc::TryRecvError::Empty) => {}
+        }
+
+        let timeout = match batch_opened {
+            Some(opened) => BATCH_IDLE_FLUSH.min(MAX_BATCH_AGE.saturating_sub(opened.elapsed())),
+            None => IDLE_POLL_TICK,
+        };
+
+        match rx.recv_timeout(timeout) {
+            Ok(item) => {
+                accept(shared, item, &mut buffer, &mut batch_opened);
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                if !buffer.is_empty() {
+                    land_batch(shared, &mut buffer);
+                }
+                batch_opened = None;
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                finish(shared, &mut buffer);
+                return;
+            }
+        }
+    }
+}
+
+/// Fold one pumped item into the open batch: an entry joins `buffer`
+/// (opening the batch, and landing it once it reaches [`BATCH_SIZE`]), a
+/// per-entry error is recorded and otherwise ignored (it never enters a
+/// batch and never delays a flush).
+fn accept(
+    shared: &Arc<Shared>,
+    item: helm_vfs::Result<DirEntry>,
+    buffer: &mut Vec<DirEntry>,
+    batch_opened: &mut Option<Instant>,
+) {
+    match item {
+        Ok(entry) => {
+            if buffer.is_empty() {
+                *batch_opened = Some(Instant::now());
+            }
+            buffer.push(entry);
+            if buffer.len() >= BATCH_SIZE {
+                land_batch(shared, buffer);
+                *batch_opened = None;
+            }
+        }
+        Err(err) => lock_or_recover(&shared.errors).record(CoreError::from(err)),
+    }
+}
+
+/// The stream ended: land whatever is still buffered, mark the session
+/// complete, and emit the final [`ListingUpdated`].
+fn finish(shared: &Arc<Shared>, buffer: &mut Vec<DirEntry>) {
+    if !buffer.is_empty() {
+        land_batch(shared, buffer);
+    }
+    shared.complete.store(true, Ordering::SeqCst);
+    shared.bump_and_emit();
+}
+
+/// Land one accumulated batch: a single table-lock hold for the
+/// [`ListingTable::insert_batch`] merge, then the generation bump and
+/// [`ListingUpdated`] emission (which take the lock again, briefly, for the
+/// current total). `buffer` is left empty and reusable.
+///
+/// # What a concurrent query waits for
+/// The lock is held across the whole merge, which is O(n) in the
+/// ALREADY-LANDED entries (the sorted view's block move), so a query
+/// arriving mid-landing blocks for one merge — never for provider I/O,
+/// which is the guarantee the module docs make, but not zero either.
+/// Measured on a 100k Vec-backed enumeration with a filter active and a
+/// second thread querying in a tight loop: p50 ≈ 30 ns (no contention at
+/// all), p99 in the microseconds-to-~1 ms range, max ≈ 8-13 ms on a loaded
+/// 8-core host.
+///
+/// The group-7 fix round improved this by ~10x as a side effect: before it,
+/// re-deriving an active filter from the whole accumulated view happened
+/// INSIDE this lock hold, taking the same worst case to 68-125 ms. Cutting
+/// it further means the table would have to be updated off to the side and
+/// swapped in (double-buffering the view, or an RCU-shaped hand-off) —
+/// which buys back single-digit milliseconds at the cost of holding two
+/// copies of the view and a much larger correctness surface, so it is
+/// deliberately not done here.
+fn land_batch(shared: &Arc<Shared>, buffer: &mut Vec<DirEntry>) {
+    lock_or_recover(&shared.table).insert_batch(buffer.drain(..));
+    shared.bump_and_emit();
+}
+
+/// Watch worker body (Task 4.5), spawned by
+/// [`ListingSession::open_with_watch`] when the provider supports watching.
+///
+/// Polls `stream.try_recv()` in a loop: an event is pushed onto `pending`
+/// and stamps `last_event_at = clock.now()`; once `pending` is non-empty and
+/// `clock.now() - last_event_at >= DEBOUNCE`, the coalesced batch is applied
+/// ([`apply_watch_batch`]) and `pending` resets. Between polls the thread
+/// sleeps [`WATCH_POLL_TICK`] (a plain wall-clock `std::thread::sleep`).
+///
+/// # Why a wall-clock sleep doesn't break `TestClock` determinism
+///
+/// The sleep only paces how often this loop re-checks — it is never part of
+/// the debounce DECISION. That decision is `clock.now() - last_event_at >=
+/// DEBOUNCE`, entirely driven by the injected [`Clock`]: with a `TestClock`,
+/// which only moves when a test calls `advance()`, that comparison cannot
+/// flip from `false` to `true` on its own no matter how many times (or how
+/// slowly) this loop polls in real wall time. So `TestClock`-driven tests
+/// get an exact, reproducible boundary — emit events, `advance(DEBOUNCE)`,
+/// then poll-wait (bounded, real wall-clock deadline) for the applied
+/// batch's effect to become observable. The polling/sleeping is what makes
+/// that wait finite in practice; it is not what makes the test correct.
+///
+/// Stops (without joining — see module docs) as soon as `shared.cancel` is
+/// observed, or once `stream` reports [`TryRecvResult::Terminated`] (any
+/// still-pending, not-yet-debounced batch is applied first, so a
+/// terminating stream never silently drops a real change).
+fn watch_worker_loop(
+    shared: &Arc<Shared>,
+    stream: WatchStream,
+    provider: &(dyn VfsProvider + Send + Sync),
+    watched_path: &VPath,
+    clock: &dyn Clock,
+) {
+    let mut pending: Vec<WatchEvent> = Vec::new();
+    let mut last_event_at: Option<Instant> = None;
+
+    loop {
+        if shared.cancel.load(Ordering::SeqCst) {
+            return;
+        }
+
+        match stream.try_recv() {
+            TryRecvResult::Event(Ok(event)) => {
+                pending.push(event);
+                last_event_at = Some(clock.now());
+            }
+            TryRecvResult::Event(Err(err)) => {
+                lock_or_recover(&shared.errors).record(CoreError::from(err));
+            }
+            TryRecvResult::Terminated => {
+                if !pending.is_empty() {
+                    apply_watch_batch(shared, provider, watched_path, std::mem::take(&mut pending));
+                }
+                return;
+            }
+            TryRecvResult::Empty => {}
+        }
+
+        if let Some(last) = last_event_at {
+            if clock.now().saturating_duration_since(last) >= DEBOUNCE {
+                apply_watch_batch(shared, provider, watched_path, std::mem::take(&mut pending));
+                last_event_at = None;
+            }
+        }
+
+        thread::sleep(WATCH_POLL_TICK);
+    }
+}
+
+/// Apply one debounce-coalesced batch of watch events under a single table
+/// lock hold (per-event I/O — `provider.metadata` — happens OUTSIDE the
+/// lock, before it's taken; see below).
+///
+/// - A [`WatchEventKind::Rescan`] anywhere in `events` supersedes per-event
+///   patching entirely: [`rescan`] re-enumerates `watched_path` and this
+///   function returns without looking at any other event in the batch.
+/// - Otherwise, `events` is folded per-name (last segment of
+///   `WatchEvent::path`) into a `HashMap` — only the FINAL event for a given
+///   name matters within one debounce window, so e.g. a `Created` followed
+///   by a `Deleted` for the same path in the same batch correctly ends as a
+///   removal, not a resurrected row.
+/// - `Created`/`Modified` fold to a `provider.metadata` call (outside the
+///   lock — I/O); a `NotFound` result is the documented race (the path is
+///   already gone again by the time it's stat'd) and escalates to the same
+///   full [`rescan`] a `Rescan` event triggers. Any other metadata error is
+///   recorded like a stream error, and that name is simply skipped for this
+///   batch (a later event will retry it).
+/// - `Deleted` folds straight to a removal, no I/O needed.
+/// - The resulting upsert/removal set is applied via
+///   [`ListingTable::insert_sorted`]/[`ListingTable::remove_by_name_sorted`]
+///   (binary-search splice, no full re-sort) when `events.len() <=
+///   [`RESORT_THRESHOLD`]`, else via [`ListingTable::apply_patch_batch`] (one
+///   full rebuild) — the task brief's targeted-insert/fallback-rebuild
+///   split.
+///
+/// Bumps the generation and emits a [`ListingUpdated`]
+/// ([`Shared::bump_and_emit`]) exactly once for the whole applied batch —
+/// never a re-listing, only `generation`/`total` (Task 4.6).
+fn apply_watch_batch(
+    shared: &Arc<Shared>,
+    provider: &(dyn VfsProvider + Send + Sync),
+    watched_path: &VPath,
+    events: Vec<WatchEvent>,
+) {
+    if events.iter().any(|e| e.kind == WatchEventKind::Rescan) {
+        rescan(shared, provider, watched_path);
+        return;
+    }
+
+    let use_targeted = events.len() <= RESORT_THRESHOLD;
+
+    // Fold per-name: only the final event for a given name matters within
+    // one debounce window (see doc comment above).
+    let mut folded: HashMap<VfsName, WatchEvent> = HashMap::new();
+    for event in events {
+        if let Some(name) = event.path.segments().last().cloned() {
+            folded.insert(name, event);
+        }
+    }
+
+    let mut upserts = Vec::new();
+    let mut removals = Vec::new();
+    for (name, event) in folded {
+        match event.kind {
+            WatchEventKind::Created | WatchEventKind::Modified => {
+                match provider.metadata(&event.path) {
+                    Ok(metadata) => upserts.push(DirEntry { name, metadata }),
+                    Err(VfsError::NotFound { .. }) => {
+                        // Race: the path is gone again already. Escalate to
+                        // a full rescan, which supersedes every other
+                        // folded action in this batch too.
+                        rescan(shared, provider, watched_path);
+                        return;
+                    }
+                    Err(other) => {
+                        lock_or_recover(&shared.errors).record(CoreError::from(other));
+                    }
+                }
+            }
+            WatchEventKind::Deleted => removals.push(name),
+            WatchEventKind::Rescan => {
+                // Guarded against above (a Rescan-containing batch returns
+                // before this fold runs) — handled again here rather than
+                // assumed unreachable, so a stray one never panics.
+                rescan(shared, provider, watched_path);
+                return;
+            }
+        }
+    }
+
+    {
+        let mut table = lock_or_recover(&shared.table);
+        if use_targeted {
+            for name in &removals {
+                table.remove_by_name_sorted(name);
+            }
+            for entry in upserts {
+                table.remove_by_name_sorted(&entry.name);
+                table.insert_sorted(entry);
+            }
+        } else {
+            table.apply_patch_batch(removals, upserts);
+        }
+    }
+
+    shared.bump_and_emit();
+}
+
+/// Re-enumerate `watched_path` from scratch and replace the table's
+/// contents — the escape hatch for a [`WatchEventKind::Rescan`] event
+/// (provider lost the watch) or a `NotFound` race on a `Created`/`Modified`
+/// path.
+///
+/// The current sort/filter (if any) is preserved across the swap — a rescan
+/// shouldn't silently reset a session's active view — but [`EntryId`]s are
+/// NOT preserved: a fresh table is built via [`ListingTable::enumerate`],
+/// so every entry (even ones that survived unchanged) gets a new id. This is
+/// the documented exception to the stable-id guarantee: only per-event
+/// PATCHES ([`apply_watch_batch`]'s targeted/fallback paths) are required to
+/// keep surviving entries' ids stable; `Rescan` is explicitly the "give up
+/// on incremental tracking, just re-read everything" path.
+///
+/// Enumeration errors are recorded like any other stream error rather than
+/// propagated — a watch worker has no caller to hand a `Result` back to.
+/// Either way (success or recorded error), bumps the generation and emits a
+/// [`ListingUpdated`].
+///
+/// [`EntryId`]: crate::EntryId
+fn rescan(shared: &Arc<Shared>, provider: &(dyn VfsProvider + Send + Sync), watched_path: &VPath) {
+    match ListingTable::enumerate(provider, watched_path) {
+        Ok(mut fresh) => {
+            let mut table = lock_or_recover(&shared.table);
+            let (key, direction) = table.sort();
+            let filter = table.filter().map(str::to_owned);
+            fresh.set_sort(key, direction);
+            if let Some(pattern) = filter {
+                fresh.set_filter(&pattern);
+            }
+            *table = fresh;
+        }
+        Err(err) => {
+            lock_or_recover(&shared.errors).record(err);
+        }
+    }
+    shared.bump_and_emit();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use helm_vfs::{Capabilities, FileType, Metadata};
+
+    /// Spin-poll `predicate` until it's `true` or `timeout` elapses.
+    ///
+    /// Bounded-deadline polling, not a fixed sleep-and-hope: callers assert
+    /// on the return value, so a slow/stuck worker fails the test instead of
+    /// hanging it.
+    fn wait_for(mut predicate: impl FnMut() -> bool, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        loop {
+            if predicate() {
+                return true;
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
+            thread::yield_now();
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    fn file_entry(name: &str) -> DirEntry {
+        DirEntry {
+            name: VfsName::from(name),
+            metadata: Metadata {
+                file_type: FileType::File,
+                is_hidden: false,
+                size: 0,
+                mtime: None,
+            },
+        }
+    }
+
+    /// One item fed through a [`GatedProvider`]'s channel: either a
+    /// (successful) entry or a per-entry stream error.
+    enum GatedItem {
+        Entry(DirEntry),
+        Error(VfsError),
+    }
+
+    /// A `VfsProvider` whose `list()` stream yields entries only as the test
+    /// releases them over an mpsc channel — `GatedIter::next()` blocks on
+    /// `Receiver::recv()`, so the worker thread genuinely blocks on
+    /// "provider I/O" the same way a slow real provider would. Dropping (or
+    /// explicitly dropping) the paired `Sender` closes the channel, which
+    /// `GatedIter` observes as stream end.
+    struct GatedProvider {
+        receiver: Mutex<Option<mpsc::Receiver<GatedItem>>>,
+    }
+
+    impl GatedProvider {
+        /// Build a gated provider plus the sender the test uses to release
+        /// entries into it.
+        fn new() -> (Arc<Self>, Sender<GatedItem>) {
+            let (tx, rx) = mpsc::channel();
+            (
+                Arc::new(Self {
+                    receiver: Mutex::new(Some(rx)),
+                }),
+                tx,
+            )
+        }
+    }
+
+    impl VfsProvider for GatedProvider {
+        fn capabilities(&self) -> Capabilities {
+            Capabilities {
+                list: true,
+                ..Capabilities::default()
+            }
+        }
+
+        fn list(&self, _path: &VPath, _opts: ListOptions) -> helm_vfs::Result<ListingStream> {
+            let rx = lock_or_recover(&self.receiver)
+                .take()
+                .unwrap_or_else(|| panic!("GatedProvider::list called more than once in a test"));
+            Ok(ListingStream::from_iter(GatedIter { rx }))
+        }
+    }
+
+    struct GatedIter {
+        rx: mpsc::Receiver<GatedItem>,
+    }
+
+    impl Iterator for GatedIter {
+        type Item = helm_vfs::Result<DirEntry>;
+
+        fn next(&mut self) -> Option<Self::Item> {
+            match self.rx.recv() {
+                Ok(GatedItem::Entry(entry)) => Some(Ok(entry)),
+                Ok(GatedItem::Error(err)) => Some(Err(err)),
+                Err(_) => None,
+            }
+        }
+    }
+
+    /// A `VfsProvider` whose `list()` stream is backed by an already-built
+    /// `Vec` but which **explicitly reports no size hint** — `size_hint()`
+    /// returns `(0, None)`, exactly as `std::fs::ReadDir` (and so
+    /// `LocalProvider::list`) does.
+    ///
+    /// This is deliberately NOT `ListingStream::from_entries`: that wraps a
+    /// `vec::IntoIter`, whose `size_hint` reports the real remaining count,
+    /// so a batching strategy that leans on `size_hint` would look healthy
+    /// against it while the real `ReadDir` path stayed pathological. The
+    /// override here is what keeps the batch-count regression test honest.
+    struct NoSizeHintProvider {
+        entries: Mutex<Option<Vec<DirEntry>>>,
+    }
+
+    impl NoSizeHintProvider {
+        fn new(entries: Vec<DirEntry>) -> Arc<Self> {
+            Arc::new(Self {
+                entries: Mutex::new(Some(entries)),
+            })
+        }
+    }
+
+    impl VfsProvider for NoSizeHintProvider {
+        fn capabilities(&self) -> Capabilities {
+            Capabilities {
+                list: true,
+                ..Capabilities::default()
+            }
+        }
+
+        fn list(&self, _path: &VPath, _opts: ListOptions) -> helm_vfs::Result<ListingStream> {
+            let entries = lock_or_recover(&self.entries)
+                .take()
+                .unwrap_or_else(|| panic!("NoSizeHintProvider::list called more than once"));
+            Ok(ListingStream::from_iter(NoSizeHintIter {
+                inner: entries.into_iter(),
+            }))
+        }
+    }
+
+    struct NoSizeHintIter {
+        inner: std::vec::IntoIter<DirEntry>,
+    }
+
+    impl Iterator for NoSizeHintIter {
+        type Item = helm_vfs::Result<DirEntry>;
+
+        fn next(&mut self) -> Option<Self::Item> {
+            self.inner.next().map(Ok)
+        }
+
+        /// The whole point of this adapter: pretend, like `ReadDir` does,
+        /// that nothing is known about how many entries remain.
+        fn size_hint(&self) -> (usize, Option<usize>) {
+            (0, None)
+        }
+    }
+
+    fn root() -> VPath {
+        VPath::parse("/").unwrap()
+    }
+
+    fn names_in(session: &ListingSession) -> Vec<String> {
+        session
+            .query_window(0, u32::MAX)
+            .rows
+            .into_iter()
+            .map(|r| r.name)
+            .collect()
+    }
+
+    const POLL_TIMEOUT: Duration = Duration::from_secs(5);
+
+    /// [`PUMP_QUEUE_DEPTH`] must stay at least one whole [`BATCH_SIZE`] deep.
+    ///
+    /// Its doc comment states the design constraint ("several batches deep,
+    /// so a brief hiccup on either side never starves the other"): once the
+    /// queue is SHORTER than a batch, the pump blocks partway through filling
+    /// every single batch, so the two threads ping-pong instead of pipelining
+    /// and the landed-batch count stops being a function of the entry count
+    /// alone.
+    ///
+    /// Mutation-testing finding (docs/mutation-testing.md, task 8.4):
+    /// `BATCH_SIZE * 4` → `BATCH_SIZE / 4` (256, below one batch) was caught
+    /// on one sweep and MISSED on the next — the batch-count tests notice it
+    /// only when the thread interleaving happens to go the right way. A
+    /// timing-dependent catch is not a catch, so the invariant that actually
+    /// matters is asserted directly here. The exact multiplier is still free
+    /// to change: `* 4` and `+ 4` both satisfy this, and neither is
+    /// behaviourally observable.
+    #[test]
+    fn pump_queue_stays_at_least_one_full_batch_deep() {
+        // Spelled as `min` rather than `assert!(a >= b)` so it survives
+        // clippy::assertions_on_constants, which (correctly, in general)
+        // rejects an assertion the compiler can fold away — the whole point
+        // here is that the folded value is the invariant.
+        assert_eq!(
+            PUMP_QUEUE_DEPTH.min(BATCH_SIZE),
+            BATCH_SIZE,
+            "PUMP_QUEUE_DEPTH ({PUMP_QUEUE_DEPTH}) must hold at least one \
+             whole BATCH_SIZE ({BATCH_SIZE}) so the pump never blocks partway \
+             through filling a batch"
+        );
+    }
+
+    /// `is_empty` must track `len`, and `Debug` must actually render the
+    /// session's state.
+    ///
+    /// Mutation-testing finding (docs/mutation-testing.md, task 8.4):
+    /// `is_empty -> false`, `is_empty`'s `==` flipped to `!=`, and the whole
+    /// `Debug` body replaced by a no-op all survived — none of the three was
+    /// observed anywhere in the suite.
+    #[test]
+    fn is_empty_tracks_len_and_debug_renders_session_state() {
+        let (provider, tx) = GatedProvider::new();
+        let session = ListingSession::open(provider, root()).expect("open must succeed");
+
+        assert!(session.is_empty(), "a session with nothing landed is empty");
+        assert_eq!(session.len(), 0);
+
+        tx.send(GatedItem::Entry(file_entry("only"))).expect("send");
+        drop(tx);
+        assert!(
+            wait_for(|| session.is_complete(), POLL_TIMEOUT),
+            "enumeration never completed"
+        );
+
+        assert_eq!(session.len(), 1);
+        assert!(
+            !session.is_empty(),
+            "a session with a landed entry is not empty"
+        );
+
+        let rendered = format!("{session:?}");
+        for expected in ["ListingSession", "generation", "len", "is_complete"] {
+            assert!(
+                rendered.contains(expected),
+                "Debug output {rendered:?} must mention {expected:?}"
+            );
+        }
+    }
+
+    /// Dropping a session must signal its worker(s) to stop.
+    ///
+    /// Mutation-testing finding (docs/mutation-testing.md, task 8.4):
+    /// replacing the whole `Drop` body with `()` survived. The existing
+    /// `drop_while_worker_is_blocked_on_provider_io_returns_promptly` test
+    /// only asserts that the DROP itself doesn't hang — which an empty
+    /// `drop` trivially satisfies — never that the cancel flag was raised.
+    /// Asserted through a retained `Arc<Shared>` so it is observable after
+    /// the handle is gone.
+    #[test]
+    fn dropping_a_session_raises_the_cancel_flag_its_workers_poll() {
+        let (provider, tx) = GatedProvider::new();
+        let session = ListingSession::open(provider, root()).expect("open must succeed");
+        let shared = Arc::clone(&session.shared);
+
+        assert!(
+            !shared.cancel.load(Ordering::SeqCst),
+            "a live session must not be cancelled"
+        );
+
+        drop(session);
+
+        assert!(
+            shared.cancel.load(Ordering::SeqCst),
+            "dropping a session must raise the cancel flag its workers poll"
+        );
+
+        // The batching thread observes it and exits, dropping the receiver;
+        // the pump's next send then fails. Bounded, not a fixed sleep.
+        assert!(
+            wait_for(
+                || tx.send(GatedItem::Entry(file_entry("late"))).is_err(),
+                POLL_TIMEOUT
+            ),
+            "the worker must stop consuming after cancellation"
+        );
+    }
+
+    #[test]
+    fn partial_results_land_before_completion_then_stream_completes_sorted() {
+        let (provider, tx) = GatedProvider::new();
+        let session = ListingSession::open(provider, root()).expect("open must succeed");
+
+        for i in 0..3 {
+            tx.send(GatedItem::Entry(file_entry(&format!("file{i}"))))
+                .unwrap();
+        }
+
+        // `size_hint`-gated batching (see `fill_batch`) may land these 3
+        // entries as one batch or as several smaller ones depending on
+        // scheduling, so the deterministic condition to poll for is the
+        // actual entry count — not just "generation moved at all", which
+        // could fire after only 1 or 2 have landed.
+        assert!(
+            wait_for(|| session.len() >= 3, POLL_TIMEOUT),
+            "first 3 entries never landed"
+        );
+        assert_eq!(session.len(), 3);
+        assert!(!session.is_complete());
+        assert_eq!(names_in(&session), vec!["file0", "file1", "file2"]);
+        let gen_after_first_batch = session.generation();
+        assert!(gen_after_first_batch > 0);
+        assert_eq!(
+            session.query_window(0, 10).generation,
+            gen_after_first_batch,
+            "WindowResult.generation must carry the session's real counter, not the \
+             table-level 0"
+        );
+
+        for i in 3..10 {
+            tx.send(GatedItem::Entry(file_entry(&format!("file{i}"))))
+                .unwrap();
+        }
+        drop(tx); // close the channel: stream ends.
+
+        assert!(
+            wait_for(|| session.is_complete(), POLL_TIMEOUT),
+            "session never reached completion"
+        );
+        assert_eq!(session.len(), 10);
+        assert_eq!(session.error_count(), 0);
+        assert_eq!(
+            names_in(&session),
+            vec![
+                "file0", "file1", "file2", "file3", "file4", "file5", "file6", "file7", "file8",
+                "file9",
+            ]
+        );
+        assert!(session.generation() > gen_after_first_batch);
+        assert_eq!(
+            session.query_window(0, 10).generation,
+            session.generation(),
+            "generation must have advanced across enumeration and stay in sync with \
+             WindowResult"
+        );
+    }
+
+    /// Collect every [`ListingUpdated`] currently queued on `rx`, stopping
+    /// once the channel has stayed quiet for `quiet` (or disconnected).
+    ///
+    /// Unlike `watch_tests::drain_events_after` this keeps the
+    /// enumeration-phase events — they are exactly what the batch-count
+    /// regression test measures.
+    fn drain_all_events(rx: &Receiver<ListingUpdated>, quiet: Duration) -> Vec<ListingUpdated> {
+        let mut collected = Vec::new();
+        let mut last_activity = Instant::now();
+        loop {
+            match rx.try_recv() {
+                Ok(ev) => {
+                    collected.push(ev);
+                    last_activity = Instant::now();
+                }
+                Err(mpsc::TryRecvError::Disconnected) => break,
+                Err(mpsc::TryRecvError::Empty) => {
+                    if last_activity.elapsed() >= quiet {
+                        break;
+                    }
+                    thread::sleep(Duration::from_millis(1));
+                }
+            }
+        }
+        collected
+    }
+
+    /// Task 7.1 regression: batching must NOT depend on `size_hint`.
+    ///
+    /// The provider's stream reports `(0, None)` — what `std::fs::ReadDir`
+    /// (and so `LocalProvider::list`) really reports — so a `fill_batch`
+    /// gated on `stream.size_hint().0 > 0` closes every batch after a single
+    /// entry, giving one `ListingTable` view rebuild and one
+    /// `ListingUpdated` per ENTRY: the quadratic enumeration this task
+    /// exists to kill.
+    ///
+    /// Counting method: `ListingUpdated` emissions on `session.events()`.
+    /// That is the observable signal the spec scenario names, and it is
+    /// exactly one per landed batch plus one for the completion bump (see
+    /// [`batch_loop`]) — so the event count IS the landed-batch count, with
+    /// no test-only instrumentation to drift out of sync with production
+    /// code. The channel is never dropped while the session lives, so no
+    /// emission can be silently lost between the assertion and the worker.
+    #[test]
+    fn no_size_hint_stream_lands_batches_bounded_by_batch_size_not_entry_count() {
+        const ENTRIES: usize = 5000;
+
+        let provider = NoSizeHintProvider::new(
+            (0..ENTRIES)
+                .map(|i| file_entry(&format!("f{i:06}")))
+                .collect(),
+        );
+        let session = ListingSession::open(provider, root()).expect("open must succeed");
+        let rx = session.events();
+
+        assert!(
+            wait_for(|| session.is_complete(), POLL_TIMEOUT),
+            "enumeration never completed"
+        );
+        assert_eq!(session.len(), ENTRIES);
+
+        let events = drain_all_events(&rx, Duration::from_millis(100));
+        let ideal_batches = ENTRIES.div_ceil(BATCH_SIZE) + 1;
+        // Deliberate slack over the ideal count. The property under test is
+        // "batching happens at all" — the bug this exists to kill emitted one
+        // batch PER ENTRY (5001 emissions against an ideal of 6), so any
+        // bound in this neighbourhood separates the two by three orders of
+        // magnitude. Asserting the exact ideal instead makes the test
+        // timing-sensitive and it does flake: `BATCH_IDLE_FLUSH` closes a
+        // batch early whenever the batcher is descheduled mid-batch for more
+        // than 4 ms, which a loaded machine running the full workspace suite
+        // in parallel does occasionally (observed once in ~40 full-suite
+        // runs, never in 45 isolated ones — exactly the profile of a test
+        // that would fail rarely and confusingly on a shared CI runner).
+        // Early flushes are correct behaviour, not a defect: they are how a
+        // slow provider's partial results surface promptly.
+        // An ABSOLUTE cap, deliberately not derived from `BATCH_SIZE`. A
+        // bound computed from the constant scales with it, so shrinking
+        // `BATCH_SIZE` to 1 would move the goalposts with the defect and the
+        // mutation survives — verified: it did. A literal keeps the test
+        // meaningful against that mutation (5001 emissions vs a cap of 32)
+        // while leaving room for legitimate batch-size choices (the current
+        // 1024 gives an ideal of 6; even 512 or 256 stay well inside).
+        const MAX_EMISSIONS: usize = 32;
+        assert!(
+            events.len() <= MAX_EMISSIONS,
+            "a stream reporting no size hint must still batch: expected at most \
+             {MAX_EMISSIONS} ListingUpdated emissions (ideal is \
+             ceil({ENTRIES} / {BATCH_SIZE}) + 1 = {ideal_batches}; the cap allows \
+             idle-flush splits under load), got {} — one batch per entry \
+             would be {ENTRIES}",
+            events.len()
+        );
+        assert!(
+            !events.is_empty(),
+            "enumeration must emit at least one ListingUpdated"
+        );
+        assert_eq!(
+            events.last().map(|e| e.total),
+            Some(ENTRIES as u64),
+            "the last emission must report the full landed total"
+        );
+    }
+
+    /// [`MAX_BATCH_AGE`], the backstop for a provider that trickles just
+    /// fast enough never to look idle.
+    ///
+    /// The releasing thread paces one entry every [`TRICKLE`] — comfortably
+    /// under [`BATCH_IDLE_FLUSH`], so the idle flush can never fire and the
+    /// batch would otherwise stay open until it reached [`BATCH_SIZE`]
+    /// (1024 × 2 ms ≈ 2 seconds of invisible partial results). The only
+    /// thing that can make an entry visible inside the deadline below is
+    /// `MAX_BATCH_AGE` bounding the open batch's age: delete it (time out on
+    /// `BATCH_IDLE_FLUSH` alone) and this fails with `len() == 0`.
+    ///
+    /// Paced by spinning, not `thread::sleep`: a sleep on a loaded host
+    /// routinely overshoots past `BATCH_IDLE_FLUSH`, which would let the
+    /// IDLE flush land the batch and quietly turn this into a test that
+    /// passes either way.
+    ///
+    /// Deadline-bounded (`wait_for`), so a regression fails in ~100 ms
+    /// instead of hanging.
+    #[test]
+    fn a_steadily_trickling_provider_lands_a_partial_batch_within_max_batch_age() {
+        /// Entry spacing: well below [`BATCH_IDLE_FLUSH`] (4 ms) so the
+        /// channel never goes quiet long enough to trigger an idle flush,
+        /// and well below [`MAX_BATCH_AGE`] (32 ms) so many entries arrive
+        /// inside one batch's lifetime.
+        const TRICKLE: Duration = Duration::from_millis(2);
+
+        let (provider, tx) = GatedProvider::new();
+        let session = ListingSession::open(provider, root()).expect("open must succeed");
+
+        let releaser = thread::spawn(move || {
+            for i in 0..BATCH_SIZE {
+                let start = Instant::now();
+                while start.elapsed() < TRICKLE {
+                    std::hint::spin_loop();
+                }
+                if tx
+                    .send(GatedItem::Entry(file_entry(&format!("f{i:06}"))))
+                    .is_err()
+                {
+                    return;
+                }
+            }
+            // Hold the stream OPEN afterwards: the property under test is
+            // about an unfinished enumeration, and end-of-stream would land
+            // the buffer for an entirely different reason.
+            thread::sleep(Duration::from_millis(500));
+        });
+
+        let deadline = MAX_BATCH_AGE * 3;
+        let landed = wait_for(|| !session.is_empty(), deadline);
+        assert!(
+            landed,
+            "a provider trickling one entry every {TRICKLE:?} — never idle for \
+             {BATCH_IDLE_FLUSH:?} — must still surface partial results within \
+             {deadline:?} (3 x MAX_BATCH_AGE = {MAX_BATCH_AGE:?}); nothing landed, so \
+             the open batch has no age bound and would stay invisible until it \
+             reached BATCH_SIZE ({BATCH_SIZE} entries ≈ {:?})",
+            TRICKLE * BATCH_SIZE as u32
+        );
+        assert!(
+            !session.is_complete(),
+            "the stream must still be open — this is about PARTIAL results"
+        );
+        assert!(
+            session.len() < BATCH_SIZE,
+            "the batch must have landed early, not because it filled up"
+        );
+
+        drop(session);
+        releaser.join().expect("releaser thread must not panic");
+    }
+
+    #[test]
+    fn immediate_provider_error_returns_synchronously_from_open() {
+        use helm_testkit::{FakeVfs, Fault};
+
+        let mut vfs = FakeVfs::builder().dir("/").dir("/locked").build();
+        let path = VPath::parse("/locked").unwrap();
+        vfs.inject(
+            &path,
+            Fault::Error(VfsError::Other {
+                message: "injected denial".into(),
+            }),
+        );
+
+        let err = ListingSession::open(Arc::new(vfs), path)
+            .expect_err("open must propagate an immediate list() error");
+        match err {
+            CoreError::Vfs(VfsError::Other { message }) => {
+                assert_eq!(message, "injected denial");
+            }
+            other => panic!("expected CoreError::Vfs(Other), got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn mid_stream_error_is_recorded_without_aborting_enumeration() {
+        let (provider, tx) = GatedProvider::new();
+        let session = ListingSession::open(provider, root()).expect("open must succeed");
+
+        tx.send(GatedItem::Entry(file_entry("a"))).unwrap();
+        tx.send(GatedItem::Error(VfsError::Other {
+            message: "transient failure".into(),
+        }))
+        .unwrap();
+        tx.send(GatedItem::Entry(file_entry("b"))).unwrap();
+        drop(tx);
+
+        assert!(
+            wait_for(|| session.is_complete(), POLL_TIMEOUT),
+            "session never reached completion"
+        );
+        assert_eq!(session.len(), 2);
+        assert_eq!(names_in(&session), vec!["a", "b"]);
+        assert_eq!(session.error_count(), 1);
+        match session.first_error() {
+            Some(CoreError::Vfs(VfsError::Other { message })) => {
+                assert_eq!(message, "transient failure");
+            }
+            other => panic!("expected a recorded Other error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn drop_while_worker_is_blocked_on_provider_io_returns_promptly() {
+        let (provider, tx) = GatedProvider::new();
+        let session = ListingSession::open(provider, root()).expect("open must succeed");
+
+        // Give the worker a moment to actually start blocking in `recv()`
+        // (best-effort; the assertion below holds regardless of the race).
+        thread::sleep(Duration::from_millis(20));
+
+        let started = Instant::now();
+        drop(session);
+        let elapsed = started.elapsed();
+
+        assert!(
+            elapsed < Duration::from_secs(1),
+            "Drop must not block waiting on a stuck provider pull, took {elapsed:?}"
+        );
+
+        // Keep the sender alive past the assertion so the still-running
+        // worker thread (it leaks by design — see module docs) doesn't
+        // observe a channel disconnect mid-test; dropping it here is just
+        // cleanup.
+        drop(tx);
+    }
+
+    #[test]
+    fn set_sort_and_set_filter_apply_during_enumeration_and_bump_generation() {
+        let (provider, tx) = GatedProvider::new();
+        let session = ListingSession::open(provider, root()).expect("open must succeed");
+
+        for name in ["zebra", "apple", "mango"] {
+            tx.send(GatedItem::Entry(file_entry(name))).unwrap();
+        }
+        assert!(
+            wait_for(|| session.len() == 3, POLL_TIMEOUT),
+            "first batch never landed"
+        );
+
+        let gen_before_sort = session.generation();
+        session.set_sort(SortKey::Name, SortDirection::Desc);
+        assert!(session.generation() > gen_before_sort);
+        assert_eq!(names_in(&session), vec!["zebra", "mango", "apple"]);
+
+        let gen_before_filter = session.generation();
+        session.set_filter("an");
+        assert!(session.generation() > gen_before_filter);
+        assert_eq!(names_in(&session), vec!["mango"]);
+        assert_eq!(session.filter(), Some("an".to_owned()));
+
+        session.clear_filter();
+        assert_eq!(session.filter(), None);
+
+        drop(tx);
+        assert!(
+            wait_for(|| session.is_complete(), POLL_TIMEOUT),
+            "session never reached completion"
+        );
+    }
+
+    // -- Tasks 4.5 + 4.6: watch-driven patching + ListingUpdated ---------
+
+    mod watch_tests {
+        use super::*;
+        use std::sync::atomic::AtomicUsize;
+
+        use helm_testkit::FakeVfs;
+
+        /// Minimal deterministic clock, LOCAL to this crate's own tests —
+        /// NOT `helm_testkit::TestClock`, even though that type exists and
+        /// also implements [`Clock`] with the identical
+        /// origin-plus-simulated-elapsed semantics used here.
+        ///
+        /// Why: helm-core dev-depends on helm-testkit, and helm-testkit
+        /// depends back on helm-core for exactly this trait (`TestClock:
+        /// Clock`) — a cyclic crate graph. Cargo compiles the
+        /// crate-under-test build of helm-core (this very test binary)
+        /// SEPARATELY from the plain build helm-testkit links against; to
+        /// rustc those are two distinct compilations of the same source, so
+        /// `helm_testkit::TestClock` implements a `Clock` trait that is NOT
+        /// (from in here) the same type as `crate::Clock`, even though it
+        /// demonstrably is from every OTHER crate's point of view (e.g.
+        /// helm-cli, once it exists, using both helm-core and helm-testkit
+        /// normally — no cycle, no duplication). Implementing `Clock`
+        /// directly in this compilation sidesteps that entirely.
+        #[derive(Clone)]
+        struct LocalTestClock {
+            state: Arc<Mutex<(Instant, Duration)>>,
+        }
+
+        impl LocalTestClock {
+            fn new() -> Self {
+                Self {
+                    state: Arc::new(Mutex::new((Instant::now(), Duration::ZERO))),
+                }
+            }
+
+            fn advance(&self, by: Duration) {
+                let mut state = lock_or_recover(&self.state);
+                state.1 += by;
+            }
+        }
+
+        impl Clock for LocalTestClock {
+            fn now(&self) -> Instant {
+                let state = lock_or_recover(&self.state);
+                state.0 + state.1
+            }
+        }
+
+        /// Two-phase test provider: `list()` returns `initial`'s listing on
+        /// its FIRST call and `current`'s on every call after — the
+        /// two-phase shape the Rescan scenario needs (`FakeVfs` is
+        /// immutable post-build, so "the directory changed" is modeled as
+        /// "a second, already-different `FakeVfs`", not a live mutation).
+        /// `metadata()` always goes to `current` — representing "the true
+        /// on-disk state as of right now", which is what a real watch's
+        /// `Created`/`Modified` handler re-stats — so `current` should
+        /// already include whatever a test's watch events claim just
+        /// changed, even before any `Rescan`. `watch()` always goes to
+        /// `initial`, since that's the `FakeVfs` a test's `watch_script`
+        /// call is bound to.
+        struct TwoPhaseProvider {
+            list_calls: AtomicUsize,
+            initial: FakeVfs,
+            current: FakeVfs,
+        }
+
+        impl VfsProvider for TwoPhaseProvider {
+            fn capabilities(&self) -> Capabilities {
+                self.initial.capabilities()
+            }
+
+            fn list(&self, path: &VPath, opts: ListOptions) -> helm_vfs::Result<ListingStream> {
+                let call = self.list_calls.fetch_add(1, Ordering::SeqCst);
+                if call == 0 {
+                    self.initial.list(path, opts)
+                } else {
+                    self.current.list(path, opts)
+                }
+            }
+
+            fn metadata(&self, path: &VPath) -> helm_vfs::Result<Metadata> {
+                self.current.metadata(path)
+            }
+
+            fn watch(&self, path: &VPath) -> helm_vfs::Result<WatchStream> {
+                self.initial.watch(path)
+            }
+        }
+
+        /// Build a [`TwoPhaseProvider`] plus the [`helm_testkit::WatchScript`]
+        /// bound to its `initial` `FakeVfs` at `watch_path`.
+        fn two_phase(
+            initial: FakeVfs,
+            current: FakeVfs,
+            watch_path: &VPath,
+        ) -> (
+            Arc<dyn VfsProvider + Send + Sync>,
+            helm_testkit::WatchScript,
+        ) {
+            let script = initial.watch_script(watch_path);
+            let provider = Arc::new(TwoPhaseProvider {
+                list_calls: AtomicUsize::new(0),
+                initial,
+                current,
+            });
+            (provider, script)
+        }
+
+        /// Poll-collect `ListingUpdated`s with `generation > since_generation`
+        /// from `rx`, stopping once the channel has been quiet for a short
+        /// grace period (or `timeout` elapses, or the channel disconnects).
+        ///
+        /// This is the documented counting method the task brief asks for:
+        /// events at or below `since_generation` are enumeration-phase (or
+        /// earlier-patch) noise that a test captures `since_generation`
+        /// specifically to exclude, so what's left is exactly the
+        /// event(s) produced by the watch batch under test.
+        fn drain_events_after(
+            rx: &Receiver<ListingUpdated>,
+            since_generation: u64,
+            timeout: Duration,
+        ) -> Vec<ListingUpdated> {
+            let deadline = Instant::now() + timeout;
+            let mut collected = Vec::new();
+            let mut quiet_since: Option<Instant> = None;
+            loop {
+                match rx.try_recv() {
+                    Ok(ev) => {
+                        if ev.generation > since_generation {
+                            collected.push(ev);
+                        }
+                        quiet_since = None;
+                    }
+                    Err(mpsc::TryRecvError::Disconnected) => break,
+                    Err(mpsc::TryRecvError::Empty) => {
+                        if !collected.is_empty() {
+                            let quiet_start = *quiet_since.get_or_insert_with(Instant::now);
+                            if quiet_start.elapsed() >= Duration::from_millis(50) {
+                                break;
+                            }
+                        }
+                        if Instant::now() >= deadline {
+                            break;
+                        }
+                        thread::sleep(Duration::from_millis(1));
+                    }
+                }
+            }
+            collected
+        }
+
+        /// Give the watch worker a generous real-time head start to drain
+        /// whatever's currently queued in the script under the CURRENT
+        /// (not-yet-advanced) clock value, then move simulated time past
+        /// the debounce window.
+        ///
+        /// `WATCH_POLL_TICK` is 5 ms, so a 100 ms real sleep comfortably
+        /// covers the handful of events these tests script — in practice
+        /// this is what keeps "emit a burst, advance once" free of the
+        /// (real-time-scheduling) race [`watch_worker_loop`]'s docs
+        /// describe: as long as every scripted event is already drained
+        /// into `pending` under the OLD clock value before time moves, the
+        /// single `advance` crosses the debounce boundary for the whole
+        /// burst at once, not event-by-event.
+        fn settle_then_advance_past_debounce(clock: &LocalTestClock) {
+            thread::sleep(Duration::from_millis(100));
+            clock.advance(DEBOUNCE * 2);
+        }
+
+        fn size_of(session: &ListingSession, name: &str) -> Option<u64> {
+            session
+                .query_window(0, u32::MAX)
+                .rows
+                .into_iter()
+                .find(|r| r.name == name)
+                .map(|r| r.size)
+        }
+
+        #[test]
+        fn created_event_lands_at_correct_sorted_position_with_generation_and_event() {
+            let path = VPath::parse("/docs").expect("path");
+            let initial = FakeVfs::builder()
+                .dir("/docs")
+                .file("/docs/alpha.txt", 1)
+                .file("/docs/zulu.txt", 1)
+                .build();
+            let current = FakeVfs::builder()
+                .dir("/docs")
+                .file("/docs/alpha.txt", 1)
+                .file("/docs/zulu.txt", 1)
+                .file("/docs/mango.txt", 5)
+                .build();
+            let (provider, script) = two_phase(initial, current, &path);
+            let clock = LocalTestClock::new();
+
+            let session =
+                ListingSession::open_with_watch(provider, path.clone(), Arc::new(clock.clone()))
+                    .expect("open_with_watch must succeed");
+            let rx = session.events();
+
+            assert!(
+                wait_for(|| session.is_complete(), POLL_TIMEOUT),
+                "initial enumeration never completed"
+            );
+            assert_eq!(names_in(&session), vec!["alpha.txt", "zulu.txt"]);
+
+            let gen_before = session.generation();
+            script.emit(WatchEvent {
+                path: VPath::parse("/docs/mango.txt").expect("path"),
+                kind: WatchEventKind::Created,
+            });
+            settle_then_advance_past_debounce(&clock);
+
+            assert!(
+                wait_for(|| session.len() == 3, POLL_TIMEOUT),
+                "created entry never landed"
+            );
+            assert_eq!(
+                names_in(&session),
+                vec!["alpha.txt", "mango.txt", "zulu.txt"],
+                "new entry must land at its correct sorted position"
+            );
+            assert!(session.generation() > gen_before);
+
+            let events = drain_events_after(&rx, gen_before, POLL_TIMEOUT);
+            assert_eq!(
+                events.len(),
+                1,
+                "expected exactly one ListingUpdated for the applied watch batch, got {events:?}"
+            );
+            assert_eq!(events[0].generation, session.generation());
+            assert_eq!(events[0].total, 3);
+        }
+
+        #[test]
+        fn burst_of_events_with_no_clock_advance_between_coalesces_into_one_batch_and_one_event() {
+            let path = VPath::parse("/docs").expect("path");
+            let initial = FakeVfs::builder().dir("/docs").build();
+            let current = FakeVfs::builder()
+                .dir("/docs")
+                .file("/docs/a.txt", 1)
+                .file("/docs/b.txt", 1)
+                .file("/docs/c.txt", 1)
+                .build();
+            let (provider, script) = two_phase(initial, current, &path);
+            let clock = LocalTestClock::new();
+
+            let session =
+                ListingSession::open_with_watch(provider, path.clone(), Arc::new(clock.clone()))
+                    .expect("open_with_watch must succeed");
+            let rx = session.events();
+            assert!(
+                wait_for(|| session.is_complete(), POLL_TIMEOUT),
+                "initial enumeration never completed"
+            );
+            assert_eq!(session.len(), 0);
+
+            let gen_before = session.generation();
+            for name in ["a.txt", "b.txt", "c.txt"] {
+                script.emit(WatchEvent {
+                    path: VPath::parse(&format!("/docs/{name}")).expect("path"),
+                    kind: WatchEventKind::Created,
+                });
+            }
+            settle_then_advance_past_debounce(&clock);
+
+            assert!(
+                wait_for(|| session.len() == 3, POLL_TIMEOUT),
+                "burst never landed"
+            );
+            assert_eq!(names_in(&session), vec!["a.txt", "b.txt", "c.txt"]);
+
+            let events = drain_events_after(&rx, gen_before, POLL_TIMEOUT);
+            assert_eq!(
+                events.len(),
+                1,
+                "a rapid burst with no clock advance in between must coalesce into ONE \
+                 applied batch / ONE ListingUpdated, got {events:?}"
+            );
+            assert_eq!(events[0].total, 3);
+        }
+
+        #[test]
+        fn deleted_event_removes_row_in_place() {
+            let path = VPath::parse("/docs").expect("path");
+            let initial = FakeVfs::builder()
+                .dir("/docs")
+                .file("/docs/keep.txt", 1)
+                .file("/docs/gone.txt", 1)
+                .build();
+            let current = FakeVfs::builder()
+                .dir("/docs")
+                .file("/docs/keep.txt", 1)
+                .build();
+            let (provider, script) = two_phase(initial, current, &path);
+            let clock = LocalTestClock::new();
+
+            let session =
+                ListingSession::open_with_watch(provider, path.clone(), Arc::new(clock.clone()))
+                    .expect("open_with_watch must succeed");
+            assert!(
+                wait_for(|| session.is_complete(), POLL_TIMEOUT),
+                "initial enumeration never completed"
+            );
+            assert_eq!(names_in(&session), vec!["gone.txt", "keep.txt"]);
+
+            script.emit(WatchEvent {
+                path: VPath::parse("/docs/gone.txt").expect("path"),
+                kind: WatchEventKind::Deleted,
+            });
+            settle_then_advance_past_debounce(&clock);
+
+            assert!(
+                wait_for(|| session.len() == 1, POLL_TIMEOUT),
+                "deleted entry never removed"
+            );
+            assert_eq!(names_in(&session), vec!["keep.txt"]);
+        }
+
+        #[test]
+        fn modified_event_updates_size_in_window() {
+            let path = VPath::parse("/docs").expect("path");
+            let initial = FakeVfs::builder()
+                .dir("/docs")
+                .file("/docs/report.txt", 10)
+                .build();
+            let current = FakeVfs::builder()
+                .dir("/docs")
+                .file("/docs/report.txt", 99)
+                .build();
+            let (provider, script) = two_phase(initial, current, &path);
+            let clock = LocalTestClock::new();
+
+            let session =
+                ListingSession::open_with_watch(provider, path.clone(), Arc::new(clock.clone()))
+                    .expect("open_with_watch must succeed");
+            assert!(
+                wait_for(|| session.is_complete(), POLL_TIMEOUT),
+                "initial enumeration never completed"
+            );
+            assert_eq!(size_of(&session, "report.txt"), Some(10));
+
+            script.emit(WatchEvent {
+                path: VPath::parse("/docs/report.txt").expect("path"),
+                kind: WatchEventKind::Modified,
+            });
+            settle_then_advance_past_debounce(&clock);
+
+            assert!(
+                wait_for(|| size_of(&session, "report.txt") == Some(99), POLL_TIMEOUT),
+                "modified entry's size never updated"
+            );
+            assert_eq!(
+                session.len(),
+                1,
+                "modified entry must update in place, not duplicate"
+            );
+        }
+
+        #[test]
+        fn rescan_event_triggers_re_enumeration_and_preserves_active_sort() {
+            let path = VPath::parse("/docs").expect("path");
+            let initial = FakeVfs::builder()
+                .dir("/docs")
+                .file("/docs/old.txt", 1)
+                .build();
+            let current = FakeVfs::builder()
+                .dir("/docs")
+                .file("/docs/fresh_a.txt", 1)
+                .file("/docs/fresh_b.txt", 1)
+                .build();
+            let (provider, script) = two_phase(initial, current, &path);
+            let clock = LocalTestClock::new();
+
+            let session =
+                ListingSession::open_with_watch(provider, path.clone(), Arc::new(clock.clone()))
+                    .expect("open_with_watch must succeed");
+            assert!(
+                wait_for(|| session.is_complete(), POLL_TIMEOUT),
+                "initial enumeration never completed"
+            );
+            assert_eq!(names_in(&session), vec!["old.txt"]);
+
+            session.set_sort(SortKey::Name, SortDirection::Desc);
+
+            script.emit(WatchEvent {
+                path: path.clone(),
+                kind: WatchEventKind::Rescan,
+            });
+            settle_then_advance_past_debounce(&clock);
+
+            assert!(
+                wait_for(|| session.len() == 2, POLL_TIMEOUT),
+                "rescan never landed the fresh directory contents"
+            );
+            assert_eq!(names_in(&session), vec!["fresh_b.txt", "fresh_a.txt"]);
+            assert_eq!(
+                session.sort(),
+                (SortKey::Name, SortDirection::Desc),
+                "rescan must preserve the session's active sort"
+            );
+        }
+
+        #[test]
+        fn filter_active_during_patch_reflects_only_matching_created_entries() {
+            let path = VPath::parse("/docs").expect("path");
+            let initial = FakeVfs::builder()
+                .dir("/docs")
+                .file("/docs/existing.txt", 1)
+                .build();
+            let current = FakeVfs::builder()
+                .dir("/docs")
+                .file("/docs/existing.txt", 1)
+                .file("/docs/matching.txt", 1)
+                .file("/docs/skip.txt", 1)
+                .build();
+            let (provider, script) = two_phase(initial, current, &path);
+            let clock = LocalTestClock::new();
+
+            let session =
+                ListingSession::open_with_watch(provider, path.clone(), Arc::new(clock.clone()))
+                    .expect("open_with_watch must succeed");
+            assert!(
+                wait_for(|| session.is_complete(), POLL_TIMEOUT),
+                "initial enumeration never completed"
+            );
+            session.set_filter("match");
+            assert_eq!(session.query_window(0, 10).total, 0);
+
+            script.emit(WatchEvent {
+                path: VPath::parse("/docs/matching.txt").expect("path"),
+                kind: WatchEventKind::Created,
+            });
+            script.emit(WatchEvent {
+                path: VPath::parse("/docs/skip.txt").expect("path"),
+                kind: WatchEventKind::Created,
+            });
+            settle_then_advance_past_debounce(&clock);
+
+            assert!(
+                wait_for(|| session.len() == 3, POLL_TIMEOUT),
+                "both created entries must land in the unfiltered table"
+            );
+            let window = session.query_window(0, 10);
+            assert_eq!(window.total, 1, "total must reflect the filtered count");
+            assert_eq!(
+                window.rows.into_iter().map(|r| r.name).collect::<Vec<_>>(),
+                vec!["matching.txt"]
+            );
+        }
+
+        #[test]
+        fn open_with_watch_on_watchless_provider_spawns_no_worker_and_returns_ok() {
+            let (provider, tx) = GatedProvider::new();
+            let clock: Arc<dyn Clock> = Arc::new(LocalTestClock::new());
+
+            let session = ListingSession::open_with_watch(provider, root(), clock)
+                .expect("open_with_watch on a watchless provider must still succeed");
+
+            for name in ["one", "two"] {
+                tx.send(GatedItem::Entry(file_entry(name))).unwrap();
+            }
+            drop(tx);
+
+            assert!(
+                wait_for(|| session.is_complete(), POLL_TIMEOUT),
+                "session must enumerate normally with no watch worker spawned"
+            );
+            assert_eq!(names_in(&session), vec!["one", "two"]);
+        }
+
+        /// A watch stream that terminates with a batch still inside its
+        /// debounce window must APPLY that batch on the way out, not discard
+        /// it — otherwise the last change before a watcher goes away is
+        /// silently lost.
+        ///
+        /// Mutation-testing finding (docs/mutation-testing.md, task 8.4):
+        /// inverting the `!pending.is_empty()` guard on the `Terminated`
+        /// branch survived the whole suite. Every other watch test advances
+        /// the clock past `DEBOUNCE` first, so the batch was always already
+        /// applied by the time anything terminated; this one deliberately
+        /// never advances the clock.
+        #[test]
+        fn a_terminating_watch_stream_applies_its_still_pending_batch() {
+            let path = VPath::parse("/docs").expect("path");
+            let initial = FakeVfs::builder().dir("/docs").build();
+            let current = FakeVfs::builder()
+                .dir("/docs")
+                .file("/docs/mango.txt", 5)
+                .build();
+            let (provider, script) = two_phase(initial, current, &path);
+            let clock = LocalTestClock::new();
+
+            let session =
+                ListingSession::open_with_watch(provider, path.clone(), Arc::new(clock.clone()))
+                    .expect("open_with_watch must succeed");
+            assert!(
+                wait_for(|| session.is_complete(), POLL_TIMEOUT),
+                "initial enumeration never completed"
+            );
+            assert_eq!(session.len(), 0);
+
+            script.emit(WatchEvent {
+                path: VPath::parse("/docs/mango.txt").expect("path"),
+                kind: WatchEventKind::Created,
+            });
+
+            // Let the worker drain the event into `pending`, but do NOT
+            // advance the simulated clock: the debounce window is still open,
+            // so nothing may have been applied yet.
+            thread::sleep(Duration::from_millis(100));
+            assert_eq!(
+                session.len(),
+                0,
+                "the batch must still be pending — the debounce window has not elapsed"
+            );
+
+            script.close();
+
+            assert!(
+                wait_for(|| session.len() == 1, POLL_TIMEOUT),
+                "a terminating stream must flush its still-pending batch rather \
+                 than drop it"
+            );
+            assert_eq!(names_in(&session), vec!["mango.txt"]);
+        }
+
+        /// A normal (Rescan-free) watch batch is patched into the live table.
+        /// Re-enumerating the directory is the `Rescan` ESCAPE HATCH, and it
+        /// is not free — it costs a full provider `list` and, by design,
+        /// throws away every [`EntryId`].
+        ///
+        /// Mutation-testing finding (docs/mutation-testing.md, task 8.4):
+        /// flipping `apply_watch_batch`'s Rescan test from `==` to `!=` —
+        /// turning EVERY batch into a full re-enumeration — survived the
+        /// whole suite, because the resulting table contents are identical
+        /// and nothing counted the `list` calls.
+        #[test]
+        fn a_patch_batch_updates_in_place_without_re_enumerating_the_directory() {
+            let path = VPath::parse("/docs").expect("path");
+            let initial = FakeVfs::builder()
+                .dir("/docs")
+                .file("/docs/alpha.txt", 1)
+                .build();
+            let current = FakeVfs::builder()
+                .dir("/docs")
+                .file("/docs/alpha.txt", 1)
+                .file("/docs/mango.txt", 5)
+                .build();
+            let script = initial.watch_script(&path);
+            let provider = Arc::new(TwoPhaseProvider {
+                list_calls: AtomicUsize::new(0),
+                initial,
+                current,
+            });
+            let counted = Arc::clone(&provider);
+            let clock = LocalTestClock::new();
+
+            let session =
+                ListingSession::open_with_watch(provider, path.clone(), Arc::new(clock.clone()))
+                    .expect("open_with_watch must succeed");
+            assert!(
+                wait_for(|| session.is_complete(), POLL_TIMEOUT),
+                "initial enumeration never completed"
+            );
+            assert_eq!(
+                counted.list_calls.load(Ordering::SeqCst),
+                1,
+                "the initial enumeration is exactly one list call"
+            );
+
+            script.emit(WatchEvent {
+                path: VPath::parse("/docs/mango.txt").expect("path"),
+                kind: WatchEventKind::Created,
+            });
+            settle_then_advance_past_debounce(&clock);
+
+            assert!(
+                wait_for(|| session.len() == 2, POLL_TIMEOUT),
+                "created entry never landed"
+            );
+            assert_eq!(names_in(&session), vec!["alpha.txt", "mango.txt"]);
+            assert_eq!(
+                counted.list_calls.load(Ordering::SeqCst),
+                1,
+                "a Rescan-free batch must be patched in place — re-listing the \
+                 directory is the Rescan escape hatch, not the normal path"
+            );
+        }
+    }
+}

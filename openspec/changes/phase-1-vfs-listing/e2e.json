@@ -1,0 +1,49 @@
+{
+  "change": "phase-1-vfs-listing",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "build-release-binary",
+      "cmd": "cargo build --release -p helm-cli"
+    },
+    {
+      "name": "seed-real-directory",
+      "cmd": "rm -rf target/e2e-fixture && mkdir -p target/e2e-fixture/alpha_dir && head -c 1 /dev/zero > target/e2e-fixture/zebra.txt && head -c 1000 /dev/zero > target/e2e-fixture/report.pdf && head -c 500 /dev/zero > target/e2e-fixture/notes.txt && ls target/e2e-fixture"
+    },
+    {
+      "name": "ls-lists-real-disk-dirs-first",
+      "cmd": "./target/release/helm-cli ls target/e2e-fixture | tr '\\n' ' '",
+      "expect": "^alpha_dir notes\\.txt report\\.pdf zebra\\.txt $"
+    },
+    {
+      "name": "sort-by-size-asc-reorders-files-away-from-every-name-order",
+      "cmd": "./target/release/helm-cli sort target/e2e-fixture --key size | tr '\\n' ' '",
+      "expect": "^alpha_dir zebra\\.txt notes\\.txt report\\.pdf $"
+    },
+    {
+      "name": "sort-by-size-desc-reverses-that-order",
+      "cmd": "./target/release/helm-cli sort target/e2e-fixture --key size --desc | tr '\\n' ' '",
+      "expect": "^alpha_dir report\\.pdf notes\\.txt zebra\\.txt $"
+    },
+    {
+      "name": "filter-narrows-to-matching-rows",
+      "cmd": "./target/release/helm-cli filter target/e2e-fixture rep | tr '\\n' ' '",
+      "expect": "^report\\.pdf $"
+    },
+    {
+      "name": "watch-observes-a-real-file-creation",
+      "cmd": "rm -rf target/e2e-watch && mkdir -p target/e2e-watch && ( ( sleep 2 && head -c 3 /dev/zero > target/e2e-watch/created_by_e2e.txt ) & ./target/release/helm-cli watch target/e2e-watch --take 2 ) | tr '\\n' ' '",
+      "expect": "ListingUpdated generation=[0-9]+ total=0 ListingUpdated generation=[0-9]+ total=1 "
+    },
+    {
+      "name": "bench-check-enforces-the-budget-gate",
+      "cmd": "HELM_BENCH_MULTIPLIER=3 ./target/release/helm-cli bench --check --entries 5000",
+      "expect": "enumerate: [0-9.]+ ms \\(budget 150\\.000 ms"
+    },
+    {
+      "name": "bench-check-fails-when-a-budget-is-breached",
+      "cmd": "HELM_BENCH_MULTIPLIER=0.000001 ./target/release/helm-cli bench --check --entries 1000 2>&1; test $? -ne 0 && echo GATE_IS_LIVE",
+      "expect": "budget violated: `enumerate`[\\s\\S]*GATE_IS_LIVE"
+    }
+  ]
+}

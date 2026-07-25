@@ -59,6 +59,52 @@ expression: rendered
             }
           },
           "additionalProperties": false
+        },
+        {
+          "description": "Re-sort the active listing view by `key`/`direction`.",
+          "type": "object",
+          "required": [
+            "SetSort"
+          ],
+          "properties": {
+            "SetSort": {
+              "type": "object",
+              "required": [
+                "direction",
+                "key"
+              ],
+              "properties": {
+                "direction": {
+                  "$ref": "#/definitions/SortDirection"
+                },
+                "key": {
+                  "$ref": "#/definitions/SortKey"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Narrow the active listing view to entries matching `pattern`.\n\nAn empty `pattern` clears the active filter — the same semantic `helm_core::listing::ListingTable::set_filter` documents for the engine; the dispatch layer passes it straight through with no special-casing at the API level.",
+          "type": "object",
+          "required": [
+            "SetFilter"
+          ],
+          "properties": {
+            "SetFilter": {
+              "type": "object",
+              "required": [
+                "pattern"
+              ],
+              "properties": {
+                "pattern": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
         }
       ]
     },
@@ -80,6 +126,35 @@ expression: rendered
               "properties": {
                 "path": {
                   "type": "string"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "A session's listing view changed: a new enumeration batch landed, a watch-driven patch was applied, or `SetSort`/`SetFilter` was dispatched. Carries only `generation`/`total` — never a re-listing; consumers re-issue `Query::ListWindow` if they want fresh rows.",
+          "type": "object",
+          "required": [
+            "ListingUpdated"
+          ],
+          "properties": {
+            "ListingUpdated": {
+              "type": "object",
+              "required": [
+                "generation",
+                "total"
+              ],
+              "properties": {
+                "generation": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                },
+                "total": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
                 }
               }
             }
@@ -131,11 +206,21 @@ expression: rendered
       "type": "object",
       "required": [
         "is_dir",
+        "is_hidden",
+        "is_symlink",
         "name",
         "size"
       ],
       "properties": {
         "is_dir": {
+          "type": "boolean"
+        },
+        "is_hidden": {
+          "description": "Provider-native \"hidden\" convention (dotfile on Unix, `FILE_ATTRIBUTE_HIDDEN` on Windows — see `helm_vfs::Metadata::is_hidden`).",
+          "type": "boolean"
+        },
+        "is_symlink": {
+          "description": "Whether the entry itself is a symlink (not whether its target is a dir — a symlink-to-dir is `is_symlink: true`, `is_dir: false`).",
           "type": "boolean"
         },
         "mtime": {
@@ -156,14 +241,55 @@ expression: rendered
         }
       }
     },
+    "SortDirection": {
+      "description": "Sort direction for [`Command::SetSort`].\n\nWire-level mirror of `helm_core::listing::SortDirection` — see [`SortKey`]'s doc comment for why this is a distinct type rather than a shared one.",
+      "type": "string",
+      "enum": [
+        "Asc",
+        "Desc"
+      ]
+    },
+    "SortKey": {
+      "description": "Sort key for [`Command::SetSort`].\n\nWire-level mirror of `helm_core::listing::SortKey` — kept as a distinct enum (not shared) because helm-api and helm-core are separate namespaces: helm-api must not leak the engine's internal type across the frontend boundary, and helm-core must not take on a serde/schemars dependency on the wire format just to be queried. `helm_core::dispatch` (Task 5.2) maps one onto the other at the boundary.",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "Size",
+            "Mtime"
+          ]
+        },
+        {
+          "description": "Natural, case-insensitive display name.",
+          "type": "string",
+          "enum": [
+            "Name"
+          ]
+        },
+        {
+          "description": "File extension.",
+          "type": "string",
+          "enum": [
+            "Ext"
+          ]
+        }
+      ]
+    },
     "WindowResult": {
       "description": "Bounded listing window returned for [`Query::ListWindow`].\n\n`rows.len()` MUST NOT exceed the requested `len` (enforced by core).",
       "type": "object",
       "required": [
+        "generation",
         "rows",
         "total"
       ],
       "properties": {
+        "generation": {
+          "description": "The listing's current generation counter (see `helm_core::ListingSession::generation`). `0` when the window was produced with no session context (e.g. `ListingTable::query_window` called directly, outside a `ListingSession`) — a real session always overwrites this with its own monotonically increasing counter.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
         "rows": {
           "type": "array",
           "items": {

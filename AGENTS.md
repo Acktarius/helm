@@ -177,7 +177,15 @@ suite after every edit.
 | Coverage gates | `cargo llvm-cov` | see CI: ≥90% `helm-core`/`helm-vfs`/`helm-ops`, ≥80% `helm-platform` |
 
 Prefer **`helm-testkit` / `FakeVfs`** for core logic. Real-disk tests validate providers,
-not the logic above them. See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) §8.
+not the logic above them. See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) §8 for the
+philosophy, and [`docs/core-guide.md`](docs/core-guide.md) for the harness in practice —
+`FakeVfs` builders, scripted watch streams, the stepped test clock, fault injection, and
+hostile/stress fixtures.
+
+**Assert work, not wall-clock.** Regression guards in `cargo test` should count
+algorithmic quantities (filter evaluations, landed batches, comparisons); timing
+assertions flake on loaded runners, and a flaky gate gets ignored. Wall-clock belongs in
+`helm-cli bench --check` and [`docs/benchmarks.md`](docs/benchmarks.md).
 
 ## Product loop (headless first; UI e2e later)
 
