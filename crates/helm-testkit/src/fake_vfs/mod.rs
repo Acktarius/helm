@@ -11,18 +11,20 @@
 //! | [`model`] | the filesystem model: nodes, staging, and the write-side semantics |
 //! | [`handles`] | the streaming read/write handles over that model |
 //! | [`fixture`] | declarative construction: the builder and the TOML loader |
-//! | [`faults`] | fault injection — what fails, and (later) when |
+//! | [`faults`] | the fault schedule — what fails, when, and how |
 //! | [`watch`] | scripted watch feeds |
 //!
-//! This module is the provider surface only: it checks faults, takes the
-//! lock, and delegates. The split exists because the harness is still
-//! growing — a fault *scheduler* and a crash-simulation substrate both land
-//! next, and retrofitting them into one file is what the split prevents.
+//! This module is the provider surface only: it checks the fault schedule,
+//! takes the lock, and delegates. Whole-call faults attach here; byte-level
+//! ones attach in [`handles`], because a byte budget is spent by chunk writes
+//! that outlive the `write` call.
 //!
 //! Behaviour is identical on every platform, including for names a real
 //! filesystem would fold, reject, or normalise: the fake stores exactly the
 //! [`VfsName`] bytes it was given.
 
+#[cfg(test)]
+mod fault_tests;
 mod faults;
 mod fixture;
 mod handles;
@@ -34,17 +36,19 @@ mod write_tests;
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use helm_vfs::{
     Capabilities, DeleteMode, ListOptions, ListingStream, Metadata, ReadHandle, RenameOptions,
     Result as VfsResult, VPath, VfsProvider, WatchStream, WriteHandle, WriteOptions,
 };
 
-pub use faults::Fault;
+pub use faults::{Fault, FaultReport, FaultRule, OpKind};
 pub use fixture::{FakeVfsBuilder, FakeVfsError};
 pub use watch::WatchScript;
 
-use faults::FaultTable;
+use crate::clock::TestClock;
+use faults::{CallOutcome, FaultSchedule};
 use handles::StagedWriteSink;
 use model::{Key, Node, Tree};
 use util::lock_or_recover;
@@ -56,8 +60,12 @@ pub struct FakeVfs {
     /// `Arc<Mutex<_>>` rather than plain ownership: `VfsProvider::write` takes
     /// `&self`, and the handle it returns outlives the call.
     tree: Arc<Mutex<Tree>>,
-    /// Injected faults keyed by canonical path display.
-    faults: FaultTable,
+    /// The scheduled faults. Shared with every live write handle, because a
+    /// byte budget is spent by chunk writes that outlive the `write` call.
+    faults: Arc<Mutex<FaultSchedule>>,
+    /// The only clock this harness has: injected latency is charged to it,
+    /// and nothing here ever consults wall time.
+    clock: TestClock,
     /// Scripted watch feeds, keyed by watched path segments.
     scripts: Mutex<HashMap<Key, WatchScript>>,
 }
@@ -78,9 +86,11 @@ impl FakeVfs {
     }
 
     pub(crate) fn from_nodes(nodes: BTreeMap<Key, Node>) -> Self {
+        let clock = TestClock::new(Duration::ZERO);
         Self {
             tree: Arc::new(Mutex::new(Tree::new(nodes))),
-            faults: FaultTable::default(),
+            faults: Arc::new(Mutex::new(FaultSchedule::new(clock.clone()))),
+            clock,
             scripts: Mutex::new(HashMap::new()),
         }
     }
@@ -90,9 +100,51 @@ impl FakeVfs {
         fixture::from_toml(toml_src)
     }
 
-    /// Inject a fault so operations on `path` return a typed error (no panic).
+    /// Inject a fault so every `list` of `path` returns a typed error (no
+    /// panic).
+    ///
+    /// Sugar for [`Self::schedule`]; see [`Fault`].
     pub fn inject(&mut self, path: &VPath, fault: Fault) {
-        self.faults.insert(path, fault);
+        self.schedule(FaultRule::from(fault).on_path(path));
+    }
+
+    /// Add a rule to the fault schedule. See [`FaultRule`] for the shape.
+    pub fn schedule(&self, rule: FaultRule) {
+        lock_or_recover(&self.faults).push(rule);
+    }
+
+    /// Every scheduled fault, in the order it was scheduled, with what it saw
+    /// and how often its effect was applied.
+    pub fn fault_reports(&self) -> Vec<FaultReport> {
+        lock_or_recover(&self.faults).reports()
+    }
+
+    /// Scheduled faults whose effect was never applied.
+    ///
+    /// A schedule that silently never matched — misspelt path, wrong
+    /// operation kind — looks exactly like a passing test, so a test that
+    /// schedules a fault should assert this is empty.
+    pub fn unfired_faults(&self) -> Vec<FaultReport> {
+        self.fault_reports()
+            .into_iter()
+            .filter(|report| report.fired == 0)
+            .collect()
+    }
+
+    /// The injected clock this fake charges [`FaultRule::delay`] to.
+    ///
+    /// Simulated time moves only when something steps this clock; nothing in
+    /// the harness reads or waits on wall time.
+    pub fn clock(&self) -> TestClock {
+        self.clock.clone()
+    }
+
+    /// Consult the schedule before performing a whole-call operation.
+    fn check(&self, op: OpKind, path: &VPath) -> VfsResult<()> {
+        match lock_or_recover(&self.faults).before_call(op, path) {
+            CallOutcome::Proceed => Ok(()),
+            CallOutcome::Fail(err) => Err(err),
+        }
     }
 
     /// How many writes have been accepted but neither published nor
@@ -145,39 +197,44 @@ impl VfsProvider for FakeVfs {
     }
 
     fn list(&self, path: &VPath, _opts: ListOptions) -> VfsResult<ListingStream> {
-        if let Some(err) = self.faults.error_for(path) {
-            return Err(err);
-        }
+        self.check(OpKind::List, path)?;
         let entries = lock_or_recover(&self.tree).children(path)?;
         Ok(ListingStream::from_entries(entries))
     }
 
     fn metadata(&self, path: &VPath) -> VfsResult<Metadata> {
+        self.check(OpKind::Metadata, path)?;
         lock_or_recover(&self.tree).metadata(path)
     }
 
     fn read(&self, path: &VPath) -> VfsResult<ReadHandle> {
+        self.check(OpKind::Read, path)?;
         lock_or_recover(&self.tree).open_read(path)
     }
 
     fn write(&self, path: &VPath, _opts: WriteOptions) -> VfsResult<WriteHandle> {
+        self.check(OpKind::Write, path)?;
         let stage = lock_or_recover(&self.tree).begin_write(path)?;
         Ok(WriteHandle::new(Box::new(StagedWriteSink::new(
             Arc::clone(&self.tree),
+            Arc::clone(&self.faults),
             path.clone(),
             stage,
         ))))
     }
 
     fn mkdir(&self, path: &VPath) -> VfsResult<()> {
+        self.check(OpKind::Mkdir, path)?;
         lock_or_recover(&self.tree).mkdir(path)
     }
 
     fn delete(&self, path: &VPath, mode: DeleteMode) -> VfsResult<()> {
+        self.check(OpKind::Delete, path)?;
         lock_or_recover(&self.tree).delete(path, mode)
     }
 
     fn rename(&self, from: &VPath, to: &VPath, opts: RenameOptions) -> VfsResult<()> {
+        self.check(OpKind::Rename, from)?;
         lock_or_recover(&self.tree).rename(from, to, opts)
     }
 

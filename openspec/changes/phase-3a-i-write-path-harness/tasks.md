@@ -15,13 +15,13 @@
 
 ## 3. Fault scheduling
 
-- [ ] 3.1 Replace the single `Fault::Error` hook with a schedule keyed by (path, operation kind), keeping the existing `list` behaviour working
-- [ ] 3.2 Implement fail-after-N-calls; test the first N−1 succeed, the Nth fails, and the schedule reports as consumed
-- [ ] 3.3 Implement fail-after-N-bytes; test the write accepts exactly N bytes before failing
-- [ ] 3.4 Implement short write (accept fewer bytes than offered, without an error) and test that a caller ignoring the accepted count is caught
-- [ ] 3.5 Implement injected latency driven by `TestClock`; test it advances only as the clock is stepped and never waits on wall time
-- [ ] 3.6 Make faults composable across a sequence — "the second write of the fourth file" — and test that shape directly, since 3A-ii's matrix depends on it
-- [ ] 3.7 Property-test determinism: the same schedule and operation sequence fire at the identical call and byte offset across many runs
+- [x] 3.1 Replace the single `Fault::Error` hook with a schedule keyed by (path, operation kind), keeping the existing `list` behaviour working
+- [x] 3.2 Implement fail-after-N-calls; test the first N−1 succeed, the Nth fails, and the schedule reports as consumed
+- [x] 3.3 Implement fail-after-N-bytes; test the write accepts exactly N bytes before failing
+- [x] 3.4 Implement short write (accept fewer bytes than offered, without an error) and test that a caller ignoring the accepted count is caught
+- [x] 3.5 Implement injected latency driven by `TestClock`; test it advances only as the clock is stepped and never waits on wall time
+- [x] 3.6 Make faults composable across a sequence — "the second write of the fourth file" — and test that shape directly, since 3A-ii's matrix depends on it
+- [x] 3.7 Property-test determinism: the same schedule and operation sequence fire at the identical call and byte offset across many runs
 
 ## 4. Crash-simulation substrate
 

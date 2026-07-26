@@ -296,19 +296,54 @@ script.close();
 
 ### Fault injection
 
-```rust
-let mut vfs = FakeVfs::builder().dir("/").dir("/locked").build();
-vfs.inject(
-    &VPath::parse("/locked")?,
-    Fault::Error(VfsError::Io {
-        message: "permission denied: /locked".to_owned(),
-    }),
-);
+Faults are **scheduled**, not flagged: a rule says which operation on which
+path fails, *when* it starts failing, and what failing means.
 
-let err = vfs
-    .list(&VPath::parse("/locked")?, Default::default())
-    .expect_err("injected fault must surface");
+```text
+FaultRule = effect  ×  target(op kind, scope)  ×  trigger
+
+effect  : fail(op, err) | short_write(cap) | delay(op, duration)
+scope   : .on_path(p) | .on_nth_path(n) | (default) any path
+trigger : .after_calls(n) | .after_bytes(n) | (default) from the first call
 ```
+
+```rust
+let vfs = FakeVfs::builder().dir("/").build();
+
+// EACCES on the third mkdir, whichever paths they are.
+vfs.schedule(FaultRule::fail(OpKind::Mkdir, denied()).after_calls(2));
+
+// ENOSPC at byte 1 GB of one file: the write accepts exactly that many
+// bytes, then the next chunk returns the error.
+vfs.schedule(FaultRule::fail(OpKind::WriteChunk, no_space()).on_path(&dest).after_bytes(1 << 30));
+
+// A torn write: accept at most 3 bytes per offer, with NO error. A caller
+// that ignores the accepted count silently loses the remainder.
+vfs.schedule(FaultRule::short_write(3).on_path(&dest));
+
+// The second write of the fourth file.
+vfs.schedule(FaultRule::fail(OpKind::WriteChunk, denied()).on_nth_path(4).after_calls(1));
+
+// Latency, charged to `vfs.clock()` — nothing sleeps.
+vfs.schedule(FaultRule::delay(OpKind::Read, Duration::from_secs(2)).on_path(&src));
+```
+
+`OpKind::Write` is *opening* a handle; `OpKind::WriteChunk` is one chunk
+offered to an open one. Scoping is by (path, op kind), so failing `write` on
+a path leaves `read`, `list` and `metadata` on it working — which is what
+makes "fail the copy's write while its read proceeds" testable.
+
+**Assert that the fault actually fired.** A schedule that never matched — a
+misspelt path, the wrong op kind — otherwise looks exactly like a passing
+test:
+
+```rust
+assert!(vfs.unfired_faults().is_empty(), "{:?}", vfs.unfired_faults());
+assert_eq!(vfs.fault_reports()[0].fired, 2);
+```
+
+`Fault::Error` is retained as sugar: `vfs.inject(&path, Fault::Error(err))` is
+`FaultRule::fail(OpKind::List, err).on_path(&path)`.
 
 Per-entry errors during enumeration are *recorded*, not fatal — check
 `session.error_count()` / `session.first_error()`. A directory with one
