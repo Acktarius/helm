@@ -84,5 +84,5 @@
 
 ## 10. Product loop acceptance
 
-- [ ] 10.1 Author the executable `e2e.json` steps driving the workspace end-to-end through the release `helm-cli` binary: navigate, open a second tab, select by pattern, re-sort and confirm selection survives, resolve a TC chord, and list the registry
-- [ ] 10.2 Run `forge e2e run` and confirm it is green — this is the change's product-loop gate and must pass before verify
+- [x] 10.1 Author the executable `e2e.json` steps driving the workspace end-to-end through the release `helm-cli` binary: navigate, open a second tab, select by pattern, re-sort and confirm selection survives, resolve a TC chord, and list the registry
+- [x] 10.2 Run `forge e2e run` and confirm it is green — this is the change's product-loop gate and must pass before verify
