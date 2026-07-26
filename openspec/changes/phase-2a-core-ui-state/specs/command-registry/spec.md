@@ -41,11 +41,17 @@ The registry SHALL provide fuzzy matching over command titles and ids, returning
 - **THEN** an empty result set is returned rather than an error
 
 ### Requirement: Phase-2A command coverage
-The registry SHALL contain the navigation and selection commands required by this phase, covering pane switching, enter/parent/root/refresh, tab open and close, per-pane history, hotlist, open-in-other-pane, swap panes, quick filter, the palette entry point, and the full selection command set. File operation commands (copy, move, delete, rename, mkdir) are out of scope for this change and MUST NOT be registered.
+The registry SHALL contain every command needed to drive the phase, covering pane switching and swapping, enter/parent/root/refresh, open-in-other-pane, the drive menu, tab open/close/next/previous, per-pane history back/forward and the history list, hotlist, quick filter, sort, cursor movement, the palette entry point, and the full selection command set. File operation commands (copy, move, delete, rename, mkdir) are out of scope for this change and MUST NOT be registered.
+
+The coverage bar is **drivability, not a checklist**: every piece of state this phase introduces MUST be reachable through some registered command. A cursor that no command can move, or a tab that no command can activate, fails this requirement even though the state itself exists — because `MVP-PLAN.md`'s Phase 2 exit criterion is that a Total Commander user can navigate blind.
 
 #### Scenario: Navigation and selection commands are present
 - **WHEN** the registry is enumerated
 - **THEN** it contains ids for pane switch, enter, parent, root, refresh, new tab, close tab, history back, swap panes, quick filter, and every selection command in this phase
+
+#### Scenario: Every introduced state is reachable by command
+- **WHEN** the registry is enumerated
+- **THEN** it contains a command that moves the cursor, a command that activates a different tab, and a command that changes the sort order, so no state introduced by this phase is unreachable
 
 #### Scenario: File operations are absent
 - **WHEN** the registry is enumerated

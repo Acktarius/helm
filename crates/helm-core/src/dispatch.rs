@@ -28,7 +28,11 @@ use crate::listing::{SortDirection as CoreSortDirection, SortKey as CoreSortKey}
 use crate::session::{ListingSession, ListingUpdated};
 
 /// Map helm-api's wire [`ApiSortKey`] onto the engine's [`CoreSortKey`].
-fn to_core_sort_key(key: ApiSortKey) -> CoreSortKey {
+///
+/// `pub(crate)`: `workspace::commands`' `view.sort` handler reuses this
+/// exact mapping rather than defining a second one — see that module's
+/// docs.
+pub(crate) fn to_core_sort_key(key: ApiSortKey) -> CoreSortKey {
     match key {
         ApiSortKey::Name => CoreSortKey::Name,
         ApiSortKey::Ext => CoreSortKey::Ext,
@@ -38,8 +42,8 @@ fn to_core_sort_key(key: ApiSortKey) -> CoreSortKey {
 }
 
 /// Map helm-api's wire [`ApiSortDirection`] onto the engine's
-/// [`CoreSortDirection`].
-fn to_core_sort_direction(direction: ApiSortDirection) -> CoreSortDirection {
+/// [`CoreSortDirection`]. `pub(crate)` — see [`to_core_sort_key`].
+pub(crate) fn to_core_sort_direction(direction: ApiSortDirection) -> CoreSortDirection {
     match direction {
         ApiSortDirection::Asc => CoreSortDirection::Asc,
         ApiSortDirection::Desc => CoreSortDirection::Desc,

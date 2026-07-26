@@ -23,15 +23,27 @@
 //! path from a real id to a running handler anywhere in this build.
 //!
 //! # How group 5 attaches real handlers without editing this module
-//! ```ignore
+//! No longer hypothetical — [`crate::workspace::commands::build_registry`]
+//! is the real thing this module docs described in advance; the excerpt
+//! below is a compiled, executed doctest against the actual `Workspace` API
+//! (not `workspace.navigate_parent(workspace.active_pane())`, which never
+//! existed — `Workspace::parent` takes no arguments and acts on the active
+//! side implicitly):
+//! ```
+//! use helm_core::{phase2a_commands, CommandId, NoArgs, Registry, Workspace};
+//!
 //! let mut registry = Registry::<Workspace>::new();
-//! for meta in helm_core::phase2a_commands() {
-//!     registry.register_meta(meta)?;
+//! for meta in phase2a_commands() {
+//!     registry.register_meta(meta).expect("catalog ids must be unique");
 //! }
-//! registry.attach_handler::<NoArgs, _>(CommandId::new("nav.parent"), |workspace, NoArgs| {
-//!     workspace.navigate_parent(workspace.active_pane())
-//! })?;
-//! // ...repeat for every command this group implements.
+//! registry
+//!     .attach_handler::<NoArgs, _>(
+//!         CommandId::new("nav.parent"),
+//!         |workspace: &mut Workspace, _args: NoArgs| workspace.parent(),
+//!     )
+//!     .expect("nav.parent is registered by phase2a_commands");
+//! // ...repeat for every command this group implements — see
+//! // `workspace::commands::build_registry` for the real, complete list.
 //! ```
 
 use std::collections::BTreeMap;

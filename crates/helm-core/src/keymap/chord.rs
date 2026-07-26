@@ -17,9 +17,9 @@
 //! and both display as `Ctrl+Tab`.
 //!
 //! Named keys: `Tab`, `Enter`, `Backspace`, `Insert`, `Space`, `Delete`,
-//! `PgUp`, `PgDn`, `Up`, `Down`, `Left`, `Right`, `F1`–`F12`, and the
-//! numeric pad `Num +` / `Num -` / `Num *` (the literal space is part of
-//! the key name, not a modifier separator — see [`parse_key`]).
+//! `PgUp`, `PgDn`, `Up`, `Down`, `Left`, `Right`, `Home`, `End`, `F1`–`F12`,
+//! and the numeric pad `Num +` / `Num -` / `Num *` (the literal space is
+//! part of the key name, not a modifier separator — see [`parse_key`]).
 //!
 //! A chord *sequence* (for multi-key prefix bindings, Task 4.3) is one or
 //! more chords separated by commas: `"Ctrl+K, Ctrl+S"`. Comma, not space,
@@ -75,6 +75,10 @@ pub enum Key {
     Left,
     /// `Right`.
     Right,
+    /// `Home` (group 5 follow-up: `cursor.first`).
+    Home,
+    /// `End` (group 5 follow-up: `cursor.last`).
+    End,
     /// Numeric pad `+` (select by pattern in the TC default map).
     NumAdd,
     /// Numeric pad `-` (deselect by pattern in the TC default map).
@@ -110,6 +114,8 @@ impl fmt::Display for Key {
             Key::Down => write!(f, "Down"),
             Key::Left => write!(f, "Left"),
             Key::Right => write!(f, "Right"),
+            Key::Home => write!(f, "Home"),
+            Key::End => write!(f, "End"),
             Key::NumAdd => write!(f, "Num +"),
             Key::NumSub => write!(f, "Num -"),
             Key::NumMul => write!(f, "Num *"),
@@ -168,6 +174,8 @@ fn parse_key(rest: &str) -> Option<Key> {
         "down" => Key::Down,
         "left" => Key::Left,
         "right" => Key::Right,
+        "home" => Key::Home,
+        "end" => Key::End,
         "num +" => Key::NumAdd,
         "num -" => Key::NumSub,
         "num *" => Key::NumMul,
@@ -339,6 +347,16 @@ mod tests {
         assert_eq!("Num *".parse::<Chord>().expect("parse").key, Key::NumMul);
     }
 
+    /// Group 5 follow-up: `Home`/`End` (needed for `cursor.first`/
+    /// `cursor.last`) weren't recognized at all — added alongside the
+    /// other named navigation keys (`PgUp`/`PgDn`/`Up`/`Down`).
+    #[test]
+    fn parses_home_and_end_keys() {
+        assert_eq!("Home".parse::<Chord>().expect("parse").key, Key::Home);
+        assert_eq!("End".parse::<Chord>().expect("parse").key, Key::End);
+        assert_eq!("home".parse::<Chord>().expect("parse").key, Key::Home);
+    }
+
     #[test]
     fn case_and_modifier_input_variations_normalize_to_the_same_chord() {
         let canonical: Chord = "Ctrl+Tab".parse().expect("parse");
@@ -432,6 +450,8 @@ mod tests {
                 Just(Key::Down),
                 Just(Key::Left),
                 Just(Key::Right),
+                Just(Key::Home),
+                Just(Key::End),
                 Just(Key::NumAdd),
                 Just(Key::NumSub),
                 Just(Key::NumMul),

@@ -1,0 +1,576 @@
+//! Wires this group's `Workspace` methods onto [`crate::phase2a_commands`]'s
+//! ids (Task 5.4's registry half; also 5.6, 5.9, 5.10).
+//!
+//! [`build_registry`] is the pattern `command::registry`'s module docs
+//! describe: register every catalog id's metadata first, then attach a
+//! handler only for the ids this group implements. Every id NOT attached
+//! here keeps failing closed with [`crate::CoreError::CommandNotWired`] —
+//! see the list below.
+//!
+//! # Wired here
+//! `panel.switch`, `panel.swap`, `nav.enter`, `nav.parent`, `nav.root`,
+//! `nav.refresh`, `nav.open_in_other_pane`, `nav.quick_filter`, `view.sort`,
+//! `cursor.up`, `cursor.down`, `cursor.first`, `cursor.last`,
+//! `cursor.page_up`, `cursor.page_down`, `cursor.to`, `tab.new`,
+//! `tab.close`, `tab.next`, `tab.prev`, `nav.history_back`,
+//! `nav.history_forward`, `hotlist.add`, `hotlist.go` — 24 ids.
+//!
+//! # Deliberately left unwired (fail closed)
+//! - `select.toggle`, `select.toggle_size`, `select.pattern`,
+//!   `select.pattern_deselect`, `select.invert`, `select.all` — group 6's
+//!   selection behavior; this group only provides the storage
+//!   ([`crate::workspace::Tab::selection`]/`selection_mut`).
+//! - `panel.drive_menu` / `nav.history_list` — both surface a menu, a
+//!   frontend concern; there is no meaningful core-side action to wire yet,
+//!   and inventing one just to make a dispatch succeed would be exactly the
+//!   stub-with-success this project's runtime-integrity rule forbids.
+//! - `palette.open` — the command palette itself is a frontend concern.
+//!
+//! 24 wired + 9 explicitly deferred above (6 selection + `drive_menu` +
+//! `history_list` + `palette.open`) accounts for all 33 catalog entries.
+//!
+//! # `view.sort`'s direction (Task 5.10 follow-up)
+//! [`crate::SortArgs::direction`] is `Option`-al: an explicit direction is
+//! absolute, and an omitted one toggles the active tab's direction if
+//! `key` repeats the tab's current sort key (Total Commander's "click the
+//! same column header again to reverse"), else defaults ascending — see
+//! [`Workspace::apply_sort`](crate::workspace::Workspace::apply_sort)'s doc
+//! comment for the exact rule. This is what lets a chord binding as small
+//! as `Ctrl+F3 -> {key: name}` (no `direction` field at all) work.
+//!
+//! # Cursor movement (workspace-session follow-up)
+//! `cursor.page_up`/`cursor.page_down` take [`crate::PageArgs`], whose
+//! `rows` defaults to `1` when the frontend omits it (core has no notion of
+//! viewport height — see that type's doc comment). Every other movement
+//! rule (view order, stop-at-ends, absent-cursor handling, empty-view
+//! no-ops, `cursor.to`'s reject-not-clamp) is pinned in
+//! [`super::cursor`]'s module docs, not repeated here.
+
+use crate::command::{
+    phase2a_commands, CommandId, CursorToArgs, HotlistTargetArgs, NoArgs, PageArgs, PaneArgs,
+    PatternArgs, Registry, SortArgs,
+};
+use crate::error::Result;
+
+use super::Workspace;
+
+/// Build a fresh [`Registry<Workspace>`] with every Phase-2A command's
+/// metadata registered and this group's handlers attached — see the module
+/// docs for exactly which ids.
+pub fn build_registry() -> Result<Registry<Workspace>> {
+    let mut registry = Registry::<Workspace>::new();
+    for meta in phase2a_commands() {
+        registry.register_meta(meta)?;
+    }
+    attach_handlers(&mut registry)?;
+    Ok(registry)
+}
+
+fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
+    registry.attach_handler::<NoArgs, _>(CommandId::new("panel.switch"), |ws, NoArgs| {
+        ws.toggle_active_side();
+        Ok(())
+    })?;
+    registry
+        .attach_handler::<NoArgs, _>(CommandId::new("panel.swap"), |ws, NoArgs| ws.swap_panes())?;
+
+    registry.attach_handler::<NoArgs, _>(CommandId::new("nav.enter"), |ws, NoArgs| ws.enter())?;
+    registry.attach_handler::<NoArgs, _>(CommandId::new("nav.parent"), |ws, NoArgs| ws.parent())?;
+    registry.attach_handler::<NoArgs, _>(CommandId::new("nav.root"), |ws, NoArgs| ws.root())?;
+    registry
+        .attach_handler::<NoArgs, _>(CommandId::new("nav.refresh"), |ws, NoArgs| ws.refresh())?;
+    registry.attach_handler::<PaneArgs, _>(
+        CommandId::new("nav.open_in_other_pane"),
+        |ws, args: PaneArgs| ws.open_in_other_pane(args.pane),
+    )?;
+    registry.attach_handler::<PatternArgs, _>(
+        CommandId::new("nav.quick_filter"),
+        |ws, args: PatternArgs| ws.quick_filter(&args.pattern),
+    )?;
+    registry.attach_handler::<SortArgs, _>(CommandId::new("view.sort"), |ws, args: SortArgs| {
+        ws.apply_sort(args.key, args.direction)
+    })?;
+
+    registry
+        .attach_handler::<NoArgs, _>(CommandId::new("cursor.up"), |ws, NoArgs| ws.cursor_up())?;
+    registry.attach_handler::<NoArgs, _>(CommandId::new("cursor.down"), |ws, NoArgs| {
+        ws.cursor_down()
+    })?;
+    registry.attach_handler::<NoArgs, _>(CommandId::new("cursor.first"), |ws, NoArgs| {
+        ws.cursor_first()
+    })?;
+    registry.attach_handler::<NoArgs, _>(CommandId::new("cursor.last"), |ws, NoArgs| {
+        ws.cursor_last()
+    })?;
+    registry
+        .attach_handler::<PageArgs, _>(CommandId::new("cursor.page_up"), |ws, args: PageArgs| {
+            ws.cursor_page_up(args.rows)
+        })?;
+    registry.attach_handler::<PageArgs, _>(
+        CommandId::new("cursor.page_down"),
+        |ws, args: PageArgs| ws.cursor_page_down(args.rows),
+    )?;
+    registry.attach_handler::<CursorToArgs, _>(
+        CommandId::new("cursor.to"),
+        |ws, args: CursorToArgs| ws.cursor_to(args.index),
+    )?;
+
+    registry.attach_handler::<NoArgs, _>(CommandId::new("tab.new"), |ws, NoArgs| {
+        ws.new_tab(ws.active_side())
+    })?;
+    registry.attach_handler::<NoArgs, _>(CommandId::new("tab.close"), |ws, NoArgs| {
+        ws.close_active_tab()
+    })?;
+    registry.attach_handler::<NoArgs, _>(CommandId::new("tab.next"), |ws, NoArgs| {
+        ws.next_tab(ws.active_side())
+    })?;
+    registry.attach_handler::<NoArgs, _>(CommandId::new("tab.prev"), |ws, NoArgs| {
+        ws.prev_tab(ws.active_side())
+    })?;
+
+    registry.attach_handler::<NoArgs, _>(CommandId::new("nav.history_back"), |ws, NoArgs| {
+        ws.history_back()
+    })?;
+    registry.attach_handler::<NoArgs, _>(CommandId::new("nav.history_forward"), |ws, NoArgs| {
+        ws.history_forward()
+    })?;
+
+    registry.attach_handler::<NoArgs, _>(CommandId::new("hotlist.add"), |ws, NoArgs| {
+        ws.hotlist_add()
+    })?;
+    registry.attach_handler::<HotlistTargetArgs, _>(
+        CommandId::new("hotlist.go"),
+        |ws, args: HotlistTargetArgs| ws.hotlist_go(&args.name),
+    )?;
+
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::command::PaneSide;
+    use crate::error::CoreError;
+    use helm_testkit::FakeVfs;
+    use helm_vfs::{MountTable, VPath};
+    use serde_json::json;
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    fn vp(s: &str) -> VPath {
+        VPath::parse(s).expect("valid test path")
+    }
+
+    fn mounts(vfs: FakeVfs) -> MountTable {
+        let mut table = MountTable::new();
+        table.mount(VPath::from_segments(Vec::new()), Arc::new(vfs));
+        table
+    }
+
+    fn wait_complete(session: &crate::session::ListingSession) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !session.is_complete() && Instant::now() < deadline {
+            std::thread::yield_now();
+        }
+        assert!(session.is_complete(), "enumeration never completed");
+    }
+
+    fn workspace(vfs: FakeVfs, left: &str, right: &str) -> Workspace {
+        let ws = Workspace::new(mounts(vfs), vp(left), vp(right)).expect("workspace must open");
+        wait_complete(ws.column(PaneSide::Left).active().session());
+        wait_complete(ws.column(PaneSide::Right).active().session());
+        ws
+    }
+
+    /// The left column's active tab's cursor, resolved to the entry name it
+    /// names — `None` if absent.
+    fn cursor_row_name(ws: &Workspace) -> Option<String> {
+        let tab = ws.column(PaneSide::Left).active();
+        let id = tab.cursor()?;
+        tab.session().entry(id).map(|r| r.name)
+    }
+
+    #[test]
+    fn build_registry_registers_the_whole_catalog_without_duplicates() {
+        let registry = build_registry().expect("registry must build");
+        assert_eq!(registry.enumerate().len(), phase2a_commands().len());
+    }
+
+    /// Dispatching `nav.parent` through the REGISTRY (not calling
+    /// `Workspace::parent` directly) must really move the active tab — the
+    /// "assert observable state, not that a function was called" rule from
+    /// the group brief.
+    #[test]
+    fn dispatching_nav_parent_through_the_registry_navigates_the_active_tab() {
+        let registry = build_registry().expect("registry must build");
+        let vfs = FakeVfs::builder().dir("/a").dir("/a/b").build();
+        let mut ws = workspace(vfs, "/a/b", "/a");
+
+        registry
+            .dispatch(&mut ws, "nav.parent", serde_json::Value::Null)
+            .expect("dispatch must succeed");
+
+        assert_eq!(ws.column(PaneSide::Left).active().path(), &vp("/a"));
+    }
+
+    #[test]
+    fn dispatching_panel_switch_toggles_the_active_side() {
+        let registry = build_registry().expect("registry must build");
+        let vfs = FakeVfs::builder().dir("/a").build();
+        let mut ws = workspace(vfs, "/a", "/a");
+        assert_eq!(ws.active_side(), PaneSide::Left);
+
+        registry
+            .dispatch(&mut ws, "panel.switch", serde_json::Value::Null)
+            .expect("dispatch must succeed");
+        assert_eq!(ws.active_side(), PaneSide::Right);
+    }
+
+    #[test]
+    fn dispatching_tab_new_and_tab_close_through_the_registry_changes_tab_count() {
+        let registry = build_registry().expect("registry must build");
+        let vfs = FakeVfs::builder().dir("/a").build();
+        let mut ws = workspace(vfs, "/a", "/a");
+
+        registry
+            .dispatch(&mut ws, "tab.new", serde_json::Value::Null)
+            .expect("tab.new dispatch must succeed");
+        assert_eq!(ws.column(PaneSide::Left).tabs().len(), 2);
+
+        registry
+            .dispatch(&mut ws, "tab.close", serde_json::Value::Null)
+            .expect("tab.close dispatch must succeed");
+        assert_eq!(ws.column(PaneSide::Left).tabs().len(), 1);
+    }
+
+    /// `tab.next`/`tab.prev` through the registry must really change which
+    /// tab is active, wrapping at the ends — asserted on the resulting
+    /// active index, which a no-op handler returning `Ok(())` without
+    /// touching the column would not move.
+    #[test]
+    fn dispatching_tab_next_and_tab_prev_through_the_registry_changes_the_active_tab() {
+        let registry = build_registry().expect("registry must build");
+        let vfs = FakeVfs::builder().dir("/a").build();
+        let mut ws = workspace(vfs, "/a", "/a");
+        ws.new_tab(PaneSide::Left).expect("tab 1"); // active: 1
+        ws.set_active_tab(PaneSide::Left, 0).expect("back to tab 0");
+
+        registry
+            .dispatch(&mut ws, "tab.next", serde_json::Value::Null)
+            .expect("tab.next dispatch must succeed");
+        assert_eq!(ws.column(PaneSide::Left).active_index(), 1);
+
+        registry
+            .dispatch(&mut ws, "tab.next", serde_json::Value::Null)
+            .expect("tab.next dispatch must succeed");
+        assert_eq!(
+            ws.column(PaneSide::Left).active_index(),
+            0,
+            "tab.next past the last tab must wrap to the first"
+        );
+
+        registry
+            .dispatch(&mut ws, "tab.prev", serde_json::Value::Null)
+            .expect("tab.prev dispatch must succeed");
+        assert_eq!(
+            ws.column(PaneSide::Left).active_index(),
+            1,
+            "tab.prev before the first tab must wrap to the last"
+        );
+    }
+
+    /// `cursor.down`/`cursor.up`/`cursor.first`/`cursor.last` through the
+    /// registry must really move the cursor — asserted on which entry it
+    /// lands on, which a no-op handler wouldn't produce.
+    #[test]
+    fn dispatching_cursor_movement_through_the_registry_moves_the_cursor() {
+        let registry = build_registry().expect("registry must build");
+        let vfs = FakeVfs::builder()
+            .dir("/a")
+            .file("/a/aaa.txt", 1)
+            .file("/a/bbb.txt", 1)
+            .file("/a/ccc.txt", 1)
+            .build();
+        let mut ws = workspace(vfs, "/a", "/a");
+
+        registry
+            .dispatch(&mut ws, "cursor.down", serde_json::Value::Null)
+            .expect("cursor.down dispatch must succeed");
+        assert_eq!(cursor_row_name(&ws), Some("aaa.txt".to_owned()));
+
+        registry
+            .dispatch(&mut ws, "cursor.down", serde_json::Value::Null)
+            .expect("cursor.down dispatch must succeed");
+        assert_eq!(cursor_row_name(&ws), Some("bbb.txt".to_owned()));
+
+        registry
+            .dispatch(&mut ws, "cursor.last", serde_json::Value::Null)
+            .expect("cursor.last dispatch must succeed");
+        assert_eq!(cursor_row_name(&ws), Some("ccc.txt".to_owned()));
+
+        registry
+            .dispatch(&mut ws, "cursor.first", serde_json::Value::Null)
+            .expect("cursor.first dispatch must succeed");
+        assert_eq!(cursor_row_name(&ws), Some("aaa.txt".to_owned()));
+
+        registry
+            .dispatch(&mut ws, "cursor.up", serde_json::Value::Null)
+            .expect("cursor.up at the first row must not error");
+        assert_eq!(
+            cursor_row_name(&ws),
+            Some("aaa.txt".to_owned()),
+            "cursor.up at the first row must stop, not wrap"
+        );
+    }
+
+    /// `cursor.page_down` with NO `rows` field at all must dispatch
+    /// successfully (`PageArgs::rows` defaults to 1) and move by that
+    /// default.
+    #[test]
+    fn dispatching_cursor_page_down_with_no_args_defaults_to_one_row() {
+        let registry = build_registry().expect("registry must build");
+        let vfs = FakeVfs::builder()
+            .dir("/a")
+            .file("/a/aaa.txt", 1)
+            .file("/a/bbb.txt", 1)
+            .build();
+        let mut ws = workspace(vfs, "/a", "/a");
+
+        registry
+            .dispatch(&mut ws, "cursor.page_down", json!({}))
+            .expect("cursor.page_down with an empty object must succeed");
+        assert_eq!(cursor_row_name(&ws), Some("aaa.txt".to_owned()));
+
+        registry
+            .dispatch(&mut ws, "cursor.page_down", json!({"rows": 5}))
+            .expect("cursor.page_down with an explicit row count must succeed");
+        assert_eq!(
+            cursor_row_name(&ws),
+            Some("bbb.txt".to_owned()),
+            "an explicit rows count past the end must clamp to the last row"
+        );
+    }
+
+    /// The mutation-testing guard named directly in the group brief:
+    /// `cursor.to` through the registry must REJECT an out-of-range index,
+    /// not silently clamp it.
+    #[test]
+    fn dispatching_cursor_to_out_of_range_through_the_registry_is_rejected() {
+        let registry = build_registry().expect("registry must build");
+        let vfs = FakeVfs::builder().dir("/a").file("/a/only.txt", 1).build();
+        let mut ws = workspace(vfs, "/a", "/a");
+
+        let err = registry
+            .dispatch(&mut ws, "cursor.to", json!({"index": 99}))
+            .expect_err("index 99 is out of range for a 1-row view");
+        assert!(matches!(
+            err,
+            CoreError::CursorIndexOutOfRange {
+                index: 99,
+                total: 1
+            }
+        ));
+        assert_eq!(
+            ws.column(PaneSide::Left).active().cursor(),
+            None,
+            "a rejected cursor.to must not move the cursor at all"
+        );
+
+        registry
+            .dispatch(&mut ws, "cursor.to", json!({"index": 0}))
+            .expect("index 0 is in range");
+        assert_eq!(cursor_row_name(&ws), Some("only.txt".to_owned()));
+    }
+
+    /// The last-remaining-tab guard, exercised through the registry: a
+    /// no-op handler faking success would make this pass too, which is
+    /// exactly why the assertion is on the typed error AND the tab count,
+    /// not just "dispatch returned".
+    #[test]
+    fn dispatching_tab_close_on_the_last_tab_through_the_registry_is_refused() {
+        let registry = build_registry().expect("registry must build");
+        let vfs = FakeVfs::builder().dir("/a").build();
+        let mut ws = workspace(vfs, "/a", "/a");
+
+        let err = registry
+            .dispatch(&mut ws, "tab.close", serde_json::Value::Null)
+            .expect_err("closing the only tab must be refused");
+        assert!(matches!(err, CoreError::LastTabInColumn { side: "left" }));
+        assert_eq!(ws.column(PaneSide::Left).tabs().len(), 1);
+    }
+
+    #[test]
+    fn dispatching_hotlist_add_then_go_through_the_registry_round_trips() {
+        let registry = build_registry().expect("registry must build");
+        let vfs = FakeVfs::builder().dir("/a").dir("/a/b").build();
+        let mut ws = workspace(vfs, "/a/b", "/a");
+
+        registry
+            .dispatch(&mut ws, "hotlist.add", serde_json::Value::Null)
+            .expect("hotlist.add dispatch must succeed");
+        registry
+            .dispatch(&mut ws, "nav.root", serde_json::Value::Null)
+            .expect("nav.root dispatch must succeed");
+        assert_eq!(ws.column(PaneSide::Left).active().path(), &vp("/"));
+
+        registry
+            .dispatch(&mut ws, "hotlist.go", json!({"name": "b"}))
+            .expect("hotlist.go dispatch must succeed");
+        assert_eq!(ws.column(PaneSide::Left).active().path(), &vp("/a/b"));
+    }
+
+    #[test]
+    fn dispatching_nav_quick_filter_through_the_registry_narrows_the_window() {
+        let registry = build_registry().expect("registry must build");
+        let vfs = FakeVfs::builder()
+            .dir("/a")
+            .file("/a/keep.txt", 1)
+            .file("/a/skip.txt", 1)
+            .build();
+        let mut ws = workspace(vfs, "/a", "/a");
+
+        registry
+            .dispatch(&mut ws, "nav.quick_filter", json!({"pattern": "keep"}))
+            .expect("dispatch must succeed");
+
+        let window = ws
+            .column(PaneSide::Left)
+            .active()
+            .session()
+            .query_window(0, 10);
+        assert_eq!(window.total, 1);
+        assert_eq!(window.rows[0].name, "keep.txt");
+    }
+
+    /// `view.sort` through the registry must really reorder the active
+    /// tab's window — asserted on row order, not on the call returning
+    /// `Ok`, per the group brief's explicit instruction for this guard.
+    #[test]
+    fn dispatching_view_sort_through_the_registry_reorders_the_window() {
+        let registry = build_registry().expect("registry must build");
+        let vfs = FakeVfs::builder()
+            .dir("/a")
+            .file("/a/aaa.txt", 5)
+            .file("/a/zzz.txt", 500)
+            .build();
+        let mut ws = workspace(vfs, "/a", "/a");
+
+        registry
+            .dispatch(
+                &mut ws,
+                "view.sort",
+                json!({"key": "Size", "direction": "Desc"}),
+            )
+            .expect("dispatch must succeed");
+
+        let names: Vec<String> = ws
+            .column(PaneSide::Left)
+            .active()
+            .session()
+            .query_window(0, 10)
+            .rows
+            .into_iter()
+            .map(|r| r.name)
+            .collect();
+        assert_eq!(
+            names,
+            vec!["zzz.txt".to_owned(), "aaa.txt".to_owned()],
+            "view.sort must reorder the window by size descending, not merely report success"
+        );
+    }
+
+    /// The `Ctrl+F6`-shaped chord: `{"key": "Size"}` alone (no `direction`)
+    /// must dispatch successfully — `SortArgs::direction`'s
+    /// `#[serde(default)]` is what makes that deserialize instead of an
+    /// `InvalidArguments` — and default to ascending, since a fresh tab's
+    /// active sort key is `Name` (the engine's own default), not `Size`,
+    /// so this isn't a repeat.
+    #[test]
+    fn dispatching_view_sort_with_key_only_succeeds_and_defaults_ascending() {
+        let registry = build_registry().expect("registry must build");
+        let vfs = FakeVfs::builder().dir("/a").build();
+        let mut ws = workspace(vfs, "/a", "/a");
+
+        registry
+            .dispatch(&mut ws, "view.sort", json!({"key": "Size"}))
+            .expect("key-only dispatch must succeed");
+
+        assert_eq!(
+            ws.column(PaneSide::Left).active().session().sort(),
+            (
+                crate::listing::SortKey::Size,
+                crate::listing::SortDirection::Asc
+            )
+        );
+    }
+
+    /// Documents a real, TC-consistent edge case: a fresh tab's active sort
+    /// key is ALREADY `Name`/`Asc` (the engine's own default, not something
+    /// `view.sort` set) — so a `Ctrl+F3`-shaped `{"key": "Name"}` on a
+    /// never-yet-sorted tab is, correctly, a REPEAT of the current key, and
+    /// toggles to descending rather than "defaulting" to the ascending it's
+    /// already at. This is exactly what `Ctrl+F3` twice in a row on a real
+    /// Total Commander panel does.
+    #[test]
+    fn dispatching_view_sort_key_only_on_the_engines_default_key_toggles_not_defaults() {
+        let registry = build_registry().expect("registry must build");
+        let vfs = FakeVfs::builder().dir("/a").build();
+        let mut ws = workspace(vfs, "/a", "/a");
+        assert_eq!(
+            ws.column(PaneSide::Left).active().session().sort(),
+            (
+                crate::listing::SortKey::Name,
+                crate::listing::SortDirection::Asc
+            ),
+            "test assumption: a fresh tab starts sorted Name/Asc"
+        );
+
+        registry
+            .dispatch(&mut ws, "view.sort", json!({"key": "Name"}))
+            .expect("dispatch must succeed");
+
+        assert_eq!(
+            ws.column(PaneSide::Left).active().session().sort(),
+            (
+                crate::listing::SortKey::Name,
+                crate::listing::SortDirection::Desc
+            )
+        );
+    }
+
+    /// Every command id this group does NOT implement must keep failing
+    /// closed — the group brief's hard requirement: no handler may be
+    /// attached "to make a test pass" for a command this group doesn't own.
+    #[test]
+    fn unimplemented_command_ids_still_fail_closed_with_command_not_wired() {
+        let registry = build_registry().expect("registry must build");
+        let vfs = FakeVfs::builder().dir("/a").build();
+        let mut ws = workspace(vfs, "/a", "/a");
+
+        for id in [
+            "select.toggle",
+            "select.toggle_size",
+            "select.pattern",
+            "select.pattern_deselect",
+            "select.invert",
+            "select.all",
+            "panel.drive_menu",
+            "nav.history_list",
+            "palette.open",
+        ] {
+            let err = registry
+                .dispatch(&mut ws, id, serde_json::Value::Null)
+                .expect_err(&format!("`{id}` must fail closed, not silently succeed"));
+            assert!(
+                matches!(&err, CoreError::CommandNotWired(unwired) if unwired == id)
+                    // `select.pattern`/`select.pattern_deselect` take a
+                    // `PatternArgs` schema, so `Value::Null` may fail to
+                    // deserialize before ever reaching the "not wired" check
+                    // — either typed failure is acceptable here, but a bare
+                    // `Ok(())` is not.
+                    || matches!(err, CoreError::InvalidArguments { .. }),
+                "`{id}` must fail closed (CommandNotWired or InvalidArguments), got {err:?}"
+            );
+        }
+    }
+}

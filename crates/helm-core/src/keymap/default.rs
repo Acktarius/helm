@@ -126,6 +126,71 @@ mod tests {
         );
     }
 
+    /// Group 5 follow-up: the four sort chords resolve to `view.sort`,
+    /// each carrying its own `key` argument.
+    #[test]
+    fn sort_chords_resolve_to_view_sort_with_distinct_key_args() {
+        let keymap = default_keymap().expect("load");
+
+        for (chord, key) in [
+            ("Ctrl+F3", "Name"),
+            ("Ctrl+F4", "Ext"),
+            ("Ctrl+F5", "Mtime"),
+            ("Ctrl+F6", "Size"),
+        ] {
+            assert_eq!(
+                resolve_one(&keymap, chord),
+                Resolution::Command {
+                    id: "view.sort".to_string(),
+                    args: serde_json::json!({"key": key}),
+                },
+                "{chord} must resolve to view.sort with key={key}"
+            );
+        }
+    }
+
+    /// Group 5 follow-up: tab switching chords resolve, wrapping semantics
+    /// live in `Workspace::next_tab`/`prev_tab`, not the keymap.
+    #[test]
+    fn tab_switching_chords_resolve() {
+        let keymap = default_keymap().expect("load");
+        assert_eq!(command_id(&resolve_one(&keymap, "Ctrl+Tab")), "tab.next");
+        assert_eq!(
+            command_id(&resolve_one(&keymap, "Ctrl+Shift+Tab")),
+            "tab.prev"
+        );
+    }
+
+    /// Group 5 follow-up: cursor movement chords resolve to their commands.
+    #[test]
+    fn cursor_movement_chords_resolve() {
+        let keymap = default_keymap().expect("load");
+        assert_eq!(command_id(&resolve_one(&keymap, "Up")), "cursor.up");
+        assert_eq!(command_id(&resolve_one(&keymap, "Down")), "cursor.down");
+        assert_eq!(command_id(&resolve_one(&keymap, "Home")), "cursor.first");
+        assert_eq!(command_id(&resolve_one(&keymap, "End")), "cursor.last");
+        assert_eq!(command_id(&resolve_one(&keymap, "PgUp")), "cursor.page_up");
+        assert_eq!(
+            command_id(&resolve_one(&keymap, "PgDn")),
+            "cursor.page_down"
+        );
+    }
+
+    /// The coordinator's explicit constraint: `Ctrl+PgUp`/`Ctrl+PgDn` must
+    /// stay bound to `nav.parent`/`nav.enter` — adding the UNMODIFIED
+    /// `PgUp`/`PgDn` chords for cursor paging must not have touched them.
+    #[test]
+    fn ctrl_pgup_pgdn_are_unchanged_by_the_new_bare_pgup_pgdn_bindings() {
+        let keymap = default_keymap().expect("load");
+        assert_eq!(command_id(&resolve_one(&keymap, "Ctrl+PgUp")), "nav.parent");
+        assert_eq!(command_id(&resolve_one(&keymap, "Ctrl+PgDn")), "nav.enter");
+        assert_eq!(command_id(&resolve_one(&keymap, "PgUp")), "cursor.page_up");
+        assert_eq!(
+            command_id(&resolve_one(&keymap, "PgDn")),
+            "cursor.page_down"
+        );
+    }
+
     #[test]
     fn history_list_is_bound_at_alt_down() {
         let keymap = default_keymap().expect("load");

@@ -532,6 +532,37 @@ impl ListingTable {
         self.filtered.as_deref().unwrap_or(&self.view)
     }
 
+    /// Position of `id` within the active view (sorted, and filtered when a
+    /// filter is active) — `None` when `id` no longer names a live entry in
+    /// that view, whether because the entry was removed or because it fails
+    /// the active filter.
+    ///
+    /// Task 5.7: this is how a workspace cursor — stored as a stable
+    /// [`EntryId`], never a view index (see [`EntryId`]'s doc comment on why
+    /// ids exist) — reports its position after a re-sort or filter change:
+    /// the id is unchanged, but its index in the view can move or vanish, so
+    /// the index is recomputed on demand rather than cached.
+    ///
+    /// A linear scan of the active view: cursor lookups happen once per
+    /// query, not per comparison, so this is not the sort/merge hot path
+    /// [`NameKey`] exists to protect.
+    pub fn position_of(&self, id: EntryId) -> Option<usize> {
+        self.active_view()
+            .iter()
+            .position(|&existing| existing == id)
+    }
+
+    /// The id of the entry currently at `index` in the active view, or
+    /// `None` if `index` is out of range.
+    ///
+    /// The inverse of [`Self::position_of`] — callers that only know a
+    /// window row's position (e.g. "the entry the cursor was drawn on") use
+    /// this once to learn its stable id, then track that id rather than the
+    /// index from then on.
+    pub fn id_at(&self, index: usize) -> Option<EntryId> {
+        self.active_view().get(index).copied()
+    }
+
     /// Set the active filter pattern; matches against the cached casefolded
     /// display name.
     ///
@@ -2010,6 +2041,63 @@ mod tests {
 
         // Never-assigned id (table is empty, so index 5 was never pushed).
         assert!(table.get(EntryId(5)).is_none());
+    }
+
+    /// Task 5.7 foundation: `position_of`/`id_at` are how a workspace cursor
+    /// (stored as a stable [`EntryId`]) reports its position after the view
+    /// changes, instead of caching a view index that a re-sort would
+    /// silently invalidate.
+    #[test]
+    fn position_of_and_id_at_track_an_id_across_a_re_sort() {
+        let mut table = ListingTable::from_rows(Vec::new());
+        let a = table.insert(dir_entry("bbb.txt", 1, false, false));
+        let b = table.insert(dir_entry("aaa.txt", 2, false, false));
+
+        // Default sort (name asc): aaa.txt, bbb.txt.
+        assert_eq!(table.position_of(a), Some(1));
+        assert_eq!(table.position_of(b), Some(0));
+        assert_eq!(table.id_at(0), Some(b));
+        assert_eq!(table.id_at(1), Some(a));
+        assert_eq!(table.id_at(2), None, "out of range must be None, not panic");
+
+        // Re-sort by size descending: bbb.txt (2... wait sizes: a=1,b=2) ->
+        // size desc puts b (size 2) first, a (size 1) second.
+        table.set_sort(SortKey::Size, SortDirection::Desc);
+        assert_eq!(
+            table.position_of(a),
+            Some(1),
+            "id must be found at its NEW view position after a re-sort"
+        );
+        assert_eq!(table.position_of(b), Some(0));
+        assert_eq!(table.id_at(0), Some(b));
+        assert_eq!(table.id_at(1), Some(a));
+    }
+
+    /// `position_of` must report `None` — not a stale index — once an id's
+    /// entry no longer matches the active filter, and the id must reappear
+    /// at its correct position once the filter clears.
+    #[test]
+    fn position_of_is_none_when_filtered_out_and_recovers_when_filter_clears() {
+        let mut table = ListingTable::from_rows(Vec::new());
+        let keep = table.insert(dir_entry("keep.txt", 0, false, false));
+        let drop_id = table.insert(dir_entry("drop.txt", 0, false, false));
+
+        table.set_filter("keep");
+        assert_eq!(table.position_of(keep), Some(0));
+        assert_eq!(
+            table.position_of(drop_id),
+            None,
+            "an id filtered out of the active view must report absent, not a stale index"
+        );
+
+        table.clear_filter();
+        // Full sorted view (name asc): "drop.txt" < "keep.txt".
+        assert_eq!(
+            table.position_of(drop_id),
+            Some(0),
+            "clearing the filter must make the id findable again"
+        );
+        assert_eq!(table.position_of(keep), Some(1));
     }
 
     #[test]

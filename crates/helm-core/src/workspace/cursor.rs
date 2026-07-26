@@ -1,0 +1,481 @@
+//! Cursor movement (workspace-session follow-up): `cursor.up`/`down`/
+//! `first`/`last`/`page_up`/`page_down`/`to`, operating on the active tab's
+//! ACTIVE view (post sort and filter).
+//!
+//! Without this, the cursor exists as state ([`super::tab::Tab::cursor`])
+//! but nothing can ever move it — and `nav.enter` (enters the directory
+//! UNDER the cursor) and `select.toggle` (toggle-then-advance, group 6)
+//! both presuppose it can be positioned. This is what makes "navigate
+//! blind" (MVP-PLAN.md's Phase 2 exit criterion) reachable.
+//!
+//! # Movement semantics (deliberate, not incidental — pinned here because
+//! nothing in the spec settled them)
+//! - **View order, not insertion/table order.** Every movement here goes
+//!   through [`crate::ListingSession::position_of`]/[`crate::ListingSession::id_at`],
+//!   which read the current sorted-and-filtered view — never a raw
+//!   [`crate::EntryId`] increment/decrement. A filtered-out entry is
+//!   therefore never reachable by stepping, and a re-sort is transparent
+//!   to "the next row" (it just means a different entry).
+//! - **Stops at the ends; does not wrap.** `cursor.down` at the last row
+//!   stays there (same for `cursor.up` at the first) — Total Commander's
+//!   own behavior.
+//! - **Absent cursor (unset, or its entry filtered out) + ANY relative
+//!   movement -> lands on the first row of the view**, regardless of
+//!   direction. Deliberately uniform rather than direction-specific
+//!   (`cursor.up` on an absent cursor does NOT jump to the last row): one
+//!   rule to document, test, and reason about, and it is exactly the
+//!   "obvious" behavior for `cursor.down` on a freshly opened tab.
+//!   `cursor.first`/`cursor.last` are unaffected by this rule — they are
+//!   already absolute, not relative, so "absent" isn't a distinct case for
+//!   them.
+//! - **Empty view -> every relative movement (`up`/`down`/`first`/`last`/
+//!   `page_up`/`page_down`) is a no-op**, never an error or a panic —
+//!   there is nothing to land on, but nothing wrong with the command
+//!   either. `cursor.to` is the one exception: on an empty view, EVERY
+//!   index (including `0`) is out of range, so it goes through the exact
+//!   same [`crate::CoreError::CursorIndexOutOfRange`] check as any other
+//!   out-of-range call rather than getting a silent empty-view carve-out
+//!   — the caller asserted a specific row exists, and on an empty view
+//!   that's simply false.
+
+use crate::error::{CoreError, Result};
+
+use super::tab::Tab;
+use super::Workspace;
+
+/// The active tab's cursor position in ITS OWN active view, or `None` if
+/// absent (unset, or its entry no longer matches the active filter).
+fn view_index(tab: &Tab) -> Option<u64> {
+    tab.cursor().and_then(|id| tab.session().position_of(id))
+}
+
+impl Workspace {
+    fn active_tab(&self) -> &Tab {
+        self.column(self.active_side()).active()
+    }
+
+    fn active_tab_mut(&mut self) -> &mut Tab {
+        let side = self.active_side();
+        self.column_mut(side).active_mut()
+    }
+
+    /// Move the active tab's cursor to `target`. Callers are responsible
+    /// for having already checked `target < total`; if the view no longer
+    /// has an entry there by the time this runs (a narrow race against
+    /// background enumeration/watch patches — this crate never holds a
+    /// lock across that gap), it's a no-op rather than a panic or a stale
+    /// cursor.
+    fn land_cursor_at(&mut self, target: u64) {
+        let tab = self.active_tab_mut();
+        if let Some(id) = tab.session().id_at(target) {
+            tab.set_cursor(Some(id));
+        }
+    }
+
+    /// Shared engine for the four relative movements
+    /// (`up`/`down`/`page_up`/`page_down`): `delta` is signed, positive
+    /// toward higher indices ("down"). See module docs for the absent-
+    /// cursor-lands-at-zero and stop-at-the-ends rules.
+    fn move_cursor_relative(&mut self, delta: i64) -> Result<()> {
+        let total = self.active_tab().session().query_window(0, 0).total;
+        if total == 0 {
+            return Ok(());
+        }
+        let target = match view_index(self.active_tab()) {
+            None => 0,
+            Some(current) => {
+                if delta >= 0 {
+                    current.saturating_add(delta as u64).min(total - 1)
+                } else {
+                    current.saturating_sub(delta.unsigned_abs())
+                }
+            }
+        };
+        self.land_cursor_at(target);
+        Ok(())
+    }
+
+    /// `cursor.up`: move the cursor one row toward the start of the view.
+    pub fn cursor_up(&mut self) -> Result<()> {
+        self.move_cursor_relative(-1)
+    }
+
+    /// `cursor.down`: move the cursor one row toward the end of the view.
+    pub fn cursor_down(&mut self) -> Result<()> {
+        self.move_cursor_relative(1)
+    }
+
+    /// `cursor.page_up`: move the cursor `rows` rows toward the start.
+    pub fn cursor_page_up(&mut self, rows: u32) -> Result<()> {
+        self.move_cursor_relative(-i64::from(rows))
+    }
+
+    /// `cursor.page_down`: move the cursor `rows` rows toward the end.
+    pub fn cursor_page_down(&mut self, rows: u32) -> Result<()> {
+        self.move_cursor_relative(i64::from(rows))
+    }
+
+    /// `cursor.first`: move the cursor to the view's first row. A no-op on
+    /// an empty view.
+    pub fn cursor_first(&mut self) -> Result<()> {
+        let total = self.active_tab().session().query_window(0, 0).total;
+        if total == 0 {
+            return Ok(());
+        }
+        self.land_cursor_at(0);
+        Ok(())
+    }
+
+    /// `cursor.last`: move the cursor to the view's last row. A no-op on an
+    /// empty view.
+    pub fn cursor_last(&mut self) -> Result<()> {
+        let total = self.active_tab().session().query_window(0, 0).total;
+        if total == 0 {
+            return Ok(());
+        }
+        self.land_cursor_at(total - 1);
+        Ok(())
+    }
+
+    /// `cursor.to`: move the cursor to `index` in the active view — what a
+    /// mouse click on a rendered row becomes.
+    ///
+    /// # Errors
+    /// [`CoreError::CursorIndexOutOfRange`] if `index >= total` (including
+    /// every index on an empty view — see module docs). Never clamped.
+    pub fn cursor_to(&mut self, index: u64) -> Result<()> {
+        let total = self.active_tab().session().query_window(0, 0).total;
+        if index >= total {
+            return Err(CoreError::CursorIndexOutOfRange { index, total });
+        }
+        self.land_cursor_at(index);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::command::PaneSide;
+    use helm_testkit::FakeVfs;
+    use helm_vfs::{MountTable, VPath};
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    fn vp(s: &str) -> VPath {
+        VPath::parse(s).expect("valid test path")
+    }
+
+    fn mounts(vfs: FakeVfs) -> MountTable {
+        let mut table = MountTable::new();
+        table.mount(VPath::from_segments(Vec::new()), Arc::new(vfs));
+        table
+    }
+
+    fn wait_complete(session: &crate::session::ListingSession) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !session.is_complete() && Instant::now() < deadline {
+            std::thread::yield_now();
+        }
+        assert!(session.is_complete(), "enumeration never completed");
+    }
+
+    fn workspace(vfs: FakeVfs, left: &str, right: &str) -> Workspace {
+        let ws = Workspace::new(mounts(vfs), vp(left), vp(right)).expect("workspace must open");
+        wait_complete(ws.column(PaneSide::Left).active().session());
+        wait_complete(ws.column(PaneSide::Right).active().session());
+        ws
+    }
+
+    /// Names, in the active tab's CURRENT view order.
+    fn view_names(ws: &Workspace) -> Vec<String> {
+        ws.column(PaneSide::Left)
+            .active()
+            .session()
+            .query_window(0, u32::MAX)
+            .rows
+            .into_iter()
+            .map(|r| r.name)
+            .collect()
+    }
+
+    fn cursor_name(ws: &Workspace) -> Option<String> {
+        let tab = ws.column(PaneSide::Left).active();
+        let id = tab.cursor()?;
+        tab.session().entry(id).map(|r| r.name)
+    }
+
+    #[test]
+    fn a_fresh_tab_has_no_cursor_so_up_and_down_land_on_the_first_row() {
+        let vfs = FakeVfs::builder()
+            .dir("/a")
+            .file("/a/aaa.txt", 1)
+            .file("/a/bbb.txt", 1)
+            .file("/a/ccc.txt", 1)
+            .build();
+        let mut ws = workspace(vfs, "/a", "/a");
+        assert_eq!(ws.column(PaneSide::Left).active().cursor(), None);
+
+        ws.cursor_down().expect("cursor_down must succeed");
+        assert_eq!(cursor_name(&ws).as_deref(), Some("aaa.txt"));
+    }
+
+    /// The other half of the deliberately uniform absent-cursor rule:
+    /// `cursor.up` on an absent cursor ALSO lands on the first row, not the
+    /// last — see module docs for why this was chosen over a
+    /// direction-specific rule.
+    #[test]
+    fn an_absent_cursor_plus_up_also_lands_on_the_first_row() {
+        let vfs = FakeVfs::builder()
+            .dir("/a")
+            .file("/a/aaa.txt", 1)
+            .file("/a/bbb.txt", 1)
+            .build();
+        let mut ws = workspace(vfs, "/a", "/a");
+
+        ws.cursor_up().expect("cursor_up must succeed");
+        assert_eq!(cursor_name(&ws).as_deref(), Some("aaa.txt"));
+    }
+
+    #[test]
+    fn cursor_down_then_up_moves_by_exactly_one_row_in_view_order() {
+        let vfs = FakeVfs::builder()
+            .dir("/a")
+            .file("/a/aaa.txt", 1)
+            .file("/a/bbb.txt", 1)
+            .file("/a/ccc.txt", 1)
+            .build();
+        let mut ws = workspace(vfs, "/a", "/a");
+        assert_eq!(view_names(&ws), vec!["aaa.txt", "bbb.txt", "ccc.txt"]);
+
+        ws.cursor_down().expect("first down"); // absent -> row 0 (aaa.txt)
+        ws.cursor_down().expect("second down"); // row 0 -> row 1 (bbb.txt)
+        assert_eq!(cursor_name(&ws).as_deref(), Some("bbb.txt"));
+
+        ws.cursor_up().expect("up"); // row 1 -> row 0 (aaa.txt)
+        assert_eq!(cursor_name(&ws).as_deref(), Some("aaa.txt"));
+    }
+
+    /// The mutation-testing guard the group brief calls out by name:
+    /// `cursor.down` must step in VIEW order, not table/insertion order.
+    /// Insertion order here is aaa/bbb/ccc; sorting descending by name puts
+    /// ccc first, so if the movement ever stepped raw `EntryId`s instead of
+    /// the active view, this would land on the wrong entry.
+    #[test]
+    fn cursor_down_moves_in_view_order_not_insertion_order_under_a_sort() {
+        let vfs = FakeVfs::builder()
+            .dir("/a")
+            .file("/a/aaa.txt", 1)
+            .file("/a/bbb.txt", 1)
+            .file("/a/ccc.txt", 1)
+            .build();
+        let mut ws = workspace(vfs, "/a", "/a");
+        ws.apply_sort(helm_api::SortKey::Name, Some(helm_api::SortDirection::Desc))
+            .expect("sort desc");
+        assert_eq!(
+            view_names(&ws),
+            vec!["ccc.txt", "bbb.txt", "aaa.txt"],
+            "test assumption: name-desc reverses insertion order"
+        );
+
+        ws.cursor_down().expect("first down"); // absent -> row 0 = ccc.txt
+        assert_eq!(cursor_name(&ws).as_deref(), Some("ccc.txt"));
+        ws.cursor_down().expect("second down"); // row 0 -> row 1 = bbb.txt
+        assert_eq!(
+            cursor_name(&ws).as_deref(),
+            Some("bbb.txt"),
+            "must step to the next entry in VIEW order (bbb.txt), not the \
+             next EntryId by insertion order (which would be bbb.txt here \
+             too by coincidence — see the filter-based guard below for a \
+             case where table order and view order actually disagree)"
+        );
+    }
+
+    /// A second, stronger view-order guard where table (insertion) order
+    /// and view order give DIFFERENT next-entries, so a table-order bug
+    /// can't hide behind a coincidence the way name-desc above still could
+    /// for a 3-entry fixture.
+    #[test]
+    fn cursor_down_skips_filtered_out_entries_entirely() {
+        let vfs = FakeVfs::builder()
+            .dir("/a")
+            .file("/a/keep1.txt", 1)
+            .file("/a/dropped.txt", 1)
+            .file("/a/keep2.txt", 1)
+            .build();
+        let mut ws = workspace(vfs, "/a", "/a");
+        ws.quick_filter("keep").expect("filter");
+        assert_eq!(view_names(&ws), vec!["keep1.txt", "keep2.txt"]);
+
+        ws.cursor_down().expect("first down");
+        assert_eq!(cursor_name(&ws).as_deref(), Some("keep1.txt"));
+        ws.cursor_down().expect("second down");
+        assert_eq!(
+            cursor_name(&ws).as_deref(),
+            Some("keep2.txt"),
+            "must skip straight over the filtered-out entry, never land on it"
+        );
+    }
+
+    #[test]
+    fn cursor_down_stops_at_the_last_row_and_does_not_wrap() {
+        let vfs = FakeVfs::builder()
+            .dir("/a")
+            .file("/a/aaa.txt", 1)
+            .file("/a/bbb.txt", 1)
+            .build();
+        let mut ws = workspace(vfs, "/a", "/a");
+        ws.cursor_last().expect("cursor_last");
+        assert_eq!(cursor_name(&ws).as_deref(), Some("bbb.txt"));
+
+        ws.cursor_down().expect("down at the last row");
+        assert_eq!(
+            cursor_name(&ws).as_deref(),
+            Some("bbb.txt"),
+            "cursor.down at the last row must stop, not wrap to the first"
+        );
+    }
+
+    #[test]
+    fn cursor_up_stops_at_the_first_row_and_does_not_wrap() {
+        let vfs = FakeVfs::builder()
+            .dir("/a")
+            .file("/a/aaa.txt", 1)
+            .file("/a/bbb.txt", 1)
+            .build();
+        let mut ws = workspace(vfs, "/a", "/a");
+        ws.cursor_first().expect("cursor_first");
+        assert_eq!(cursor_name(&ws).as_deref(), Some("aaa.txt"));
+
+        ws.cursor_up().expect("up at the first row");
+        assert_eq!(
+            cursor_name(&ws).as_deref(),
+            Some("aaa.txt"),
+            "cursor.up at the first row must stop, not wrap to the last"
+        );
+    }
+
+    #[test]
+    fn cursor_first_and_last_jump_directly() {
+        let vfs = FakeVfs::builder()
+            .dir("/a")
+            .file("/a/aaa.txt", 1)
+            .file("/a/bbb.txt", 1)
+            .file("/a/ccc.txt", 1)
+            .build();
+        let mut ws = workspace(vfs, "/a", "/a");
+
+        ws.cursor_last().expect("cursor_last");
+        assert_eq!(cursor_name(&ws).as_deref(), Some("ccc.txt"));
+        ws.cursor_first().expect("cursor_first");
+        assert_eq!(cursor_name(&ws).as_deref(), Some("aaa.txt"));
+    }
+
+    #[test]
+    fn cursor_page_down_and_page_up_move_by_the_given_row_count_and_clamp() {
+        let vfs = FakeVfs::builder()
+            .dir("/a")
+            .file("/a/a.txt", 1)
+            .file("/a/b.txt", 1)
+            .file("/a/c.txt", 1)
+            .file("/a/d.txt", 1)
+            .file("/a/e.txt", 1)
+            .build();
+        let mut ws = workspace(vfs, "/a", "/a");
+        ws.cursor_first().expect("start at the first row");
+
+        ws.cursor_page_down(2).expect("page down by 2");
+        assert_eq!(cursor_name(&ws).as_deref(), Some("c.txt"));
+
+        ws.cursor_page_down(10)
+            .expect("page down past the end clamps");
+        assert_eq!(cursor_name(&ws).as_deref(), Some("e.txt"));
+
+        ws.cursor_page_up(2).expect("page up by 2");
+        assert_eq!(cursor_name(&ws).as_deref(), Some("c.txt"));
+
+        ws.cursor_page_up(10)
+            .expect("page up past the start clamps");
+        assert_eq!(cursor_name(&ws).as_deref(), Some("a.txt"));
+    }
+
+    #[test]
+    fn cursor_to_moves_to_the_given_view_index() {
+        let vfs = FakeVfs::builder()
+            .dir("/a")
+            .file("/a/aaa.txt", 1)
+            .file("/a/bbb.txt", 1)
+            .file("/a/ccc.txt", 1)
+            .build();
+        let mut ws = workspace(vfs, "/a", "/a");
+
+        ws.cursor_to(2).expect("cursor_to 2");
+        assert_eq!(cursor_name(&ws).as_deref(), Some("ccc.txt"));
+    }
+
+    /// The mutation-testing guard named directly in the brief: an
+    /// out-of-range `cursor.to` must be REJECTED, not silently clamped to
+    /// the nearest valid row.
+    #[test]
+    fn cursor_to_out_of_range_is_a_typed_error_and_does_not_move_the_cursor() {
+        let vfs = FakeVfs::builder()
+            .dir("/a")
+            .file("/a/aaa.txt", 1)
+            .file("/a/bbb.txt", 1)
+            .build();
+        let mut ws = workspace(vfs, "/a", "/a");
+        ws.cursor_first().expect("start at the first row");
+
+        let err = ws
+            .cursor_to(50)
+            .expect_err("index 50 is out of range for a 2-row view");
+        assert!(matches!(
+            err,
+            CoreError::CursorIndexOutOfRange {
+                index: 50,
+                total: 2
+            }
+        ));
+        assert_eq!(
+            cursor_name(&ws).as_deref(),
+            Some("aaa.txt"),
+            "a rejected cursor.to must leave the cursor exactly where it was"
+        );
+    }
+
+    #[test]
+    fn all_relative_movement_is_a_no_op_on_an_empty_view() {
+        let vfs = FakeVfs::builder().dir("/a").build();
+        let mut ws = workspace(vfs, "/a", "/a");
+
+        ws.cursor_down().expect("down on empty");
+        ws.cursor_up().expect("up on empty");
+        ws.cursor_first().expect("first on empty");
+        ws.cursor_last().expect("last on empty");
+        ws.cursor_page_down(5).expect("page down on empty");
+        ws.cursor_page_up(5).expect("page up on empty");
+
+        assert_eq!(
+            ws.column(PaneSide::Left).active().cursor(),
+            None,
+            "no relative movement on an empty view may ever set a cursor"
+        );
+    }
+
+    /// `cursor.to` does NOT get the same empty-view carve-out: index 0 on
+    /// an empty view is still out of range (there is no row 0), so it must
+    /// error rather than silently no-op.
+    #[test]
+    fn cursor_to_on_an_empty_view_errors_even_for_index_zero() {
+        let vfs = FakeVfs::builder().dir("/a").build();
+        let mut ws = workspace(vfs, "/a", "/a");
+
+        let err = ws
+            .cursor_to(0)
+            .expect_err("index 0 on an empty view has no row to move to");
+        assert!(matches!(
+            err,
+            CoreError::CursorIndexOutOfRange { index: 0, total: 0 }
+        ));
+    }
+}

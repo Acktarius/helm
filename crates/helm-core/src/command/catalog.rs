@@ -51,7 +51,9 @@
 //! `no_file_operation_command_is_registered` below, and the
 //! `command-registry` spec's "Phase-2A command coverage" requirement.
 
-use super::args::{HotlistTargetArgs, NoArgs, PaneArgs, PatternArgs};
+use super::args::{
+    CursorToArgs, HotlistTargetArgs, NoArgs, PageArgs, PaneArgs, PatternArgs, SortArgs,
+};
 use super::meta::{Category, CommandId, CommandMeta};
 
 /// Every command this phase registers. Order here is presentation-only —
@@ -121,6 +123,75 @@ pub fn phase2a_commands() -> Vec<CommandMeta> {
             Category::Navigation,
             Some("Ctrl+F"),
         ),
+        // `Ctrl+F3`-`Ctrl+F6` (audit fix, group 5 follow-up): TC's genuine
+        // per-column sort chords — not in `docs/ARCHITECTURE.md` §7.1's
+        // curated subset, same status as the `Alt+Left`/`Alt+Right` history
+        // chords already here, so this is an addition, not a §7.2
+        // deviation. One command, disambiguated by `SortArgs.key`, mirrors
+        // `panel.drive_menu`/`nav.open_in_other_pane` above.
+        // `default_binding` names `Ctrl+F3` as the single representative
+        // chord; the keymap binds all four with their own `key` argument.
+        CommandMeta::new::<SortArgs>(
+            CommandId::new("view.sort"),
+            "Sort By",
+            Category::Navigation,
+            Some("Ctrl+F3"),
+        ),
+        // --- Cursor (group 5 follow-up) -----------------------------------
+        // Without these the cursor exists as state but nothing can move
+        // it — `nav.enter` (enters the directory UNDER the cursor) and
+        // `select.toggle` (toggle-then-advance) both presuppose it can be
+        // positioned. Movement operates on the active view (post sort and
+        // filter); see `workspace::cursor`'s module docs for the exact
+        // boundary/absent-cursor rules.
+        CommandMeta::new::<NoArgs>(
+            CommandId::new("cursor.up"),
+            "Cursor Up",
+            Category::Cursor,
+            Some("Up"),
+        ),
+        CommandMeta::new::<NoArgs>(
+            CommandId::new("cursor.down"),
+            "Cursor Down",
+            Category::Cursor,
+            Some("Down"),
+        ),
+        CommandMeta::new::<NoArgs>(
+            CommandId::new("cursor.first"),
+            "Cursor to First Entry",
+            Category::Cursor,
+            Some("Home"),
+        ),
+        CommandMeta::new::<NoArgs>(
+            CommandId::new("cursor.last"),
+            "Cursor to Last Entry",
+            Category::Cursor,
+            Some("End"),
+        ),
+        // `PgUp`/`PgDn` UNMODIFIED — `Ctrl+PgUp`/`Ctrl+PgDn` are already
+        // nav.parent/nav.enter (§7.1) and must not change. `PageArgs.rows`
+        // is the frontend's own viewport height; core has no notion of one.
+        CommandMeta::new::<PageArgs>(
+            CommandId::new("cursor.page_up"),
+            "Cursor Page Up",
+            Category::Cursor,
+            Some("PgUp"),
+        ),
+        CommandMeta::new::<PageArgs>(
+            CommandId::new("cursor.page_down"),
+            "Cursor Page Down",
+            Category::Cursor,
+            Some("PgDn"),
+        ),
+        // No default binding: this is what a mouse click on a rendered row
+        // becomes (a view index, not an `EntryId` — see `CursorToArgs`),
+        // not something a keyboard chord drives.
+        CommandMeta::new::<CursorToArgs>(
+            CommandId::new("cursor.to"),
+            "Move Cursor to Row",
+            Category::Cursor,
+            None,
+        ),
         // --- Tabs --------------------------------------------------------
         CommandMeta::new::<NoArgs>(
             CommandId::new("tab.new"),
@@ -133,6 +204,22 @@ pub fn phase2a_commands() -> Vec<CommandMeta> {
             "Close Tab",
             Category::Tabs,
             Some("Ctrl+W"),
+        ),
+        // `Ctrl+Tab`/`Ctrl+Shift+Tab` (audit fix, group 5 follow-up): TC's
+        // genuine tab-switching chords. Same "addition, not a deviation"
+        // status as the sort chords above — without these, `tab.new` can
+        // create tabs that nothing can ever switch back to.
+        CommandMeta::new::<NoArgs>(
+            CommandId::new("tab.next"),
+            "Next Tab",
+            Category::Tabs,
+            Some("Ctrl+Tab"),
+        ),
+        CommandMeta::new::<NoArgs>(
+            CommandId::new("tab.prev"),
+            "Previous Tab",
+            Category::Tabs,
+            Some("Ctrl+Shift+Tab"),
         ),
         // --- History -------------------------------------------------
         // `Alt+Down` (§7.1): the directory history *list* for the active

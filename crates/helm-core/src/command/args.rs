@@ -55,12 +55,80 @@ pub enum PaneSide {
     Right,
 }
 
+impl PaneSide {
+    /// The other side — `Left.other() == Right` and vice versa.
+    ///
+    /// Task 5.4 (`workspace::Workspace::open_in_other_pane`): the pane
+    /// argument on `nav.open_in_other_pane` names the DESTINATION pane, and
+    /// the source is structurally "whichever pane that isn't" rather than
+    /// whatever the workspace's active side happens to be — this is that
+    /// structural complement.
+    pub fn other(self) -> Self {
+        match self {
+            Self::Left => Self::Right,
+            Self::Right => Self::Left,
+        }
+    }
+}
+
 /// A single pane-side argument, shared by `panel.drive_menu` and
 /// `nav.open_in_other_pane` (see [`PaneSide`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct PaneArgs {
     /// The targeted pane.
     pub pane: PaneSide,
+}
+
+/// `view.sort`'s arguments: reuses `helm_api`'s wire-level `SortKey`/
+/// `SortDirection` directly (the same pair `Command::SetSort` already
+/// carries) rather than yet a THIRD parallel enum pair alongside
+/// `helm_api`'s and the listing engine's own
+/// (`crate::listing::SortKey`/`SortDirection`) — `crate::dispatch` already
+/// maps the wire pair onto the engine's, and `workspace::commands` reuses
+/// that same mapping for `view.sort`.
+///
+/// `direction` is deliberately `Option`, not a plain `SortDirection`
+/// defaulted to `Asc`: the handler needs to tell "omitted" apart from
+/// "explicitly ascending" so a chord that names only `key` (e.g.
+/// `Ctrl+F3` -> `{key: name}`) can toggle direction on a repeat of the
+/// same key rather than always forcing ascending — see
+/// `workspace::commands`'s module docs for the exact rule.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SortArgs {
+    pub key: helm_api::SortKey,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direction: Option<helm_api::SortDirection>,
+}
+
+/// The frontend-supplied page size for `cursor.page_up`/`cursor.page_down`.
+///
+/// Core has no notion of viewport geometry — a page is however many rows
+/// the renderer currently shows, which only the frontend knows — so this is
+/// how it tells core. `rows` defaults to `1` when omitted: with no
+/// viewport information at all, degrading to the smallest meaningful step
+/// (the same movement `cursor.up`/`cursor.down` makes) is the one choice
+/// that carries no assumption about screen geometry; an arbitrary constant
+/// like `10` would be exactly that, a guess this crate has no basis for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PageArgs {
+    /// Rows to move. `0` is a legal, if degenerate, no-move page size.
+    #[serde(default = "default_page_rows")]
+    pub rows: u32,
+}
+
+fn default_page_rows() -> u32 {
+    1
+}
+
+/// `cursor.to`'s argument: a position in the active tab's ACTIVE view
+/// (post sort and filter), not a stable `EntryId` — this is what a
+/// frontend actually has after rendering a `WindowResult` (a mouse click
+/// on row N), so that's what it sends back. An out-of-range `index` is
+/// rejected with [`crate::CoreError::CursorIndexOutOfRange`] rather than
+/// silently clamped — see that variant's doc comment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CursorToArgs {
+    pub index: u64,
 }
 
 #[cfg(test)]
@@ -122,6 +190,13 @@ mod tests {
     }
 
     #[test]
+    fn pane_side_other_is_its_own_inverse() {
+        assert_eq!(PaneSide::Left.other(), PaneSide::Right);
+        assert_eq!(PaneSide::Right.other(), PaneSide::Left);
+        assert_eq!(PaneSide::Left.other().other(), PaneSide::Left);
+    }
+
+    #[test]
     fn pane_args_round_trips_through_json() {
         for pane in [PaneSide::Left, PaneSide::Right] {
             let args = PaneArgs { pane };
@@ -130,5 +205,53 @@ mod tests {
                 serde_json::from_value(value).expect("PaneArgs should deserialize");
             assert_eq!(round_tripped, args);
         }
+    }
+
+    #[test]
+    fn sort_args_direction_defaults_to_absent_when_omitted() {
+        let args: SortArgs =
+            serde_json::from_value(serde_json::json!({"key": "Name"})).expect("key alone");
+        assert_eq!(args.key, helm_api::SortKey::Name);
+        assert_eq!(
+            args.direction, None,
+            "an omitted direction must deserialize to None, not a forced Asc, so the \
+             handler can tell 'omitted' apart from 'explicitly Asc'"
+        );
+    }
+
+    #[test]
+    fn sort_args_round_trips_an_explicit_direction() {
+        let args = SortArgs {
+            key: helm_api::SortKey::Size,
+            direction: Some(helm_api::SortDirection::Desc),
+        };
+        let value = serde_json::to_value(args).expect("SortArgs should serialize");
+        let round_tripped: SortArgs =
+            serde_json::from_value(value).expect("SortArgs should deserialize");
+        assert_eq!(round_tripped, args);
+    }
+
+    #[test]
+    fn page_args_rows_defaults_to_one_when_omitted() {
+        let args: PageArgs = serde_json::from_value(serde_json::json!({})).expect("empty object");
+        assert_eq!(args.rows, 1);
+    }
+
+    #[test]
+    fn page_args_round_trips_an_explicit_row_count() {
+        let args = PageArgs { rows: 20 };
+        let value = serde_json::to_value(args).expect("PageArgs should serialize");
+        let round_tripped: PageArgs =
+            serde_json::from_value(value).expect("PageArgs should deserialize");
+        assert_eq!(round_tripped, args);
+    }
+
+    #[test]
+    fn cursor_to_args_round_trips_through_json() {
+        let args = CursorToArgs { index: 42 };
+        let value = serde_json::to_value(args).expect("CursorToArgs should serialize");
+        let round_tripped: CursorToArgs =
+            serde_json::from_value(value).expect("CursorToArgs should deserialize");
+        assert_eq!(round_tripped, args);
     }
 }

@@ -1,0 +1,292 @@
+//! [`Tab`]: one pane column's open directory (Task 5.2) — a
+//! [`ListingSession`], a cursor, a selection set, and directory history, all
+//! owned together so switching tabs restores exactly what that tab was
+//! doing (workspace-session spec).
+
+use std::collections::HashSet;
+
+use helm_vfs::VPath;
+
+use crate::listing::EntryId;
+use crate::session::ListingSession;
+
+use super::history::{History, HistoryMode};
+
+/// Stable identity for one [`Tab`] within its pane column, independent of
+/// its position in the column's tab strip.
+///
+/// Task 5.8 (workspace event bus): a tab's position can change out from
+/// under it (closing an earlier tab shifts every later index down), so
+/// republished events tag their origin with this instead of a `Vec` index —
+/// otherwise a stale pump thread for a just-replaced session could end up
+/// labeling its trailing events with whatever tab now occupies its OLD
+/// index, misattributing them. Assigned once by
+/// [`super::Workspace`]'s monotonic counter and never reused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct TabId(pub(super) u64);
+
+/// One open directory within a pane column: its live [`ListingSession`], a
+/// cursor (at most one entry, by stable [`EntryId`] — Task 5.7), a
+/// selection set (storage only; toggle/pattern/invert semantics are group
+/// 6's), and per-tab back/forward [`History`] (Task 5.5).
+pub struct Tab {
+    id: TabId,
+    /// The full logical path this tab is showing — NOT necessarily
+    /// identical to `session.path()`, which may be a provider-relative path
+    /// once a session is opened through a non-root mount (see
+    /// `super::open_session`'s doc comment). This field is the one source
+    /// of truth for "where is this tab", used for parent/root computation,
+    /// hotlist entries, and history.
+    path: VPath,
+    session: ListingSession,
+    cursor: Option<EntryId>,
+    selection: HashSet<EntryId>,
+    history: History,
+}
+
+impl Tab {
+    /// Build a freshly opened tab at `path` with no history, no cursor, and
+    /// no selection.
+    pub(super) fn new(id: TabId, path: VPath, session: ListingSession) -> Self {
+        Self {
+            id,
+            path,
+            session,
+            cursor: None,
+            selection: HashSet::new(),
+            history: History::new(),
+        }
+    }
+
+    /// This tab's stable identity (Task 5.8).
+    pub fn id(&self) -> TabId {
+        self.id
+    }
+
+    /// The full logical directory this tab is currently showing.
+    pub fn path(&self) -> &VPath {
+        &self.path
+    }
+
+    /// The tab's live listing session.
+    pub fn session(&self) -> &ListingSession {
+        &self.session
+    }
+
+    /// The cursor's stable [`EntryId`], if one is set.
+    pub fn cursor(&self) -> Option<EntryId> {
+        self.cursor
+    }
+
+    /// Set (or clear, with `None`) the cursor. No validation against the
+    /// current view — an id naming an entry that's since been filtered out
+    /// or removed is a legal, "reported absent" cursor (Task 5.7), not a
+    /// rejected one.
+    pub fn set_cursor(&mut self, id: Option<EntryId>) {
+        self.cursor = id;
+    }
+
+    /// The cursor's position in the CURRENT active view (post sort and
+    /// filter), or `None` when there is no cursor or its entry isn't in the
+    /// active view right now. Recomputed on demand — see
+    /// [`ListingSession::position_of`] for why this is never cached.
+    pub fn cursor_view_index(&self) -> Option<u64> {
+        self.cursor.and_then(|id| self.session.position_of(id))
+    }
+
+    /// The tab's selection set (storage only — see module docs; toggle/
+    /// pattern/invert/select-all semantics belong to group 6).
+    pub fn selection(&self) -> &HashSet<EntryId> {
+        &self.selection
+    }
+
+    /// Mutable access to the selection set, for group 6's selection
+    /// commands to build on. Nothing in this crate calls this yet.
+    pub fn selection_mut(&mut self) -> &mut HashSet<EntryId> {
+        &mut self.selection
+    }
+
+    /// This tab's directory history.
+    pub fn history(&self) -> &History {
+        &self.history
+    }
+
+    /// The path a `nav.history_back` navigation on this tab would target,
+    /// without mutating anything.
+    pub(super) fn peek_history_back(&self) -> Option<&VPath> {
+        self.history.peek_back()
+    }
+
+    /// The path a `nav.history_forward` navigation on this tab would
+    /// target.
+    pub(super) fn peek_history_forward(&self) -> Option<&VPath> {
+        self.history.peek_forward()
+    }
+
+    /// Replace this tab's session and path with an ALREADY-OPENED
+    /// `new_session`/`new_path`, recording `mode`'s history bookkeeping.
+    ///
+    /// # Why the caller must open the session first (Task 5.3)
+    /// This method never fails and never touches a provider — by the time
+    /// it runs, opening the new session has already succeeded. That
+    /// ordering (resolve + open first, mutate the tab only on success) is
+    /// exactly what makes a failed navigation leave the tab on its original
+    /// path with its prior contents: the old `session`/`path`/`history`
+    /// are only ever overwritten here, in the success path, never
+    /// speculatively before the new session is known-good. See
+    /// `super::navigation`'s tests for the regression this protects.
+    ///
+    /// Dropping the old `session` (via the assignment below) sets its
+    /// cancel flag and lets its worker(s) wind down — see
+    /// [`ListingSession`]'s `Drop` impl; this method does not wait for that.
+    ///
+    /// # Cursor and selection reset (falls out of replacing the session)
+    /// A fresh session starts a fresh [`crate::listing::ListingTable`] whose
+    /// [`EntryId`]s are assigned from scratch, so an old cursor/selection id
+    /// would — if kept — silently alias whatever entry happens to reuse
+    /// that same numeric slot in the new directory, rather than reporting
+    /// "gone" the way a genuinely stale id should. Clearing both here is
+    /// therefore not an extra policy decision layered on top of navigation;
+    /// it is what correctness requires the moment the id space itself is
+    /// replaced.
+    pub(super) fn apply_navigation(
+        &mut self,
+        new_path: VPath,
+        new_session: ListingSession,
+        mode: HistoryMode,
+    ) {
+        let previous_path = std::mem::replace(&mut self.path, new_path);
+        self.history.record(previous_path, mode);
+        self.session = new_session;
+        self.cursor = None;
+        self.selection.clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use helm_testkit::FakeVfs;
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    fn vp(s: &str) -> VPath {
+        VPath::parse(s).expect("valid test path")
+    }
+
+    fn open_at(vfs: FakeVfs, path: &str) -> ListingSession {
+        let session = ListingSession::open(Arc::new(vfs), vp(path)).expect("open must succeed");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !session.is_complete() && Instant::now() < deadline {
+            std::thread::yield_now();
+        }
+        assert!(session.is_complete(), "enumeration never completed");
+        session
+    }
+
+    fn tab_at(id: u64, vfs: FakeVfs, path: &str) -> Tab {
+        let session = open_at(vfs, path);
+        Tab::new(TabId(id), vp(path), session)
+    }
+
+    #[test]
+    fn a_fresh_tab_has_no_cursor_no_selection_and_empty_history() {
+        let vfs = FakeVfs::builder().dir("/a").build();
+        let tab = tab_at(1, vfs, "/a");
+        assert_eq!(tab.cursor(), None);
+        assert!(tab.selection().is_empty());
+        assert!(tab.history().back().is_empty());
+        assert!(tab.history().forward().is_empty());
+        assert_eq!(tab.path(), &vp("/a"));
+    }
+
+    #[test]
+    fn cursor_view_index_is_none_without_a_cursor() {
+        let vfs = FakeVfs::builder().dir("/a").file("/a/f.txt", 1).build();
+        let tab = tab_at(1, vfs, "/a");
+        assert_eq!(tab.cursor_view_index(), None);
+    }
+
+    #[test]
+    fn cursor_view_index_tracks_the_entry_through_a_resort() {
+        // Sizes are chosen so bbb.txt's view position genuinely MOVES
+        // between the two sorts (name-asc index 1 -> size-desc index 2) —
+        // a fixture where the position happened to stay the same either way
+        // would pass even against a `Tab` that cached a stale view index at
+        // `set_cursor` time instead of recomputing on demand, which is
+        // exactly the bug this test exists to catch.
+        let vfs = FakeVfs::builder()
+            .dir("/a")
+            .file("/a/bbb.txt", 1)
+            .file("/a/aaa.txt", 3)
+            .file("/a/ccc.txt", 2)
+            .build();
+        let mut tab = tab_at(1, vfs, "/a");
+        let bbb_id = tab
+            .session()
+            .id_at(1)
+            .expect("bbb.txt at index 1 (name asc)");
+        tab.set_cursor(Some(bbb_id));
+        assert_eq!(tab.cursor_view_index(), Some(1));
+
+        tab.session().set_sort(
+            crate::listing::SortKey::Size,
+            crate::listing::SortDirection::Desc,
+        );
+        assert_eq!(
+            tab.cursor_view_index(),
+            Some(2),
+            "size-desc order is aaa.txt(3), ccc.txt(2), bbb.txt(1) — bbb.txt \
+             is now third, not still second"
+        );
+    }
+
+    #[test]
+    fn cursor_view_index_is_absent_once_filtered_out() {
+        let vfs = FakeVfs::builder()
+            .dir("/a")
+            .file("/a/keep.txt", 1)
+            .file("/a/drop.txt", 1)
+            .build();
+        let mut tab = tab_at(1, vfs, "/a");
+        // Name-asc default order: "drop.txt" < "keep.txt", so index 0.
+        let drop_id = tab.session().id_at(0).expect("drop.txt at index 0");
+        assert_eq!(
+            tab.session().entry(drop_id).map(|r| r.name),
+            Some("drop.txt".to_owned())
+        );
+        tab.set_cursor(Some(drop_id));
+
+        tab.session().set_filter("keep");
+        assert_eq!(
+            tab.cursor_view_index(),
+            None,
+            "a cursor whose entry is filtered out must report absent"
+        );
+    }
+
+    /// The regression this guards: navigation must not silently keep stale
+    /// selection/cursor ids around once the session (and its EntryId space)
+    /// has been replaced.
+    #[test]
+    fn apply_navigation_clears_cursor_selection_and_records_history() {
+        let vfs_a = FakeVfs::builder().dir("/a").file("/a/f.txt", 1).build();
+        let mut tab = tab_at(1, vfs_a, "/a");
+        let id = tab.session().id_at(0).expect("f.txt");
+        tab.set_cursor(Some(id));
+        tab.selection_mut().insert(id);
+        assert!(!tab.selection().is_empty());
+
+        let vfs_b = FakeVfs::builder().dir("/a").dir("/a/sub").build();
+        let new_session = open_at(vfs_b, "/a/sub");
+        tab.apply_navigation(vp("/a/sub"), new_session, HistoryMode::Push);
+
+        assert_eq!(tab.path(), &vp("/a/sub"));
+        assert_eq!(tab.cursor(), None, "cursor must reset across a navigation");
+        assert!(
+            tab.selection().is_empty(),
+            "selection must reset across a navigation (fresh EntryId space)"
+        );
+        assert_eq!(tab.history().back(), &[vp("/a")]);
+    }
+}

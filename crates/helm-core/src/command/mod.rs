@@ -37,7 +37,9 @@ mod fuzzy;
 mod meta;
 mod registry;
 
-pub use args::{HotlistTargetArgs, NoArgs, PaneArgs, PaneSide, PatternArgs};
+pub use args::{
+    CursorToArgs, HotlistTargetArgs, NoArgs, PageArgs, PaneArgs, PaneSide, PatternArgs, SortArgs,
+};
 pub use catalog::phase2a_commands;
 pub use meta::{Category, CommandId, CommandMeta};
 pub use registry::Registry;

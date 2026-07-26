@@ -77,6 +77,38 @@ Each tab SHALL track a cursor identifying at most one entry by stable `EntryId`.
 - **WHEN** the cursor's entry no longer matches the active filter
 - **THEN** the reported cursor index is absent
 
+### Requirement: Cursor is movable through commands
+The workspace SHALL provide commands that move the cursor one row, to the first or last row, by a page, and directly to a given view index. Movement SHALL operate on the **active view** (post sort and filter), so a filtered-out entry is never reachable by stepping. Because core does not know the frontend's viewport height, paging SHALL take the page size as an argument. Moving within an empty view MUST be a no-op rather than an error or a panic, and a direct move to an out-of-range index MUST return a typed error rather than silently clamping.
+
+Without this, `nav.enter` — which enters the directory under the cursor — cannot be driven at all, and `Insert`'s toggle-then-advance has no way to position itself.
+
+#### Scenario: Stepping follows the active view
+- **WHEN** a sort is applied that reorders entries and the cursor is moved down one row
+- **THEN** the cursor lands on the next entry in view order, not in the table's insertion order
+
+#### Scenario: Filtered-out entries are not reachable by stepping
+- **WHEN** a filter hides an entry and the cursor is stepped across its position
+- **THEN** the cursor never lands on the hidden entry
+
+#### Scenario: Direct move rejects an out-of-range index
+- **WHEN** the cursor is moved to an index beyond the active view
+- **THEN** a typed error is returned and the cursor is unchanged
+
+#### Scenario: Movement in an empty view is a no-op
+- **WHEN** any cursor movement runs against an empty view
+- **THEN** no error is raised and no cursor is reported
+
+### Requirement: Tabs are activatable
+The workspace SHALL provide commands that activate the next and previous tab within the active column, wrapping at the ends. Opening and closing tabs without being able to switch between them leaves the tab strip unusable.
+
+#### Scenario: Next tab advances and wraps
+- **WHEN** the next-tab command runs with the last tab active
+- **THEN** the first tab in that column becomes active
+
+#### Scenario: Switching tabs does not disturb the other column
+- **WHEN** the active column's tab is switched
+- **THEN** the other column's active tab is unchanged
+
 ### Requirement: Workspace event bus republishes tagged events
 Because `ListingSession` exposes a single-subscriber event channel, the workspace SHALL own one event bus, pump each tab's session events, and republish them tagged with the originating pane and tab. Consumers SHALL be able to subscribe to the workspace bus without disturbing session-level delivery.
 

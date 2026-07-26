@@ -13,6 +13,16 @@
 #   - Ctrl+Left / Ctrl+Right targeting the same command as Alt+F1/Alt+F2's
 #     pane-argument shape (nav.open_in_other_pane)
 #
+# Group 5 follow-up audit: two more genuine TC chord families that simply
+# aren't in §7.1's curated subset (same status as Alt+Left/Alt+Right's
+# directory history, already here) — additions, not deviations, so neither
+# needs a §7.2 row:
+#   - Ctrl+F3 / Ctrl+F4 / Ctrl+F5 / Ctrl+F6 — sort by name/ext/mtime/size,
+#     one command (view.sort) disambiguated by SortArgs.key, mirroring
+#     panel.drive_menu / nav.open_in_other_pane above.
+#   - Ctrl+Tab / Ctrl+Shift+Tab — next/previous tab; without these, tab.new
+#     could create tabs nothing could ever switch back to.
+#
 # File operations (F3-F8, Ctrl+M, Alt+F7, Alt+Enter, Ctrl+\'s sibling
 # rename tools, ...) are out of scope for this phase — no command exists
 # to bind them to yet (see catalog.rs's module docs).
@@ -76,6 +86,62 @@ args = { pane = "left" }
 chord = "Ctrl+F"
 command = "nav.quick_filter"
 
+# Group 5 follow-up: TC's per-column sort chords, one command
+# (view.sort) disambiguated by SortArgs.key — direction is omitted, so
+# each defaults ascending (or toggles, if the column is already sorted
+# by that key; see workspace::commands's module docs).
+[[binding]]
+chord = "Ctrl+F3"
+command = "view.sort"
+args = { key = "Name" }
+
+[[binding]]
+chord = "Ctrl+F4"
+command = "view.sort"
+args = { key = "Ext" }
+
+[[binding]]
+chord = "Ctrl+F5"
+command = "view.sort"
+args = { key = "Mtime" }
+
+[[binding]]
+chord = "Ctrl+F6"
+command = "view.sort"
+args = { key = "Size" }
+
+# --- Cursor (group 5 follow-up) -------------------------------------------
+# Without these the cursor exists as state but nothing can move it —
+# nav.enter and select.toggle both presuppose it can be positioned.
+# PgUp/PgDn here are UNMODIFIED: Ctrl+PgUp/Ctrl+PgDn stay bound to
+# nav.parent/nav.enter above and are not touched.
+[[binding]]
+chord = "Up"
+command = "cursor.up"
+
+[[binding]]
+chord = "Down"
+command = "cursor.down"
+
+[[binding]]
+chord = "Home"
+command = "cursor.first"
+
+[[binding]]
+chord = "End"
+command = "cursor.last"
+
+[[binding]]
+chord = "PgUp"
+command = "cursor.page_up"
+
+[[binding]]
+chord = "PgDn"
+command = "cursor.page_down"
+
+# cursor.to has no default binding — it's what a mouse click on a rendered
+# row becomes (see catalog.rs's module docs), not something a chord drives.
+
 # --- Tabs ------------------------------------------------------------
 [[binding]]
 chord = "Ctrl+T"
@@ -84,6 +150,16 @@ command = "tab.new"
 [[binding]]
 chord = "Ctrl+W"
 command = "tab.close"
+
+# Group 5 follow-up: without these, tab.new can create tabs nothing can
+# switch back to.
+[[binding]]
+chord = "Ctrl+Tab"
+command = "tab.next"
+
+[[binding]]
+chord = "Ctrl+Shift+Tab"
+command = "tab.prev"
 
 # --- History -----------------------------------------------------------
 [[binding]]

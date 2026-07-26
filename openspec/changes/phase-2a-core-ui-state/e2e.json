@@ -13,14 +13,14 @@
       "expect": "alpha\\.txt[\\s\\S]*beta\\.txt[\\s\\S]*gamma\\.log[\\s\\S]*sub"
     },
     {
-      "name": "navigate-into-subdirectory-lists-its-real-entries",
-      "cmd": "printf 'exec nav.enter {\"name\":\"sub\"}\\nquery window left\\n' | ./target/release/helm-cli workspace --root target/e2e-2a",
+      "name": "cursor-first-then-enter-descends-into-the-directory",
+      "cmd": "printf 'exec cursor.first\\nexec nav.enter\\nquery window left\\n' | ./target/release/helm-cli workspace --root target/e2e-2a",
       "expect": "inner\\.txt",
       "timeoutMs": 60000
     },
     {
       "name": "two-tabs-on-different-paths-list-independently",
-      "cmd": "printf 'exec tab.new\\nexec nav.enter {\"name\":\"sub\"}\\nquery window left\\nexec tab.prev\\nquery window left\\n' | ./target/release/helm-cli workspace --root target/e2e-2a",
+      "cmd": "printf 'exec tab.new\\nexec cursor.first\\nexec nav.enter\\nquery window left\\nexec tab.prev\\nquery window left\\n' | ./target/release/helm-cli workspace --root target/e2e-2a",
       "expect": "inner\\.txt[\\s\\S]*alpha\\.txt",
       "timeoutMs": 60000
     },
@@ -32,38 +32,50 @@
     },
     {
       "name": "selection-survives-a-resort-that-reorders-the-view",
-      "cmd": "printf 'exec select.pattern {\"pattern\":\"*.txt\"}\\nquery selection left\\nexec view.sort {\"key\":\"size\",\"direction\":\"desc\"}\\nquery window left\\nquery selection left\\n' | ./target/release/helm-cli workspace --root target/e2e-2a",
+      "cmd": "printf 'exec select.pattern {\"pattern\":\"*.txt\"}\\nquery selection left\\nexec view.sort {\"key\":\"Size\",\"direction\":\"Desc\"}\\nquery window left\\nquery selection left\\n' | ./target/release/helm-cli workspace --root target/e2e-2a",
       "expect": "selection: alpha\\.txt beta\\.txt[\\s\\S]*alpha\\.txt[\\s\\S]*gamma\\.log[\\s\\S]*beta\\.txt[\\s\\S]*selection: alpha\\.txt beta\\.txt",
       "timeoutMs": 60000
     },
     {
       "name": "filtered-out-entry-is-not-selected-by-a-pattern-command",
-      "cmd": "printf 'exec view.filter {\"pattern\":\"beta\"}\\nexec select.pattern {\"pattern\":\"*.txt\"}\\nquery selection left\\n' | ./target/release/helm-cli workspace --root target/e2e-2a",
+      "cmd": "printf 'exec nav.quick_filter {\"pattern\":\"beta\"}\\nexec select.pattern {\"pattern\":\"*.txt\"}\\nquery selection left\\n' | ./target/release/helm-cli workspace --root target/e2e-2a",
       "expect": "selection: beta\\.txt",
       "timeoutMs": 60000
     },
     {
       "name": "navigation-clears-selection-because-entry-ids-are-reassigned",
-      "cmd": "printf 'exec select.all\\nquery selection left\\nexec nav.enter {\"name\":\"sub\"}\\nquery selection left\\n' | ./target/release/helm-cli workspace --root target/e2e-2a",
+      "cmd": "printf 'exec select.all\\nquery selection left\\nexec cursor.first\\nexec nav.enter\\nquery selection left\\n' | ./target/release/helm-cli workspace --root target/e2e-2a",
       "expect": "selection: alpha\\.txt beta\\.txt gamma\\.log sub[\\s\\S]*selection: \\(none\\)",
       "timeoutMs": 60000
     },
     {
       "name": "history-back-returns-to-the-previous-directory",
-      "cmd": "printf 'exec nav.enter {\"name\":\"sub\"}\\nexec nav.back\\nquery window left\\n' | ./target/release/helm-cli workspace --root target/e2e-2a",
+      "cmd": "printf 'exec cursor.first\\nexec nav.enter\\nexec nav.history_back\\nquery window left\\n' | ./target/release/helm-cli workspace --root target/e2e-2a",
       "expect": "alpha\\.txt[\\s\\S]*gamma\\.log",
       "timeoutMs": 60000
     },
     {
-      "name": "failed-navigation-leaves-the-tab-on-its-original-path",
-      "cmd": "printf 'exec nav.enter {\"name\":\"does-not-exist\"}\\nquery window left\\n' | ./target/release/helm-cli workspace --root target/e2e-2a",
-      "expect": "alpha\\.txt",
+      "name": "cursor-moves-in-view-order-after-a-resort",
+      "cmd": "printf 'exec view.sort {\"key\":\"Size\",\"direction\":\"Desc\"}\\nexec cursor.first\\nexec cursor.down\\nquery cursor left\\n' | ./target/release/helm-cli workspace --root target/e2e-2a",
+      "expect": "cursor: alpha\\.txt",
+      "timeoutMs": 60000
+    },
+    {
+      "name": "cursor-to-out-of-range-is-rejected-not-clamped",
+      "cmd": "printf 'exec cursor.to {\"index\":9999}\\n' | ./target/release/helm-cli workspace --root target/e2e-2a 2>&1; test $? -ne 0 && echo REJECTED_NOT_CLAMPED",
+      "expect": "9999[\\s\\S]*REJECTED_NOT_CLAMPED",
       "timeoutMs": 60000
     },
     {
       "name": "tc-chord-resolves-to-its-command-id",
       "cmd": "./target/release/helm-cli keymap resolve 'Ctrl+PgUp'",
       "expect": "nav\\.parent",
+      "timeoutMs": 60000
+    },
+    {
+      "name": "bare-pgup-pages-the-cursor-rather-than-navigating",
+      "cmd": "./target/release/helm-cli keymap resolve 'PgUp'",
+      "expect": "cursor\\.page_up",
       "timeoutMs": 60000
     },
     {
@@ -88,6 +100,12 @@
       "name": "unknown-command-id-exits-non-zero-naming-the-id",
       "cmd": "printf 'exec no.such.command\\n' | ./target/release/helm-cli workspace --root target/e2e-2a 2>&1; test $? -ne 0 && echo DISPATCH_REJECTS",
       "expect": "no\\.such\\.command[\\s\\S]*DISPATCH_REJECTS",
+      "timeoutMs": 60000
+    },
+    {
+      "name": "unwired-command-fails-closed-rather-than-reporting-success",
+      "cmd": "printf 'exec palette.open\\n' | ./target/release/helm-cli workspace --root target/e2e-2a 2>&1; test $? -ne 0 && echo FAILS_CLOSED",
+      "expect": "FAILS_CLOSED",
       "timeoutMs": 60000
     },
     {

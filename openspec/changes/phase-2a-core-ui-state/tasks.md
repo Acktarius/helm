@@ -33,16 +33,16 @@
 
 ## 5. Workspace, panes, tabs, navigation
 
-- [ ] 5.1 Add the `workspace` module: two pane columns, per-column tab strips with an active tab, and a workspace active side; test that column state is independent
-- [ ] 5.2 Implement the tab type owning a `ListingSession`, cursor, selection set, and history
-- [ ] 5.3 Implement navigation replacing the tab's `ListingSession`; test that a failed navigation leaves the tab on its original path with its prior contents
-- [ ] 5.4 Wire the navigation command handlers (enter, parent, root, refresh, swap, open-in-other-pane), including parent-at-root as a no-op
-- [ ] 5.5 Implement per-tab back/forward history; test that back returns to the previous directory and that a new navigation clears the forward stack
-- [ ] 5.6 Implement tab lifecycle: new tab inherits the active tab's path and becomes active; closing the last tab in a column returns a typed error
-- [ ] 5.7 Implement the cursor as a stable `EntryId`; test it survives a re-sort and reports absent when filtered out
-- [ ] 5.8 Implement the workspace event bus pumping each tab's session receiver and republishing pane/tab-tagged events; test two tabs deliver independently
-- [ ] 5.9 Implement the in-memory hotlist with add and navigate commands
-- [ ] 5.10 Wire quick filter and sort commands through the registry to the tab's existing `ListingSession` setters
+- [x] 5.1 Add the `workspace` module: two pane columns, per-column tab strips with an active tab, and a workspace active side; test that column state is independent
+- [x] 5.2 Implement the tab type owning a `ListingSession`, cursor, selection set, and history
+- [x] 5.3 Implement navigation replacing the tab's `ListingSession`; test that a failed navigation leaves the tab on its original path with its prior contents
+- [x] 5.4 Wire the navigation command handlers (enter, parent, root, refresh, swap, open-in-other-pane), including parent-at-root as a no-op
+- [x] 5.5 Implement per-tab back/forward history; test that back returns to the previous directory and that a new navigation clears the forward stack
+- [x] 5.6 Implement tab lifecycle: new tab inherits the active tab's path and becomes active; closing the last tab in a column returns a typed error
+- [x] 5.7 Implement the cursor as a stable `EntryId`; test it survives a re-sort and reports absent when filtered out
+- [x] 5.8 Implement the workspace event bus pumping each tab's session receiver and republishing pane/tab-tagged events; test two tabs deliver independently
+- [x] 5.9 Implement the in-memory hotlist with add and navigate commands
+- [x] 5.10 Wire quick filter and sort commands through the registry to the tab's existing `ListingSession` setters
 
 ## 6. Selection model
 

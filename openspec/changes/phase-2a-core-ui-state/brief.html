@@ -1,4 +1,4 @@
-<!-- forge-brief-specs-hash:012b9cd9bdef8723 -->
+<!-- forge-brief-specs-hash:7fea53c52466bf0d -->
 <style>
   body {
     max-width: 48rem;
@@ -40,6 +40,7 @@
 <ul>
   <li>Two panes, each with its own tabs, each tab remembering its own folder, cursor position, selection, sort order, and back/forward history.</li>
   <li>Navigation that works: enter a folder, go to the parent, jump to root, refresh, swap the two panes, open a folder in the opposite pane.</li>
+  <li>Moving around: arrow keys, Home/End, page up and down, and switching between tabs — plus the drive menu, the folder history list, and re-sorting by name, extension, date or size.</li>
   <li>Total Commander's selection behaviour exactly — <code>Insert</code> toggles and moves down, <code>Space</code> toggles and measures folder size, the numeric-pad keys select, deselect and invert by pattern, <code>Ctrl+A</code> takes everything.</li>
   <li>Selection that <em>stays put</em> when you re-sort or filter the list. Sort by size and your marked files are still marked.</li>
   <li>Every action is a named command, and keys are bound to those names in an editable file — so rebinding never means changing code.</li>
@@ -103,6 +104,7 @@ flowchart TD
 </div>
 <ul>
   <li>This is the largest single change to the core interface the project has made. It is contained — the command-line tool is the only consumer today — but everything moves at once.</li>
+  <li><strong>Five commands were missing from the original plan and have been added during the work:</strong> the drive menu, the folder history list, sorting, switching tabs, and moving the cursor. The first two would have left the drive detection built earlier with no way for a user to reach it; the last would have made "enter the folder under the cursor" impossible to trigger, since nothing could put the cursor anywhere. These were found by checking the shipped command list against the founding keyboard table rather than against the plan — the plan was the thing that was wrong.</li>
   <li>Measuring a folder's size means walking it recursively, which can take a long time. It runs in the background and is cancelled if you navigate away, so a keystroke can never freeze a pane. That cancellation is tested, not assumed.</li>
   <li>The automated shortcut check is only useful if it stays meaningful, so it covers command names, their arguments, and default shortcuts — deliberately not cosmetic things like menu titles, which would make it noisy and get rubber-stamped.</li>
   <li>Every new interface addition is checked against one question — could this work over a network connection — to keep the option of running Helm's core on a remote machine open.</li>

@@ -1,0 +1,311 @@
+//! The workspace: two pane columns, each with its own tab strip, plus a
+//! workspace-level active side (Task 5.1) — `docs/ARCHITECTURE.md`'s
+//! `workspace-session` spec.
+//!
+//! # Layout
+//! - [`pane`] — [`PaneColumn`]: one side's ordered tab strip + active index.
+//! - [`tab`] — [`Tab`]: a [`crate::ListingSession`], cursor, selection set,
+//!   and directory history, all owned together (Task 5.2).
+//! - [`history`] — [`History`]: per-tab back/forward stacks (Task 5.5).
+//! - [`events`] — [`EventBus`]/[`TaggedEvent`]: fan-in of every tab's
+//!   session events, tagged with pane + tab (Task 5.8).
+//! - [`hotlist`] — [`Hotlist`]: in-memory named directory shortcuts (Task
+//!   5.9).
+//! - [`navigation`] — `impl Workspace`: enter/parent/root/refresh/swap/
+//!   open-in-other-pane, quick filter, sort, and directory history
+//!   (Tasks 5.3, 5.4, 5.5).
+//! - [`lifecycle`] — `impl Workspace`: new/close/next/prev tab, set active
+//!   tab (Task 5.6).
+//! - [`cursor`] — `impl Workspace`: cursor movement — up/down/first/last/
+//!   page_up/page_down/to, on the active view (post sort and filter).
+//! - [`commands`] — [`commands::build_registry`]: wires the navigation/
+//!   lifecycle/hotlist/filter methods above onto
+//!   [`crate::phase2a_commands`]'s ids (Task 5.4's registry half).
+//!
+//! # What this module deliberately does not implement
+//! - Selection TOGGLE/PATTERN/INVERT semantics — [`tab::Tab`] owns the
+//!   storage (`selection`/`selection_mut`), group 6 owns the behavior.
+//! - `panel.drive_menu` / `nav.history_list` — both surface a menu, a
+//!   frontend concern with no core-side action to wire yet; see
+//!   [`commands`]'s module docs.
+//! - `palette.open` — the command palette itself is a frontend concern.
+
+mod cursor;
+mod events;
+mod history;
+mod hotlist;
+mod lifecycle;
+mod navigation;
+mod pane;
+mod tab;
+
+pub mod commands;
+
+pub use events::{EventBus, TaggedEvent};
+pub use history::History;
+pub use hotlist::{Hotlist, HotlistEntry};
+pub use pane::PaneColumn;
+pub use tab::{Tab, TabId};
+
+use std::sync::mpsc::Receiver;
+
+use helm_vfs::{MountTable, VPath};
+
+use crate::command::PaneSide;
+use crate::error::Result;
+use crate::session::ListingSession;
+
+/// Resolve `path` through `mounts` and open a fresh session on it.
+///
+/// The one place every session this module opens comes from — initial
+/// construction ([`Workspace::new`]), `tab.new` ([`lifecycle`]), and every
+/// navigation ([`navigation`]) all funnel through this. Kept as a plain
+/// function (not a `&self` method) so [`Workspace::new`] can call it before
+/// a `Workspace` exists yet.
+///
+/// [`MountTable::resolve`] hands back a PROVIDER-RELATIVE path (segments
+/// past the mount point stripped — see its doc comment), and that is what
+/// gets passed to [`ListingSession::open`], so `session.path()` is that
+/// relative path, not necessarily `path` itself. For `MountTable::platform_local`
+/// on Unix (a single root mount) the two coincide; on Windows, or any
+/// non-root mount, they can differ. [`tab::Tab`] never reads
+/// `session.path()` for this reason — it tracks the full logical path
+/// itself (`Tab::path`), updated only via [`tab::Tab::apply_navigation`]
+/// from the `path` given here, never derived from the session.
+fn open_session(mounts: &MountTable, path: &VPath) -> Result<ListingSession> {
+    let (provider, relative) = mounts.resolve(path)?;
+    ListingSession::open(provider, relative)
+}
+
+/// `"left"`/`"right"` for error messages — [`PaneSide`] has no `Display`
+/// impl of its own (see its doc comment), so every module in this crate
+/// that needs to name a side in an error message shares this one spelling.
+fn side_label(side: PaneSide) -> &'static str {
+    match side {
+        PaneSide::Left => "left",
+        PaneSide::Right => "right",
+    }
+}
+
+/// Two pane columns (left, right), each with its own tab strip, plus which
+/// side is active. The dispatch context navigation/tab/history/hotlist/
+/// filter commands run against (see [`commands::build_registry`]).
+pub struct Workspace {
+    mounts: MountTable,
+    left: PaneColumn,
+    right: PaneColumn,
+    active_side: PaneSide,
+    hotlist: Hotlist,
+    bus: EventBus,
+    /// Monotonic counter handing out every [`TabId`] this workspace ever
+    /// assigns — never reused, even across tab closes (see [`TabId`]'s doc
+    /// comment on why reuse would be a correctness hazard for the event
+    /// bus).
+    next_tab_id: u64,
+}
+
+impl std::fmt::Debug for Workspace {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Workspace")
+            .field("active_side", &self.active_side)
+            .field("left_tabs", &self.left.tabs().len())
+            .field("right_tabs", &self.right.tabs().len())
+            .field("hotlist_entries", &self.hotlist.entries().len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Workspace {
+    /// Open a workspace with one tab in each column, at `left_path` and
+    /// `right_path` respectively, resolved through `mounts`.
+    ///
+    /// # Errors
+    /// Whatever [`MountTable::resolve`]/[`ListingSession::open`] returns for
+    /// either path — no `Workspace` is constructed if either initial tab
+    /// fails to open.
+    pub fn new(mounts: MountTable, left_path: VPath, right_path: VPath) -> Result<Self> {
+        let bus = EventBus::new();
+        let mut next_tab_id = 0u64;
+
+        let mut open_tab = |side: PaneSide, path: VPath| -> Result<Tab> {
+            let session = open_session(&mounts, &path)?;
+            let id = TabId(next_tab_id);
+            next_tab_id += 1;
+            bus.spawn_pump(side, id, session.events());
+            Ok(Tab::new(id, path, session))
+        };
+
+        let left_tab = open_tab(PaneSide::Left, left_path)?;
+        let right_tab = open_tab(PaneSide::Right, right_path)?;
+
+        Ok(Self {
+            left: PaneColumn::new(PaneSide::Left, left_tab),
+            right: PaneColumn::new(PaneSide::Right, right_tab),
+            active_side: PaneSide::Left,
+            hotlist: Hotlist::new(),
+            mounts,
+            bus,
+            next_tab_id,
+        })
+    }
+
+    /// Which side is currently active. Pane-relative commands
+    /// (enter/parent/root/refresh/tab.new/tab.close/history/hotlist/quick
+    /// filter) act on this side's active tab unless given an explicit pane
+    /// (`nav.open_in_other_pane`, `panel.drive_menu`).
+    pub fn active_side(&self) -> PaneSide {
+        self.active_side
+    }
+
+    /// Set the active side directly.
+    pub fn set_active_side(&mut self, side: PaneSide) {
+        self.active_side = side;
+    }
+
+    /// Flip the active side (`panel.switch`).
+    pub fn toggle_active_side(&mut self) {
+        self.active_side = self.active_side.other();
+    }
+
+    /// Borrow one side's pane column.
+    pub fn column(&self, side: PaneSide) -> &PaneColumn {
+        match side {
+            PaneSide::Left => &self.left,
+            PaneSide::Right => &self.right,
+        }
+    }
+
+    /// Mutably borrow one side's pane column.
+    pub fn column_mut(&mut self, side: PaneSide) -> &mut PaneColumn {
+        match side {
+            PaneSide::Left => &mut self.left,
+            PaneSide::Right => &mut self.right,
+        }
+    }
+
+    /// The workspace's in-memory hotlist.
+    pub fn hotlist(&self) -> &Hotlist {
+        &self.hotlist
+    }
+
+    /// The republished, pane/tab-tagged event stream — see [`events`]'s
+    /// module docs.
+    pub fn events(&self) -> &Receiver<TaggedEvent> {
+        self.bus.events()
+    }
+
+    /// Hand out a fresh, never-reused [`TabId`].
+    fn alloc_tab_id(&mut self) -> TabId {
+        let id = TabId(self.next_tab_id);
+        self.next_tab_id += 1;
+        id
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use helm_testkit::FakeVfs;
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    fn vp(s: &str) -> VPath {
+        VPath::parse(s).expect("valid test path")
+    }
+
+    fn mounts(vfs: FakeVfs) -> MountTable {
+        let mut table = MountTable::new();
+        table.mount(VPath::from_segments(Vec::new()), Arc::new(vfs));
+        table
+    }
+
+    fn wait_complete(session: &ListingSession) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !session.is_complete() && Instant::now() < deadline {
+            std::thread::yield_now();
+        }
+        assert!(session.is_complete(), "enumeration never completed");
+    }
+
+    fn sample_workspace() -> Workspace {
+        let vfs = FakeVfs::builder().dir("/a").dir("/a/sub").dir("/b").build();
+        let ws = Workspace::new(mounts(vfs), vp("/a"), vp("/b")).expect("workspace must open");
+        wait_complete(ws.column(PaneSide::Left).active().session());
+        wait_complete(ws.column(PaneSide::Right).active().session());
+        ws
+    }
+
+    #[test]
+    fn new_workspace_opens_each_column_at_its_given_path_left_active() {
+        let ws = sample_workspace();
+        assert_eq!(ws.active_side(), PaneSide::Left);
+        assert_eq!(ws.column(PaneSide::Left).active().path(), &vp("/a"));
+        assert_eq!(ws.column(PaneSide::Right).active().path(), &vp("/b"));
+    }
+
+    #[test]
+    fn opening_with_an_unresolvable_path_is_a_typed_error() {
+        let err = Workspace::new(MountTable::new(), vp("/a"), vp("/b"))
+            .expect_err("no mount covers either path");
+        assert!(matches!(err, crate::error::CoreError::Vfs(_)));
+    }
+
+    /// workspace-session spec: "changing the left column's active tab
+    /// leaves the right column's active tab unchanged."
+    #[test]
+    fn changing_left_active_tab_leaves_right_active_tab_unchanged() {
+        let mut ws = sample_workspace();
+        ws.column_mut(PaneSide::Left).active_mut().set_cursor(None); // touch the left column
+        let left_before = ws.column(PaneSide::Left).active_index();
+        let right_path_before = ws.column(PaneSide::Right).active().path().clone();
+
+        // Add a second left tab and switch to it — a real "changing the
+        // active tab" mutation.
+        let vfs2 = FakeVfs::builder().dir("/a").dir("/a/sub").build();
+        let session = open_session(&mounts(vfs2), &vp("/a/sub")).expect("open");
+        wait_complete(&session);
+        let id = ws.alloc_tab_id();
+        ws.column_mut(PaneSide::Left)
+            .push_tab(Tab::new(id, vp("/a/sub"), session));
+        assert_ne!(ws.column(PaneSide::Left).active_index(), left_before);
+
+        assert_eq!(
+            ws.column(PaneSide::Right).active().path(),
+            &right_path_before,
+            "the right column's active tab must be untouched by a left-column change"
+        );
+    }
+
+    #[test]
+    fn toggle_active_side_flips_and_flips_back() {
+        let mut ws = sample_workspace();
+        assert_eq!(ws.active_side(), PaneSide::Left);
+        ws.toggle_active_side();
+        assert_eq!(ws.active_side(), PaneSide::Right);
+        ws.toggle_active_side();
+        assert_eq!(ws.active_side(), PaneSide::Left);
+    }
+
+    /// workspace-session spec: "toggling the active side and back leaves
+    /// both columns' active tab, cursor, and selection unchanged."
+    #[test]
+    fn toggling_active_side_and_back_leaves_columns_untouched() {
+        let mut ws = sample_workspace();
+        let left_path_before = ws.column(PaneSide::Left).active().path().clone();
+        let right_path_before = ws.column(PaneSide::Right).active().path().clone();
+        let left_cursor_before = ws.column(PaneSide::Left).active().cursor();
+
+        ws.toggle_active_side();
+        ws.toggle_active_side();
+
+        assert_eq!(ws.column(PaneSide::Left).active().path(), &left_path_before);
+        assert_eq!(
+            ws.column(PaneSide::Right).active().path(),
+            &right_path_before
+        );
+        assert_eq!(
+            ws.column(PaneSide::Left).active().cursor(),
+            left_cursor_before
+        );
+    }
+}

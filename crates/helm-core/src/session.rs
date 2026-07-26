@@ -60,7 +60,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use helm_api::WindowResult;
+use helm_api::{Row, WindowResult};
 use helm_vfs::{
     DirEntry, ListOptions, ListingStream, TryRecvResult, VPath, VfsError, VfsName, VfsProvider,
     WatchEvent, WatchEventKind, WatchStream,
@@ -68,7 +68,7 @@ use helm_vfs::{
 
 use crate::clock::Clock;
 use crate::error::{CoreError, Result};
-use crate::listing::{ListingTable, SortDirection, SortKey};
+use crate::listing::{EntryId, ListingTable, SortDirection, SortKey};
 
 /// Entries pulled from the provider stream per lock acquisition: the worker
 /// fills a local buffer of up to this many entries, then lands the whole
@@ -425,6 +425,48 @@ impl ListingSession {
         lock_or_recover(&self.shared.table)
             .filter()
             .map(str::to_owned)
+    }
+
+    /// Position of `id` in the current active view (sorted, and filtered
+    /// when a filter is active) — `None` once `id` no longer names a live
+    /// entry in that view (removed, or filtered out).
+    ///
+    /// Task 5.7 (`workspace::Tab`'s cursor): a cursor is stored as a stable
+    /// [`EntryId`], never a view index, precisely so this can be
+    /// recomputed after every `set_sort`/`set_filter` instead of going
+    /// stale. See [`ListingTable::position_of`].
+    pub fn position_of(&self, id: EntryId) -> Option<u64> {
+        lock_or_recover(&self.shared.table)
+            .position_of(id)
+            .map(|index| index as u64)
+    }
+
+    /// The id of the entry at `index` in the current active view, or `None`
+    /// if `index` is out of range. See [`ListingTable::id_at`].
+    pub fn id_at(&self, index: u64) -> Option<EntryId> {
+        lock_or_recover(&self.shared.table).id_at(index as usize)
+    }
+
+    /// The full row for `id`, independent of the active sort/filter view —
+    /// `None` only once `id` no longer names a live entry at all (a
+    /// filtered-out entry still resolves; the row it names hasn't gone
+    /// anywhere, only its view membership has).
+    ///
+    /// Task 5.4 (`nav.enter`/`nav.open_in_other_pane`): resolving a tab's
+    /// cursor to the name it should navigate into goes through this rather
+    /// than a window query, since the cursor's entry may not be in the
+    /// current filtered view at all.
+    pub fn entry(&self, id: EntryId) -> Option<Row> {
+        let table = lock_or_recover(&self.shared.table);
+        let row_ref = table.get(id)?;
+        Some(Row {
+            name: row_ref.name().to_owned(),
+            size: row_ref.size(),
+            is_dir: row_ref.is_dir(),
+            is_symlink: row_ref.is_symlink(),
+            is_hidden: row_ref.is_hidden(),
+            mtime: row_ref.mtime(),
+        })
     }
 
     /// Monotonically increasing counter, bumped once per landed batch and
@@ -1119,6 +1161,60 @@ mod tests {
                 "Debug output {rendered:?} must mention {expected:?}"
             );
         }
+    }
+
+    /// Task 5.7 foundation: `position_of`/`id_at`/`entry` must agree with
+    /// each other and survive a `set_sort` — the session-level counterparts
+    /// of `listing::tests::position_of_and_id_at_track_an_id_across_a_re_sort`,
+    /// exercised through the public `ListingSession` surface a workspace
+    /// cursor actually uses.
+    #[test]
+    fn position_of_id_at_and_entry_agree_and_survive_a_resort() {
+        use helm_testkit::FakeVfs;
+
+        let vfs = FakeVfs::builder()
+            .dir("/")
+            .file("/bbb.txt", 1)
+            .file("/aaa.txt", 2)
+            .build();
+        let session = ListingSession::open(Arc::new(vfs), root()).expect("open must succeed");
+        assert!(
+            wait_for(|| session.len() == 2, POLL_TIMEOUT),
+            "enumeration never landed both entries"
+        );
+
+        // Default sort (name asc): aaa.txt (id_at 0), bbb.txt (id_at 1).
+        let aaa_id = session.id_at(0).expect("id at index 0");
+        let bbb_id = session.id_at(1).expect("id at index 1");
+        assert_eq!(
+            session.entry(aaa_id).map(|r| r.name),
+            Some("aaa.txt".to_owned())
+        );
+        assert_eq!(
+            session.entry(bbb_id).map(|r| r.name),
+            Some("bbb.txt".to_owned())
+        );
+        assert_eq!(session.position_of(aaa_id), Some(0));
+        assert_eq!(session.position_of(bbb_id), Some(1));
+        assert_eq!(
+            session.id_at(2),
+            None,
+            "past the end of the view must be None, not panic"
+        );
+
+        // Re-sort by size descending: aaa.txt (size 2) first, bbb.txt (size 1) second.
+        session.set_sort(SortKey::Size, SortDirection::Desc);
+        assert_eq!(
+            session.position_of(aaa_id),
+            Some(0),
+            "the id must be found at its NEW view position after a re-sort"
+        );
+        assert_eq!(session.position_of(bbb_id), Some(1));
+        // The row itself is unaffected by view order.
+        assert_eq!(
+            session.entry(aaa_id).map(|r| r.name),
+            Some("aaa.txt".to_owned())
+        );
     }
 
     /// Dropping a session must signal its worker(s) to stop.

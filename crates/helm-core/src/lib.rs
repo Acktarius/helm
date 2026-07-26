@@ -7,11 +7,12 @@ mod error;
 mod keymap;
 mod listing;
 mod session;
+mod workspace;
 
 pub use clock::{Clock, SystemClock};
 pub use command::{
-    phase2a_commands, Category, CommandId, CommandMeta, HotlistTargetArgs, NoArgs, PaneArgs,
-    PaneSide, PatternArgs, Registry,
+    phase2a_commands, Category, CommandId, CommandMeta, CursorToArgs, HotlistTargetArgs, NoArgs,
+    PageArgs, PaneArgs, PaneSide, PatternArgs, Registry, SortArgs,
 };
 pub use dispatch::{handle_command, handle_query, to_api_event};
 pub use error::{CoreError, Result};
@@ -20,6 +21,10 @@ pub use keymap::{
 };
 pub use listing::{list_window, EntryFlags, EntryId, ListingTable, RowRef, SortDirection, SortKey};
 pub use session::{ListingSession, ListingUpdated};
+pub use workspace::{
+    commands::build_registry, EventBus, History, Hotlist, HotlistEntry, PaneColumn, Tab, TabId,
+    TaggedEvent, Workspace,
+};
 
 #[cfg(test)]
 mod listing_tests {

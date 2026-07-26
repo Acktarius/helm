@@ -67,6 +67,11 @@ pub enum Category {
     History,
     /// The directory hotlist (favorites).
     Hotlist,
+    /// Cursor movement within the active view (up/down/first/last/paging/
+    /// direct row). Distinct from `Navigation` the same way `History` is:
+    /// it moves within the current listing rather than between
+    /// directories.
+    Cursor,
     /// Selection-set commands.
     Selection,
     /// The command palette itself.

@@ -100,6 +100,45 @@ pub enum CoreError {
         /// The unregistered command id it named.
         command: String,
     },
+    /// Task 5.6: [`crate::workspace::Workspace`] refused to close the last
+    /// remaining tab in a pane column — the workspace-session spec's "closing
+    /// the last tab in a column MUST be refused with a typed error" scenario.
+    /// The column (and its one remaining tab) is left completely untouched.
+    #[error("cannot close the last remaining tab in the {side} column")]
+    LastTabInColumn {
+        /// Which column (`"left"`/`"right"`) refused the close.
+        side: &'static str,
+    },
+    /// Task 5.6: a tab index passed to a pane column's tab-lifecycle
+    /// operation (`close`/`set_active`) names no tab currently open in that
+    /// column.
+    #[error("tab index {index} is out of range for the {side} column ({count} tab(s) open)")]
+    TabIndexOutOfRange {
+        /// Which column (`"left"`/`"right"`) the index was checked against.
+        side: &'static str,
+        /// The out-of-range index that was requested.
+        index: usize,
+        /// How many tabs the column actually has.
+        count: usize,
+    },
+    /// Task 5.9: `hotlist.go` named an entry that was never added via
+    /// `hotlist.add` (or added under a different label).
+    #[error("no hotlist entry named `{0}`")]
+    UnknownHotlistEntry(String),
+    /// Group 5 follow-up (cursor movement): `cursor.to` named a row index
+    /// that isn't in the active tab's active view right now — rejected
+    /// rather than silently clamped, per the workspace-session spec's
+    /// cursor-movement addendum. Relative movement (`cursor.up`/`down`/
+    /// `first`/`last`/`page_up`/`page_down`) never raises this: it clamps
+    /// to the nearest in-range row instead, since it has no caller-supplied
+    /// target to have gotten wrong.
+    #[error("cursor index {index} is out of range for the active view ({total} row(s))")]
+    CursorIndexOutOfRange {
+        /// The out-of-range index `cursor.to` was asked to move to.
+        index: u64,
+        /// How many rows the active view actually has right now.
+        total: u64,
+    },
 }
 
 /// Result alias for core fallible paths.
