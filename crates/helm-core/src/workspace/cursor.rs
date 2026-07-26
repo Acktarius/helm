@@ -50,12 +50,37 @@ fn view_index(tab: &Tab) -> Option<u64> {
 }
 
 impl Workspace {
-    fn active_tab(&self) -> &Tab {
+    /// The active side's active tab. `pub(super)` so `workspace::selection`
+    /// (group 6) can share the same choke point rather than re-deriving
+    /// `self.column(self.active_side()).active()` on its own.
+    pub(super) fn active_tab(&self) -> &Tab {
         self.column(self.active_side()).active()
     }
 
-    fn active_tab_mut(&mut self) -> &mut Tab {
+    /// The active side's active tab, reconciled against its session's
+    /// enumeration epoch first (see [`Tab::sync_enumeration_epoch`]) so a
+    /// stale `Rescan`-superseded cursor/selection can never be read or
+    /// built upon by whatever runs next. Every cursor and selection command
+    /// goes through this rather than `column_mut(..).active_mut()` directly.
+    ///
+    /// A reset also cancels any outstanding `select.toggle_size` job for
+    /// this tab (see [`super::selection::SizeJobHandle`]): its captured
+    /// `EntryId` and target directory both belong to the superseded
+    /// enumeration, so a size total landing against the new one would be
+    /// exactly the stale-alias hazard the epoch check exists to prevent.
+    /// This is lazy, on next access, same as the cursor/selection
+    /// reconciliation itself — a job that finishes and reports in the
+    /// window between the `Rescan` landing and the next command touching
+    /// this tab is not caught by this path — see
+    /// [`super::selection`]'s module docs, "Rescan and the directory-size
+    /// job", for why a fully synchronous fix is out of scope here.
+    pub(super) fn active_tab_mut(&mut self) -> &mut Tab {
         let side = self.active_side();
+        let tab_id = self.column(side).active().id();
+        let rescanned = self.column_mut(side).active_mut().sync_enumeration_epoch();
+        if rescanned {
+            self.size_jobs.remove(&tab_id);
+        }
         self.column_mut(side).active_mut()
     }
 

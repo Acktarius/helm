@@ -13,21 +13,19 @@
 //! `cursor.up`, `cursor.down`, `cursor.first`, `cursor.last`,
 //! `cursor.page_up`, `cursor.page_down`, `cursor.to`, `tab.new`,
 //! `tab.close`, `tab.next`, `tab.prev`, `nav.history_back`,
-//! `nav.history_forward`, `hotlist.add`, `hotlist.go` — 24 ids.
+//! `nav.history_forward`, `hotlist.add`, `hotlist.go`, `select.toggle`,
+//! `select.toggle_size`, `select.pattern`, `select.pattern_deselect`,
+//! `select.invert`, `select.all` — 30 ids.
 //!
 //! # Deliberately left unwired (fail closed)
-//! - `select.toggle`, `select.toggle_size`, `select.pattern`,
-//!   `select.pattern_deselect`, `select.invert`, `select.all` — group 6's
-//!   selection behavior; this group only provides the storage
-//!   ([`crate::workspace::Tab::selection`]/`selection_mut`).
 //! - `panel.drive_menu` / `nav.history_list` — both surface a menu, a
 //!   frontend concern; there is no meaningful core-side action to wire yet,
 //!   and inventing one just to make a dispatch succeed would be exactly the
 //!   stub-with-success this project's runtime-integrity rule forbids.
 //! - `palette.open` — the command palette itself is a frontend concern.
 //!
-//! 24 wired + 9 explicitly deferred above (6 selection + `drive_menu` +
-//! `history_list` + `palette.open`) accounts for all 33 catalog entries.
+//! 30 wired + 3 explicitly deferred above (`drive_menu` + `history_list` +
+//! `palette.open`) accounts for all 33 catalog entries.
 //!
 //! # `view.sort`'s direction (Task 5.10 follow-up)
 //! [`crate::SortArgs::direction`] is `Option`-al: an explicit direction is
@@ -142,6 +140,26 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
         CommandId::new("hotlist.go"),
         |ws, args: HotlistTargetArgs| ws.hotlist_go(&args.name),
     )?;
+
+    registry.attach_handler::<NoArgs, _>(CommandId::new("select.toggle"), |ws, NoArgs| {
+        ws.toggle_selection()
+    })?;
+    registry.attach_handler::<NoArgs, _>(CommandId::new("select.toggle_size"), |ws, NoArgs| {
+        ws.toggle_selection_and_size()
+    })?;
+    registry.attach_handler::<PatternArgs, _>(
+        CommandId::new("select.pattern"),
+        |ws, args: PatternArgs| ws.select_by_pattern(&args.pattern),
+    )?;
+    registry.attach_handler::<PatternArgs, _>(
+        CommandId::new("select.pattern_deselect"),
+        |ws, args: PatternArgs| ws.deselect_by_pattern(&args.pattern),
+    )?;
+    registry.attach_handler::<NoArgs, _>(CommandId::new("select.invert"), |ws, NoArgs| {
+        ws.invert_selection()
+    })?;
+    registry
+        .attach_handler::<NoArgs, _>(CommandId::new("select.all"), |ws, NoArgs| ws.select_all())?;
 
     Ok(())
 }
@@ -547,30 +565,75 @@ mod tests {
         let vfs = FakeVfs::builder().dir("/a").build();
         let mut ws = workspace(vfs, "/a", "/a");
 
-        for id in [
-            "select.toggle",
-            "select.toggle_size",
-            "select.pattern",
-            "select.pattern_deselect",
-            "select.invert",
-            "select.all",
-            "panel.drive_menu",
-            "nav.history_list",
-            "palette.open",
-        ] {
+        for id in ["panel.drive_menu", "nav.history_list", "palette.open"] {
             let err = registry
                 .dispatch(&mut ws, id, serde_json::Value::Null)
                 .expect_err(&format!("`{id}` must fail closed, not silently succeed"));
             assert!(
-                matches!(&err, CoreError::CommandNotWired(unwired) if unwired == id)
-                    // `select.pattern`/`select.pattern_deselect` take a
-                    // `PatternArgs` schema, so `Value::Null` may fail to
-                    // deserialize before ever reaching the "not wired" check
-                    // — either typed failure is acceptable here, but a bare
-                    // `Ok(())` is not.
-                    || matches!(err, CoreError::InvalidArguments { .. }),
-                "`{id}` must fail closed (CommandNotWired or InvalidArguments), got {err:?}"
+                matches!(&err, CoreError::CommandNotWired(unwired) if unwired == id),
+                "`{id}` must fail closed with CommandNotWired, got {err:?}"
             );
         }
+    }
+
+    /// `select.toggle` through the registry must really toggle the cursor
+    /// entry's selection AND advance the cursor — asserted on the resulting
+    /// selection set and cursor position, not on dispatch merely returning
+    /// `Ok`.
+    #[test]
+    fn dispatching_select_toggle_through_the_registry_selects_and_advances() {
+        let registry = build_registry().expect("registry must build");
+        let vfs = FakeVfs::builder()
+            .dir("/a")
+            .file("/a/aaa.txt", 1)
+            .file("/a/bbb.txt", 1)
+            .build();
+        let mut ws = workspace(vfs, "/a", "/a");
+
+        registry
+            .dispatch(&mut ws, "cursor.down", serde_json::Value::Null)
+            .expect("position the cursor on aaa.txt first");
+        assert_eq!(cursor_row_name(&ws), Some("aaa.txt".to_owned()));
+
+        registry
+            .dispatch(&mut ws, "select.toggle", serde_json::Value::Null)
+            .expect("select.toggle dispatch must succeed");
+
+        let tab = ws.column(PaneSide::Left).active();
+        let selected_id = tab.session().id_at(0).expect("aaa.txt at index 0");
+        assert!(
+            tab.selection().contains(&selected_id),
+            "aaa.txt must now be selected"
+        );
+        assert_eq!(
+            cursor_row_name(&ws),
+            Some("bbb.txt".to_owned()),
+            "the cursor must have advanced to the next row"
+        );
+    }
+
+    /// `select.pattern` through the registry must select matching entries
+    /// in the active view, scoped by the pattern argument.
+    #[test]
+    fn dispatching_select_pattern_through_the_registry_selects_matching_entries() {
+        let registry = build_registry().expect("registry must build");
+        let vfs = FakeVfs::builder()
+            .dir("/a")
+            .file("/a/keep.txt", 1)
+            .file("/a/skip.log", 1)
+            .build();
+        let mut ws = workspace(vfs, "/a", "/a");
+
+        registry
+            .dispatch(&mut ws, "select.pattern", json!({"pattern": "*.txt"}))
+            .expect("select.pattern dispatch must succeed");
+
+        let tab = ws.column(PaneSide::Left).active();
+        let names: std::collections::BTreeSet<String> = tab
+            .selection()
+            .iter()
+            .filter_map(|&id| tab.session().entry(id).map(|r| r.name))
+            .collect();
+        assert_eq!(names, ["keep.txt".to_owned()].into());
     }
 }

@@ -120,6 +120,23 @@ Because `ListingSession` exposes a single-subscriber event channel, the workspac
 - **WHEN** two tabs in different columns both receive listing updates
 - **THEN** the bus emits events for both, each tagged with its own origin
 
+### Requirement: Tabs observe filesystem changes
+Tabs SHALL open their listing sessions with watching enabled, so a tab reflects changes made outside Helm rather than going stale until a manual refresh. Providers that do not advertise the watch capability degrade to non-watching behaviour rather than failing.
+
+This is what makes the `Rescan` reset above reachable: a re-enumeration that clears selection and cursor cannot occur at all if no tab is watching, leaving that safety mechanism as dead code that reads as protection it does not provide.
+
+#### Scenario: An external change reaches the tab
+- **WHEN** a file is created in a watched tab's directory by something other than Helm
+- **THEN** the workspace bus emits a listing event tagged with that tab, without a manual refresh
+
+#### Scenario: Rescan through a live tab clears selection
+- **WHEN** a watch `Rescan` re-enumerates a live workspace tab that has entries selected
+- **THEN** that tab's selection and cursor are cleared, exercised through the workspace rather than only at the session level
+
+#### Scenario: Non-watching providers still open
+- **WHEN** a tab opens against a provider that does not support watching
+- **THEN** the tab opens successfully and behaves as an unwatched listing
+
 ### Requirement: Directory hotlist
 The workspace SHALL maintain an in-memory hotlist of named directory shortcuts with commands to add the active tab's path and to navigate the active tab to a hotlist entry. Persistence of the hotlist across restarts is out of scope for this capability.
 

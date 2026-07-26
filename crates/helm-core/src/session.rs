@@ -184,6 +184,8 @@ struct Shared {
     /// view changes too, so callers polling for "something changed" only
     /// need to watch this one counter.
     generation: AtomicU64,
+    /// Bumped once per completed `Rescan` — see [`ListingSession::enumeration_epoch`].
+    enumeration_epoch: AtomicU64,
     /// Set by [`ListingSession::drop`]; checked by the worker(s) between
     /// pulls (and between entries within a pulled batch) so they can stop
     /// promptly without the dropper waiting on them.
@@ -279,6 +281,7 @@ fn new_shared() -> Arc<Shared> {
     Arc::new(Shared {
         table: Mutex::new(ListingTable::empty()),
         generation: AtomicU64::new(0),
+        enumeration_epoch: AtomicU64::new(0),
         cancel: AtomicBool::new(false),
         complete: AtomicBool::new(false),
         errors: Mutex::new(ErrorLog::default()),
@@ -447,6 +450,18 @@ impl ListingSession {
         lock_or_recover(&self.shared.table).id_at(index as usize)
     }
 
+    /// Every id in the current active view (post sort and filter). See
+    /// [`ListingTable::view_ids`].
+    pub fn view_ids(&self) -> Vec<EntryId> {
+        lock_or_recover(&self.shared.table).view_ids()
+    }
+
+    /// Ids in the current active view matching `pattern`. See
+    /// [`ListingTable::matching_view_ids`].
+    pub fn matching_view_ids(&self, pattern: &str) -> Vec<EntryId> {
+        lock_or_recover(&self.shared.table).matching_view_ids(pattern)
+    }
+
     /// The full row for `id`, independent of the active sort/filter view —
     /// `None` only once `id` no longer names a live entry at all (a
     /// filtered-out entry still resolves; the row it names hasn't gone
@@ -475,6 +490,20 @@ impl ListingSession {
     /// the whole window.
     pub fn generation(&self) -> u64 {
         self.shared.generation.load(Ordering::SeqCst)
+    }
+
+    /// Bumped once per completed `Rescan` — never by an ordinary landed
+    /// batch, sort, or filter change (those only bump [`Self::generation`]).
+    /// This is the documented exception to [`EntryId`] stability (see
+    /// `listing.rs`'s `Rescan` note on the free function [`rescan`]):
+    /// [`crate::workspace::Tab`] caches the value it last observed here and,
+    /// whenever it moves, clears its cursor/selection rather than risk a
+    /// stale id silently aliasing whatever entry now occupies that same
+    /// numeric slot in the freshly rebuilt table. A plain [`Self::generation`]
+    /// check can't serve that purpose — it also advances on every ordinary
+    /// batch/sort/filter change, none of which reassign ids.
+    pub fn enumeration_epoch(&self) -> u64 {
+        self.shared.enumeration_epoch.load(Ordering::SeqCst)
     }
 
     /// The path this session was opened on ([`Self::open`]/
@@ -913,6 +942,7 @@ fn rescan(shared: &Arc<Shared>, provider: &(dyn VfsProvider + Send + Sync), watc
                 fresh.set_filter(&pattern);
             }
             *table = fresh;
+            shared.enumeration_epoch.fetch_add(1, Ordering::SeqCst);
         }
         Err(err) => {
             lock_or_recover(&shared.errors).record(err);

@@ -30,16 +30,35 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 
 use crate::command::PaneSide;
+use crate::listing::EntryId;
 use crate::session::ListingUpdated;
 
 use super::tab::TabId;
 
-/// A [`ListingUpdated`] tagged with the pane column and tab it came from.
+/// One workspace-level event a tab's pane/tab-tagged stream can carry:
+/// either a republished [`ListingUpdated`] from that tab's own session, or
+/// the completion of a `select.toggle_size` (`Space`) directory-size job
+/// (Task 6.6). Both flow through the SAME tagged bus, so a consumer never
+/// needs a second channel to learn "this tab's size finished computing."
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkspaceEvent {
+    /// A tab's session reported a landed batch, a sort/filter change, or
+    /// enumeration completion.
+    Listing(ListingUpdated),
+    /// A recursive directory-size computation finished: `id` names the
+    /// directory entry (in the enumeration that was active when the job
+    /// started), `size` its total recursive byte count. Never sent for a
+    /// job that was cancelled because its tab navigated away — see
+    /// [`crate::selection::compute_dir_size`].
+    DirectorySize { id: EntryId, size: u64 },
+}
+
+/// A [`WorkspaceEvent`] tagged with the pane column and tab it came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TaggedEvent {
     pub side: PaneSide,
     pub tab: TabId,
-    pub event: ListingUpdated,
+    pub event: WorkspaceEvent,
 }
 
 /// Owns the tagged event stream every live tab's session pumps into.
@@ -70,7 +89,12 @@ impl EventBus {
         let sender = self.sender.clone();
         thread::spawn(move || {
             while let Ok(event) = rx.recv() {
-                if sender.send(TaggedEvent { side, tab, event }).is_err() {
+                let tagged = TaggedEvent {
+                    side,
+                    tab,
+                    event: WorkspaceEvent::Listing(event),
+                };
+                if sender.send(tagged).is_err() {
                     // The bus itself (and so every receiver of it) is gone —
                     // nothing left to deliver to.
                     return;
@@ -80,6 +104,14 @@ impl EventBus {
             // dropped. Exit quietly — this is the expected, designed-for
             // teardown path, not an error.
         });
+    }
+
+    /// Clone of the bus's sender half, for a producer that isn't a whole
+    /// tab's pumped session stream — currently only a `select.toggle_size`
+    /// job's single completion send (Task 6.6). Ordinary tab events go
+    /// through [`Self::spawn_pump`] instead.
+    pub(super) fn sender(&self) -> Sender<TaggedEvent> {
+        self.sender.clone()
     }
 }
 
@@ -108,7 +140,7 @@ mod tests {
             .expect("event must arrive");
         assert_eq!(tagged.side, PaneSide::Right);
         assert_eq!(tagged.tab, TabId(7));
-        assert_eq!(tagged.event, update(1));
+        assert_eq!(tagged.event, WorkspaceEvent::Listing(update(1)));
     }
 
     /// The regression this guards: two independently-firing sources must
@@ -133,14 +165,17 @@ mod tests {
                     .expect("both events must arrive"),
             );
         }
-        seen.sort_by_key(|t| t.event.generation);
+        seen.sort_by_key(|t| match t.event {
+            WorkspaceEvent::Listing(update) => update.generation,
+            WorkspaceEvent::DirectorySize { .. } => u64::MAX,
+        });
 
         assert_eq!(seen[0].side, PaneSide::Right);
         assert_eq!(seen[0].tab, TabId(2));
-        assert_eq!(seen[0].event, update(10));
+        assert_eq!(seen[0].event, WorkspaceEvent::Listing(update(10)));
         assert_eq!(seen[1].side, PaneSide::Left);
         assert_eq!(seen[1].tab, TabId(1));
-        assert_eq!(seen[1].event, update(20));
+        assert_eq!(seen[1].event, WorkspaceEvent::Listing(update(20)));
     }
 
     #[test]
@@ -160,5 +195,44 @@ mod tests {
             .recv_timeout(Duration::from_secs(5))
             .expect("the live source's event must still arrive");
         assert_eq!(tagged.tab, TabId(2));
+    }
+
+    /// [`EventBus::sender`] is the same underlying channel `spawn_pump`
+    /// feeds — a one-off send through the clone must arrive on the same
+    /// `events()` stream, tagged the same way.
+    #[test]
+    fn sender_feeds_the_same_stream_spawn_pump_does() {
+        use crate::listing::EntryId;
+
+        let bus = EventBus::new();
+        let sender = bus.sender();
+        // `EntryId` has no public constructor; obtain a real one via a
+        // one-entry table rather than reaching for an internal test-only
+        // hook (see `crate::listing`'s own tests for the same pattern).
+        let table = crate::listing::ListingTable::from_rows(vec![helm_api::Row {
+            name: "only".to_owned(),
+            size: 0,
+            is_dir: false,
+            is_symlink: false,
+            is_hidden: false,
+            mtime: None,
+        }]);
+        let id: EntryId = table.id_at(0).expect("one row");
+
+        sender
+            .send(TaggedEvent {
+                side: PaneSide::Left,
+                tab: TabId(3),
+                event: WorkspaceEvent::DirectorySize { id, size: 42 },
+            })
+            .expect("send");
+
+        let tagged = bus
+            .events()
+            .recv_timeout(Duration::from_secs(5))
+            .expect("event must arrive");
+        assert_eq!(tagged.side, PaneSide::Left);
+        assert_eq!(tagged.tab, TabId(3));
+        assert_eq!(tagged.event, WorkspaceEvent::DirectorySize { id, size: 42 });
     }
 }

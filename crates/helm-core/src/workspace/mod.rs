@@ -18,13 +18,16 @@
 //!   tab (Task 5.6).
 //! - [`cursor`] — `impl Workspace`: cursor movement — up/down/first/last/
 //!   page_up/page_down/to, on the active view (post sort and filter).
+//! - [`selection`] — `impl Workspace`: the six `select.*` commands (Task
+//!   6.4-6.6) — [`tab::Tab`] owns selection storage (`selection`/
+//!   `selection_mut`, already clearing it on navigate and, since Task 6.3,
+//!   on a `Rescan`); this module owns the toggle/pattern/invert/select-all
+//!   behavior plus the cancellable background directory-size job.
 //! - [`commands`] — [`commands::build_registry`]: wires the navigation/
-//!   lifecycle/hotlist/filter methods above onto
+//!   lifecycle/hotlist/filter/selection methods above onto
 //!   [`crate::phase2a_commands`]'s ids (Task 5.4's registry half).
 //!
 //! # What this module deliberately does not implement
-//! - Selection TOGGLE/PATTERN/INVERT semantics — [`tab::Tab`] owns the
-//!   storage (`selection`/`selection_mut`), group 6 owns the behavior.
 //! - `panel.drive_menu` / `nav.history_list` — both surface a menu, a
 //!   frontend concern with no core-side action to wire yet; see
 //!   [`commands`]'s module docs.
@@ -37,44 +40,61 @@ mod hotlist;
 mod lifecycle;
 mod navigation;
 mod pane;
+mod selection;
 mod tab;
 
 pub mod commands;
 
-pub use events::{EventBus, TaggedEvent};
+pub use events::{EventBus, TaggedEvent, WorkspaceEvent};
 pub use history::History;
 pub use hotlist::{Hotlist, HotlistEntry};
 pub use pane::PaneColumn;
 pub use tab::{Tab, TabId};
 
+use std::collections::HashMap;
 use std::sync::mpsc::Receiver;
+use std::sync::Arc;
 
 use helm_vfs::{MountTable, VPath};
 
+use crate::clock::{Clock, SystemClock};
 use crate::command::PaneSide;
 use crate::error::Result;
 use crate::session::ListingSession;
 
-/// Resolve `path` through `mounts` and open a fresh session on it.
+/// Resolve `path` through `mounts` and open a fresh, watch-driven session on
+/// it.
 ///
 /// The one place every session this module opens comes from — initial
-/// construction ([`Workspace::new`]), `tab.new` ([`lifecycle`]), and every
-/// navigation ([`navigation`]) all funnel through this. Kept as a plain
-/// function (not a `&self` method) so [`Workspace::new`] can call it before
-/// a `Workspace` exists yet.
+/// construction ([`Workspace::new`]/[`Workspace::new_with_clock`]), `tab.new`
+/// ([`lifecycle`]), and every navigation ([`navigation`]) all funnel through
+/// this. Kept as a plain function (not a `&self` method) so
+/// [`Workspace::new_with_clock`] can call it before a `Workspace` exists yet.
 ///
 /// [`MountTable::resolve`] hands back a PROVIDER-RELATIVE path (segments
 /// past the mount point stripped — see its doc comment), and that is what
-/// gets passed to [`ListingSession::open`], so `session.path()` is that
-/// relative path, not necessarily `path` itself. For `MountTable::platform_local`
-/// on Unix (a single root mount) the two coincide; on Windows, or any
-/// non-root mount, they can differ. [`tab::Tab`] never reads
-/// `session.path()` for this reason — it tracks the full logical path
-/// itself (`Tab::path`), updated only via [`tab::Tab::apply_navigation`]
-/// from the `path` given here, never derived from the session.
-fn open_session(mounts: &MountTable, path: &VPath) -> Result<ListingSession> {
+/// gets passed to [`ListingSession::open_with_watch`], so `session.path()`
+/// is that relative path, not necessarily `path` itself. For
+/// `MountTable::platform_local` on Unix (a single root mount) the two
+/// coincide; on Windows, or any non-root mount, they can differ.
+/// [`tab::Tab`] never reads `session.path()` for this reason — it tracks the
+/// full logical path itself (`Tab::path`), updated only via
+/// [`tab::Tab::apply_navigation`] from the `path` given here, never derived
+/// from the session.
+///
+/// `open_with_watch`, not `open`: every tab a workspace opens gets live
+/// filesystem patching (`ARCHITECTURE.md` §5.3) whenever its provider
+/// supports it — [`ListingSession::open_with_watch`] degrades gracefully to
+/// plain enumeration for a provider that doesn't (or whose `watch()` call
+/// itself fails), so this is safe to call unconditionally rather than
+/// branching on `provider.capabilities().watch` here too.
+fn open_session(
+    mounts: &MountTable,
+    path: &VPath,
+    clock: &Arc<dyn Clock>,
+) -> Result<ListingSession> {
     let (provider, relative) = mounts.resolve(path)?;
-    ListingSession::open(provider, relative)
+    ListingSession::open_with_watch(provider, relative, Arc::clone(clock))
 }
 
 /// `"left"`/`"right"` for error messages — [`PaneSide`] has no `Display`
@@ -102,6 +122,17 @@ pub struct Workspace {
     /// comment on why reuse would be a correctness hazard for the event
     /// bus).
     next_tab_id: u64,
+    /// Outstanding `select.toggle_size` jobs, keyed by the tab they were
+    /// started against. [`navigation::navigate_tab`] removes a tab's entry
+    /// on every navigation, and [`cursor::Workspace::active_tab_mut`] on a
+    /// reconciled `Rescan`, dropping the handle and cancelling the job —
+    /// see [`selection::SizeJobHandle`]'s doc comment.
+    size_jobs: HashMap<TabId, selection::SizeJobHandle>,
+    /// Source of `now()` for every session this workspace opens
+    /// ([`open_session`]) — [`SystemClock`] by default ([`Self::new`]);
+    /// [`Self::new_with_clock`] lets a caller (tests wanting deterministic
+    /// watch-debounce timing) supply their own.
+    clock: Arc<dyn Clock>,
 }
 
 impl std::fmt::Debug for Workspace {
@@ -117,18 +148,40 @@ impl std::fmt::Debug for Workspace {
 
 impl Workspace {
     /// Open a workspace with one tab in each column, at `left_path` and
-    /// `right_path` respectively, resolved through `mounts`.
+    /// `right_path` respectively, resolved through `mounts`. Every session
+    /// this (and any later navigation/`tab.new`) opens is watch-driven,
+    /// timed by [`SystemClock`] — use [`Self::new_with_clock`] to supply a
+    /// different [`Clock`] (deterministic tests).
     ///
     /// # Errors
-    /// Whatever [`MountTable::resolve`]/[`ListingSession::open`] returns for
-    /// either path — no `Workspace` is constructed if either initial tab
-    /// fails to open.
+    /// Whatever [`MountTable::resolve`]/[`ListingSession::open_with_watch`]
+    /// returns for either path — no `Workspace` is constructed if either
+    /// initial tab fails to open.
     pub fn new(mounts: MountTable, left_path: VPath, right_path: VPath) -> Result<Self> {
+        Self::new_with_clock(mounts, left_path, right_path, Arc::new(SystemClock))
+    }
+
+    /// Like [`Self::new`], but with an explicit [`Clock`] for every session
+    /// this workspace opens (initial tabs, `tab.new`, every navigation) —
+    /// production code wants [`SystemClock`] (what [`Self::new`] uses);
+    /// tests that need a watch `Rescan`'s debounce window to land on a
+    /// predictable schedule pass their own, the same production/test split
+    /// [`ListingSession::open`]/[`open_with_watch`](ListingSession::open_with_watch)
+    /// already draws.
+    ///
+    /// # Errors
+    /// Same as [`Self::new`].
+    pub fn new_with_clock(
+        mounts: MountTable,
+        left_path: VPath,
+        right_path: VPath,
+        clock: Arc<dyn Clock>,
+    ) -> Result<Self> {
         let bus = EventBus::new();
         let mut next_tab_id = 0u64;
 
         let mut open_tab = |side: PaneSide, path: VPath| -> Result<Tab> {
-            let session = open_session(&mounts, &path)?;
+            let session = open_session(&mounts, &path, &clock)?;
             let id = TabId(next_tab_id);
             next_tab_id += 1;
             bus.spawn_pump(side, id, session.events());
@@ -146,6 +199,8 @@ impl Workspace {
             mounts,
             bus,
             next_tab_id,
+            size_jobs: HashMap::new(),
+            clock,
         })
     }
 
@@ -262,7 +317,12 @@ mod tests {
         // Add a second left tab and switch to it — a real "changing the
         // active tab" mutation.
         let vfs2 = FakeVfs::builder().dir("/a").dir("/a/sub").build();
-        let session = open_session(&mounts(vfs2), &vp("/a/sub")).expect("open");
+        let session = open_session(
+            &mounts(vfs2),
+            &vp("/a/sub"),
+            &(Arc::new(SystemClock) as Arc<dyn Clock>),
+        )
+        .expect("open");
         wait_complete(&session);
         let id = ws.alloc_tab_id();
         ws.column_mut(PaneSide::Left)

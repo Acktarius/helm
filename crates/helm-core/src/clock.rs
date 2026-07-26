@@ -24,6 +24,58 @@ impl Clock for SystemClock {
     }
 }
 
+/// Minimal deterministic clock for THIS CRATE's own `#[cfg(test)]` code,
+/// shared by any module here that needs to drive a watch-debounce window
+/// deterministically (`select.toggle_size`'s cancellation tests, a `Rescan`
+/// landing predictably, …).
+///
+/// Deliberately NOT `helm_testkit::TestClock`, even though that type exists
+/// and implements `Clock` with identical origin-plus-simulated-elapsed
+/// semantics: `helm-core` dev-depends on `helm-testkit`, and `helm-testkit`
+/// depends back on `helm-core` for exactly this trait — a cyclic crate
+/// graph. Cargo compiles the crate-under-test build of `helm-core` (this
+/// very test binary) SEPARATELY from the plain build `helm-testkit` links
+/// against, so to rustc those are two distinct compilations of the same
+/// source — `helm_testkit::TestClock` implements a `Clock` trait that is
+/// NOT (from in here) the same type as `crate::Clock`, even though it
+/// demonstrably is from every OTHER crate's point of view. This sidesteps
+/// that by staying entirely inside the crate-under-test compilation.
+#[cfg(test)]
+pub(crate) mod test_support {
+    use super::Clock;
+    use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+    use std::time::{Duration, Instant};
+
+    fn lock_or_recover<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+        mutex.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    #[derive(Clone)]
+    pub(crate) struct LocalTestClock {
+        state: Arc<Mutex<(Instant, Duration)>>,
+    }
+
+    impl LocalTestClock {
+        pub(crate) fn new() -> Self {
+            Self {
+                state: Arc::new(Mutex::new((Instant::now(), Duration::ZERO))),
+            }
+        }
+
+        pub(crate) fn advance(&self, by: Duration) {
+            let mut state = lock_or_recover(&self.state);
+            state.1 += by;
+        }
+    }
+
+    impl Clock for LocalTestClock {
+        fn now(&self) -> Instant {
+            let state = lock_or_recover(&self.state);
+            state.0 + state.1
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -532,6 +532,27 @@ impl ListingTable {
         self.filtered.as_deref().unwrap_or(&self.view)
     }
 
+    /// Every id in the active view (post sort and filter), in view order.
+    ///
+    /// Task 6.5 (`select.invert`/`select.all`): both operations need
+    /// "every entry currently visible" and nothing else — reading this
+    /// instead of the full sorted `view` is what keeps a filtered-out entry
+    /// untouched.
+    pub fn view_ids(&self) -> Vec<EntryId> {
+        self.active_view().to_vec()
+    }
+
+    /// Ids in the active view (post sort and filter) matching `pattern`,
+    /// using the exact glob/substring semantics [`Self::set_filter`]
+    /// documents — the one matcher this crate uses for name patterns, so
+    /// `select.pattern`/`select.pattern_deselect` and `nav.quick_filter` can
+    /// never quietly disagree about what a pattern means.
+    pub fn matching_view_ids(&self, pattern: &str) -> Vec<EntryId> {
+        let is_glob = pattern.contains('*') || pattern.contains('?');
+        let casefolded = pattern.to_lowercase();
+        filter_ids(&self.columns, self.active_view(), &casefolded, is_glob)
+    }
+
     /// Position of `id` within the active view (sorted, and filtered when a
     /// filter is active) — `None` when `id` no longer names a live entry in
     /// that view, whether because the entry was removed or because it fails

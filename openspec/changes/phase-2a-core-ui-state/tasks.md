@@ -46,13 +46,13 @@
 
 ## 6. Selection model
 
-- [ ] 6.1 Add the `selection` module storing selection as a set of stable `EntryId`s; property-test that selection operations compose
-- [ ] 6.2 Test that selection survives re-sort and filtering, including that filtered-out selected entries reappear when the filter clears
-- [ ] 6.3 Implement selection reset on navigate and on `Rescan`; test both clear selection and cursor
-- [ ] 6.4 Implement `Insert` (toggle then advance), including the no-overrun case at the final view row
-- [ ] 6.5 Implement pattern select, pattern deselect, invert, and select-all, each scoped to the active view; test that a filtered-out entry is unaffected
-- [ ] 6.6 Implement `Space`: toggle, plus recursive directory-size computation as a cancellable background job reporting through the event bus
-- [ ] 6.7 Test that directory-size computation returns immediately, reports asynchronously, and is cancelled when its tab navigates away
+- [x] 6.1 Add the `selection` module storing selection as a set of stable `EntryId`s; property-test that selection operations compose
+- [x] 6.2 Test that selection survives re-sort and filtering, including that filtered-out selected entries reappear when the filter clears
+- [x] 6.3 Implement selection reset on navigate and on `Rescan`; test both clear selection and cursor
+- [x] 6.4 Implement `Insert` (toggle then advance), including the no-overrun case at the final view row
+- [x] 6.5 Implement pattern select, pattern deselect, invert, and select-all, each scoped to the active view; test that a filtered-out entry is unaffected
+- [x] 6.6 Implement `Space`: toggle, plus recursive directory-size computation as a cancellable background job reporting through the event bus
+- [x] 6.7 Test that directory-size computation returns immediately, reports asynchronously, and is cancelled when its tab navigates away
 
 ## 7. helm-api v2
 

@@ -78,7 +78,7 @@ impl Workspace {
 
         // The fallible step: resolve + open. Nothing about the tab has been
         // touched yet, and nothing below can fail.
-        let new_session = open_session(&self.mounts, &target)?;
+        let new_session = open_session(&self.mounts, &target, &self.clock)?;
 
         self.bus.spawn_pump(side, tab_id, new_session.events());
         // `tab_id` was already validated above, and nothing between then and
@@ -87,6 +87,14 @@ impl Workspace {
         if let Some(tab) = self.column_mut(side).tab_mut(index) {
             tab.apply_navigation(target, new_session, mode);
         }
+        // Drop (and so cancel — see `SizeJobHandle`) any `select.toggle_size`
+        // job outstanding for this tab: its `EntryId` and target path belong
+        // to the enumeration this navigation just superseded, so a computed
+        // size may no longer even name a directory, let alone the same one.
+        // Every navigation (enter/parent/root/refresh/swap/history/
+        // open-in-other-pane) funnels through this one function, so this is
+        // the single place that needs to know about size jobs at all.
+        self.size_jobs.remove(&tab_id);
         Ok(())
     }
 

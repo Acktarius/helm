@@ -6,6 +6,7 @@ mod dispatch;
 mod error;
 mod keymap;
 mod listing;
+mod selection;
 mod session;
 mod workspace;
 
@@ -23,7 +24,7 @@ pub use listing::{list_window, EntryFlags, EntryId, ListingTable, RowRef, SortDi
 pub use session::{ListingSession, ListingUpdated};
 pub use workspace::{
     commands::build_registry, EventBus, History, Hotlist, HotlistEntry, PaneColumn, Tab, TabId,
-    TaggedEvent, Workspace,
+    TaggedEvent, Workspace, WorkspaceEvent,
 };
 
 #[cfg(test)]

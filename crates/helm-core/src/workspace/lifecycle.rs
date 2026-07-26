@@ -19,7 +19,7 @@ impl Workspace {
     /// tab).
     pub fn new_tab(&mut self, side: PaneSide) -> Result<()> {
         let path = self.column(side).active().path().clone();
-        let session = open_session(&self.mounts, &path)?;
+        let session = open_session(&self.mounts, &path, &self.clock)?;
         let id = self.alloc_tab_id();
         self.bus.spawn_pump(side, id, session.events());
         self.column_mut(side).push_tab(Tab::new(id, path, session));

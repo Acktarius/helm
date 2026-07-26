@@ -42,12 +42,16 @@ pub struct Tab {
     cursor: Option<EntryId>,
     selection: HashSet<EntryId>,
     history: History,
+    /// Cached [`ListingSession::enumeration_epoch`] as of the last time this
+    /// tab reconciled against it — see [`Self::sync_enumeration_epoch`].
+    enumeration_epoch: u64,
 }
 
 impl Tab {
     /// Build a freshly opened tab at `path` with no history, no cursor, and
     /// no selection.
     pub(super) fn new(id: TabId, path: VPath, session: ListingSession) -> Self {
+        let enumeration_epoch = session.enumeration_epoch();
         Self {
             id,
             path,
@@ -55,6 +59,7 @@ impl Tab {
             cursor: None,
             selection: HashSet::new(),
             history: History::new(),
+            enumeration_epoch,
         }
     }
 
@@ -157,9 +162,43 @@ impl Tab {
     ) {
         let previous_path = std::mem::replace(&mut self.path, new_path);
         self.history.record(previous_path, mode);
+        self.enumeration_epoch = new_session.enumeration_epoch();
         self.session = new_session;
         self.cursor = None;
         self.selection.clear();
+    }
+
+    /// If the session's [`ListingSession::enumeration_epoch`] has moved past
+    /// what this tab last observed (a `Rescan` happened), clear cursor and
+    /// selection and adopt the new epoch — a no-op otherwise.
+    ///
+    /// A `Rescan` re-enumerates the same session in place (see
+    /// `session.rs`'s free function `rescan`), reassigning every
+    /// [`EntryId`] without replacing the [`ListingSession`] itself, so
+    /// nothing else about this tab changes to signal it — unlike navigation
+    /// ([`Self::apply_navigation`]), where a fresh id space always comes
+    /// with a fresh `session`. Without this reconciliation, a cursor or
+    /// selection id from the superseded enumeration would silently alias
+    /// whatever entry now occupies that same numeric slot in the rebuilt
+    /// table, rather than reporting "gone" the way a genuinely stale id
+    /// should. Called at the top of every [`super::Workspace`] method that
+    /// reads or mutates this tab's cursor/selection (see `cursor.rs`'s
+    /// `Workspace::active_tab_mut`).
+    ///
+    /// Returns whether a reset actually happened — `Workspace::active_tab_mut`
+    /// uses that to ALSO cancel any outstanding `select.toggle_size` job for
+    /// this tab, which has exactly the same staleness problem (see
+    /// [`super::selection::SizeJobHandle`]'s doc comment).
+    pub(super) fn sync_enumeration_epoch(&mut self) -> bool {
+        let current = self.session.enumeration_epoch();
+        if current != self.enumeration_epoch {
+            self.cursor = None;
+            self.selection.clear();
+            self.enumeration_epoch = current;
+            true
+        } else {
+            false
+        }
     }
 }
 
@@ -262,6 +301,93 @@ mod tests {
             tab.cursor_view_index(),
             None,
             "a cursor whose entry is filtered out must report absent"
+        );
+    }
+
+    use crate::clock::test_support::LocalTestClock;
+
+    fn wait_for(mut predicate: impl FnMut() -> bool, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        loop {
+            if predicate() {
+                return true;
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::yield_now();
+        }
+    }
+
+    /// The `Rescan` half of Task 6.3 — the highest-stakes correctness item
+    /// in the group per the brief: a watch `Rescan` re-enumerates the SAME
+    /// session in place (see `session.rs`'s free function `rescan`),
+    /// reassigning every `EntryId` without replacing the session itself —
+    /// unlike navigation, nothing about `Tab`'s own fields changes to
+    /// signal it. Before this group, nothing cleared cursor/selection on
+    /// this path at all, so a stale id would have silently aliased
+    /// whatever entry now occupies that same numeric slot.
+    #[test]
+    fn sync_enumeration_epoch_clears_cursor_and_selection_after_a_rescan() {
+        let vfs = FakeVfs::builder().dir("/a").file("/a/f.txt", 1).build();
+        let path = vp("/a");
+        let script = vfs.watch_script(&path);
+        let clock = LocalTestClock::new();
+
+        let session =
+            ListingSession::open_with_watch(Arc::new(vfs), path.clone(), Arc::new(clock.clone()))
+                .expect("open_with_watch must succeed");
+        assert!(
+            wait_for(|| session.is_complete(), Duration::from_secs(5)),
+            "initial enumeration never completed"
+        );
+
+        let mut tab = Tab::new(TabId(1), path.clone(), session);
+        let id = tab.session().id_at(0).expect("f.txt at index 0");
+        tab.set_cursor(Some(id));
+        tab.selection_mut().insert(id);
+        assert_eq!(tab.cursor(), Some(id));
+        assert!(!tab.selection().is_empty());
+
+        script.emit(helm_vfs::WatchEvent {
+            path: path.clone(),
+            kind: helm_vfs::WatchEventKind::Rescan,
+        });
+        // Give the watch worker a real-time head start to drain the
+        // scripted event under the current clock value, then move
+        // simulated time comfortably past the (session-private) 50ms
+        // debounce window — mirrors `session.rs`'s own
+        // `settle_then_advance_past_debounce`.
+        std::thread::sleep(Duration::from_millis(100));
+        clock.advance(Duration::from_millis(100));
+
+        assert!(
+            wait_for(
+                || tab.session().enumeration_epoch() > 0,
+                Duration::from_secs(5)
+            ),
+            "the rescan never landed"
+        );
+
+        // Before reconciliation, the tab still holds the stale ids — this
+        // is not itself a bug (nothing has read them since), but it pins
+        // that the epoch bump alone doesn't retroactively fix anything;
+        // `sync_enumeration_epoch` is what has to run.
+        assert_eq!(tab.cursor(), Some(id));
+
+        assert!(
+            tab.sync_enumeration_epoch(),
+            "sync_enumeration_epoch must report that it reset something"
+        );
+
+        assert_eq!(
+            tab.cursor(),
+            None,
+            "cursor must be cleared once the tab reconciles after a rescan"
+        );
+        assert!(
+            tab.selection().is_empty(),
+            "selection must be cleared once the tab reconciles after a rescan"
         );
     }
 
