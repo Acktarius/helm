@@ -220,7 +220,7 @@ Owns the data-heavy path, in core, per P1:
 
 - Enumerates via VFS into a compact in-memory table (columnar where it pays: names, sizes, mtimes, flags).
 - Sorting and filtering happen here, incrementally where possible. Type-to-filter operates on the indexed table, never in the frontend.
-- The frontend holds only a **window**: `query_window(pane, offset, len)` returns the visible rows plus overscan. Selection, cursor, and sort state live in core so any frontend sees the same truth.
+- The frontend holds only a **window**: `Query::ListWindow { tab, offset, len }` returns the visible rows plus overscan, addressed by opaque `TabId` (two tabs can sit on the same directory, which a path could not disambiguate). Selection, cursor, and sort state live in core so any frontend sees the same truth — and ride along *in* the window result, so a repaint never costs a second round trip.
 - FS watch events patch the table in place; the frontend receives a minimal invalidation event, not a re-listing.
 
 ### 5.4 The operation engine
@@ -299,7 +299,16 @@ same-process callbacks.
 
 ### 7.1 Default keymap — Total Commander compatible (P3)
 
-The bindings a TC user's hands already know, adopted as-is:
+The bindings a TC user's hands already know, adopted as-is. This table is the **compatibility
+contract**, not the complete shipped map: the default keymap also carries TC-authentic bindings
+outside this curated set (cursor movement on the arrows, `Home`/`End`, unmodified `PgUp`/`PgDn`;
+sort on `Ctrl+F3`–`Ctrl+F6`; tab switching on `Ctrl+Tab`/`Ctrl+Shift+Tab`; history back and
+forward on `Alt+Left`/`Alt+Right`). Those are additions, not deviations, so they need no §7.2 row.
+
+Since Phase 2A the shipped map is **snapshot-guarded in CI** alongside every command's argument
+schema: changing or removing a default binding fails the build until the snapshot is updated
+deliberately, which is exactly the moment a genuine deviation must gain a §7.2 row. P3 is
+therefore mechanically enforced rather than aspirational.
 
 | Key | Command |
 |---|---|
