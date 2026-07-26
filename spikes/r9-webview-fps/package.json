@@ -1,0 +1,17 @@
+{
+  "name": "r9-webview-fps",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "scripts": {
+    "build": "vite build"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "^2",
+    "solid-js": "^1.9"
+  },
+  "devDependencies": {
+    "vite": "^6",
+    "vite-plugin-solid": "^2.11"
+  }
+}

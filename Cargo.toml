@@ -12,6 +12,11 @@ members = [
     "apps/helm-tui",
 ]
 
+# Throwaway spikes are deliberately NOT workspace members: they pull heavy,
+# short-lived dependencies (Tauri, a JS toolchain) that must not reach the
+# product's lockfile, CI matrix, or coverage gates. See spikes/README.md.
+exclude = ["spikes"]
+
 [workspace.dependencies]
 thiserror = "2"
 serde = { version = "1.0.219", features = ["derive"] }

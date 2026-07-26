@@ -1,0 +1,17 @@
+{
+  "model": "fable",
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Agent",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/force-subagent-model.mjs\"",
+            "statusMessage": "Pinning subagent to Opus"
+          }
+        ]
+      }
+    ]
+  }
+}

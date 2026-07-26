@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>R9 — WebKitGTK virtualized scroll spike</title>
+    <style>
+      :root { color-scheme: dark; }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        font: 13px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace;
+        background: #14161a;
+        color: #d8dde5;
+        overflow: hidden;
+      }
+      #bar {
+        padding: 8px 12px;
+        border-bottom: 1px solid #2a2f38;
+        display: flex;
+        gap: 16px;
+        align-items: center;
+        white-space: nowrap;
+      }
+      button {
+        font: inherit;
+        background: #2b6cb0;
+        color: #fff;
+        border: 0;
+        padding: 6px 14px;
+        border-radius: 4px;
+        cursor: pointer;
+      }
+      button:disabled { background: #3a4049; cursor: default; }
+      #status { color: #9aa4b2; }
+      /* The scroller is the thing under test: a fixed-height viewport with a
+         tall spacer, only visible rows in the DOM. */
+      #viewport {
+        height: calc(100vh - 41px);
+        overflow-y: auto;
+        position: relative;
+        contain: strict;
+      }
+      .row {
+        position: absolute;
+        left: 0;
+        right: 0;
+        height: 22px;
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        padding: 0 12px;
+        border-bottom: 1px solid #1d2128;
+      }
+      .row.sel { background: #223049; }
+      .nm { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .dir { color: #7fb3ff; font-weight: 600; }
+      .sz { width: 110px; text-align: right; color: #9aa4b2; }
+      .fl { width: 52px; color: #6f7787; }
+      #results {
+        position: fixed;
+        inset: auto 12px 12px auto;
+        max-width: 46rem;
+        background: #0e1014;
+        border: 1px solid #2a2f38;
+        border-radius: 6px;
+        padding: 12px 14px;
+        white-space: pre;
+        display: none;
+        max-height: 70vh;
+        overflow: auto;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
