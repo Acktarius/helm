@@ -75,3 +75,10 @@ later phase (UI, operations, archives, remote) stands on proven ground.
   three OSes; coverage gates unchanged (≥ 90% core crates).
 - All consumers are in-workspace; the `helm-api` schema snapshot is
   updated in the same change per the regression contract.
+
+## Decision record
+
+This change is recorded as ADR-0005 (docs/adr/0005-sync-object-safe-vfs-provider.md),
+ADR-0006 (docs/adr/0006-osstring-backed-entry-names.md),
+ADR-0007 (docs/adr/0007-columnar-listing-table-stable-entry-ids.md), and
+ADR-0008 (docs/adr/0008-benchmark-budget-gate-runner-multiplier.md).

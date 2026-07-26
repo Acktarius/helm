@@ -4,11 +4,15 @@
 TBD - created by archiving change phase-0-bedrock. Update Purpose after archive.
 ## Requirements
 ### Requirement: Windowed listing with stable order
-`helm-core` SHALL enumerate a `VfsProvider` path into an in-memory table and expose `query_window(offset, len) → WindowResult` with stable default order: directories first, then files, lexicographic by name within each group.
+`helm-core` SHALL store listings in a columnar table (names, sizes, mtimes, flags in parallel columns) keyed by stable `EntryId`s, and expose `query_window(offset, len) → WindowResult` reading through the active sort/filter view. Default order: directories first, then files, natural-ordered (`file2` before `file10`), case-insensitive by name. `WindowResult` SHALL carry the listing's generation counter alongside `rows` and `total`.
 
 #### Scenario: Window subset and bound
 - **WHEN** `query_window` is called with offset and len
-- **THEN** returned rows are a contiguous stable-ordered subset of the listing and `rows.len() ≤ len`
+- **THEN** returned rows are a contiguous subset of the active view in view order and `rows.len() ≤ len`
+
+#### Scenario: Stable IDs survive mutation
+- **WHEN** entries are added and removed via watch patches
+- **THEN** surviving entries keep their `EntryId`s. This holds for in-place patching only: a `Rescan` event re-enumerates the directory from scratch and reassigns every `EntryId`, which is the documented exception — consumers holding ids across a `Rescan` must re-resolve them.
 
 ### Requirement: Faults propagate without panic
 Listing-engine failures originating from the provider MUST surface as typed core errors and MUST NOT panic.
@@ -16,4 +20,52 @@ Listing-engine failures originating from the provider MUST surface as typed core
 #### Scenario: FakeVfs fault through core
 - **WHEN** `FakeVfs` injects a list error and core enumerates that path
 - **THEN** core returns a typed error to the caller
+
+### Requirement: Incremental sort on four keys
+The engine SHALL sort by name, extension, size, or mtime, ascending or descending, always dirs-first and by a deterministic total order (equal keys fall back to natural name ascending, then to `EntryId`), with natural case-insensitive name ordering. Re-sorting 100k entries MUST complete within the §3 budget (50 ms on reference hardware).
+
+#### Scenario: Sort key switch
+- **WHEN** the sort key changes from name to size descending
+- **THEN** the view reorders files by size within the dirs-first partition, and ties resolve by a deterministic total order rather than by the previously displayed order: equal keys fall back to natural name **ascending** (regardless of the requested direction), then to `EntryId`. So the same entries always produce the same view for a given key/direction — but switching to a descending key does not preserve the tie order the previous view happened to show.
+
+#### Scenario: Natural ordering
+- **WHEN** a directory contains `file2` and `file10`
+- **THEN** name-ascending order yields `file2` before `file10`
+
+### Requirement: Substring filter with incremental narrowing
+The engine SHALL filter with case-insensitive substring matching over entry display names, switching to glob semantics when the pattern contains `*` or `?`. Appending a character MUST narrow the previous result set; removing characters recomputes from the full set. The filtered view is always a subset of the sorted view. A filter keystroke on 100k entries MUST complete within the §3 budget (30 ms on reference hardware).
+
+#### Scenario: Substring matches anywhere
+- **WHEN** the filter pattern is `rep`
+- **THEN** `report.pdf` and `MyReport.doc` both match
+
+#### Scenario: Filter is a subset
+- **WHEN** any filter pattern is applied
+- **THEN** every row in the filtered view exists in the unfiltered listing (property test)
+
+### Requirement: Streaming enumeration sessions
+Enumeration SHALL run on a worker thread pulling the provider's `ListingStream` in batches into the table, so windowed queries return partial results immediately while enumeration continues; the generation counter bumps as batches land. Query calls MUST NOT block on provider I/O.
+
+#### Scenario: Partial results before completion
+- **WHEN** a slow provider is mid-enumeration
+- **THEN** `query_window` returns already-landed rows with the current generation instead of blocking
+
+#### Scenario: Batching holds for a stream that cannot report a remaining count
+- **WHEN** a directory is enumerated through a provider whose `ListingStream` reports no lower size bound (as `std::fs::ReadDir` does)
+- **THEN** the number of landed batches — and so the number of view rebuilds and `ListingUpdated` emissions — grows as ⌈entries / batch size⌉, never one batch per entry. It is NOT ⌈entries / batch size⌉ + 1 *exactly*: an idle-flush window legitimately closes a batch early whenever the batching thread is descheduled mid-batch, which is how a slow provider's partial results surface promptly — so the guard fixes the entry count and asserts an absolute cap (32 emissions for 5 000 entries, against an ideal of 6) rather than the ideal itself.
+
+#### Scenario: Enumeration cost does not grow super-linearly in entries
+- **WHEN** enumeration runs over increasing entry counts, with and without an active filter
+- **THEN** the per-entry work stays proportional to the entry count, with no quadratic term from re-filtering or re-sorting the accumulated view once per landed entry or once per batch. Verified by counting filter evaluations across entry counts deterministically rather than by timing them; the wall-clock side is recorded in `docs/benchmarks.md` and gated in CI by `helm-cli bench --check`.
+
+### Requirement: Watch-driven in-place patching
+The engine SHALL consume the provider's `WatchStream` on a worker thread, debounce (~50 ms) under an injected `Clock` (a deterministic stepped clock in tests, `SystemClock` in production), and patch the table in place — per-event binary-search insert/remove/update against the sort key, with a full re-sort fallback past a pending-changes threshold. Each applied patch batch bumps the generation and emits a minimal `ListingUpdated` event; consumers MUST NOT receive a re-listing. A `Rescan` event triggers re-enumeration of the affected directory.
+
+#### Scenario: Created file appears in place
+- **WHEN** a watched directory gains a file while sorted by name
+- **THEN** after debounce the entry appears at its correct sorted position and `ListingUpdated` carries the new generation and total
+
+#### Scenario: Debounce coalesces bursts
+- **WHEN** many events arrive within one debounce window under the deterministic clock
+- **THEN** the table is patched once and a single `ListingUpdated` is emitted
 
