@@ -107,6 +107,14 @@ Rules: versioned; no unbounded listings; transport-agnostic; **definition of don
 exercisable via `helm-cli` with tests. Schema snapshots guard breaking changes
 (ADR-0002).
 
+**Topologies:** in-process today; **remote core over SSH stdio** (`helm serve --stdio`)
+is a committed post-MVP topology ([ADR-0004](adr/0004-remote-core-topology-ssh-stdio.md))
+— distinct from remote VFS providers, which mount a remote filesystem into a *local*
+core. Standing rule: every `helm-api` addition must answer *"could this call cross a
+socket?"* — no handles, no shared memory, no same-process callbacks; events stay
+invalidation-shaped and resumable. Caveats (WAN input latency, reconnect semantics,
+version skew) in the ADR.
+
 ---
 
 ## 7. Keybindings

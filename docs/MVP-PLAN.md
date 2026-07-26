@@ -161,6 +161,18 @@ The model that keeps remote "seamless" rather than "a mode":
 - **Reconnect is a first-class state.** Connections drop; jobs and pane state survive it. A resumed SFTP transfer continues from offset; SMB re-auths from keychain silently.
 - **Trust boundaries:** remote listings are untrusted input (hostile filenames, absurd sizes, symlink games) and flow through the same hardened parsing as archive contents; credentials live only in the OS keychain; host keys (SFTP) are TOFU with a clear fingerprint prompt.
 
+**Remote core is a different axis than remote providers ([ADR-0004](adr/0004-remote-core-topology-ssh-stdio.md)).**
+Phase 5 puts a *remote filesystem into a local core* — the right model for mixed panes
+and local↔remote transfer. The post-MVP remote-core topology (`helm serve --stdio`
+over SSH) puts the *whole core on the remote box* — the right model for managing a
+headless server from a local GUI, with server-side operations that never transit the
+network. They are complementary, not competing; a fully remote core cannot show a
+local pane, so neither replaces the other. Nothing in Phase 5 may assume the core is
+co-located with the frontend. The caveats that gate the eventual build — client-local
+input handling over WAN latency, resumable invalidation-shaped events, client/server
+version skew, and the fact that the payoff is GUI-specific (the TUI already covers
+headless boxes over plain ssh) — are recorded in ADR-0004.
+
 **What we take from Spacedrive, and what we don't (yet):** we take the *feel* — devices and locations appearing in one unified sidebar/menu, browsable instantly, no mode switch. We defer the *library*: Spacedrive's global content index enables cross-device search of offline locations but drags in a database, background indexers, and sync complexity that would starve the MVP. Helm MVP is live-browsing; a later opt-in index (fast cross-location search, offline browsing of NAS metadata) is the natural post-MVP flagship — noted in §6.
 
 ---
@@ -178,6 +190,7 @@ Run spikes early, timeboxed, before their dependent phase commits to an approach
 | R5 | **`unrar` licensing** (freeware license, not FOSS) | Distribution | Isolate behind the VFS provider so it's a build-time feature flag; decide bundling per-channel | Phase 4 |
 | R6 | **Windows long-path + hostile-name edge cases** silently corrupting operations | Data safety | Fixture library covers them from Phase 1; real-FS CI matrix on all OSes from Phase 0 | Continuous |
 | R7 | **Scope creep toward TC parity** | MVP never ships | The §1 out-of-scope table is a contract; additions require removing something or a written decision-log entry | Continuous |
+| R8 | **Foreclosing the remote-core topology** — an `helm-api` addition that assumes same-process (handles, shared memory, callbacks, non-resumable events) silently kills the post-MVP remote core ([ADR-0004](adr/0004-remote-core-topology-ssh-stdio.md)) | Post-MVP flagship option lost | Standing review question on every API change: "could this call cross a socket?"; events stay invalidation-shaped and resumable | Continuous |
 
 ---
 
@@ -206,8 +219,9 @@ Ordered by expected value; each becomes its own planning doc when its time comes
 
 1. **`helm-tui` v1 — the first post-MVP release:** the Phase-3½ skeleton grown to a full daily driver — viewer, search, connection manager, quick filter, theming within terminal constraints, packaged as a single static binary (`cargo install helm-tui`, or scp it to the NAS). One product, two habitats: Helm on the desktop, Helm in every ssh session. This also courts the Midnight Commander audience alongside TC's.
 2. **Cross-location index (the Spacedrive-inspired flagship):** opt-in background indexing of chosen Locations → instant global search, offline NAS browsing, dir-size analytics. The VFS + Locations design already leaves room for it.
-3. **Directory sync/compare** — TC's other killer tool, high demand among power users.
-4. **Cloud providers** (S3, Drive, Dropbox) as VFS providers over the Phase-5 connection layer.
-5. **Plugin/extension API** — only after internal interfaces have survived real-world churn (per ARCHITECTURE §9 phase 6).
-6. **Internal editor**, checksum tools, duplicate finder, FTP if genuinely demanded.
-7. **Portable mode** (config-on-a-stick) — a beloved TC trait worth honoring.
+3. **Remote core over SSH ([ADR-0004](adr/0004-remote-core-topology-ssh-stdio.md)):** `helm serve --stdio` on a headless box, local desktop GUI as thin renderer — server-side ops that never transit the network, op queue survives the client. Launched as `ssh host helm serve`; no ports, no TLS, SSH does auth. **Caveats gate the build** (all detailed in the ADR): keymap data must ship to the client so keystrokes don't cost 2×RTT; events need reconnect/resync semantics; API version skew becomes real; and the payoff is GUI-only — the TUI already covers this over plain ssh — so it waits until the desktop is solid. Distinct from, and complementary to, the Phase-5 remote providers (§3).
+4. **Directory sync/compare** — TC's other killer tool, high demand among power users.
+5. **Cloud providers** (S3, Drive, Dropbox) as VFS providers over the Phase-5 connection layer.
+6. **Plugin/extension API** — only after internal interfaces have survived real-world churn (per ARCHITECTURE §9 phase 6).
+7. **Internal editor**, checksum tools, duplicate finder, FTP if genuinely demanded.
+8. **Portable mode** (config-on-a-stick) — a beloved TC trait worth honoring.

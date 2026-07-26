@@ -250,8 +250,48 @@ Rules:
 
 - The API is **versioned**; `helm-cli` and the desktop frontend are both ordinary consumers.
 - Payloads are bounded by design — no API call can return an unbounded listing (P1 meets P2: this is what keeps Tauri IPC off the hot path).
-- Transport is pluggable: in-process for Tauri and `helm-cli`, potentially a socket later. The API types don't know the transport.
+- Transport is pluggable: in-process for Tauri and `helm-cli`, remote over SSH stdio later (§6.1). The API types don't know the transport.
 - **Definition of done for any feature:** it can be exercised end-to-end through `helm-cli` against a headless core, with tests.
+
+### 6.1 Deployment topologies — remote core (ADR-0004)
+
+The same API contract supports three topologies. Only the first exists in MVP; the
+second is a committed future direction; the third is MVP Phase 5.
+
+1. **In-process** (MVP): desktop, TUI, and CLI link core directly — the API is Rust
+   types first, serialization second.
+2. **Remote core** (post-MVP, ADR-0004): core runs on a headless box as
+   `helm serve --stdio`, launched via `ssh host helm serve`; the local frontend is a
+   thin renderer over the same commands/queries/events. SSH provides auth, encryption,
+   and connection lifecycle — Helm opens no ports and implements no TLS. All listing,
+   sorting, and file operations run server-side; a server-to-server copy never
+   transits the network, and the op queue survives the client disconnecting.
+3. **Remote VFS provider** (MVP Phase 5): core runs locally; SFTP/SMB providers mount
+   remote filesystems into local panes.
+
+**Remote core and remote providers are complementary, not competing.** A fully remote
+core makes *both* panes remote and cannot show a local pane; mixed local↔remote panes
+are the provider model. No single mechanism should be stretched to do both jobs.
+
+**Caveats that the remote-core build must answer** (recorded now so no MVP decision
+forecloses them — full rationale in ADR-0004):
+
+- **Latency vs input handling.** Keymap resolution in-core means 2×RTT per keystroke
+  over a WAN. Keymap *data* ships to the client so key→command resolution and
+  incremental-search input are client-local against the current window — a
+  presentation concern; product rules stay in core, but the line is drawn consciously.
+- **Events can drop.** SSH sessions disconnect where in-process streams cannot.
+  Events must stay invalidation-shaped and resumable; no event may become
+  load-bearing state transfer. Reconnect/resync becomes part of the API contract.
+- **Version skew.** A newer GUI will meet an older remote core; the §8.3 schema
+  snapshots and API versioning shift from discipline to hard requirement.
+- **The payoff is GUI-specific.** The TUI already delivers the headless-box story
+  over plain ssh, in-process on the server. Remote core waits until the desktop app
+  is solid.
+
+**The standing MVP-era obligation** is one review question on every `helm-api`
+addition: *"could this call cross a socket?"* No handles, no shared memory, no
+same-process callbacks.
 
 ---
 
@@ -379,7 +419,7 @@ Phases gate on the founding principles, not on dates:
 3. **Operations** — operation engine, copy/move/delete with queue UI, conflicts, trash via helm-platform. *Exit: full F5/F6/F7/F8 workflows via both UI and `helm-cli`.*
 4. **Archives & search** — zip/7z/tar/rar providers (enter, unpack, pack), Alt+F7 search, F3 viewer. *Exit: archives indistinguishable from directories.*
 5. **Polish & reach** — multi-rename, hotlist/history, themes, command palette maturity, installers/signing/notarization.
-6. **Extension** — SFTP provider, sync tools, and a considered public plugin story — designed *after* the core has proven the interfaces.
+6. **Extension** — SFTP provider, sync tools, remote core serve mode (`helm serve --stdio` over SSH, ADR-0004 — caveats there gate the build), and a considered public plugin story — designed *after* the core has proven the interfaces.
 
 ---
 
@@ -398,5 +438,6 @@ Phases gate on the founding principles, not on dates:
 | 9 | No-panic policy in core crates; typed errors everywhere; `unsafe` requires Miri-clean tests | Adopted (founding, P4) |
 | 10 | Monorepo: one repository, one workspace, all frontends included; the versioned API preserves the option to split later | Adopted (founding) |
 | 11 | `helm-tui` (ratatui) is the committed second frontend, consuming core in-process; TUI skeleton lands during MVP as P2 proof, full TUI is the first post-MVP release | Adopted |
+| 12 | Remote core over SSH stdio is a supported future topology, distinct from remote VFS providers; MVP keeps every API addition socket-clean ([ADR-0004](adr/0004-remote-core-topology-ssh-stdio.md)) | Adopted |
 
 Future significant decisions get an entry here or a linked ADR under `docs/adr/`.
