@@ -19,10 +19,22 @@
 //! ones attach in [`handles`], because a byte budget is spent by chunk writes
 //! that outlive the `write` call.
 //!
+//! # Crash simulation
+//!
+//! [`FaultRule::abandon`] kills an in-flight write at a chosen byte or call,
+//! and [`FakeVfs::inspect`] then reports what survived. That pairing is
+//! **abandon-and-inspect** and nothing more: `ARCHITECTURE.md` §8.1's
+//! checkpoint-level crash-and-restart needs a persisted operation queue to
+//! have checkpoints in, and that arrives with Phase 3A-ii. See
+//! [`StagedWrite`] for why the in-memory half of "no enumerable temporary"
+//! is weaker than the real-filesystem one.
+//!
 //! Behaviour is identical on every platform, including for names a real
 //! filesystem would fold, reject, or normalise: the fake stores exactly the
 //! [`VfsName`] bytes it was given.
 
+#[cfg(test)]
+mod crash_tests;
 #[cfg(test)]
 mod fault_tests;
 mod faults;
@@ -39,8 +51,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use helm_vfs::{
-    Capabilities, DeleteMode, ListOptions, ListingStream, Metadata, ReadHandle, RenameOptions,
-    Result as VfsResult, VPath, VfsProvider, WatchStream, WriteHandle, WriteOptions,
+    Capabilities, DeleteMode, DirEntry, ListOptions, ListingStream, Metadata, ReadHandle,
+    RenameOptions, Result as VfsResult, VPath, VfsProvider, WatchStream, WriteHandle, WriteOptions,
 };
 
 pub use faults::{Fault, FaultReport, FaultRule, OpKind};
@@ -52,6 +64,48 @@ use faults::{CallOutcome, FaultSchedule};
 use handles::StagedWriteSink;
 use model::{Key, Node, Tree};
 use util::lock_or_recover;
+
+/// One write that has been opened and neither published nor abandoned.
+///
+/// This is the fake's counterpart to the temporary a real provider stages
+/// into. The two are **not** equivalent, and the difference is the whole
+/// reason this type exists rather than a `list` assertion: on a real
+/// filesystem the leftover is a directory entry a caller could enumerate,
+/// whereas here it is unreachable by any operation by construction (see
+/// `fake_vfs/model.rs`). Proving "no enumerable temporary survives" is therefore
+/// `LocalProvider`'s job, not this one's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StagedWrite {
+    /// Where the handle would have published, had it completed.
+    pub dest: VPath,
+    /// How many bytes it has accepted so far.
+    pub bytes: u64,
+}
+
+/// What one directory of the medium holds — published **and** staged.
+///
+/// Returned by [`FakeVfs::inspect`]. Both halves are present because either
+/// alone is a half-truth: a clean listing says nothing about a staging slot
+/// that leaked, and an empty staging area says nothing about a destination
+/// that got published when it should not have been.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MediumSnapshot {
+    /// Published entries, exactly as [`VfsProvider::list`] yields them.
+    pub published: Vec<DirEntry>,
+    /// In-flight writes destined for this directory, in the order their
+    /// handles were opened.
+    pub staged: Vec<StagedWrite>,
+}
+
+impl MediumSnapshot {
+    /// Published entry names, in listing order.
+    pub fn names(&self) -> Vec<String> {
+        self.published
+            .iter()
+            .map(|entry| entry.name.display())
+            .collect()
+    }
+}
 
 /// Deterministic in-memory [`VfsProvider`] for tests.
 #[derive(Debug)]
@@ -95,7 +149,9 @@ impl FakeVfs {
         }
     }
 
-    /// Load a tree from the TOML fixture schema documented in [`fixture`].
+    /// Load a tree from the TOML fixture schema documented in
+    /// `fake_vfs/fixture.rs` (a private module, so the schema is described
+    /// there rather than linkable from here) and in `docs/core-guide.md`.
     pub fn from_toml(toml_src: &str) -> Result<Self, FakeVfsError> {
         fixture::from_toml(toml_src)
     }
@@ -159,6 +215,40 @@ impl FakeVfs {
         lock_or_recover(&self.tree).staged_write_count()
     }
 
+    /// Everything `dir` holds: its published entries, and any write still in
+    /// flight towards it.
+    ///
+    /// This is the inspection half of abandon-and-inspect — after a simulated
+    /// crash a test asserts *what* survived, not merely how much. It is
+    /// deliberately **out of band**: it does not consult the fault schedule,
+    /// so a rule that fails `list` cannot also blind the assertion checking
+    /// what that failure left behind.
+    ///
+    /// # Errors
+    ///
+    /// The same as [`VfsProvider::list`] for `dir`: [`VfsError::NotFound`] if
+    /// it does not exist, [`VfsError::NotADirectory`] if it is not a
+    /// directory.
+    ///
+    /// [`VfsError::NotFound`]: helm_vfs::VfsError::NotFound
+    /// [`VfsError::NotADirectory`]: helm_vfs::VfsError::NotADirectory
+    pub fn inspect(&self, dir: &VPath) -> VfsResult<MediumSnapshot> {
+        let tree = lock_or_recover(&self.tree);
+        let published = tree.children(dir)?;
+        let parent = dir.segments();
+        let staged = tree
+            .staged_writes()
+            .filter(|staged| {
+                staged.dest.len() == parent.len() + 1 && staged.dest[..parent.len()] == *parent
+            })
+            .map(|staged| StagedWrite {
+                dest: VPath::from_segments(staged.dest.clone()),
+                bytes: staged.bytes.len() as u64,
+            })
+            .collect();
+        Ok(MediumSnapshot { published, staged })
+    }
+
     /// Get (creating if needed) the [`WatchScript`] for `path`.
     ///
     /// Call this before or after [`VfsProvider::watch`] on the same path —
@@ -181,7 +271,7 @@ impl VfsProvider for FakeVfs {
     /// Every flag is `true`, and each one is an obligation the tests in this
     /// module discharge against the contract on [`VfsProvider`] — including
     /// `atomic_publish`, which the fake honours by staging content outside
-    /// the node map entirely (see [`model`]).
+    /// the node map entirely (see `fake_vfs/model.rs`).
     fn capabilities(&self) -> Capabilities {
         Capabilities {
             list: true,

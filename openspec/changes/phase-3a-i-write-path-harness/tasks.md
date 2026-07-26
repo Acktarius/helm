@@ -25,10 +25,10 @@
 
 ## 4. Crash-simulation substrate
 
-- [ ] 4.1 Add abandon-at-a-chosen-point for in-flight writes (after N bytes or N calls)
-- [ ] 4.2 Add medium inspection so a test can assert exactly what survived, including stray temporaries
-- [ ] 4.3 Test: abandoning mid-write leaves nothing at the destination; abandoning over an existing file leaves the original intact and complete
-- [ ] 4.4 Document the scope honestly — abandon-and-inspect, **not** §8.1's checkpoint-level crash-and-restart, which needs the persisted queue from 3A-ii
+- [x] 4.1 Add abandon-at-a-chosen-point for in-flight writes (after N bytes or N calls)
+- [x] 4.2 Add medium inspection so a test can assert exactly what survived, including stray temporaries
+- [x] 4.3 Test: abandoning mid-write leaves nothing at the destination; abandoning over an existing file leaves the original intact and complete
+- [x] 4.4 Document the scope honestly — abandon-and-inspect, **not** §8.1's checkpoint-level crash-and-restart, which needs the persisted queue from 3A-ii
 
 ## 5. Conformance suite
 

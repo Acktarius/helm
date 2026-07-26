@@ -12,7 +12,7 @@
 //! ```text
 //! FaultRule = effect  ×  target(op kind, scope)  ×  trigger
 //!
-//! effect  : Fail(VfsError) | ShortWrite(cap) | Delay(Duration)
+//! effect  : Fail(VfsError) | ShortWrite(cap) | Delay(Duration) | Abandon
 //! scope   : one path | the Nth path this op kind touches | any path
 //! trigger : after N calls | after N bytes
 //! ```
@@ -35,13 +35,14 @@
 //! *fired* — a schedule that silently never matched (wrong path spelling,
 //! wrong operation kind) otherwise looks exactly like a passing test.
 //!
-//! # Where the next groups attach
+//! # Crash simulation
 //!
-//! Group 4's crash substrate — abandon an in-flight write at a chosen byte or
-//! call — is another [`Effect`] evaluated by [`FaultSchedule::before_chunk`]:
-//! it needs the same (path, occurrence, byte offset) addressing this module
-//! already computes, and differs only in asking the sink to `abandon` rather
-//! than to fail or truncate.
+//! [`Effect::Abandon`] is the crash substrate: it reuses the same (path,
+//! occurrence, byte offset) addressing as every other effect and differs in
+//! what it asks the sink to do — die rather than fail. The distinction is not
+//! cosmetic, and [`ChunkOutcome`] spells it out: a *failure* leaves the handle
+//! live, so a caller can still `finish()` and publish what landed; an
+//! *abandonment* kills it, so nothing can publish afterwards.
 
 use std::fmt;
 use std::time::Duration;
@@ -148,6 +149,28 @@ enum Effect {
     /// on every runner. Time in this harness moves only when something steps
     /// `TestClock` — the test, or this effect.
     Delay(Duration),
+    /// Kill the write handle where it stands: discard everything staged and
+    /// refuse every later call on it, including `finish`.
+    ///
+    /// This is what separates a simulated crash from a scheduled failure. A
+    /// [`Self::Fail`] leaves the handle live — the caller may still publish
+    /// the bytes that landed, which is exactly what a process that survived
+    /// an `ENOSPC` would do. A crashed process publishes nothing, ever, and a
+    /// substrate that could not express that difference would let a test
+    /// assert "the destination is absent" without ever proving the handle
+    /// was actually dead.
+    Abandon,
+}
+
+/// A rule outcome that ends the chunk without accepting a byte.
+///
+/// Carried out of the evaluation loop with the index of the rule that
+/// produced it, so the "first rule in insertion order wins" tie-break stays
+/// total across both terminal effects rather than each having its own slot
+/// and an ad-hoc comparison between them.
+enum Terminal {
+    Fail(VfsError),
+    Abandon,
 }
 
 /// One scheduled fault: an effect, a target, and a firing point.
@@ -197,9 +220,33 @@ impl FaultRule {
     }
 
     /// Charge `delay` of simulated time to the injected clock each time `op`
-    /// runs. See [`Effect::Delay`] for why nothing sleeps.
+    /// runs.
+    ///
+    /// Nothing sleeps. `VfsProvider` is synchronous and the engine owns the
+    /// threads (ADR-0005), so a delay that blocked would burn wall-clock time
+    /// on every runner. Time here moves only when something steps
+    /// [`FakeVfs::clock`](super::FakeVfs::clock) — the test, or this effect.
     pub fn delay(op: OpKind, delay: Duration) -> Self {
         Self::new(op, Effect::Delay(delay))
+    }
+
+    /// Simulate a process that died mid-write: discard everything staged and
+    /// refuse every later call on the handle, `finish` included.
+    ///
+    /// This is what separates a simulated crash from a scheduled failure.
+    /// [`Self::fail`] leaves the handle live — the caller may still publish
+    /// the bytes that landed, which is exactly what a process that survived
+    /// an `ENOSPC` would do. A crashed process publishes nothing, ever, and a
+    /// test asserting only "the destination is absent" would pass for both.
+    ///
+    /// Always targets [`OpKind::WriteChunk`], so the firing point is
+    /// addressed the same way a failure is — `.after_bytes(n)` for "the
+    /// process died at byte n", `.after_calls(n)` for "on the n+1th chunk".
+    /// There is deliberately no way to abandon at handle-open: a handle that
+    /// never accepted a byte has nothing to abandon, and `write` failing is
+    /// already expressible as [`Self::fail`].
+    pub fn abandon() -> Self {
+        Self::new(OpKind::WriteChunk, Effect::Abandon)
     }
 
     /// Narrow the rule to one path.
@@ -224,7 +271,12 @@ impl FaultRule {
         self
     }
 
-    /// Let this many bytes be accepted first. See [`Trigger::AfterBytes`].
+    /// Let this many bytes be accepted first.
+    ///
+    /// Bytes are only ever counted for [`OpKind::WriteChunk`], so a byte
+    /// trigger on any other operation never fires — and shows up in
+    /// [`FakeVfs::unfired_faults`](super::FakeVfs::unfired_faults) rather than
+    /// passing silently.
     #[must_use]
     pub fn after_bytes(mut self, bytes: u64) -> Self {
         self.trigger = Trigger::AfterBytes(bytes);
@@ -266,6 +318,7 @@ impl FaultRule {
             Effect::Fail(err) => format!("fail with {err:?}"),
             Effect::ShortWrite(cap) => format!("accept at most {cap} bytes of"),
             Effect::Delay(d) => format!("charge {d:?} to the clock on"),
+            Effect::Abandon => "abandon the handle during".to_owned(),
         };
         let scope = match &self.scope {
             Scope::Path(path) => path.display(),
@@ -318,7 +371,12 @@ pub(crate) enum CallOutcome {
 pub(crate) enum ChunkOutcome {
     /// Accept exactly this many bytes of what was offered. Never zero.
     Accept(usize),
+    /// Return this error, leaving the handle live — the caller may still
+    /// `finish` and publish the bytes that landed before it.
     Fail(VfsError),
+    /// Die: discard what was staged and refuse everything afterwards. See
+    /// [`Effect::Abandon`] for why this is not a [`Self::Fail`].
+    Abandon,
 }
 
 /// The scheduled faults, in insertion order.
@@ -381,8 +439,13 @@ impl FaultSchedule {
                     delay += *d;
                     rule.fired += 1;
                 }
-                // Only a chunk write has bytes to shorten.
-                Effect::ShortWrite(_) => {}
+                // Neither has anything to act on in a whole call: only a chunk
+                // write has bytes to shorten, and only an open write handle
+                // can be abandoned. `FaultRule::{short_write,abandon}` both
+                // pin themselves to `OpKind::WriteChunk`, so a rule reaching
+                // here with either effect never matched what it was aimed at
+                // and shows up unfired.
+                Effect::ShortWrite(_) | Effect::Abandon => {}
             }
         }
 
@@ -401,12 +464,14 @@ impl FaultSchedule {
     ///
     /// A byte budget both *caps* the accept that would cross it and *fires*
     /// on the call after it is spent, which is what "accepts N bytes and then
-    /// returns the scheduled typed error" means.
+    /// returns the scheduled typed error" means — and equally what "the
+    /// process died at byte N" means for [`Effect::Abandon`], which is
+    /// addressed identically.
     pub(crate) fn before_chunk(&mut self, dest: &VPath, offered: usize) -> ChunkOutcome {
         let mut matched: Vec<usize> = Vec::new();
         let mut shortened: Vec<usize> = Vec::new();
         // Carried, not looked up again — see [`Self::before_call`].
-        let mut failure: Option<(usize, VfsError)> = None;
+        let mut terminal: Option<(usize, Terminal)> = None;
         let mut cap = offered;
         let mut delay = Duration::ZERO;
 
@@ -435,7 +500,12 @@ impl FaultSchedule {
                 continue;
             }
             match &rule.effect {
-                Effect::Fail(err) => failure = failure.or_else(|| Some((index, err.clone()))),
+                Effect::Fail(err) => {
+                    terminal = terminal.or_else(|| Some((index, Terminal::Fail(err.clone()))));
+                }
+                Effect::Abandon => {
+                    terminal = terminal.or(Some((index, Terminal::Abandon)));
+                }
                 Effect::ShortWrite(c) => {
                     cap = cap.min(*c);
                     shortened.push(index);
@@ -449,10 +519,13 @@ impl FaultSchedule {
 
         self.charge(delay);
 
-        if let Some((index, err)) = failure {
+        if let Some((index, outcome)) = terminal {
             self.rules[index].fired += 1;
             // Nothing was accepted, so no rule's byte counter advances.
-            return ChunkOutcome::Fail(err);
+            return match outcome {
+                Terminal::Fail(err) => ChunkOutcome::Fail(err),
+                Terminal::Abandon => ChunkOutcome::Abandon,
+            };
         }
 
         // The single place the accept is floored and capped: `WriteHandle::write`

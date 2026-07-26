@@ -6,7 +6,10 @@ mod hostile;
 mod stress;
 
 pub use clock::TestClock;
-pub use fake_vfs::{FakeVfs, FakeVfsBuilder, FakeVfsError, Fault, WatchScript};
+pub use fake_vfs::{
+    FakeVfs, FakeVfsBuilder, FakeVfsError, Fault, FaultReport, FaultRule, MediumSnapshot, OpKind,
+    StagedWrite, WatchScript,
+};
 pub use hostile::{
     apply_to_fake, fixtures, materialize, Applicability, AppliedFixture, HostileFixture, Os,
 };

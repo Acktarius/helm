@@ -2,8 +2,8 @@
 //!
 //! Both are thin adapters over [`Tree`](super::model::Tree): the write sink
 //! never touches the published node map, it only feeds a staging slot and
-//! then asks the tree to publish it. That separation is what makes group 4's
-//! "abandon at a chosen byte" a matter of dropping the handle early rather
+//! then asks the tree to publish it. That separation is what makes
+//! "abandon at a chosen byte" a matter of dropping the staging slot rather
 //! than of unwinding half-applied state.
 
 use std::sync::{Arc, Mutex};
@@ -91,6 +91,22 @@ impl StagedWriteSink {
             message: "write handle used after it was completed or abandoned".to_owned(),
         }
     }
+
+    /// What a scheduled [`Effect::Abandon`](super::faults::FaultRule::abandon)
+    /// hands back to the caller.
+    ///
+    /// A crashed process gets no return value at all; the test process
+    /// survives, so it gets an error saying which handle died. Distinct text
+    /// from [`Self::spent`] so a test can tell the crash itself apart from a
+    /// later call on the corpse.
+    fn crashed(dest: &VPath) -> VfsError {
+        VfsError::Other {
+            message: format!(
+                "simulated crash: the write handle for {} was abandoned mid-write",
+                dest.display()
+            ),
+        }
+    }
 }
 
 impl WriteSink for StagedWriteSink {
@@ -106,12 +122,22 @@ impl WriteSink for StagedWriteSink {
             // a call the schedule should charge for.
             return Ok(0);
         }
-        // The schedule lock is released before the tree lock is taken.
-        let accepted = match lock_or_recover(&self.faults).before_chunk(&self.dest, buf.len()) {
-            ChunkOutcome::Fail(err) => return Err(err),
-            ChunkOutcome::Accept(accepted) => accepted,
-        };
-        lock_or_recover(&self.tree).stage_bytes(self.stage, &buf[..accepted])
+        // Bound before the match so the schedule lock is released before any
+        // arm takes the tree lock.
+        let outcome = lock_or_recover(&self.faults).before_chunk(&self.dest, buf.len());
+        match outcome {
+            ChunkOutcome::Fail(err) => Err(err),
+            ChunkOutcome::Abandon => {
+                // The whole crash: the staging slot goes, and `live` goes with
+                // it, so `finish` can no longer publish. A scheduled *failure*
+                // deliberately does neither.
+                self.abandon();
+                Err(Self::crashed(&self.dest))
+            }
+            ChunkOutcome::Accept(accepted) => {
+                lock_or_recover(&self.tree).stage_bytes(self.stage, &buf[..accepted])
+            }
+        }
     }
 
     fn finish(&mut self) -> VfsResult<()> {

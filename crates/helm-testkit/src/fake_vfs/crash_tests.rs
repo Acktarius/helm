@@ -1,0 +1,425 @@
+//! Crash simulation: abandoning an in-flight write, and inspecting what
+//! survived.
+//!
+//! # What this substrate is, and what it is not
+//!
+//! This is **abandon-and-inspect**: a test names the instant a write dies —
+//! after N bytes or after N calls — and then asserts exactly what the medium
+//! holds afterwards, published entries and leftover staging alike.
+//!
+//! It is **not** `ARCHITECTURE.md` §8.1's crash-and-restart simulation.
+//! Killing the engine at every persisted checkpoint and restarting it needs a
+//! persisted operation queue to have checkpoints *in*, and that queue arrives
+//! with Phase 3A-ii. Nothing here restarts anything; the process under test
+//! never dies, only a handle does.
+//!
+//! One further limit worth stating where it cannot be missed: in this fake a
+//! leaked staging slot is unreachable by every operation **by construction**,
+//! because staged bytes never enter the node map. That makes "no enumerable
+//! temporary" true here for a reason that says nothing about a real
+//! filesystem, where the same leftover would be an ordinary directory entry.
+//! The assertion that actually earns that claim is `LocalProvider`'s (group
+//! 6); [`FakeVfs::inspect`] exists so the in-memory half is at least
+//! *checked* rather than assumed.
+
+use helm_vfs::{ListOptions, VPath, VfsError, VfsProvider, WriteOptions};
+
+use super::{FakeVfs, FaultRule, StagedWrite};
+
+fn vp(path: &str) -> VPath {
+    VPath::parse(path).expect("valid test path")
+}
+
+/// Names visible in `dir`'s listing, in listing order.
+fn listing(vfs: &FakeVfs, dir: &str) -> Vec<String> {
+    vfs.list(&vp(dir), ListOptions::default())
+        .expect("list must succeed")
+        .map(|entry| entry.expect("entry").name.display())
+        .collect()
+}
+
+fn read_all(vfs: &FakeVfs, path: &str) -> Vec<u8> {
+    vfs.read(&vp(path))
+        .expect("read must succeed")
+        .read_to_end()
+        .expect("read to end")
+}
+
+fn write_all(vfs: &FakeVfs, path: &str, bytes: &[u8]) {
+    let mut handle = vfs
+        .write(&vp(path), WriteOptions::default())
+        .expect("write must open");
+    handle.write_all(bytes).expect("write_all");
+    handle.finish().expect("finish must publish");
+}
+
+/// Assert every scheduled fault fired, naming the ones that did not.
+fn assert_all_fired(vfs: &FakeVfs) {
+    let unfired = vfs.unfired_faults();
+    assert!(
+        unfired.is_empty(),
+        "scheduled faults that never fired: {unfired:?}"
+    );
+}
+
+fn denied() -> VfsError {
+    VfsError::Other {
+        message: "injected denial".to_owned(),
+    }
+}
+
+// ------------------------------------------------- abandoning mid-write ---
+
+/// The headline scenario: a write dies at a chosen byte, and the destination
+/// never appears — not in a listing, not to `metadata`, not to `read`, and not
+/// as a leftover staging slot.
+#[test]
+fn abandoning_mid_write_leaves_nothing_at_the_destination() {
+    let vfs = FakeVfs::builder().dir("/").build();
+    let dest = vp("/dies.bin");
+    vfs.schedule(FaultRule::abandon().on_path(&dest).after_bytes(4));
+
+    let mut handle = vfs
+        .write(&dest, WriteOptions::default())
+        .expect("write must open");
+    assert_eq!(
+        handle
+            .write(b"0123456789")
+            .expect("the budget is not spent"),
+        4,
+        "the accept must stop exactly on the byte the crash was scheduled at"
+    );
+    assert!(
+        matches!(handle.write(b"456789"), Err(VfsError::Other { .. })),
+        "the next chunk is where the process died"
+    );
+    assert!(
+        handle.finish().is_err(),
+        "a crashed handle must not be able to publish"
+    );
+
+    assert!(matches!(
+        vfs.metadata(&dest),
+        Err(VfsError::NotFound { .. })
+    ));
+    assert!(matches!(vfs.read(&dest), Err(VfsError::NotFound { .. })));
+    let snapshot = vfs.inspect(&vp("/")).expect("inspect");
+    assert_eq!(snapshot.names(), Vec::<String>::new());
+    assert_eq!(
+        snapshot.staged,
+        Vec::new(),
+        "the staging slot must be released, not merely unreachable"
+    );
+    assert_eq!(vfs.in_flight_writes(), 0);
+
+    assert_eq!(vfs.fault_reports()[0].fired, 1, "a crash fires once");
+    assert_all_fired(&vfs);
+}
+
+/// The distinction that makes "crash" a different word from "failure", tested
+/// at the identical firing point so nothing else can explain the difference.
+///
+/// A scheduled failure leaves the handle **live**: a caller that survived an
+/// `ENOSPC` can still publish the bytes that landed, and group 3's
+/// `a_byte_budget_accepts_exactly_n_bytes_and_then_fails` does exactly that.
+/// A crash must not offer that. A test asserting only "the destination is
+/// absent" would pass for both, which is why this one asserts the *published
+/// content* on each side.
+#[test]
+fn a_failure_leaves_the_handle_publishable_and_a_crash_does_not() {
+    // Failure: four bytes land, and `finish` publishes them.
+    let survived = FakeVfs::builder().dir("/").build();
+    let dest = vp("/survived.bin");
+    survived.schedule(
+        FaultRule::fail(super::OpKind::WriteChunk, denied())
+            .on_path(&dest)
+            .after_bytes(4),
+    );
+    let mut handle = survived
+        .write(&dest, WriteOptions::default())
+        .expect("write must open");
+    assert_eq!(handle.write(b"0123456789").expect("accept"), 4);
+    assert!(handle.write(b"456789").is_err());
+    handle
+        .finish()
+        .expect("a failure leaves the handle able to publish what landed");
+    assert_eq!(read_all(&survived, "/survived.bin"), b"0123");
+    assert_all_fired(&survived);
+
+    // Crash: the same four bytes land, and then nothing can publish them.
+    let crashed = FakeVfs::builder().dir("/").build();
+    let dest = vp("/crashed.bin");
+    crashed.schedule(FaultRule::abandon().on_path(&dest).after_bytes(4));
+    let mut handle = crashed
+        .write(&dest, WriteOptions::default())
+        .expect("write must open");
+    assert_eq!(handle.write(b"0123456789").expect("accept"), 4);
+    assert!(handle.write(b"456789").is_err());
+    assert!(
+        handle.finish().is_err(),
+        "the four bytes that landed must not be publishable after a crash"
+    );
+    assert!(matches!(
+        crashed.metadata(&vp("/crashed.bin")),
+        Err(VfsError::NotFound { .. })
+    ));
+    assert_eq!(listing(&crashed, "/"), Vec::<String>::new());
+    assert_all_fired(&crashed);
+}
+
+/// A second handle opened after the crash still works: the process is dead,
+/// not the provider. Without this, "no subsequent call can publish" would be
+/// satisfiable by wedging the whole `FakeVfs`.
+#[test]
+fn a_crash_kills_one_handle_and_not_the_destination_itself() {
+    let vfs = FakeVfs::builder().dir("/").build();
+    let dest = vp("/retried.bin");
+    vfs.schedule(FaultRule::abandon().on_path(&dest).after_calls(0));
+
+    let mut doomed = vfs
+        .write(&dest, WriteOptions::default())
+        .expect("write must open");
+    assert!(doomed.write(b"lost").is_err());
+    assert!(doomed.finish().is_err());
+
+    // The rule fires from the first chunk of every handle, so the retry can
+    // only publish by writing nothing at all — which is precisely a caller
+    // that recovered rather than a provider that healed.
+    let retry = vfs
+        .write(&dest, WriteOptions::default())
+        .expect("the provider is still usable");
+    retry.finish().expect("a fresh handle can still publish");
+
+    assert_eq!(read_all(&vfs, "/retried.bin"), b"");
+    assert_eq!(listing(&vfs, "/"), vec!["retried.bin".to_owned()]);
+    assert_all_fired(&vfs);
+}
+
+/// A crash and a failure aimed at the same chunk are both terminal, so one
+/// has to lose. Insertion order is the only tie-break the schedule has, and
+/// an undecided winner here would make 3A-ii's mixed matrix fire differently
+/// between runs. `unfired_faults` is deliberately not asserted empty: the
+/// loser genuinely never applies, and each report is checked instead.
+#[test]
+fn between_a_crash_and_a_failure_on_one_chunk_the_first_scheduled_wins() {
+    let dest = vp("/contested.bin");
+
+    // Crash scheduled first: the handle dies, so nothing can publish.
+    let crash_first = FakeVfs::builder().dir("/").build();
+    crash_first.schedule(FaultRule::abandon().on_path(&dest));
+    crash_first.schedule(
+        FaultRule::fail(super::OpKind::WriteChunk, denied())
+            .on_path(&dest)
+            .after_calls(0),
+    );
+    let mut handle = crash_first
+        .write(&dest, WriteOptions::default())
+        .expect("write must open");
+    assert!(handle.write(b"x").is_err());
+    assert!(handle.finish().is_err(), "the crash won");
+    assert!(matches!(
+        crash_first.metadata(&dest),
+        Err(VfsError::NotFound { .. })
+    ));
+    let reports = crash_first.fault_reports();
+    assert_eq!((reports[0].fired, reports[1].fired), (1, 0));
+
+    // Failure scheduled first: the handle survives, so it still publishes.
+    let fail_first = FakeVfs::builder().dir("/").build();
+    fail_first.schedule(
+        FaultRule::fail(super::OpKind::WriteChunk, denied())
+            .on_path(&dest)
+            .after_calls(0),
+    );
+    fail_first.schedule(FaultRule::abandon().on_path(&dest));
+    let mut handle = fail_first
+        .write(&dest, WriteOptions::default())
+        .expect("write must open");
+    assert!(handle.write(b"x").is_err());
+    handle
+        .finish()
+        .expect("the failure won, so the handle lives");
+    assert_eq!(read_all(&fail_first, "/contested.bin"), b"");
+    let reports = fail_first.fault_reports();
+    assert_eq!((reports[0].fired, reports[1].fired), (1, 0));
+}
+
+/// The other half of 4.1's "after N bytes **or** N calls", and the proof that
+/// staged bytes are observable while a write is still in flight: the byte
+/// count climbs chunk by chunk, then the crash takes the whole slot.
+#[test]
+fn a_crash_scheduled_after_two_calls_dies_on_the_third_chunk() {
+    let vfs = FakeVfs::builder().dir("/").build();
+    let dest = vp("/counted.bin");
+    vfs.schedule(FaultRule::abandon().on_path(&dest).after_calls(2));
+
+    let mut handle = vfs
+        .write(&dest, WriteOptions::default())
+        .expect("write must open");
+    for expected in [3u64, 6] {
+        handle
+            .write_all(b"abc")
+            .expect("the call budget is not spent");
+        assert_eq!(
+            vfs.inspect(&vp("/")).expect("inspect").staged,
+            vec![StagedWrite {
+                dest: dest.clone(),
+                bytes: expected,
+            }],
+            "an in-flight write must be inspectable, with the bytes it has taken"
+        );
+    }
+
+    assert!(
+        matches!(handle.write(b"abc"), Err(VfsError::Other { .. })),
+        "the third chunk is where the process died"
+    );
+    assert!(handle.finish().is_err());
+
+    let snapshot = vfs.inspect(&vp("/")).expect("inspect");
+    assert_eq!(snapshot.names(), Vec::<String>::new());
+    assert_eq!(snapshot.staged, Vec::new());
+    assert_all_fired(&vfs);
+}
+
+// -------------------------------------------- abandoning over a survivor ---
+
+/// A crashed overwrite must leave the previous content readable **in full** —
+/// not truncated to the bytes the doomed write had taken, and not a mixture.
+#[test]
+fn abandoning_over_an_existing_file_leaves_the_original_intact_and_complete() {
+    let vfs = FakeVfs::builder().dir("/").build();
+    let original = b"the original content, comfortably longer than the replacement";
+    write_all(&vfs, "/a.txt", original);
+    let dest = vp("/a.txt");
+    vfs.schedule(FaultRule::abandon().on_path(&dest).after_bytes(5));
+
+    let mut handle = vfs
+        .write(&dest, WriteOptions::default())
+        .expect("write must open");
+    assert!(
+        handle.write_all(b"REPLACEMENT").is_err(),
+        "the overwrite must die partway"
+    );
+    assert!(handle.finish().is_err());
+
+    assert_eq!(
+        read_all(&vfs, "/a.txt"),
+        original,
+        "an abandoned overwrite must not disturb a byte of the original"
+    );
+    let snapshot = vfs.inspect(&vp("/")).expect("inspect");
+    assert_eq!(snapshot.names(), vec!["a.txt".to_owned()]);
+    assert_eq!(snapshot.published[0].metadata.size, original.len() as u64);
+    assert_eq!(snapshot.staged, Vec::new());
+    assert_all_fired(&vfs);
+}
+
+// ------------------------------------------------------ medium inspection ---
+
+/// Inspection is the point of the substrate, so it has to be able to *find* a
+/// leftover, not only report its absence. In flight, the snapshot names every
+/// pending destination and how far it got, in the order the handles were
+/// opened; once they are gone, it says so.
+#[test]
+fn inspection_names_pending_writes_in_open_order_and_scopes_them_to_one_directory() {
+    let vfs = FakeVfs::builder().dir("/").dir("/sub").build();
+    write_all(&vfs, "/existing.txt", b"kept");
+
+    let mut first = vfs
+        .write(&vp("/pending-a.bin"), WriteOptions::default())
+        .expect("open a");
+    let mut second = vfs
+        .write(&vp("/pending-b.bin"), WriteOptions::default())
+        .expect("open b");
+    let mut nested = vfs
+        .write(&vp("/sub/pending-c.bin"), WriteOptions::default())
+        .expect("open c");
+    first.write_all(b"ab").expect("write a");
+    second.write_all(b"cdefg").expect("write b");
+    nested.write_all(b"hij").expect("write c");
+
+    let root = vfs.inspect(&vp("/")).expect("inspect root");
+    assert_eq!(
+        root.names(),
+        vec!["sub".to_owned(), "existing.txt".to_owned()],
+        "an in-flight write must not appear as a published entry"
+    );
+    assert_eq!(
+        root.staged,
+        vec![
+            StagedWrite {
+                dest: vp("/pending-a.bin"),
+                bytes: 2,
+            },
+            StagedWrite {
+                dest: vp("/pending-b.bin"),
+                bytes: 5,
+            },
+        ],
+        "pending writes are reported in the order their handles were opened"
+    );
+
+    // Scoped to the directory asked about: the nested write belongs to /sub.
+    let sub = vfs.inspect(&vp("/sub")).expect("inspect sub");
+    assert_eq!(sub.names(), Vec::<String>::new());
+    assert_eq!(
+        sub.staged,
+        vec![StagedWrite {
+            dest: vp("/sub/pending-c.bin"),
+            bytes: 3,
+        }]
+    );
+
+    drop(first);
+    drop(second);
+    drop(nested);
+
+    let after = vfs.inspect(&vp("/")).expect("inspect root");
+    assert_eq!(
+        after.names(),
+        vec!["sub".to_owned(), "existing.txt".to_owned()],
+        "the medium must hold exactly what it held before the abandoned writes"
+    );
+    assert_eq!(after.staged, Vec::new());
+    assert_eq!(
+        vfs.inspect(&vp("/sub")).expect("inspect sub").staged,
+        Vec::new()
+    );
+    assert_eq!(vfs.in_flight_writes(), 0);
+}
+
+/// Inspection reports the medium, not the schedule: a fault that fails `list`
+/// must not also silence the assertion that checks what that failure left.
+#[test]
+fn inspection_is_out_of_band_and_a_list_fault_does_not_blind_it() {
+    let vfs = FakeVfs::builder().dir("/").build();
+    write_all(&vfs, "/kept.txt", b"kept");
+    vfs.schedule(FaultRule::fail(super::OpKind::List, denied()).on_path(&vp("/")));
+
+    assert!(vfs.list(&vp("/"), ListOptions::default()).is_err());
+    assert_eq!(
+        vfs.inspect(&vp("/"))
+            .expect("inspect must not consult the schedule")
+            .names(),
+        vec!["kept.txt".to_owned()]
+    );
+    assert_all_fired(&vfs);
+}
+
+/// Inspecting a path that is not an enumerable directory reports the same
+/// typed errors `list` does, rather than an empty snapshot that would read as
+/// "nothing survived".
+#[test]
+fn inspecting_a_missing_path_or_a_file_is_a_typed_error_not_an_empty_snapshot() {
+    let vfs = FakeVfs::builder().dir("/").file("/a.txt", 3).build();
+
+    assert!(matches!(
+        vfs.inspect(&vp("/ghost")),
+        Err(VfsError::NotFound { .. })
+    ));
+    assert!(matches!(
+        vfs.inspect(&vp("/a.txt")),
+        Err(VfsError::NotADirectory { .. })
+    ));
+}

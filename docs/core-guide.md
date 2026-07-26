@@ -302,10 +302,13 @@ path fails, *when* it starts failing, and what failing means.
 ```text
 FaultRule = effect  ×  target(op kind, scope)  ×  trigger
 
-effect  : fail(op, err) | short_write(cap) | delay(op, duration)
+effect  : fail(op, err) | short_write(cap) | delay(op, duration) | abandon()
 scope   : .on_path(p) | .on_nth_path(n) | (default) any path
 trigger : .after_calls(n) | .after_bytes(n) | (default) from the first call
 ```
+
+Each line below is its own illustration — see the note after the block before
+scheduling several at once.
 
 ```rust
 let vfs = FakeVfs::builder().dir("/").build();
@@ -333,13 +336,21 @@ offered to an open one. Scoping is by (path, op kind), so failing `write` on
 a path leaves `read`, `list` and `metadata` on it working — which is what
 makes "fail the copy's write while its read proceeds" testable.
 
+**`on_nth_path(n)` counts per rule, not per `FakeVfs`.** The ordinal is over
+the distinct paths *that rule* has seen for its own operation kind, from the
+moment it was scheduled. So scheduling the `on_nth_path(4)` example alongside
+the `short_write` one above and then writing `dest` first makes `dest` the
+first path, and the rule lands on the third file the reader meant, not the
+fourth. Give a sequence rule its own fixture, or count the writes the whole
+scenario performs.
+
 **Assert that the fault actually fired.** A schedule that never matched — a
 misspelt path, the wrong op kind — otherwise looks exactly like a passing
 test:
 
 ```rust
 assert!(vfs.unfired_faults().is_empty(), "{:?}", vfs.unfired_faults());
-assert_eq!(vfs.fault_reports()[0].fired, 2);
+assert_eq!(vfs.fault_reports()[0].fired, 2); // as often as your scenario should fire it
 ```
 
 `Fault::Error` is retained as sugar: `vfs.inject(&path, Fault::Error(err))` is
@@ -348,6 +359,65 @@ assert_eq!(vfs.fault_reports()[0].fired, 2);
 Per-entry errors during enumeration are *recorded*, not fatal — check
 `session.error_count()` / `session.first_error()`. A directory with one
 unreadable entry still lists the rest.
+
+### Crash simulation — abandon and inspect
+
+`FaultRule::abandon()` simulates a process that died mid-write. It is
+addressed exactly like a failure — `.after_bytes(n)` for "died at byte n",
+`.after_calls(n)` for "died on the n+1th chunk" — and differs in what it does
+to the handle:
+
+| | the chunk that fires | afterwards |
+|---|---|---|
+| `fail(WriteChunk, err)` | returns `err` | the handle is **live**; `finish()` still publishes what landed |
+| `abandon()` | returns a "simulated crash" error | the handle is **dead**; every later call, `finish()` included, fails and nothing is ever published |
+
+That difference is the whole point. A caller that survived an `ENOSPC` may
+legitimately publish the bytes it got; a caller that was killed may not, and a
+test asserting only "the destination is absent" would pass for both.
+
+```rust
+let dest = VPath::parse("/big.bin")?;
+vfs.schedule(FaultRule::abandon().on_path(&dest).after_bytes(4));
+
+let mut handle = vfs.write(&dest, WriteOptions::default())?;
+assert_eq!(handle.write(b"0123456789")?, 4); // stops exactly on the budget
+assert!(handle.write(b"456789").is_err());   // the process died here
+assert!(handle.finish().is_err());           // ...and cannot publish
+```
+
+Then inspect what survived. `vfs.inspect(&dir)` returns a `MediumSnapshot`
+covering **both** halves of the medium — the published entries `list` would
+show, and any write still in flight towards that directory, in the order the
+handles were opened:
+
+```rust
+let snapshot = vfs.inspect(&VPath::parse("/")?)?;
+assert_eq!(snapshot.names(), Vec::<String>::new());
+assert_eq!(snapshot.staged, Vec::new()); // no leftover staging slot
+```
+
+Either half alone is a half-truth: a clean listing says nothing about a
+staging slot that leaked, and empty staging says nothing about a destination
+that got published when it should not have. `inspect` deliberately does not
+consult the fault schedule, so a rule that fails `list` cannot also blind the
+assertion checking what that failure left behind. `vfs.in_flight_writes()`
+remains the cheap global count.
+
+**Two limits, stated plainly.**
+
+1. This is **abandon-and-inspect**, not `ARCHITECTURE.md` §8.1's
+   crash-and-restart simulation. Killing the engine at every persisted
+   checkpoint and restarting it needs a persisted operation queue to have
+   checkpoints in, and that queue arrives with **Phase 3A-ii**. Nothing here
+   restarts anything — only a handle dies, never the process.
+2. In `FakeVfs` a leaked staging slot is unreachable by every operation *by
+   construction*, because staged bytes never enter the node map. "No
+   enumerable temporary" is therefore true here for a reason that says nothing
+   about a real filesystem, where the same leftover would be an ordinary
+   directory entry. The assertion that earns that claim is `LocalProvider`'s,
+   against a real temporary directory; `inspect` exists so the in-memory half
+   is at least checked rather than assumed.
 
 ### Hostile filenames on a real filesystem
 

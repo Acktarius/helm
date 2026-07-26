@@ -16,8 +16,14 @@
 //! not "hidden from `list`"; it is unreachable by any operation at all, which
 //! is the only version of the promise that survives someone calling
 //! `metadata` instead of `list`.
+//!
+//! That also means a leaked staging slot is invisible to every *operation*,
+//! so [`Tree::staged_writes`] exposes it out of band for
+//! [`FakeVfs::inspect`](super::FakeVfs::inspect). On a real filesystem the
+//! same leftover would be a directory entry a listing could show; here it
+//! cannot be, which is a property of this model and not a proof about disks.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 
 use helm_vfs::{
     DeleteMode, DirEntry, FileType, Metadata, ReadHandle, RenameOptions, Result as VfsResult,
@@ -34,8 +40,23 @@ use super::handles::FakeReadSource;
 pub(crate) type Key = Vec<VfsName>;
 
 /// Opaque handle to one in-flight (staged, unpublished) write.
+///
+/// Allocated from a monotonic counter, which is what makes iterating
+/// [`Tree::staged`] yield handles in the order they were opened.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct StageId(u64);
+
+/// One in-flight write: where it would land, and what it has accepted.
+///
+/// The destination is recorded at [`Tree::begin_write`] so that a leaked slot
+/// can *name itself* during inspection. A bare byte count answers "how much
+/// leaked" but not "leaked where", and the second question is the one a
+/// crash-safety assertion is actually asking.
+#[derive(Debug)]
+pub(crate) struct Staged {
+    pub(crate) dest: Key,
+    pub(crate) bytes: Vec<u8>,
+}
 
 /// The bytes of a file node.
 #[derive(Debug, Clone)]
@@ -127,8 +148,11 @@ pub(crate) struct Tree {
     nodes: BTreeMap<Key, Node>,
     /// Content accepted by write handles that have not published yet.
     ///
-    /// Deliberately a separate map from `nodes`: see the module docs.
-    staged: HashMap<StageId, Vec<u8>>,
+    /// Deliberately a separate map from `nodes`: see the module docs. Ordered
+    /// rather than hashed, so inspecting it yields open order on every run —
+    /// a crash test whose expected leftovers permute between runs gets re-run
+    /// until green and then ignored.
+    staged: BTreeMap<StageId, Staged>,
     next_stage: u64,
 }
 
@@ -138,7 +162,7 @@ impl Tree {
         nodes.entry(Key::new()).or_insert_with(|| Node::dir(false));
         Self {
             nodes,
-            staged: HashMap::new(),
+            staged: BTreeMap::new(),
             next_stage: 0,
         }
     }
@@ -146,10 +170,14 @@ impl Tree {
     /// Number of writes accepted but not yet published or discarded.
     ///
     /// Medium inspection for the abandonment tests: it proves a staging slot
-    /// was *released*, not merely unreachable. (Group 4 grows this into the
-    /// fuller crash-simulation inspection surface.)
+    /// was *released*, not merely unreachable.
     pub(crate) fn staged_write_count(&self) -> usize {
         self.staged.len()
+    }
+
+    /// Every in-flight write, in the order its handle was opened.
+    pub(crate) fn staged_writes(&self) -> impl Iterator<Item = &Staged> {
+        self.staged.values()
     }
 
     /// Direct children of `key`, in the harness's stable display order:
@@ -308,7 +336,13 @@ impl Tree {
 
         let id = StageId(self.next_stage);
         self.next_stage += 1;
-        self.staged.insert(id, Vec::new());
+        self.staged.insert(
+            id,
+            Staged {
+                dest: key,
+                bytes: Vec::new(),
+            },
+        );
         Ok(id)
     }
 
@@ -317,7 +351,7 @@ impl Tree {
         let staged = self.staged.get_mut(&id).ok_or_else(|| VfsError::Other {
             message: "write handle used after it completed".to_owned(),
         })?;
-        staged.extend_from_slice(buf);
+        staged.bytes.extend_from_slice(buf);
         Ok(buf.len())
     }
 
@@ -327,7 +361,7 @@ impl Tree {
     /// validation leaves neither a destination nor a staged remnant, which is
     /// what "a failed write leaves the medium as it was" means here.
     pub(crate) fn publish(&mut self, id: StageId, path: &VPath) -> VfsResult<()> {
-        let bytes = self.staged.remove(&id).ok_or_else(|| VfsError::Other {
+        let staged = self.staged.remove(&id).ok_or_else(|| VfsError::Other {
             message: "write handle completed twice".to_owned(),
         })?;
 
@@ -347,7 +381,7 @@ impl Tree {
             .get(&key)
             .map_or_else(|| default_hidden(&key), |node| node.is_hidden);
         self.nodes
-            .insert(key, Node::file(FileBody::Bytes(bytes), is_hidden));
+            .insert(key, Node::file(FileBody::Bytes(staged.bytes), is_hidden));
         Ok(())
     }
 
