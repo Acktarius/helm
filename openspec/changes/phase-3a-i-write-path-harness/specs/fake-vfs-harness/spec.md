@@ -1,0 +1,47 @@
+## MODIFIED Requirements
+
+### Requirement: One fault-injection hook
+`FakeVfs` SHALL support injecting faults on **any** provider operation for a given path — not `list` alone — and SHALL express *when* the fault fires rather than only *that* it does. The full schedule semantics live in the `fault-injection` capability; this requirement fixes that `FakeVfs` is the implementation carrying them.
+
+The original single-hook form (a typed error on `list`, always) is superseded: it cannot express the failure shapes that prove rollback, because an operation failing before it does anything exercises far less than one failing halfway.
+
+#### Scenario: Injected list error
+- **WHEN** a test injects `Fault::Error` on a path and calls `list`
+- **THEN** the result is a typed error and MUST NOT panic
+
+#### Scenario: Injected write error
+- **WHEN** a test injects a fault on `write` for a path and a caller writes there
+- **THEN** the write fails with the scheduled typed error and MUST NOT panic
+
+#### Scenario: A fault on one operation leaves others working
+- **WHEN** a fault targets `write` on a path
+- **THEN** `list`, `metadata` and `read` on that same path still succeed
+
+## ADDED Requirements
+
+### Requirement: FakeVfs implements the write side in memory
+`FakeVfs` SHALL implement `write`, `read`, `mkdir`, `delete` (both `DeleteMode`s) and `rename` entirely in memory, and SHALL pass the shared conformance suite. Behaviour SHALL be identical on every platform, so a test asserting write semantics gives the same result everywhere.
+
+Without this, the operation engine could only be tested against a real disk — slow, order-dependent, and unable to produce `ENOSPC` at a chosen byte on demand.
+
+#### Scenario: In-memory round trip
+- **WHEN** content is written to a `FakeVfs` path and read back
+- **THEN** the bytes match exactly
+
+#### Scenario: Identical across platforms
+- **WHEN** the conformance suite runs against `FakeVfs` on any supported OS
+- **THEN** the results are identical, including for names the real filesystem would treat differently
+
+### Requirement: FakeVfs supports abandon-and-inspect
+`FakeVfs` SHALL support abandoning an in-flight write at a chosen point and inspecting exactly what the in-memory medium then contains, including whether any temporary artefact remains. This is the deterministic half of the `crash-simulation` capability.
+
+#### Scenario: Abandoned write leaves the medium clean
+- **WHEN** a `FakeVfs` write is abandoned after some bytes
+- **THEN** no entry exists at the destination and no stray temporary is enumerable
+
+### Requirement: The harness stays reviewable as it grows
+`FakeVfs` is already large, and this change adds a write side, a fault scheduler and an abandonment mechanism. The implementation SHALL be organised so that no single file carries all of it; this project treats an oversized file as a smell, and the harness is the component whose correctness every other test depends on.
+
+#### Scenario: Responsibilities are separable
+- **WHEN** a reader looks for the fault scheduler
+- **THEN** it is findable independently of the filesystem model and the fixture loader

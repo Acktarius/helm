@@ -3,12 +3,12 @@
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "Agent",
+        "matcher": "Agent|Task",
         "hooks": [
           {
             "type": "command",
-            "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/force-subagent-model.mjs\"",
-            "statusMessage": "Pinning subagent to Opus"
+            "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/forge-model-hook.mjs\"",
+            "statusMessage": "Checking subagent model policy"
           }
         ]
       }

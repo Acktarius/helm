@@ -1,0 +1,82 @@
+{
+  "change": "phase-3a-i-write-path-harness",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "build-release-binary",
+      "cmd": "cargo build --release -p helm-cli --features dev-fixtures",
+      "timeoutMs": 900000
+    },
+    {
+      "name": "clean-slate",
+      "cmd": "rm -rf target/e2e-3ai && mkdir -p target/e2e-3ai && ls -a target/e2e-3ai | tr '\\n' ' '",
+      "expect": "^\\. \\.\\. $"
+    },
+    {
+      "name": "mkdir-creates-a-directory-that-lists",
+      "cmd": "./target/release/helm-cli mkdir target/e2e-3ai/sub && test -d target/e2e-3ai/sub && echo DIR_EXISTS",
+      "expect": "DIR_EXISTS",
+      "timeoutMs": 60000
+    },
+    {
+      "name": "mkdir-refuses-an-existing-path",
+      "cmd": "./target/release/helm-cli mkdir target/e2e-3ai/sub 2>&1; test $? -ne 0 && test -d target/e2e-3ai/sub && echo REFUSED_AND_INTACT",
+      "expect": "REFUSED_AND_INTACT",
+      "timeoutMs": 60000
+    },
+    {
+      "name": "write-then-read-round-trips-exact-bytes",
+      "cmd": "printf 'hello helm' | ./target/release/helm-cli write target/e2e-3ai/sub/a.txt && ./target/release/helm-cli read target/e2e-3ai/sub/a.txt",
+      "expect": "^hello helm$",
+      "timeoutMs": 60000
+    },
+    {
+      "name": "written-file-is-real-on-disk-with-those-bytes",
+      "cmd": "cat target/e2e-3ai/sub/a.txt; echo; wc -c < target/e2e-3ai/sub/a.txt",
+      "expect": "hello helm[\\s\\S]*10",
+      "timeoutMs": 60000
+    },
+    {
+      "name": "write-into-a-missing-parent-fails-naming-it",
+      "cmd": "printf 'x' | ./target/release/helm-cli write target/e2e-3ai/nope/b.txt 2>&1; test $? -ne 0 && echo REJECTED_MISSING_PARENT",
+      "expect": "nope[\\s\\S]*REJECTED_MISSING_PARENT",
+      "timeoutMs": 60000
+    },
+    {
+      "name": "rename-moves-the-entry-and-preserves-content",
+      "cmd": "./target/release/helm-cli rename target/e2e-3ai/sub/a.txt target/e2e-3ai/sub/b.txt && test ! -e target/e2e-3ai/sub/a.txt && ./target/release/helm-cli read target/e2e-3ai/sub/b.txt",
+      "expect": "^hello helm$",
+      "timeoutMs": 60000
+    },
+    {
+      "name": "non-recursive-delete-of-a-populated-directory-is-refused",
+      "cmd": "./target/release/helm-cli delete target/e2e-3ai/sub 2>&1; test $? -ne 0 && test -f target/e2e-3ai/sub/b.txt && echo REFUSED_TREE_INTACT",
+      "expect": "REFUSED_TREE_INTACT",
+      "timeoutMs": 60000
+    },
+    {
+      "name": "non-recursive-delete-removes-a-single-file",
+      "cmd": "printf 'z' | ./target/release/helm-cli write target/e2e-3ai/lone.txt && ./target/release/helm-cli delete target/e2e-3ai/lone.txt && test ! -e target/e2e-3ai/lone.txt && echo FILE_GONE",
+      "expect": "FILE_GONE",
+      "timeoutMs": 60000
+    },
+    {
+      "name": "recursive-delete-removes-the-whole-tree",
+      "cmd": "./target/release/helm-cli delete --recursive target/e2e-3ai/sub && test ! -e target/e2e-3ai/sub && echo TREE_GONE",
+      "expect": "TREE_GONE",
+      "timeoutMs": 60000
+    },
+    {
+      "name": "a-failed-overwrite-leaves-the-original-intact",
+      "cmd": "printf 'original' | ./target/release/helm-cli write target/e2e-3ai/keep.txt && ./target/release/helm-cli write target/e2e-3ai/keep.txt --fail-after-bytes 3 < /dev/zero 2>&1; ./target/release/helm-cli read target/e2e-3ai/keep.txt",
+      "expect": "^original$",
+      "timeoutMs": 60000
+    },
+    {
+      "name": "an-abandoned-write-leaves-no-temporary-behind",
+      "cmd": "ls -a target/e2e-3ai | tr '\\n' ' '",
+      "expect": "^\\. \\.\\. keep\\.txt $",
+      "timeoutMs": 60000
+    }
+  ]
+}

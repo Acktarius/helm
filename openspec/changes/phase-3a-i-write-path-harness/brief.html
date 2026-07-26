@@ -1,0 +1,136 @@
+<!-- forge-brief-specs-hash:b5d514eb63af47a1 -->
+<style>
+  body {
+    max-width: 48rem;
+    margin: 2.5rem auto;
+    padding: 0 1.25rem;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    line-height: 1.6;
+    color: #1c1c1e;
+    background: #fff;
+  }
+  h1 { font-size: 1.6rem; margin-bottom: 0.2rem; }
+  h2 { font-size: 1.15rem; margin-top: 2.2rem; border-bottom: 1px solid #e3e3e6; padding-bottom: 0.3rem; }
+  .sub { color: #6b6b70; margin-top: 0; font-size: 0.95rem; }
+  code { background: #f3f3f5; padding: 0.1rem 0.32rem; border-radius: 3px; font-size: 0.9em; }
+  ul { padding-left: 1.3rem; }
+  li { margin: 0.4rem 0; }
+  .callout { background: #f7f7f9; border-left: 3px solid #9a9aa0; padding: 0.8rem 1rem; margin: 1.2rem 0; }
+  .warn { border-left-color: #c08a2e; background: #fdf8ef; }
+  table { border-collapse: collapse; width: 100%; margin: 1rem 0; font-size: 0.94rem; }
+  th, td { text-align: left; padding: 0.45rem 0.6rem; border-bottom: 1px solid #e3e3e6; vertical-align: top; }
+  th { font-weight: 600; }
+  pre.mermaid { background: #fafafa; padding: 0.8rem; border-radius: 4px; overflow-x: auto; }
+</style>
+
+<h1>Phase 3A-i — teaching Helm to write, and building the instrument that can catch it lying</h1>
+<p class="sub">Change <code>phase-3a-i-write-path-harness</code> · planned 2026-07-26 · 46 tasks</p>
+
+<h2>TL;DR</h2>
+<p>
+  Helm cannot currently create, delete, rename or modify a single file — it has only ever read.
+  Phase 3 is meant to deliver copy, move and delete, but its plan quietly assumed a write layer
+  that was never built. This change builds that layer, and — more importantly — builds the test
+  equipment capable of proving it does not lose data.
+</p>
+
+<h2>What you'll get</h2>
+<ul>
+  <li>Helm can create files and folders, write content, rename things, and delete them — both a single item and a whole tree.</li>
+  <li><strong>A file never appears half-written.</strong> A destination becomes visible only once its content is complete; if a write is interrupted, nothing appears at all, and if it was replacing an existing file, that file is left exactly as it was.</li>
+  <li>Test equipment that can make a write fail <em>at a chosen moment</em> — on the third attempt, after exactly 4,000 bytes, or accepting fewer bytes than it was given.</li>
+  <li>The ability to abandon a write mid-flight and then inspect what survived, which is how "an interrupted operation leaves no mess" stops being a claim and becomes a test.</li>
+  <li>Awkward filenames — emoji, newlines, trailing dots, reserved Windows names, pairs differing only in case — get <em>created</em> rather than merely listed, on every operating system.</li>
+</ul>
+
+<h2>Why the test equipment comes first</h2>
+<p>
+  This is the part worth pausing on, because it is the whole reason for the ordering.
+</p>
+<p>
+  The file-operation engine's value is not that it copies files when everything works. It is that
+  it behaves correctly when things break: the disk fills, permission is denied, the machine loses
+  power halfway. Proving that requires being able to <em>cause</em> those failures at an exact
+  moment. Today's equipment cannot: it can only make an operation fail always, before it has done
+  anything.
+</p>
+<p>
+  So if the engine were built first, its safety tests would be written against equipment
+  incapable of failing them. They would pass, look thorough, and prove nothing. The previous
+  phase repeatedly hit a milder version of this — tests that checked the right thing about the
+  wrong subject — and each took a round to catch. Here the subject would be right and the
+  <em>instrument</em> would be blunt, which is far harder to notice and far more expensive: you
+  find out when someone loses a file.
+</p>
+
+<pre class="mermaid">
+flowchart LR
+  A["Write path<br/>create, delete, rename"] --> C["One shared test suite"]
+  B["Fault equipment<br/>fail at byte N, on call N"] --> C
+  C --> D["Real disk"]
+  C --> E["In-memory fake"]
+  C --> F["Next change:<br/>the copy/move engine,<br/>tested against equipment<br/>that can actually fail it"]
+</pre>
+
+<h2>The single most important decision</h2>
+<div class="callout">
+  <strong>One test suite, run against both the real filesystem and the in-memory fake</strong> —
+  rather than separate tests for each. If the fake behaves even slightly differently from a real
+  disk, the result is an engine that passes every fast test and corrupts real files. That defect
+  would survive longer than any other precisely <em>because</em> the quick tests stay green.
+</div>
+
+<h2>What changes for you</h2>
+<table>
+  <tr><th>New command</th><th>What it does</th></tr>
+  <tr><td><code>helm-cli mkdir PATH</code></td><td>Create a directory</td></tr>
+  <tr><td><code>helm-cli write PATH</code></td><td>Write content from standard input</td></tr>
+  <tr><td><code>helm-cli read PATH</code></td><td>Read a file back</td></tr>
+  <tr><td><code>helm-cli rename FROM TO</code></td><td>Move or rename</td></tr>
+  <tr><td><code>helm-cli delete PATH [--recursive]</code></td><td>Delete an item, or a whole tree</td></tr>
+</table>
+<p>
+  <strong>This is the first change that writes to real filesystems at all.</strong> Every test
+  that touches a real disk confines itself to a temporary directory it owns and removes it
+  afterwards — a test escaping that on your machine would be a worse failure than a red build,
+  and there is a task dedicated to verifying none does.
+</p>
+
+<h2>Risks and open questions</h2>
+<div class="callout warn">
+  <strong>Writing is where the three operating systems genuinely disagree.</strong> Whether names
+  differing only in case are the same file, whether renaming onto an existing file is allowed,
+  which names are reserved, how long a path may be — all differ. The test suite records the
+  expected difference per platform rather than pretending uniformity, and runs on all three.
+</div>
+<ul>
+  <li>Making a destination appear only when complete works by writing to a temporary alongside it and swapping it into place. That is why the responsibility sits with each storage backend rather than the engine — the temporary must live on the same disk, and only the backend knows where that is. An archive or a network drive will keep the same promise by completely different means.</li>
+  <li>The in-memory test filesystem is already large and is gaining a write side, a fault scheduler and an abandonment mechanism. Splitting it is an explicit task rather than an afterthought — it is the component every other test's correctness rests on.</li>
+  <li><strong>Deliberately not delivered:</strong> the full crash-recovery simulation the architecture document describes. Killing the engine at every save point and restarting needs a persisted job queue, which arrives with the engine itself. This change ships the foundation and says so, rather than describing a foundation as a finished building.</li>
+</ul>
+
+<h2>Out of scope</h2>
+<ul>
+  <li>The copy/move engine, its queue, progress, pause and cancel, conflict prompts, and the F5–F8 keys. That is the next change, built on this one.</li>
+  <li>Fast paths like same-disk instant moves and copy-on-write cloning.</li>
+  <li>Recycle bin / Trash support.</li>
+  <li>The progress bar and job panel, which need the desktop shell.</li>
+</ul>
+
+<h2>Work overview</h2>
+<table>
+  <tr><th>Group</th><th>Size</th></tr>
+  <tr><td>Write semantics documented on the shared interface</td><td>4 tasks</td></tr>
+  <tr><td>In-memory filesystem gains a write side</td><td>5 tasks</td></tr>
+  <tr><td>Fault scheduling — fail at a chosen call, byte, or moment</td><td>7 tasks</td></tr>
+  <tr><td>Abandon-a-write-and-inspect substrate</td><td>4 tasks</td></tr>
+  <tr><td>The shared conformance suite</td><td>4 tasks</td></tr>
+  <tr><td>Real filesystem gains a write side</td><td>6 tasks</td></tr>
+  <tr><td>Awkward filenames and long paths, on write</td><td>4 tasks</td></tr>
+  <tr><td>Command-line commands driving all of it</td><td>6 tasks</td></tr>
+  <tr><td>Automated checks across three operating systems</td><td>4 tasks</td></tr>
+  <tr><td>End-to-end acceptance run</td><td>2 tasks</td></tr>
+</table>
+
+<script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+<script>mermaid.initialize({ startOnLoad: true });</script>

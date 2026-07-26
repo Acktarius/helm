@@ -1,0 +1,69 @@
+{
+  "change": "phase-3a-i-write-path-harness",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "vfs-write (streaming handles, atomic publish, capability obligations)",
+      "library": "crates/helm-vfs/src/provider.rs (trait semantics)",
+      "runtimeOwner": "helm-cli write/mkdir/delete/rename subcommands (task group 8)",
+      "writes": "real filesystem entries via LocalProvider; in-memory nodes via FakeVfs",
+      "reads": "caller-supplied byte streams and paths",
+      "uiConsumer": "helm-cli stdout and exit codes; the operation engine in 3A-ii",
+      "evidence": "PLANNED — the shared conformance suite parameterised over a provider factory, run against BOTH FakeVfs and LocalProvider on all three OSes. Task 5.4 proves it discriminates: change one covered semantic in one provider and only that provider's run fails. This suite is the change's load-bearing guard, because a semantic the fake implements differently from the real provider yields an engine that passes every fast test and corrupts real files."
+    },
+    {
+      "capability": "fault-injection (scheduled, deterministic, composable faults)",
+      "library": "crates/helm-testkit (fault scheduler module)",
+      "runtimeOwner": "N/A — test-only harness; consumed by the conformance suite and by 3A-ii's fault matrix",
+      "writes": "scheduled failure state consumed as operations run",
+      "reads": "test-authored schedules keyed by path and operation kind",
+      "uiConsumer": "N/A — no production consumer by design",
+      "evidence": "PLANNED crates/helm-testkit tests — fail-after-N-calls stops at exactly the Nth; fail-after-N-bytes accepts exactly N before failing; a short write reports a lower accepted count WITHOUT an error, so a caller ignoring that count is caught; latency advances only as TestClock steps. Task 3.7 property-tests that the same schedule fires at the identical call and byte offset across many runs, since a flaky crash-safety suite is worse than none."
+    },
+    {
+      "capability": "crash-simulation (abandon in-flight write, inspect the medium)",
+      "library": "crates/helm-testkit (abandonment + inspection)",
+      "runtimeOwner": "N/A — test-only harness; the substrate 3A-ii's kill-and-restart tests build on",
+      "writes": "partial medium state deliberately left by an abandoned handle",
+      "reads": "in-flight write handles at a chosen call or byte offset",
+      "uiConsumer": "N/A — no production consumer by design",
+      "evidence": "PLANNED crates/helm-testkit tests plus the conformance suite — abandoning mid-write leaves no entry at the destination and no enumerable temporary; abandoning a write over an existing file leaves the original readable in full. Asserted against BOTH providers, so the guarantee is not proven only where it is easy. Scope is deliberately abandon-and-inspect, not §8.1's checkpoint-level crash-and-restart, which needs 3A-ii's persisted queue."
+    },
+    {
+      "capability": "local-provider (real-filesystem write side)",
+      "library": "crates/helm-vfs/src/local.rs",
+      "runtimeOwner": "helm-cli write/mkdir/delete/rename subcommands",
+      "writes": "files and directories on a real filesystem, published atomically",
+      "reads": "byte streams from callers; existing on-disk state",
+      "uiConsumer": "helm-cli stdout and exit codes",
+      "evidence": "PLANNED apps/helm-cli tests plus the conformance suite — a write-then-read round trip leaves exactly the expected bytes on disk; an abandoned write leaves no destination AND no enumerable temporary; a failed overwrite leaves the original content intact. Hostile-name fixtures are CREATED, not only listed, honouring per-OS applicability flags, since a name that enumerates fine may be uncreatable or silently normalised."
+    },
+    {
+      "capability": "fake-vfs-harness (in-memory write side)",
+      "library": "crates/helm-testkit (filesystem model)",
+      "runtimeOwner": "N/A — test-only; every core and engine test that writes",
+      "writes": "in-memory nodes",
+      "reads": "test-authored trees and byte streams",
+      "uiConsumer": "N/A — no production consumer by design",
+      "evidence": "PLANNED — passes the same conformance suite as LocalProvider, with identical results on every OS including for names a real filesystem would treat differently. That cross-platform identity is the point: it is what lets engine logic be tested deterministically in 3A-ii rather than against a real disk that cannot produce ENOSPC at a chosen byte on demand."
+    },
+    {
+      "capability": "helm-cli-ls (write-side subcommands)",
+      "library": "apps/helm-cli/src/lib.rs",
+      "runtimeOwner": "the helm-cli binary itself",
+      "writes": "real filesystem state under a caller-supplied path",
+      "reads": "command-line arguments and stdin content",
+      "uiConsumer": "helm-cli stdout, stderr and exit codes",
+      "evidence": "PLANNED apps/helm-cli tests asserting RESULTING FILESYSTEM STATE rather than printed strings — after a write the file exists with exactly the expected bytes; after a recursive delete the tree is gone; a non-recursive delete of a populated directory exits non-zero with the directory intact. This is the P2 proof that every write operation is drivable headless."
+    },
+    {
+      "capability": "ci-reliability (conformance matrix, hostile-name creation, temp confinement)",
+      "library": ".github/workflows/ci.yml",
+      "runtimeOwner": "CI jobs",
+      "writes": "N/A (gate exit codes)",
+      "reads": "the conformance suite and hostile-name fixtures on three OSes",
+      "uiConsumer": "CI job status",
+      "evidence": "PLANNED — the conformance suite runs against both providers on Linux, Windows and macOS, because write semantics are exactly where platforms diverge and a Linux-only run would certify behaviour it never observed. Hostile-name coverage extends from listing to CREATION. Task 9.4 verifies no test writes outside a temporary directory it owns: this change is the first to write to real filesystems at all, and a test escaping its temp directory on a developer's machine is a worse failure than a red build."
+    }
+  ]
+}
