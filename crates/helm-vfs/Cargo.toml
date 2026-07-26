@@ -7,6 +7,7 @@ description = "Helm VFS: VfsProvider trait and providers"
 [dependencies]
 notify = "8"
 thiserror = { workspace = true }
+helm-platform = { path = "../helm-platform" }
 
 [dev-dependencies]
 proptest = "1.6"

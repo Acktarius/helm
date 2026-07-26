@@ -9,9 +9,9 @@
 
 ## 2. MountTable delegation
 
-- [ ] 2.1 Change `MountTable::platform_local()` to build its mount set from `helm-platform` enumeration instead of probing
-- [ ] 2.2 Add a regression test proving repeated resolution performs no per-call filesystem probing of drive roots
-- [ ] 2.3 Remove the superseded probing TODO in `crates/helm-vfs/src/mount.rs` and confirm existing `MountTable` prefix-resolution tests stay green
+- [x] 2.1 Change `MountTable::platform_local()` to build its mount set from `helm-platform` enumeration instead of probing
+- [x] 2.2 Add a regression test proving repeated resolution performs no per-call filesystem probing of drive roots
+- [x] 2.3 Remove the superseded probing TODO in `crates/helm-vfs/src/mount.rs` and confirm existing `MountTable` prefix-resolution tests stay green
 
 ## 3. Command registry
 

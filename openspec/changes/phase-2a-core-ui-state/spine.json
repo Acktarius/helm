@@ -18,7 +18,7 @@
       "writes": "N/A (resolution only)",
       "reads": "helm-platform drive enumeration",
       "uiConsumer": "every helm-cli subcommand that resolves a path",
-      "evidence": "PLANNED crates/helm-vfs/tests/mount_platform.rs — many successive resolutions perform zero per-resolution drive-root existence probes (probe counter through a test seam); existing prefix-resolution tests stay green. Restoring the per-call probe fails the counter assertion."
+      "evidence": "LANDED crates/helm-vfs/src/mount.rs (unit) + crates/helm-vfs/tests/platform_local_mount.rs (integration) — `cargo test -p helm-vfs` exit 0, 99 pass; clippy clean. Two complementary guards, because round 1 was REJECTED for having only the first: (a) the counting-probe test proves the DriveCache + from_drive_snapshot composition does not re-probe across 25 resolutions; (b) `platform_local_shares_one_process_wide_provider_across_calls` proves `platform_local()` ITSELF serves a process-wide table, by asserting Arc::ptr_eq on providers resolved from two separate calls — a rebuild-per-call implementation allocates a fresh LocalProvider and fails it. Guard (b) is mutation-verified independently by the coordinator: reintroducing the per-call rebuild produced 94 pass/1 fail with the intended message; mount.rs restored byte-identical and re-verified green. Round 1's test suite passed 98/98 against that same mutation, which is why (b) exists."
     },
     {
       "capability": "command-registry (ids, typed args, enumeration, fuzzy match)",
