@@ -9,7 +9,7 @@
       "writes": "cached drive/mount enumeration (mount root, label, volume kind)",
       "reads": "OS volume/mount APIs",
       "uiConsumer": "helm-cli stdout; helm-api Query::Workspace mount roots",
-      "evidence": "LANDED crates/helm-platform/src/drives.rs (unit) + crates/helm-platform/tests/drives.rs (integration) — `cargo test -p helm-platform` exit 0, 9/9; clippy clean under newly-inherited workspace deny lints; llvm-cov 86.79% line (floor 80%). Discriminating guards: `cache_probes_once_across_repeated_reads_then_again_after_refresh` counts probe calls via an AtomicUsize fake (1 across 5 reads, 2 after refresh, still 2 after 5 more) so a per-call-probing implementation fails outright — this is the guard for the documented Windows A:–Z: per-call defect. `inspect_candidate_reports_unreadable_path_as_typed_error_not_absence` locks a real tempdir to 0o000 and asserts its child yields Some(Err(DriveUnavailable)) rather than None, proving the PRODUCTION path constructs the error; round 1 was REJECTED precisely because that variant was test-only schema fiction. It carries a CI-env guard (mirroring skip_unless_ci in helm-vfs/src/local.rs) so the permission-bypass branch cannot silently pass in CI. Verified by the coordinator at uid 1000 with --nocapture: real error branch taken, no skip emitted."
+      "evidence": "LANDED crates/helm-platform/src/drives.rs (unit) + crates/helm-platform/tests/drives.rs (integration) \u2014 `cargo test -p helm-platform` exit 0, 9/9; clippy clean under newly-inherited workspace deny lints; llvm-cov 86.79% line (floor 80%). Discriminating guards: `cache_probes_once_across_repeated_reads_then_again_after_refresh` counts probe calls via an AtomicUsize fake (1 across 5 reads, 2 after refresh, still 2 after 5 more) so a per-call-probing implementation fails outright \u2014 this is the guard for the documented Windows A:\u2013Z: per-call defect. `inspect_candidate_reports_unreadable_path_as_typed_error_not_absence` locks a real tempdir to 0o000 and asserts its child yields Some(Err(DriveUnavailable)) rather than None, proving the PRODUCTION path constructs the error; round 1 was REJECTED precisely because that variant was test-only schema fiction. It carries a CI-env guard (mirroring skip_unless_ci in helm-vfs/src/local.rs) so the permission-bypass branch cannot silently pass in CI. Verified by the coordinator at uid 1000 with --nocapture: real error branch taken, no skip emitted."
     },
     {
       "capability": "vfs-provider (MountTable resolves from helm-platform, no per-call probing)",
@@ -18,7 +18,7 @@
       "writes": "N/A (resolution only)",
       "reads": "helm-platform drive enumeration",
       "uiConsumer": "every helm-cli subcommand that resolves a path",
-      "evidence": "LANDED crates/helm-vfs/src/mount.rs (unit) + crates/helm-vfs/tests/platform_local_mount.rs (integration) — `cargo test -p helm-vfs` exit 0, 99 pass; clippy clean. Two complementary guards, because round 1 was REJECTED for having only the first: (a) the counting-probe test proves the DriveCache + from_drive_snapshot composition does not re-probe across 25 resolutions; (b) `platform_local_shares_one_process_wide_provider_across_calls` proves `platform_local()` ITSELF serves a process-wide table, by asserting Arc::ptr_eq on providers resolved from two separate calls — a rebuild-per-call implementation allocates a fresh LocalProvider and fails it. Guard (b) is mutation-verified independently by the coordinator: reintroducing the per-call rebuild produced 94 pass/1 fail with the intended message; mount.rs restored byte-identical and re-verified green. Round 1's test suite passed 98/98 against that same mutation, which is why (b) exists."
+      "evidence": "LANDED crates/helm-vfs/src/mount.rs (unit) + crates/helm-vfs/tests/platform_local_mount.rs (integration) \u2014 `cargo test -p helm-vfs` exit 0, 99 pass; clippy clean. Two complementary guards, because round 1 was REJECTED for having only the first: (a) the counting-probe test proves the DriveCache + from_drive_snapshot composition does not re-probe across 25 resolutions; (b) `platform_local_shares_one_process_wide_provider_across_calls` proves `platform_local()` ITSELF serves a process-wide table, by asserting Arc::ptr_eq on providers resolved from two separate calls \u2014 a rebuild-per-call implementation allocates a fresh LocalProvider and fails it. Guard (b) is mutation-verified independently by the coordinator: reintroducing the per-call rebuild produced 94 pass/1 fail with the intended message; mount.rs restored byte-identical and re-verified green. Round 1's test suite passed 98/98 against that same mutation, which is why (b) exists."
     },
     {
       "capability": "command-registry (ids, typed args, enumeration, fuzzy match)",
@@ -27,7 +27,7 @@
       "writes": "workspace state mutations performed by dispatched handlers",
       "reads": "registry metadata and caller-supplied arguments",
       "uiConsumer": "helm-cli stdout; helm-api Query::Commands",
-      "evidence": "PLANNED apps/helm-cli/tests/registry.rs — binary-level: listing prints ids with current bindings; a fuzzy subsequence query returns the expected command; an unknown id exits non-zero naming the id; a wrong-typed argument is rejected without mutating workspace state (asserted by re-querying the window). A handler that accepted anything fails the argument case."
+      "evidence": "LANDED crates/helm-core/src/command/ \u2014 `cargo test -p helm-core` exit 0, 167 pass; clippy clean. Registry<C> is generic over its dispatch context; catalog.rs carries metadata only, and dispatching an id whose handler is absent fails closed with CoreError::CommandNotWired rather than silently succeeding (coordinator-verified: no registry reference in dispatch.rs or helm-cli, so no production path can reach a missing handler). Implementer mutation-verified three guards \u2014 unknown-id returns a typed error with no side effects, argument validation runs before the handler, and no file-operation command is registered \u2014 each broken, observed failing, and reverted. Handlers attach in groups 5/6 under an open `forge defer` entry for task 3.5."
     },
     {
       "capability": "keymap (chord + prefix resolution, variant layers, TC default map)",
@@ -36,7 +36,7 @@
       "writes": "N/A (resolution only); pending-prefix state is transient",
       "reads": "TOML keymap data (base map plus optional variant layer)",
       "uiConsumer": "helm-cli stdout; helm-api Query::Commands binding column",
-      "evidence": "PLANNED apps/helm-cli/tests/keymap.rs — Ctrl+PgUp resolves to the parent command id; a two-key prefix reports pending then resolves; an unbound chord reports no binding and exits 0; a variant layer both adds and overrides. Plus the default-binding snapshot test, which fails on an unannounced binding change."
+      "evidence": "LANDED crates/helm-core/src/keymap/ + default.toml + insta snapshot \u2014 `cargo test -p helm-core` exit 0, 167 pass (39 keymap tests incl. proptest chord round-trip); clippy clean. The snapshot is generated from the LOADED keymap (default_keymap() -> bindings()), i.e. the actual resolution authority, not the catalog's display field, and includes command arguments so the Ctrl+Left/Ctrl+Right and Alt+F1/Alt+F2 pane disambiguation is guarded too. Coordinator audited all 26 bindings line-by-line against ARCHITECTURE 7.1/7.2 and mutation-verified the P3 gate: changing Ctrl+U to Ctrl+Y failed default_bindings_snapshot (0 pass/1 fail); default.toml restored byte-identical and re-verified green. This group also closed a planning gap \u2014 panel.drive_menu (Alt+F1/F2) and nav.history_list (Alt+Down) had no command at all, leaving groups 1-2's drive enumeration with no user-facing consumer."
     },
     {
       "capability": "workspace-session (panes, tabs, navigation, history, event bus)",
@@ -45,7 +45,7 @@
       "writes": "per-tab path, cursor, history stacks; replaced ListingSession per navigation",
       "reads": "VFS listings through MountTable-resolved providers",
       "uiConsumer": "helm-cli stdout; helm-api Query::ListWindow and Query::Workspace",
-      "evidence": "PLANNED apps/helm-cli/tests/workspace.rs — navigating into a subdirectory lists that directory's real entries; two tabs on different paths list independently (proving id addressing, which path addressing could not distinguish); back returns to the prior directory and a new navigation clears forward; failed navigation leaves the original path and contents intact; closing the last tab exits non-zero. Events tagged with pane/tab observed for two tabs independently."
+      "evidence": "PLANNED apps/helm-cli/tests/workspace.rs \u2014 navigating into a subdirectory lists that directory's real entries; two tabs on different paths list independently (proving id addressing, which path addressing could not distinguish); back returns to the prior directory and a new navigation clears forward; failed navigation leaves the original path and contents intact; closing the last tab exits non-zero. Events tagged with pane/tab observed for two tabs independently."
     },
     {
       "capability": "selection-model (TC semantics over stable EntryIds, dir-size job)",
@@ -54,7 +54,7 @@
       "writes": "per-tab selection set; asynchronous directory-size results",
       "reads": "active view of the tab's listing table",
       "uiConsumer": "helm-cli stdout; helm-api Row.selected in ListWindow",
-      "evidence": "PLANNED apps/helm-cli/tests/selection.rs — pattern select yields exactly the matching entries; selection is unchanged after a re-sort (the reason stable EntryIds exist); a filtered-out entry is not selected by a pattern command and reappears selected when the filter clears; navigation clears selection. Directory size reports asynchronously and a cancelled job never reports against the new listing."
+      "evidence": "PLANNED apps/helm-cli/tests/selection.rs \u2014 pattern select yields exactly the matching entries; selection is unchanged after a re-sort (the reason stable EntryIds exist); a filtered-out entry is not selected by a pattern command and reappears selected when the filter clears; navigation clears selection. Directory size reports asynchronously and a cancelled job never reports against the new listing."
     },
     {
       "capability": "frontend-api v2 (tab addressing, Execute, ApiError, tagged events)",
@@ -63,7 +63,7 @@
       "writes": "N/A (contract types); schema snapshot artifact",
       "reads": "core workspace state",
       "uiConsumer": "helm-cli today; helm-desktop in Phase 2B",
-      "evidence": "PLANNED crates/helm-api/tests/ — v2 schema snapshot updated in this change and failing on unreviewed drift; ApiError round-trips; a failing command surfaces an actionable error naming the target; the surface is plain serializable data with no process-local references (risk R8 / ADR-0004); a consumer that misses an event recovers current state by re-querying."
+      "evidence": "PLANNED crates/helm-api/tests/ \u2014 v2 schema snapshot updated in this change and failing on unreviewed drift; ApiError round-trips; a failing command surfaces an actionable error naming the target; the surface is plain serializable data with no process-local references (risk R8 / ADR-0004); a consumer that misses an event recovers current state by re-querying."
     },
     {
       "capability": "ci-reliability (command-registry snapshot gate enforcing P3)",
@@ -71,8 +71,8 @@
       "runtimeOwner": "CI job running the registry snapshot test",
       "writes": "N/A (gate exit code)",
       "reads": "committed registry snapshot (ids, argument schemas, default bindings)",
-      "uiConsumer": "CI job status; ARCHITECTURE.md §7.2 deviation table on deliberate updates",
-      "evidence": "PLANNED — proven live by a pair, as the bench gate was: removing a command and changing a default binding each fail the snapshot test, while a deliberate same-change snapshot update passes. A gate that always passed would fail the first two."
+      "uiConsumer": "CI job status; ARCHITECTURE.md \u00a77.2 deviation table on deliberate updates",
+      "evidence": "PLANNED \u2014 proven live by a pair, as the bench gate was: removing a command and changing a default binding each fail the snapshot test, while a deliberate same-change snapshot update passes. A gate that always passed would fail the first two."
     }
   ]
 }

@@ -1,0 +1,137 @@
+# Helm's shipped default keymap: Total Commander bindings, per
+# `docs/ARCHITECTURE.md` §7.1, for every command Phase 2A registers
+# (`crates/helm-core/src/command/catalog.rs`).
+#
+# Two chords deviate from TC on purpose, per §7.2 (rationale lives there,
+# not here — this file is data, not narrative):
+#   - Ctrl+F  -> nav.quick_filter (TC: FTP connect)
+#   - Ctrl+P  -> palette.open     (TC: copy path to command line)
+#
+# Everything else below is TC's own binding, including the three §7.1
+# chords that are *alternates* for a command already bound elsewhere:
+#   - Ctrl+PgUp / Ctrl+PgDn  alongside Backspace / Enter
+#   - Ctrl+Left / Ctrl+Right targeting the same command as Alt+F1/Alt+F2's
+#     pane-argument shape (nav.open_in_other_pane)
+#
+# File operations (F3-F8, Ctrl+M, Alt+F7, Alt+Enter, Ctrl+\'s sibling
+# rename tools, ...) are out of scope for this phase — no command exists
+# to bind them to yet (see catalog.rs's module docs).
+
+# --- Panel -------------------------------------------------------------
+[[binding]]
+chord = "Tab"
+command = "panel.switch"
+
+[[binding]]
+chord = "Ctrl+U"
+command = "panel.swap"
+
+[[binding]]
+chord = "Alt+F1"
+command = "panel.drive_menu"
+args = { pane = "left" }
+
+[[binding]]
+chord = "Alt+F2"
+command = "panel.drive_menu"
+args = { pane = "right" }
+
+# --- Navigation ----------------------------------------------------------
+[[binding]]
+chord = "Enter"
+command = "nav.enter"
+
+[[binding]]
+chord = "Ctrl+PgDn"
+command = "nav.enter"
+
+[[binding]]
+chord = "Backspace"
+command = "nav.parent"
+
+[[binding]]
+chord = "Ctrl+PgUp"
+command = "nav.parent"
+
+[[binding]]
+chord = "Ctrl+\\"
+command = "nav.root"
+
+[[binding]]
+chord = "Ctrl+R"
+command = "nav.refresh"
+
+[[binding]]
+chord = "Ctrl+Right"
+command = "nav.open_in_other_pane"
+args = { pane = "right" }
+
+[[binding]]
+chord = "Ctrl+Left"
+command = "nav.open_in_other_pane"
+args = { pane = "left" }
+
+# Deviation (§7.2): TC's Ctrl+F is FTP connect.
+[[binding]]
+chord = "Ctrl+F"
+command = "nav.quick_filter"
+
+# --- Tabs ------------------------------------------------------------
+[[binding]]
+chord = "Ctrl+T"
+command = "tab.new"
+
+[[binding]]
+chord = "Ctrl+W"
+command = "tab.close"
+
+# --- History -----------------------------------------------------------
+[[binding]]
+chord = "Alt+Down"
+command = "nav.history_list"
+
+[[binding]]
+chord = "Alt+Left"
+command = "nav.history_back"
+
+[[binding]]
+chord = "Alt+Right"
+command = "nav.history_forward"
+
+# --- Hotlist -------------------------------------------------------------
+# hotlist.add has no default binding (see catalog.rs's module docs: adding
+# an entry happens from inside the Ctrl+D popup, not via its own chord).
+[[binding]]
+chord = "Ctrl+D"
+command = "hotlist.go"
+
+# --- Palette -----------------------------------------------------------
+# Deviation (§7.2): TC's Ctrl+P is "copy path to command line".
+[[binding]]
+chord = "Ctrl+P"
+command = "palette.open"
+
+# --- Selection -----------------------------------------------------------
+[[binding]]
+chord = "Insert"
+command = "select.toggle"
+
+[[binding]]
+chord = "Space"
+command = "select.toggle_size"
+
+[[binding]]
+chord = "Num +"
+command = "select.pattern"
+
+[[binding]]
+chord = "Num -"
+command = "select.pattern_deselect"
+
+[[binding]]
+chord = "Num *"
+command = "select.invert"
+
+[[binding]]
+chord = "Ctrl+A"
+command = "select.all"

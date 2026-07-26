@@ -28,3 +28,6 @@ tarpaulin-report.html
 *~
 .DS_Store
 *.rs.bk
+
+# local model resolver
+models.local.json

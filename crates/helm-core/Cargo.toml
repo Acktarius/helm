@@ -8,12 +8,25 @@ description = "Helm core: session, commands, listing engine, keymaps, config"
 helm-api = { path = "../helm-api" }
 helm-vfs = { path = "../helm-vfs" }
 thiserror = { workspace = true }
+# Task 3.1: command argument schemas (`command::CommandMeta::args_schema`)
+# are generated via `schemars`, exactly like `helm-api`'s wire types — see
+# `crates/helm-core/src/command/meta.rs`.
+schemars = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+# Task 4.1: the keymap loader parses TOML keymap data
+# (`crates/helm-core/src/keymap/loader.rs`) — same crate already used by
+# `helm-testkit`'s fixture loader.
+toml = "0.8"
 
 [dev-dependencies]
 helm-testkit = { path = "../helm-testkit" }
 proptest = "1.6"
 criterion = "0.5"
 tempfile = "3"
+# Task 4.6: the default-keymap snapshot guard, same pattern as helm-api's
+# public API schema snapshot.
+insta = { workspace = true }
 
 [[bench]]
 name = "listing"

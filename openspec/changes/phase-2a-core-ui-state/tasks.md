@@ -15,21 +15,21 @@
 
 ## 3. Command registry
 
-- [ ] 3.1 Add the `command` module to `helm-core`: registry type, command metadata (id, title, category, default binding), and typed argument schema registration
-- [ ] 3.2 Implement dispatch by id with argument validation against the registered schema; test unknown id and wrong-typed argument both return typed errors without side effects
-- [ ] 3.3 Implement registry enumeration reporting each command's id, title, category, and currently resolving binding
-- [ ] 3.4 Implement fuzzy matching over titles and ids with ranked results; test subsequence matching and that a non-matching query returns empty rather than erroring
-- [ ] 3.5 Register the Phase-2A navigation commands (pane switch, enter, parent, root, refresh, swap, open-in-other-pane, new tab, close tab, history back/forward, hotlist, quick filter, palette entry point) as metadata with unimplemented handlers wired in group 5
-- [ ] 3.6 Add a test asserting no file-operation command (copy, move, delete, mkdir) is registered in this phase
+- [x] 3.1 Add the `command` module to `helm-core`: registry type, command metadata (id, title, category, default binding), and typed argument schema registration
+- [x] 3.2 Implement dispatch by id with argument validation against the registered schema; test unknown id and wrong-typed argument both return typed errors without side effects
+- [x] 3.3 Implement registry enumeration reporting each command's id, title, category, and currently resolving binding
+- [x] 3.4 Implement fuzzy matching over titles and ids with ranked results; test subsequence matching and that a non-matching query returns empty rather than erroring
+- [x] 3.5 Register the Phase-2A navigation commands (pane switch, enter, parent, root, refresh, swap, open-in-other-pane, new tab, close tab, history back/forward, hotlist, quick filter, palette entry point) as metadata with unimplemented handlers wired in group 5
+- [x] 3.6 Add a test asserting no file-operation command (copy, move, delete, mkdir) is registered in this phase
 
 ## 4. Keymap layer
 
-- [ ] 4.1 Define the TOML keymap format and loader in `helm-core`; test that malformed chords and bindings to unregistered command ids both fail loading with actionable typed errors
-- [ ] 4.2 Implement chord parsing for modifiers and named keys, with property tests for parse/display round-tripping
-- [ ] 4.3 Implement chord resolution including multi-key prefix chords: pending-prefix state, completion, and unbound chords resolving to nothing without error
-- [ ] 4.4 Implement variant layering over a base map; test that a variant both adds an alternate chord and overrides a base binding
-- [ ] 4.5 Author the shipped Total Commander default keymap covering this phase's navigation and selection commands plus the documented `Ctrl+F` and `Ctrl+P` deviations
-- [ ] 4.6 Add the default-binding snapshot test; verify it fails on an unannounced binding change and passes when updated deliberately
+- [x] 4.1 Define the TOML keymap format and loader in `helm-core`; test that malformed chords and bindings to unregistered command ids both fail loading with actionable typed errors
+- [x] 4.2 Implement chord parsing for modifiers and named keys, with property tests for parse/display round-tripping
+- [x] 4.3 Implement chord resolution including multi-key prefix chords: pending-prefix state, completion, and unbound chords resolving to nothing without error
+- [x] 4.4 Implement variant layering over a base map; test that a variant both adds an alternate chord and overrides a base binding
+- [x] 4.5 Author the shipped Total Commander default keymap covering this phase's navigation and selection commands plus the documented `Ctrl+F` and `Ctrl+P` deviations
+- [x] 4.6 Add the default-binding snapshot test; verify it fails on an unannounced binding change and passes when updated deliberately
 
 ## 5. Workspace, panes, tabs, navigation
 

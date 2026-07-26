@@ -1,0 +1,127 @@
+//! Command metadata: stable ids, human-readable titles, categories, typed
+//! argument schemas, and default key bindings (Task 3.1).
+//!
+//! [`CommandMeta`] is pure data — no handler lives here. Handlers are
+//! attached separately, against a caller-chosen dispatch context, by
+//! [`crate::Registry::attach_handler`] (see `registry.rs`); the group that
+//! owns that context (the workspace: group 5) does the attaching, not this
+//! module.
+
+use std::fmt;
+
+use schemars::gen::SchemaGenerator;
+use schemars::schema::RootSchema;
+use schemars::JsonSchema;
+
+/// Stable string identifier for a registered command, e.g. `nav.parent`.
+///
+/// `area.verb` style, per `docs/ARCHITECTURE.md` §6 (`panel.switch`,
+/// `file.copy`, `nav.parent`). Wraps a `&'static str`: every command id in
+/// this codebase is a compile-time constant, so there is no owned-`String`
+/// variant to keep in sync.
+///
+/// Renaming an id is a breaking change to group 4's keymap bindings and
+/// group 9's snapshot — see [`CommandMeta`]'s doc comment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct CommandId(&'static str);
+
+impl CommandId {
+    /// Build a command id from a `&'static str` literal.
+    pub const fn new(id: &'static str) -> Self {
+        Self(id)
+    }
+
+    /// Borrow the id as a plain string slice.
+    pub fn as_str(&self) -> &'static str {
+        self.0
+    }
+}
+
+impl fmt::Display for CommandId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
+/// Lets a [`Registry`](crate::Registry) be looked up by a borrowed `&str`
+/// (the shape [`crate::Registry::dispatch`]'s caller actually has — a
+/// runtime id from the wire or a CLI argument, not necessarily a
+/// `'static` one) without first constructing a [`CommandId`].
+impl std::borrow::Borrow<str> for CommandId {
+    fn borrow(&self) -> &str {
+        self.0
+    }
+}
+
+/// Grouping shown in command enumeration and the palette.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Category {
+    /// Pane-column-level actions (switch active side, swap panes).
+    Panel,
+    /// Directory navigation within a pane (enter, parent, root, refresh,
+    /// open-in-other-pane, quick filter).
+    Navigation,
+    /// Tab lifecycle within a pane column.
+    Tabs,
+    /// Per-tab directory history.
+    History,
+    /// The directory hotlist (favorites).
+    Hotlist,
+    /// Selection-set commands.
+    Selection,
+    /// The command palette itself.
+    Palette,
+}
+
+/// One command's complete, static metadata: id, title, category, argument
+/// schema, and default key binding.
+///
+/// Constructed once per command by [`crate::phase2a_commands`]; never
+/// mutated afterward. Group 4's keymap loader validates that every TOML
+/// binding names an id registered here; group 9 snapshots `id` +
+/// `args_schema` + `default_binding` as the mechanically enforced Total
+/// Commander compatibility contract (`docs/ARCHITECTURE.md` §7) — so ids,
+/// once shipped, are as stable as a public API.
+#[derive(Debug, Clone)]
+pub struct CommandMeta {
+    /// Stable identifier, e.g. `nav.parent`.
+    pub id: CommandId,
+    /// Human-readable title shown in enumeration and the palette.
+    pub title: &'static str,
+    /// Palette/enumeration grouping.
+    pub category: Category,
+    /// JSON Schema for this command's argument type, generated via
+    /// `schemars` at construction time (see [`Self::new`]) — Task 3.1's
+    /// "typed argument schema registration".
+    pub args_schema: RootSchema,
+    /// A plain chord string for group 4's parser to consume, e.g.
+    /// `"Ctrl+PgUp"`. Chord *parsing and resolution* is deliberately not
+    /// this module's job — see `docs/ARCHITECTURE.md` §7 and the
+    /// command-registry spec's note that default bindings are data, not
+    /// behavior. `None` means unbound by default.
+    pub default_binding: Option<&'static str>,
+}
+
+impl CommandMeta {
+    /// Build metadata for a command whose arguments deserialize as `A`.
+    ///
+    /// `A` is the same type a later
+    /// `Registry::attach_handler::<A, _>` call must use for this id — see
+    /// `registry.rs`'s module docs for why that keeps `args_schema` and the
+    /// eventual handler's runtime validation from disagreeing.
+    pub fn new<A: JsonSchema>(
+        id: CommandId,
+        title: &'static str,
+        category: Category,
+        default_binding: Option<&'static str>,
+    ) -> Self {
+        let args_schema = SchemaGenerator::default().into_root_schema_for::<A>();
+        Self {
+            id,
+            title,
+            category,
+            args_schema,
+            default_binding,
+        }
+    }
+}

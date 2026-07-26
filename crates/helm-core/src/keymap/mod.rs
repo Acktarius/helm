@@ -1,0 +1,46 @@
+//! The keymap layer (Task 4): turns key chords into command ids.
+//!
+//! `docs/ARCHITECTURE.md` §7 makes this a compatibility contract, not a
+//! preference (founding principle P3): the shipped default map matches
+//! Total Commander's bindings (§7.1), every deviation is documented
+//! (§7.2), and group 9 snapshots the default map so a binding change fails
+//! CI until the snapshot is updated deliberately.
+//!
+//! # Layout
+//! - [`chord`] — [`Chord`], [`Key`], [`Modifiers`] (Task 4.2): the one
+//!   chord parser/formatter in this crate. [`super::catalog`]'s
+//!   `default_binding` strings and this module's TOML loader both parse
+//!   through it.
+//! - [`loader`] — [`load_keymap`] (Task 4.1): TOML keymap data ->
+//!   validated [`Keymap`], failing loudly on an unparseable chord or a
+//!   binding to an unregistered command id.
+//! - [`resolve`] — [`Keymap`], [`Binding`], [`Resolution`], [`Resolver`]
+//!   (Tasks 4.3 + 4.4): stateful chord resolution including multi-key
+//!   prefix chords, and layering a variant map over a base map.
+//! - [`default`] — [`default_keymap`] (Tasks 4.5 + 4.6): the shipped Total
+//!   Commander default map, loaded from `default.toml` through the same
+//!   loader as any other keymap, plus its snapshot guard.
+//!
+//! # Frontends forward keys; they do not map them to behavior
+//! The keymap spec is explicit: chord resolution — modifier/named-key
+//! parsing, multi-key prefix chords — happens in `helm-core`. A frontend's
+//! job is to feed raw key events into a [`Resolver`] and dispatch whatever
+//! command id (if any) comes back; it must not hard-code its own
+//! chord-to-command mapping.
+//!
+//! # No production caller yet
+//! Nothing in this crate builds a live [`Resolver`] against a running
+//! [`crate::Registry`] outside tests. The production callers are
+//! `helm-cli keymap resolve` (group 8) and the desktop shell (Phase 2B) —
+//! neither exists yet. This module's job is the data and the resolution
+//! algorithm; wiring a real key event source to it is later groups' work.
+
+mod chord;
+mod default;
+mod loader;
+mod resolve;
+
+pub use chord::{Chord, Key, Modifiers};
+pub use default::default_keymap;
+pub use loader::load as load_keymap;
+pub use resolve::{Binding, Keymap, Resolution, Resolver};
