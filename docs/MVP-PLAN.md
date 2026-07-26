@@ -93,6 +93,27 @@ runs during 2A so 2B never starts on an unvalidated assumption.
 
 The highest-stakes phase. P4's fault-injection and crash-safety machinery is not optional here — it is the feature.
 
+**Delivered as three tracked changes, because the bullets below assume a VFS write side that
+does not exist.** A scoping audit before planning found that neither `LocalProvider` nor
+`FakeVfs` implements *any* write-side method — `write`, `read`, `mkdir`, `delete`, `rename` are
+declared on the trait, flagged in `Capabilities`, and implemented nowhere. Phase 1 built a
+thorough read path and stopped. Worse for this phase specifically, `helm-testkit`'s fault
+injection is a single `Fault::Error(VfsError)` per path: all-or-nothing, with no way to express
+"fail on the third write" or "ENOSPC at byte N" or a torn write, and no crash simulation at all —
+though ARCHITECTURE §8.1 promises all of them. Those are exactly the mechanisms that prove a
+cancelled copy leaves no orphan and a killed job rolls back.
+
+- **3A-i** — the write path and the harness that can test it: `LocalProvider` and `FakeVfs`
+  write/read/mkdir/delete/rename, fault injection with call counts and byte offsets, torn
+  writes, and crash-at-checkpoint simulation.
+- **3A-ii** — the operation engine, built against a harness that can actually fail it.
+- **3B** — the queue UI (progress strip, job panel), with the Phase 2B shell.
+
+Sequenced this way so the engine is never written against a harness incapable of falsifying it.
+Phase 2A's recurring defect was tests asserting the right property about the wrong subject; here
+the equivalent mistake would be data-safety invariants resting on tests that cannot fail, which
+is far more expensive to discover late.
+
 - `helm-ops` engine: job queue with pause/resume/cancel, per-job + aggregate progress, persisted queue state.
 - F5 copy, F6 move, Shift+F6 inline rename, F7 mkdir, F8/Del to trash (Shift+Del permanent), Shift+F4 new file.
 - Pre-scan + conflict resolution (overwrite/skip/rename/apply-to-all); never a silent overwrite.
