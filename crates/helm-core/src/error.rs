@@ -129,6 +129,14 @@ pub enum CoreError {
         /// How many rows the active view actually has right now.
         total: u64,
     },
+    /// `crate::dispatch::handle_query` was given a workspace-scoped query
+    /// (`Query::ListWindow`/`Query::Workspace`/`Query::Hotlist`) with no
+    /// live `Workspace` — `Query::Commands`/`Query::ResolveChord` need
+    /// none (registry metadata and chord resolution depend on neither), so
+    /// `handle_query` accepts `workspace: None` for those; every other
+    /// query requires one.
+    #[error("this query requires a live workspace, but none was provided")]
+    NoWorkspace,
 }
 
 /// Result alias for core fallible paths.
@@ -165,9 +173,7 @@ impl From<CoreError> for helm_api::ApiError {
 /// every [`CoreError`] variant maps to its own [`helm_api::ApiErrorKind`],
 /// per the group-7 brief's "map them faithfully, do not collapse everything
 /// into one stringly variant".
-fn classify(
-    err: &CoreError,
-) -> (helm_api::ApiErrorKind, Option<String>, Option<&'static str>) {
+fn classify(err: &CoreError) -> (helm_api::ApiErrorKind, Option<String>, Option<&'static str>) {
     use helm_api::ApiErrorKind as Kind;
     match err {
         CoreError::Vfs(inner) => (
@@ -236,6 +242,11 @@ fn classify(
             Kind::CursorIndexOutOfRange,
             Some(index.to_string()),
             Some("choose an index within the current view"),
+        ),
+        CoreError::NoWorkspace => (
+            Kind::NoWorkspace,
+            None,
+            Some("open a workspace first, or use a query that doesn't need one"),
         ),
     }
 }
@@ -326,6 +337,7 @@ mod tests {
             },
             CoreError::UnknownHotlistEntry("x".into()),
             CoreError::CursorIndexOutOfRange { index: 1, total: 1 },
+            CoreError::NoWorkspace,
         ];
 
         let kinds: Vec<helm_api::ApiErrorKind> = samples

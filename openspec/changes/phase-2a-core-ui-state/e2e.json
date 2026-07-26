@@ -85,6 +85,12 @@
       "timeoutMs": 60000
     },
     {
+      "name": "malformed-chord-is-a-typed-error-distinct-from-unbound",
+      "cmd": "./target/release/helm-cli keymap resolve 'Ctrl+Bogus' 2>&1; test $? -ne 0 && echo REJECTED_NOT_UNBOUND",
+      "expect": "Bogus[\\s\\S]*REJECTED_NOT_UNBOUND",
+      "timeoutMs": 60000
+    },
+    {
       "name": "registry-lists-commands-with-their-current-bindings",
       "cmd": "./target/release/helm-cli commands list | grep 'nav.parent'",
       "expect": "nav\\.parent[\\s\\S]*Ctrl\\+PgUp",

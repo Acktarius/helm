@@ -1,6 +1,31 @@
-//! Helm headless CLI — `ls`/`sort`/`filter`/`watch` through api → core → a
-//! real local directory by default, or a FakeVfs fixture behind
-//! `dev-fixtures` (Task 6.1 for `ls`; Tasks 6.2/6.3 for `sort`/`filter`/`watch`).
+//! Helm headless CLI — the P2 proof that every headless-core capability is
+//! reachable and assertable from the command line (`docs/ARCHITECTURE.md`
+//! founding principle P2).
+//!
+//! `ls`/`sort`/`filter`/`watch` (Task 6.1-6.3) open a real local directory
+//! through a genuine [`helm_core::Workspace`] and drive it exclusively via
+//! [`helm_core::dispatch::handle_command`]/[`handle_query`] — the same
+//! surface a real frontend uses (Task 8's debt repayment: group 7 had
+//! temporarily moved these onto a bare `ListingSession` to keep the
+//! workspace compiling while `Workspace` didn't exist as a dispatch context
+//! yet; see [`open_workspace_at`]'s doc comment). `ls --provider fake`
+//! (behind `dev-fixtures`) is the one deliberate exception — it predates
+//! `Workspace`/`TabId` addressing entirely and stays on the one-shot
+//! [`list_window`] free function; see [`run_ls_fake`]'s doc comment.
+//!
+//! `workspace --root <DIR>` (Task 8.1-8.3) is the stateful counterpart: it
+//! opens one real [`helm_core::Workspace`] and reads newline-delimited
+//! `exec`/`query` directives from stdin against it, so multi-step scenarios
+//! (navigate, open a second tab, select, re-sort) are scriptable from a
+//! shell — see [`run_workspace`].
+//!
+//! `keymap resolve` (Task 8.4) and `commands list` (Task 8.5) prove the
+//! keymap and registry layers headless; `drives` proves platform drive
+//! enumeration headless. Neither has a wire-level `Query`/`Command`
+//! representation at all (chord resolution and fuzzy registry search are
+//! both absent from `helm-api`'s `Query` enum, and drive enumeration
+//! predates `helm-api` entirely) — see their `run_*` functions' doc
+//! comments for exactly what they call instead and why.
 //!
 //! `bench` (Task 6.4) runs the Phase-1 budget-enforcement suite
 //! (`enumerate`/`re-sort`/`filter-keystroke`, docs/ARCHITECTURE.md §3)
@@ -8,19 +33,33 @@
 //! stable, greppable line per metric (see `BenchMeasurement::report_line`);
 //! `--check` fails the process if any measurement exceeds its budget scaled
 //! by `HELM_BENCH_MULTIPLIER`, judging the minimum of
-//! `BENCH_CHECK_SAMPLES` samples rather than a single timing.
+//! `BENCH_CHECK_SAMPLES` samples rather than a single timing. It stays on
+//! the bare `ListingSession`/engine-level sort-key primitives on purpose —
+//! it measures the engine's raw cost, not the CLI's wiring — so it is
+//! deliberately out of Task 8's dispatch-routing scope.
 
-use std::io::{self, Write};
+use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
+#[cfg(feature = "dev-fixtures")]
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use clap::{Parser, Subcommand, ValueEnum};
-use helm_api::{Event, SortKey as ApiSortKey, WindowResult};
+use helm_api::{
+    ApiError, ChordResolution, Command, Event, PaneSide, Query, QueryResult,
+    SortDirection as ApiSortDirection, SortKey as ApiSortKey, TabId, WindowResult,
+};
 #[cfg(feature = "dev-fixtures")]
 use helm_core::list_window;
-use helm_core::{ListingSession, SystemClock};
-use helm_vfs::{MountTable, VPath, VfsProvider};
+#[cfg(feature = "dev-fixtures")]
+use helm_core::ListingSession;
+use helm_core::{
+    build_registry, default_keymap, handle_command, handle_query, to_api_event, Keymap, Registry,
+    Workspace,
+};
+#[cfg(feature = "dev-fixtures")]
+use helm_vfs::VfsProvider;
+use helm_vfs::{MountTable, VPath};
 use thiserror::Error;
 
 /// Errors from CLI argument handling and the ls stack.
@@ -198,6 +237,53 @@ pub enum Commands {
         #[arg(long, default_value_t = 100_000)]
         entries: usize,
     },
+    /// Open one real [`helm_core::Workspace`] rooted at `--root` (both
+    /// panes) and drive it with newline-delimited `exec`/`query` directives
+    /// read from stdin — see [`run_workspace`] for the directive grammar.
+    Workspace {
+        /// OS path both panes' initial tab open at.
+        #[arg(long)]
+        root: PathBuf,
+    },
+    /// Keymap operations (Task 8.4).
+    Keymap {
+        #[command(subcommand)]
+        action: KeymapAction,
+    },
+    /// Command registry operations (Task 8.5).
+    #[command(name = "commands")]
+    CommandsCmd {
+        #[command(subcommand)]
+        action: CommandsAction,
+    },
+    /// Enumerate mounted drives/mount roots via `helm-platform`.
+    Drives,
+}
+
+/// `helm-cli keymap` subcommands.
+#[derive(Debug, Subcommand)]
+pub enum KeymapAction {
+    /// Resolve one chord against the shipped default keymap and print the
+    /// resolved command id — `"no binding"` (exit 0, not an error) if the
+    /// chord isn't bound to anything.
+    Resolve {
+        /// A chord string in [`Chord`]'s grammar, e.g. `"Ctrl+PgUp"`.
+        chord: String,
+    },
+}
+
+/// `helm-cli commands` subcommands.
+#[derive(Debug, Subcommand)]
+pub enum CommandsAction {
+    /// List every registered command's id and current binding(s),
+    /// optionally narrowed by a fuzzy subsequence query.
+    List {
+        /// Fuzzy subsequence query over command ids/titles (see
+        /// `helm_core::Registry::fuzzy_match`). Omitted (or empty) lists
+        /// the whole registry.
+        #[arg(long)]
+        query: Option<String>,
+    },
 }
 
 /// Run the CLI with process args; write listing rows to stdout.
@@ -238,6 +324,29 @@ pub fn run_main() -> Result<(), CliError> {
         }
         Commands::Watch { path, take } => run_watch_local(&path, take),
         Commands::Bench { check, entries } => run_bench(check, entries),
+        Commands::Workspace { root } => {
+            let stdin = io::stdin();
+            run_workspace(&root, stdin.lock())
+        }
+        Commands::Keymap {
+            action: KeymapAction::Resolve { chord },
+        } => {
+            let out = run_keymap_resolve(&chord)?;
+            print!("{out}");
+            Ok(())
+        }
+        Commands::CommandsCmd {
+            action: CommandsAction::List { query },
+        } => {
+            let out = run_commands_list(query.as_deref())?;
+            print!("{out}");
+            Ok(())
+        }
+        Commands::Drives => {
+            let out = run_drives()?;
+            print!("{out}");
+            Ok(())
+        }
     }
 }
 
@@ -265,30 +374,9 @@ pub fn run_ls(
     }
 }
 
-/// Resolve `os_path` to a [`VPath`] via the platform [`MountTable`], open a
-/// [`ListingSession`] against the resolved [`LocalProvider`](helm_vfs::LocalProvider),
-/// and wait (bounded) for enumeration to complete.
-///
-/// Shared plumbing for every real-local-disk subcommand (`ls`/`sort`/
-/// `filter`, Tasks 6.1/6.2) — each dispatches its own `Command`/`Query`
-/// against the returned session.
-///
-/// `os_path` may be relative — resolved via [`std::fs::canonicalize`] first,
-/// matching the shell's usual "relative to cwd" expectation for an
-/// `ls`-style tool. See [`resolve_local_path`]'s doc comment for why
-/// canonicalization (not a purely lexical resolution) is required here.
-fn open_local_session(os_path: &Path) -> Result<ListingSession, CliError> {
-    let (provider, relative) = resolve_local_path(os_path)?;
-    let session = ListingSession::open(provider, relative)?;
-    wait_for_session_complete(&session)?;
-    Ok(session)
-}
-
-/// Resolve `os_path` to its [`VfsProvider`] and mount-relative [`VPath`] via
-/// the platform [`MountTable`] — the first half of `open_local_session`,
-/// factored out separately because `watch` (Task 6.3) needs the resolved
-/// pieces to call [`ListingSession::open_with_watch`] instead of
-/// [`ListingSession::open`].
+/// Resolve `os_path` to its full logical [`VPath`] — [`std::fs::canonicalize`]
+/// first, then [`VPath::from_os_path`]. Shared by every real-local-disk
+/// entry point in this module.
 ///
 /// Uses [`std::fs::canonicalize`], not `std::path::absolute` (fix-round
 /// brief finding 3): `std::path::absolute` is purely lexical — it does not
@@ -316,73 +404,253 @@ fn open_local_session(os_path: &Path) -> Result<ListingSession, CliError> {
 /// drives are unaffected (they canonicalize to the real local path). UNC
 /// support belongs with whatever Phase 2 item owns `from_os_path`'s UNC gap;
 /// GitHub-hosted runners have no mapped drives, so CI cannot surface this.
-fn resolve_local_path(
-    os_path: &Path,
-) -> Result<(Arc<dyn VfsProvider + Send + Sync>, VPath), CliError> {
+fn canonicalize_to_vpath(os_path: &Path) -> Result<VPath, CliError> {
     // Name the offending path in the error: a typo'd argument is this CLI's
     // most common failure, and a bare `io::Error` ("No such file or
     // directory") carries no path at all.
     let canonical = std::fs::canonicalize(os_path)
         .map_err(|e| CliError::Path(format!("{}: {e}", os_path.display())))?;
-    let vpath = VPath::from_os_path(&canonical).map_err(|e| CliError::Path(e.to_string()))?;
+    VPath::from_os_path(&canonical).map_err(|e| CliError::Path(e.to_string()))
+}
 
+/// Resolve `os_path` to its [`VfsProvider`] and mount-relative [`VPath`] via
+/// the platform [`MountTable`] — [`canonicalize_to_vpath`] plus
+/// [`MountTable::resolve`]. The one remaining caller is `bench` (Task 6.4,
+/// `#[cfg(feature = "dev-fixtures")]` — hence this function is too), which
+/// measures the engine's raw enumerate/re-sort/filter cost against a bare
+/// [`ListingSession`] on purpose (see this module's doc comment); every
+/// other real-local-disk entry point goes through [`open_workspace_pair`]
+/// instead, since `helm_core::dispatch` addresses a directory by `TabId`,
+/// not by a resolved provider.
+#[cfg(feature = "dev-fixtures")]
+fn resolve_local_path(
+    os_path: &Path,
+) -> Result<(Arc<dyn VfsProvider + Send + Sync>, VPath), CliError> {
+    let vpath = canonicalize_to_vpath(os_path)?;
     let mount_table = MountTable::platform_local();
     mount_table
         .resolve(&vpath)
         .map_err(|e| CliError::Path(e.to_string()))
 }
 
-/// Query `session`'s bounded window directly and format the rows — the tail
-/// shared by `ls`/`sort`/`filter`'s real-local-disk mode.
+/// Open a real, watch-driven [`Workspace`] with both panes' initial tab at
+/// `os_path`, plus a freshly built [`Registry<Workspace>`] — the shared
+/// construction every `helm_core::dispatch`-backed subcommand in this module
+/// starts from.
 ///
-/// Group 7 re-addressed `helm_api::Query::ListWindow` by `TabId` and moved
-/// `helm_core::dispatch::handle_query`/`handle_command` onto a
-/// `helm_core::Workspace` — this CLI tracer bullet predates `Workspace`
-/// entirely (it drives a bare [`ListingSession`], one directory, no tabs),
-/// so there is no `TabId` to address a wire-level `Query::ListWindow` with
-/// here. Calling `session.query_window` directly (the same method the new
-/// dispatch surface itself calls, one layer down) keeps this command
-/// working without inventing a placeholder workspace — group 8 replaces
-/// this whole tracer-bullet path with real `Workspace`-backed subcommands.
+/// Both panes open at the SAME path: [`Workspace`] has no single-pane
+/// constructor (`docs/ARCHITECTURE.md`'s workspace-session spec fixes
+/// "exactly two columns" as an invariant), and every entry point that calls
+/// this only ever addresses the LEFT pane's tab — see [`open_workspace_at`].
+/// This is a real, honest limitation of driving a single-directory command
+/// through `Workspace`, not a stub: the right pane's tab is a second,
+/// genuinely live session (its own enumeration, its own watcher) that
+/// happens to go unaddressed — see [`active_tab_id`]'s doc comment for the
+/// concrete cost this has for `watch`.
+/// Bundles the two dispatch-context values every `handle_command`/
+/// `handle_query` call in this module needs alongside a `&(mut) Workspace`
+/// (or, for the two workspace-optional queries, alongside nothing at all):
+/// the command registry and the active keymap. One struct instead of two
+/// separate parameters threaded through every helper below, and the one
+/// place `Query::Commands`/`Query::ResolveChord` — which need neither a
+/// workspace nor an OS path — build what they need without opening one.
+struct DispatchContext {
+    registry: Registry<Workspace>,
+    keymap: Keymap,
+}
+
+impl DispatchContext {
+    /// A fresh registry ([`build_registry`]) and the shipped default keymap
+    /// ([`default_keymap`]) — cheap, in-memory, no I/O beyond parsing the
+    /// embedded default-keymap TOML.
+    fn new() -> Result<Self, CliError> {
+        Ok(Self {
+            registry: build_registry()?,
+            keymap: default_keymap()?,
+        })
+    }
+}
+
+fn open_workspace_pair(os_path: &Path) -> Result<(Workspace, DispatchContext), CliError> {
+    let vpath = canonicalize_to_vpath(os_path)?;
+    let mounts = MountTable::platform_local();
+    let ws = Workspace::new(mounts, vpath.clone(), vpath)?;
+    let ctx = DispatchContext::new()?;
+    Ok((ws, ctx))
+}
+
+/// Every currently open tab's window, addressed by [`TabId`] via
+/// `Query::ListWindow` (`offset: 0, len: 0` — the same short-circuit
+/// [`crate::dispatch::tab_snapshot`](helm_core) uses internally to get a
+/// cheap `total` without materializing rows), across BOTH pane columns via
+/// `Query::Workspace` — the shared read [`wait_workspace_ready`] polls.
+fn all_tab_windows(ws: &Workspace, ctx: &DispatchContext) -> Result<Vec<WindowResult>, CliError> {
+    let snapshot = match handle_query(Some(ws), &ctx.registry, &ctx.keymap, Query::Workspace)
+        .map_err(|e| CliError::Msg(describe_api_error(&e)))?
+    {
+        QueryResult::Workspace(snapshot) => snapshot,
+        other => unreachable!(
+            "Query::Workspace always answers with QueryResult::Workspace, got {other:?}"
+        ),
+    };
+    snapshot
+        .left
+        .tabs
+        .iter()
+        .chain(snapshot.right.tabs.iter())
+        .map(|tab_snapshot| {
+            match handle_query(
+                Some(ws),
+                &ctx.registry,
+                &ctx.keymap,
+                Query::ListWindow {
+                    tab: tab_snapshot.tab,
+                    offset: 0,
+                    len: 0,
+                },
+            )
+            .map_err(|e| CliError::Msg(describe_api_error(&e)))?
+            {
+                QueryResult::Window(window) => Ok(window),
+                other => {
+                    unreachable!(
+                        "Query::ListWindow always answers with QueryResult::Window, got {other:?}"
+                    )
+                }
+            }
+        })
+        .collect()
+}
+
+/// Poll every currently open tab (both columns) until [`WindowResult::complete`]
+/// is `true` for all of them, or [`SESSION_COMPLETE_TIMEOUT`] elapses.
+///
+/// Task 8 follow-up: this used to reach directly into
+/// `Workspace`/`PaneColumn`/`Tab`/`ListingSession::is_complete` because
+/// `WindowResult` carried no completion flag at all — a real hazard for any
+/// OTHER (non-CLI, remote) frontend, since `ListingSession` is an in-process
+/// handle a socket-based consumer has no way to reach (ADR-0004). Now that
+/// `WindowResult::complete` exists on the wire, this polls it through
+/// [`all_tab_windows`] — `handle_query` and nothing else, same as every
+/// other read in this module.
+fn wait_workspace_ready(ws: &Workspace, ctx: &DispatchContext) -> Result<(), CliError> {
+    let deadline = Instant::now() + SESSION_COMPLETE_TIMEOUT;
+    let spin_until = Instant::now() + WAIT_SPIN_WINDOW;
+    loop {
+        if all_tab_windows(ws, ctx)?.iter().all(|w| w.complete) {
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            return Err(CliError::Msg(format!(
+                "timed out after {SESSION_COMPLETE_TIMEOUT:?} waiting for the workspace's listings to complete"
+            )));
+        }
+        if Instant::now() < spin_until {
+            std::thread::yield_now();
+        } else {
+            std::thread::sleep(WAIT_SLEEP_TICK);
+        }
+    }
+}
+
+/// Look up `pane`'s currently active tab id through `Query::Workspace` — the
+/// one piece of workspace state every subsequent `Query::ListWindow`/
+/// `Command::Execute` call in this module needs, resolved the same way a
+/// real frontend would resolve it (never `ws.column(pane).active().id()`
+/// directly).
+///
+/// `watch` is the one caller that pays a real cost for this design: it only
+/// ever wants the LEFT pane's tab, but `open_workspace_pair` had to open a
+/// RIGHT pane too (see that function's doc comment), so a second,
+/// unaddressed watcher runs for the process's whole lifetime, watching the
+/// exact same directory, purely to satisfy `Workspace`'s two-column
+/// invariant — a finding about the boundary, not a bug: there is no
+/// single-pane `Workspace` constructor to ask for instead.
+fn active_tab_id(ws: &Workspace, ctx: &DispatchContext, pane: PaneSide) -> Result<TabId, CliError> {
+    let result = handle_query(Some(ws), &ctx.registry, &ctx.keymap, Query::Workspace)
+        .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
+    match result {
+        QueryResult::Workspace(snapshot) => Ok(match pane {
+            PaneSide::Left => snapshot.left.active_tab,
+            PaneSide::Right => snapshot.right.active_tab,
+        }),
+        other => unreachable!(
+            "Query::Workspace always answers with QueryResult::Workspace, got {other:?}"
+        ),
+    }
+}
+
+/// [`open_workspace_pair`] plus a bounded wait for both initial tabs to
+/// finish enumerating plus the left pane's resolved [`TabId`] — what every
+/// one-shot `ls`/`sort`/`filter` entry point needs before it can print a
+/// deterministic window.
+fn open_workspace_at(os_path: &Path) -> Result<(Workspace, DispatchContext, TabId), CliError> {
+    let (ws, ctx) = open_workspace_pair(os_path)?;
+    wait_workspace_ready(&ws, &ctx)?;
+    let tab_id = active_tab_id(&ws, &ctx, PaneSide::Left)?;
+    Ok((ws, ctx, tab_id))
+}
+
+/// Render an [`ApiError`] for stderr: `kind`, `target` (if any), `reason`,
+/// and `action` (if any) — the point of `docs/ARCHITECTURE.md` §8.5 (Task
+/// 7.5) is that a dispatch failure is actionable, not an opaque string; this
+/// is the first production caller that surfaces all four fields to a human.
+fn describe_api_error(err: &ApiError) -> String {
+    let mut msg = format!("{:?}", err.kind);
+    if let Some(target) = &err.target {
+        msg.push_str(&format!(" `{target}`"));
+    }
+    msg.push_str(&format!(": {}", err.reason));
+    if let Some(action) = &err.action {
+        msg.push_str(&format!(" (hint: {action})"));
+    }
+    msg
+}
+
+/// Query `tab`'s bounded window through `helm_core::dispatch::handle_query`
+/// (`Query::ListWindow`) and format the rows — the tail shared by
+/// `ls`/`sort`/`filter`'s real-local-disk mode.
+///
+/// Task 8's debt repayment: group 7 re-addressed `helm_api::Query::ListWindow`
+/// by `TabId` and moved `handle_query`/`handle_command` onto a
+/// `helm_core::Workspace`, but this CLI's `ls`/`sort`/`filter` predated
+/// `Workspace` entirely and kept calling `session.query_window` directly to
+/// stay compiling — the entire dispatch surface had zero production callers
+/// as a result. This function is what closes that gap: every caller now
+/// goes through the real wire API, `Workspace` and all.
 fn query_window_output(
-    session: &ListingSession,
+    ws: &Workspace,
+    ctx: &DispatchContext,
+    tab: TabId,
     offset: u64,
     len: u32,
 ) -> Result<String, CliError> {
-    let window = session.query_window(offset, len);
-    Ok(format_window(&window))
+    let result = handle_query(
+        Some(ws),
+        &ctx.registry,
+        &ctx.keymap,
+        Query::ListWindow { tab, offset, len },
+    )
+    .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
+    match result {
+        QueryResult::Window(window) => Ok(format_window(&window)),
+        other => {
+            unreachable!("Query::ListWindow always answers with QueryResult::Window, got {other:?}")
+        }
+    }
 }
 
-/// List a real local directory: reuse `open_local_session`, then query its
-/// bounded window and format the rows exactly like fixture mode.
+/// List a real local directory: open a [`Workspace`] on it
+/// ([`open_workspace_at`]), then query its bounded window through
+/// `handle_query` and format the rows exactly like fixture mode.
 pub fn run_ls_local(os_path: &Path, offset: u64, len: u32) -> Result<String, CliError> {
-    let session = open_local_session(os_path)?;
-    query_window_output(&session, offset, len)
+    let (ws, ctx, tab_id) = open_workspace_at(os_path)?;
+    query_window_output(&ws, &ctx, tab_id, offset, len)
 }
 
-/// Map the CLI's `--key`/`--desc` flags onto the engine's own sort enums —
-/// see [`query_window_output`]'s doc comment for why this goes straight to
-/// `helm_core::{SortKey, SortDirection}` rather than through
-/// `helm_api::Command::SetSort` + `helm_core::dispatch::handle_command`
-/// (which now takes a `Workspace`, not a bare `ListingSession`).
-fn to_core_sort(key: CliSortKey, desc: bool) -> (helm_core::SortKey, helm_core::SortDirection) {
-    let core_key = match ApiSortKey::from(key) {
-        ApiSortKey::Name => helm_core::SortKey::Name,
-        ApiSortKey::Ext => helm_core::SortKey::Ext,
-        ApiSortKey::Size => helm_core::SortKey::Size,
-        ApiSortKey::Mtime => helm_core::SortKey::Mtime,
-    };
-    let core_direction = if desc {
-        helm_core::SortDirection::Desc
-    } else {
-        helm_core::SortDirection::Asc
-    };
-    (core_key, core_direction)
-}
-
-/// Re-sort a real local directory: reuse `open_local_session`, re-sort the
-/// session directly (see [`query_window_output`]'s doc comment), then query
-/// its bounded window and format the rows.
+/// Re-sort a real local directory: open a [`Workspace`] on it, dispatch
+/// `Command::SetSort` through `handle_command`, then query its bounded
+/// window and format the rows.
 pub fn run_sort_local(
     os_path: &Path,
     key: CliSortKey,
@@ -390,31 +658,49 @@ pub fn run_sort_local(
     offset: u64,
     len: u32,
 ) -> Result<String, CliError> {
-    let session = open_local_session(os_path)?;
-    let (core_key, core_direction) = to_core_sort(key, desc);
-    session.set_sort(core_key, core_direction);
-    query_window_output(&session, offset, len)
+    let (mut ws, ctx, tab_id) = open_workspace_at(os_path)?;
+    let direction = if desc {
+        ApiSortDirection::Desc
+    } else {
+        ApiSortDirection::Asc
+    };
+    handle_command(
+        &mut ws,
+        &ctx.registry,
+        Command::SetSort {
+            key: ApiSortKey::from(key),
+            direction,
+        },
+    )
+    .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
+    query_window_output(&ws, &ctx, tab_id, offset, len)
 }
 
-/// Filter a real local directory: reuse `open_local_session`, filter the
-/// session directly (see [`query_window_output`]'s doc comment), then query
-/// its bounded window and format the rows.
+/// Filter a real local directory: open a [`Workspace`] on it, dispatch
+/// `Command::SetFilter` through `handle_command`, then query its bounded
+/// window and format the rows.
 pub fn run_filter_local(
     os_path: &Path,
     pattern: &str,
     offset: u64,
     len: u32,
 ) -> Result<String, CliError> {
-    let session = open_local_session(os_path)?;
-    session.set_filter(pattern);
-    query_window_output(&session, offset, len)
+    let (mut ws, ctx, tab_id) = open_workspace_at(os_path)?;
+    handle_command(
+        &mut ws,
+        &ctx.registry,
+        Command::SetFilter {
+            pattern: pattern.to_string(),
+        },
+    )
+    .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
+    query_window_output(&ws, &ctx, tab_id, offset, len)
 }
 
-/// Watch a real local directory: open a session with watch enabled
-/// ([`ListingSession::open_with_watch`], real [`SystemClock`]) and print
-/// each [`ListingUpdated`](helm_core::ListingUpdated) event received on
-/// [`ListingSession::events`], mapped through [`helm_core::to_api_event`]
-/// onto the wire-level [`Event::ListingUpdated`].
+/// Watch a real local directory: open a [`Workspace`] on it
+/// ([`open_workspace_pair`]) and print each [`ListingUpdated`](helm_core::ListingUpdated)
+/// event received on `ws.events()` for the LEFT pane's tab, mapped through
+/// [`to_api_event`] onto the wire-level [`Event::ListingUpdated`].
 ///
 /// Output format (one line per event, stable and test-friendly):
 /// `ListingUpdated generation=<g> total=<t>`, flushed immediately after each
@@ -431,44 +717,44 @@ pub fn run_filter_local(
 /// — callers that want a bounded run (all current tests) must pass
 /// `Some(_)`.
 ///
-/// Group 7 tagged every wire [`Event`] with the [`PaneSide`]/[`TabId`] it
-/// originated from ([`helm_core::to_api_event`] now takes a
-/// [`helm_core::TaggedEvent`], not a bare `ListingUpdated`) — this tracer
-/// bullet drives a bare [`ListingSession`] with no workspace/pane/tab of its
-/// own (see [`query_window_output`]'s doc comment), so it tags every event
-/// with a fixed placeholder `(PaneSide::Left, TabId::new(0))` purely to
-/// satisfy the wire shape. Group 8's real `watch` subcommand, built on a
-/// `Workspace`, reports the tab's real identity instead.
+/// Task 8's debt repayment: this used to tag every event with a fabricated
+/// `(PaneSide::Left, TabId::new(0))` purely to satisfy `to_api_event`'s wire
+/// shape — a real hazard, since `TabId(0)` is a value a real `Workspace`
+/// can genuinely mint, so a fabricated one was indistinguishable from a live
+/// tab. `ws.events()` now yields REAL `TaggedEvent`s from a real `Workspace`;
+/// this filters that stream down to the left pane's own tab (see
+/// [`active_tab_id`]'s doc comment for why a right-pane watcher exists at
+/// all here) instead of fabricating anything.
 pub fn run_watch_local(os_path: &Path, take: Option<u64>) -> Result<(), CliError> {
-    let (provider, relative) = resolve_local_path(os_path)?;
-    let session = ListingSession::open_with_watch(provider, relative, Arc::new(SystemClock))?;
-    let events = session.events();
+    let (ws, ctx) = open_workspace_pair(os_path)?;
+    let target_tab = active_tab_id(&ws, &ctx, PaneSide::Left)?;
+    let events = ws.events();
 
     let mut printed: u64 = 0;
     loop {
         if take.is_some_and(|limit| printed >= limit) {
             return Ok(());
         }
-        let Ok(update) = events.recv() else {
-            // Sender-side disconnect: the session (and its worker threads)
-            // would have to be dropped for that, which can't happen while
-            // `session` is still alive in this stack frame — kept as a
-            // graceful exit rather than a panic regardless, since a
+        let Ok(tagged) = events.recv() else {
+            // Sender-side disconnect: every tab's session (and its worker
+            // threads) would have to be dropped for that, which can't
+            // happen while `ws` is still alive in this stack frame — kept
+            // as a graceful exit rather than a panic regardless, since a
             // channel's `Err` should never crash a caller.
             return Ok(());
         };
-        let tagged = helm_core::TaggedEvent {
-            side: helm_api::PaneSide::Left,
-            tab: helm_api::TabId::new(0),
-            event: helm_core::WorkspaceEvent::Listing(update),
-        };
+        if tagged.side != PaneSide::Left || tagged.tab != target_tab {
+            // The right pane's own (unaddressed, but genuinely live) watcher
+            // on the same directory — see `active_tab_id`'s doc comment.
+            continue;
+        }
         // Exhaustive `match`, not `if let` (fix-round brief finding 8):
-        // `helm_core::to_api_event` only ever produces `Some(ListingUpdated)`
-        // for a `Listing` event today, so an `if let` silently drops anything
-        // else without incrementing `printed` — harmless while that holds,
-        // but a future second variant would turn `--take N` into a silent
-        // hang instead of a compile error demanding this match be updated.
-        match helm_core::to_api_event(tagged) {
+        // `to_api_event` only ever produces `Some(ListingUpdated)` for a
+        // `Listing` event today, so an `if let` silently drops anything else
+        // without incrementing `printed` — harmless while that holds, but a
+        // future second variant would turn `--take N` into a silent hang
+        // instead of a compile error demanding this match be updated.
+        match to_api_event(tagged) {
             Some(Event::ListingUpdated {
                 generation, total, ..
             }) => {
@@ -494,6 +780,300 @@ pub fn run_watch_local(os_path: &Path, take: Option<u64>) -> Result<(), CliError
             }
         }
     }
+}
+
+/// One line of a `helm-cli workspace` scripted session — see [`run_workspace`].
+#[derive(Debug, Clone, PartialEq)]
+enum Directive {
+    /// `exec <command-id>` / `exec <command-id> <json>`: dispatch a
+    /// registered command through `Command::Execute`.
+    Exec { id: String, args: serde_json::Value },
+    /// `query window <pane>`: print the pane's active tab's window, one
+    /// entry name per line.
+    QueryWindow { pane: PaneSide },
+    /// `query selection <pane>`: print `selection: <name> <name> …` (sorted)
+    /// or `selection: (none)`.
+    QuerySelection { pane: PaneSide },
+    /// `query cursor <pane>`: print `cursor: <name>` or `cursor: (none)`.
+    QueryCursor { pane: PaneSide },
+}
+
+fn parse_pane(text: &str) -> Result<PaneSide, CliError> {
+    match text {
+        "left" => Ok(PaneSide::Left),
+        "right" => Ok(PaneSide::Right),
+        other => Err(CliError::Msg(format!(
+            "unknown pane `{other}` (expected `left` or `right`)"
+        ))),
+    }
+}
+
+/// Parse one non-empty, already-trimmed stdin line of a `helm-cli workspace`
+/// session into a [`Directive`] — see [`run_workspace`] for the grammar.
+fn parse_directive(line: &str) -> Result<Directive, CliError> {
+    let mut head = line.splitn(2, char::is_whitespace);
+    let keyword = head.next().unwrap_or("");
+    let rest = head.next().unwrap_or("").trim();
+    match keyword {
+        "exec" => {
+            let mut it = rest.splitn(2, char::is_whitespace);
+            let id = it.next().unwrap_or("").trim().to_string();
+            if id.is_empty() {
+                return Err(CliError::Msg(format!(
+                    "malformed `exec` directive (no command id): {line:?}"
+                )));
+            }
+            let json_text = it.next().unwrap_or("").trim();
+            let args = if json_text.is_empty() {
+                serde_json::Value::Null
+            } else {
+                serde_json::from_str(json_text).map_err(|e| {
+                    CliError::Msg(format!(
+                        "invalid JSON args for `{id}`: {e} (got `{json_text}`)"
+                    ))
+                })?
+            };
+            Ok(Directive::Exec { id, args })
+        }
+        "query" => {
+            let mut it = rest.splitn(2, char::is_whitespace);
+            let sub = it.next().unwrap_or("");
+            let pane = parse_pane(it.next().unwrap_or("").trim())?;
+            match sub {
+                "window" => Ok(Directive::QueryWindow { pane }),
+                "selection" => Ok(Directive::QuerySelection { pane }),
+                "cursor" => Ok(Directive::QueryCursor { pane }),
+                other => Err(CliError::Msg(format!(
+                    "unknown query `{other}` (expected `window`, `selection`, or `cursor`)"
+                ))),
+            }
+        }
+        other => Err(CliError::Msg(format!(
+            "unknown directive `{other}` (expected `exec` or `query`): {line:?}"
+        ))),
+    }
+}
+
+/// `tab`'s window through `Query::ListWindow`, resolved via
+/// [`active_tab_id`] first — the shared read every `query` directive in
+/// [`run_workspace`] builds on.
+fn window_for_pane(
+    ws: &Workspace,
+    ctx: &DispatchContext,
+    pane: PaneSide,
+) -> Result<WindowResult, CliError> {
+    let tab = active_tab_id(ws, ctx, pane)?;
+    let result = handle_query(
+        Some(ws),
+        &ctx.registry,
+        &ctx.keymap,
+        Query::ListWindow {
+            tab,
+            offset: 0,
+            len: u32::MAX,
+        },
+    )
+    .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
+    match result {
+        QueryResult::Window(window) => Ok(window),
+        other => {
+            unreachable!("Query::ListWindow always answers with QueryResult::Window, got {other:?}")
+        }
+    }
+}
+
+/// Run a scripted `helm-cli workspace --root <DIR>` session (Tasks 8.1-8.3):
+/// open one real [`Workspace`] with both panes' initial tab at `root`, then
+/// read newline-delimited directives from `input` against it, one line at a
+/// time, printing as each query runs:
+///
+/// - `exec <command-id>` / `exec <command-id> <json>` — dispatch a
+///   registered command through `Command::Execute`. On success, waits
+///   (bounded) for every currently open tab to finish enumerating before the
+///   next directive runs, so a `query` right after (e.g. after `nav.enter`
+///   or `tab.new`) never races a still-landing enumeration.
+/// - `query window <pane>` — one entry name per line (the existing `ls`
+///   format).
+/// - `query selection <pane>` — `selection: <name> <name> …` sorted, or
+///   `selection: (none)`.
+/// - `query cursor <pane>` — `cursor: <name>`, or `cursor: (none)` when
+///   absent (unset, or filtered out of the active view).
+///
+/// Every directive goes through `helm_core::dispatch` (`Command::Execute`,
+/// `Query::Workspace`, `Query::ListWindow`) — see [`active_tab_id`] for why
+/// even a per-pane "the active tab" lookup is resolved through
+/// `Query::Workspace` rather than reaching into `Workspace` internals. A
+/// failing directive (an unknown command id, an unwired command, an
+/// out-of-range `cursor.to`, …) stops the session immediately and returns
+/// the [`describe_api_error`]-formatted [`ApiError`] as this process's
+/// error — exit non-zero, naming the offending target.
+pub fn run_workspace(root: &Path, input: impl BufRead) -> Result<(), CliError> {
+    let (mut ws, ctx) = open_workspace_pair(root)?;
+    wait_workspace_ready(&ws, &ctx)?;
+
+    for line in input.lines() {
+        let line = line?;
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        match parse_directive(trimmed)? {
+            Directive::Exec { id, args } => {
+                handle_command(&mut ws, &ctx.registry, Command::Execute { id, args })
+                    .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
+                wait_workspace_ready(&ws, &ctx)?;
+            }
+            Directive::QueryWindow { pane } => {
+                let window = window_for_pane(&ws, &ctx, pane)?;
+                print!("{}", format_window(&window));
+            }
+            Directive::QuerySelection { pane } => {
+                let window = window_for_pane(&ws, &ctx, pane)?;
+                let mut names: Vec<&str> = window
+                    .rows
+                    .iter()
+                    .filter(|row| row.selected)
+                    .map(|row| row.name.as_str())
+                    .collect();
+                names.sort_unstable();
+                if names.is_empty() {
+                    println!("selection: (none)");
+                } else {
+                    println!("selection: {}", names.join(" "));
+                }
+            }
+            Directive::QueryCursor { pane } => {
+                let window = window_for_pane(&ws, &ctx, pane)?;
+                let name = window
+                    .cursor_index
+                    .and_then(|idx| window.rows.get(idx as usize))
+                    .map(|row| row.name.as_str());
+                match name {
+                    Some(name) => println!("cursor: {name}"),
+                    None => println!("cursor: (none)"),
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Resolve one chord against the shipped default keymap and print the
+/// resolved command id (Task 8.4) — `"no binding"` for an unbound chord
+/// (never an error: the keymap spec is explicit that an unbound chord
+/// "returns no command and raises no error") and `"pending"` for a chord
+/// that is a proper prefix of a longer binding (the shipped default map has
+/// none today, but the shape is handled rather than assumed away).
+///
+/// Boundary-review follow-up: `Query::ResolveChord` now exists on the wire
+/// specifically because chord resolution had none — `helm-api`'s `Query`
+/// enum had no keymap-related variant at all, so the keymap spec's "a
+/// frontend forwards keys, it MUST NOT map them to behavior itself" rule
+/// couldn't actually be obeyed over a real transport (there was no query TO
+/// ask). This now dispatches through `handle_query` with `workspace: None`
+/// — chord resolution depends only on the active keymap, not any open
+/// directory — sending a length-1 `sequence` (this subcommand only ever
+/// resolves one chord at a time; `Query::ResolveChord` itself accepts a
+/// growing sequence for multi-key prefix chords, see its doc comment).
+pub fn run_keymap_resolve(chord_text: &str) -> Result<String, CliError> {
+    let ctx = DispatchContext::new()?;
+    let result = handle_query(
+        None,
+        &ctx.registry,
+        &ctx.keymap,
+        Query::ResolveChord {
+            sequence: vec![chord_text.to_string()],
+        },
+    )
+    .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
+    let resolution = match result {
+        QueryResult::ChordResolution(resolution) => resolution,
+        other => unreachable!(
+            "Query::ResolveChord always answers with QueryResult::ChordResolution, got {other:?}"
+        ),
+    };
+    let line = match resolution {
+        ChordResolution::Command { id, .. } => id,
+        ChordResolution::Pending => "pending".to_string(),
+        ChordResolution::Unbound => "no binding".to_string(),
+    };
+    Ok(format!("{line}\n"))
+}
+
+/// List every registered command's id and current binding(s), optionally
+/// narrowed by a fuzzy subsequence query (Task 8.5).
+///
+/// Boundary-review follow-up: `Query::Commands` now carries the fuzzy
+/// `query` itself (there was no wire representation for "narrow the
+/// registry by this subsequence" at all before) AND `handle_query` accepts
+/// `workspace: None` for it (registry metadata has nothing to do with any
+/// open directory, so this subcommand never fabricates a throwaway,
+/// directory-watching `Workspace` just to satisfy an unrelated parameter).
+///
+/// A second, later follow-up closed the remaining gap: [`CommandInfo::bindings`]
+/// now carries EVERY chord a command is bound at (not a single catalog
+/// hint), so this function renders the wire response directly and touches
+/// `ctx.keymap` for NOTHING — it exists solely to satisfy `handle_query`'s
+/// required parameter (unused by the `Commands` arm), passed straight
+/// through without this function ever calling `Keymap::bindings` itself.
+/// That is the check that proves the gap is closed: a remote frontend with
+/// no local `Keymap` to cross-reference gets the exact same answer this CLI
+/// prints, from the exact same wire payload.
+pub fn run_commands_list(query: Option<&str>) -> Result<String, CliError> {
+    let ctx = DispatchContext::new()?;
+
+    let result = handle_query(
+        None,
+        &ctx.registry,
+        &ctx.keymap,
+        Query::Commands {
+            query: query.map(str::to_owned),
+        },
+    )
+    .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
+    let metas = match result {
+        QueryResult::Commands(metas) => metas,
+        other => {
+            unreachable!("Query::Commands always answers with QueryResult::Commands, got {other:?}")
+        }
+    };
+
+    let mut out = String::new();
+    for meta in metas {
+        if meta.bindings.is_empty() {
+            out.push_str(&format!("{} (unbound)\n", meta.id));
+        } else {
+            out.push_str(&format!("{} {}\n", meta.id, meta.bindings.join(" ")));
+        }
+    }
+    Ok(out)
+}
+
+/// Enumerate mounted drives/mount roots via `helm-platform`, one root per
+/// line.
+///
+/// Predates `helm-api` entirely — there is no wire-level drives/mounts
+/// concept (`Query` has no such variant), and `MountTable` (the `helm-vfs`
+/// type the real local-disk `ls`/`sort`/`filter`/`watch` resolve paths
+/// through) exposes no public enumeration of its own mounts, only
+/// `resolve`. `helm_platform::drives::DriveCache` is the actual source of
+/// truth `MountTable::platform_local` itself builds from, so this calls it
+/// directly rather than inventing a resolve-every-plausible-root workaround
+/// through `MountTable`.
+pub fn run_drives() -> Result<String, CliError> {
+    let snapshot = helm_platform::drives::DriveCache::native().read();
+    let mut out = String::new();
+    for entry in &snapshot.entries {
+        out.push_str(&entry.root.display().to_string());
+        out.push('\n');
+    }
+    for err in &snapshot.errors {
+        // Degrades rather than fails the process (`DriveSnapshot`'s own
+        // contract: a single unqueryable candidate must not discard the
+        // ones that did enumerate) — still surfaced, not silently dropped.
+        eprintln!("warning: {err}");
+    }
+    Ok(out)
 }
 
 /// Env var scaling every strict §3 budget for `bench --check` (default
@@ -795,6 +1375,15 @@ const WAIT_SLEEP_TICK: Duration = Duration::from_millis(1);
 /// back to [`WAIT_SLEEP_TICK`] sleeps so a genuinely slow provider doesn't
 /// burn a CPU core for the whole wait — this is NOT a busy-spin for the
 /// entire duration, only for the short initial window.
+///
+/// `#[cfg(feature = "dev-fixtures")]`: boundary-review follow-up moved
+/// `ls`/`sort`/`filter`/`workspace`'s readiness wait onto
+/// [`WindowResult::complete`] (via [`wait_workspace_ready`]) instead of this
+/// bare-`ListingSession` poll, so `bench` (also `dev-fixtures`-gated) is now
+/// this function's only remaining caller — it measures the engine's raw
+/// enumerate cost directly against a `ListingSession`, deliberately outside
+/// `Workspace`/dispatch (see this module's doc comment).
+#[cfg(feature = "dev-fixtures")]
 fn wait_for_session_complete(session: &ListingSession) -> Result<(), CliError> {
     let deadline = Instant::now() + SESSION_COMPLETE_TIMEOUT;
     let spin_until = Instant::now() + WAIT_SPIN_WINDOW;

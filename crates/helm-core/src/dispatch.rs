@@ -31,16 +31,39 @@
 //! helm-api for why — so every `SetSort` dispatch (and `Query::Workspace`'s
 //! per-tab sort snapshot) maps one onto the other via
 //! [`to_core_sort_key`]/[`to_core_sort_direction`] and their inverses.
+//!
+//! # Workspace-optional queries (group-8 follow-up)
+//! [`handle_query`] takes `workspace: Option<&Workspace>`, not a bare
+//! `&Workspace` — `Query::Commands` and `Query::ResolveChord` depend on
+//! neither a live workspace nor any open directory (registry metadata and
+//! keymap resolution are both workspace-independent data), so a consumer
+//! that only wants those two (a command palette warming up before any
+//! workspace exists, or `helm-cli commands list`/`keymap resolve`) can call
+//! `handle_query` with `None` rather than being forced to fabricate a real,
+//! directory-watching `Workspace` it would never otherwise need — see
+//! [`handle_query_core`]'s `Query::ListWindow`/`Workspace`/`Hotlist` arms,
+//! which reject `None` with [`CoreError::NoWorkspace`]. [`handle_command`]
+//! has no such split: every `Command` variant genuinely acts on a live
+//! workspace, so it keeps its plain `&mut Workspace` parameter.
+//!
+//! `handle_query` also takes `keymap: &Keymap` (a third, always-required
+//! context parameter alongside `registry`) purely for `Query::ResolveChord`
+//! — every other arm ignores it. Passed in by the caller, the same way
+//! `registry` is, rather than rebuilt internally
+//! (`helm_core::default_keymap()`) on every call: a caller may be running a
+//! custom or variant-layered keymap ([`Keymap::layered`]), and rebuilding
+//! the shipped default internally would silently ignore that.
 
 use helm_api::{
-    ApiError, Category as ApiCategory, Command, CommandInfo, Event, HotlistEntry, PaneSide,
-    PaneSnapshot, Query, QueryResult, SortDirection as ApiSortDirection, SortKey as ApiSortKey,
-    TabSnapshot, WorkspaceSnapshot,
+    ApiError, Category as ApiCategory, ChordResolution as ApiChordResolution, Command, CommandInfo,
+    Event, HotlistEntry, PaneSide, PaneSnapshot, Query, QueryResult,
+    SortDirection as ApiSortDirection, SortKey as ApiSortKey, TabSnapshot, WorkspaceSnapshot,
 };
 use helm_vfs::VPath;
 
 use crate::command::{Category as CoreCategory, Registry};
 use crate::error::{CoreError, Result};
+use crate::keymap::{Chord, Keymap, Resolution};
 use crate::listing::{SortDirection as CoreSortDirection, SortKey as CoreSortKey};
 use crate::workspace::{PaneColumn, Tab, TaggedEvent, Workspace, WorkspaceEvent};
 
@@ -155,10 +178,10 @@ fn handle_command_core(
     }
 }
 
-/// Answer `q` against `workspace`/`registry` — the wire-facing boundary
-/// function; see [`handle_command`]'s doc comment for why this returns
-/// [`ApiError`] rather than [`CoreError`] and why [`handle_query_core`]
-/// exists alongside it.
+/// Answer `q` against `workspace`/`registry`/`keymap` — the wire-facing
+/// boundary function; see [`handle_command`]'s doc comment for why this
+/// returns [`ApiError`] rather than [`CoreError`] and why
+/// [`handle_query_core`] exists alongside it.
 ///
 /// - `ListWindow` looks `tab` up across both pane columns
 ///   ([`Workspace::find_tab`]) and answers via [`crate::workspace::Tab::query_window`],
@@ -166,33 +189,91 @@ fn handle_command_core(
 ///   cursor before it crosses the boundary. An unknown `tab` is
 ///   [`CoreError::UnknownTab`] — Phase 2's tab addressing replaces the
 ///   Phase-0-era path-mismatch check this same query used to need.
-/// - `Workspace`, `Commands`, and `Hotlist` are bounded by tab count,
-///   registry size, and hotlist size respectively (ADR-0002), built by
-///   [`workspace_snapshot`]/[`commands_snapshot`]/[`hotlist_snapshot`].
+/// - `Workspace` and `Hotlist` are bounded by tab count and hotlist size
+///   respectively (ADR-0002), built by [`workspace_snapshot`]/
+///   [`hotlist_snapshot`]. `Commands` is bounded by registry size, built by
+///   [`commands_snapshot`] (now with an optional fuzzy `query`).
+/// - `ListWindow`/`Workspace`/`Hotlist` require `workspace` to be `Some`;
+///   `Commands`/`ResolveChord` accept `None` — see the module docs'
+///   "Workspace-optional queries" section.
 pub fn handle_query(
-    workspace: &Workspace,
+    workspace: Option<&Workspace>,
     registry: &Registry<Workspace>,
+    keymap: &Keymap,
     q: Query,
 ) -> std::result::Result<QueryResult, ApiError> {
-    handle_query_core(workspace, registry, q).map_err(ApiError::from)
+    handle_query_core(workspace, registry, keymap, q).map_err(ApiError::from)
 }
 
 /// The [`CoreError`]-returning implementation [`handle_query`] wraps.
 fn handle_query_core(
-    workspace: &Workspace,
+    workspace: Option<&Workspace>,
     registry: &Registry<Workspace>,
+    keymap: &Keymap,
     q: Query,
 ) -> Result<QueryResult> {
     match q {
         Query::ListWindow { tab, offset, len } => {
+            let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
             let found = workspace
                 .find_tab(tab)
                 .ok_or(CoreError::UnknownTab(tab.get()))?;
             Ok(QueryResult::Window(found.query_window(offset, len)))
         }
-        Query::Workspace => Ok(QueryResult::Workspace(workspace_snapshot(workspace))),
-        Query::Commands => Ok(QueryResult::Commands(commands_snapshot(registry))),
-        Query::Hotlist => Ok(QueryResult::Hotlist(hotlist_snapshot(workspace))),
+        Query::Workspace => {
+            let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
+            Ok(QueryResult::Workspace(workspace_snapshot(workspace)))
+        }
+        Query::Commands { query } => Ok(QueryResult::Commands(commands_snapshot(
+            registry,
+            keymap,
+            query.as_deref(),
+        ))),
+        Query::Hotlist => {
+            let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
+            Ok(QueryResult::Hotlist(hotlist_snapshot(workspace)))
+        }
+        Query::ResolveChord { sequence } => Ok(QueryResult::ChordResolution(
+            resolve_chord_sequence(keymap, &sequence)?,
+        )),
+    }
+}
+
+/// Resolve `sequence` (1 or more chord strings, fed in order) against
+/// `keymap`, returning the [`ApiChordResolution`] the LAST chord's `feed`
+/// call would have produced — see [`Query::ResolveChord`]'s doc comment for
+/// why replaying the whole sequence through a fresh [`crate::keymap::Resolver`]
+/// each call is equivalent to a real incremental session (the resolver's
+/// only state is its pending-prefix accumulator, itself fully determined by
+/// which chords were fed so far).
+///
+/// # Errors
+/// [`CoreError::InvalidChord`] if `sequence` is empty, or if any chord
+/// string fails to parse ([`Chord::from_str`]) — the first invalid chord's
+/// error is returned; not necessarily every one is checked.
+fn resolve_chord_sequence(keymap: &Keymap, sequence: &[String]) -> Result<ApiChordResolution> {
+    if sequence.is_empty() {
+        return Err(CoreError::InvalidChord {
+            chord: String::new(),
+            reason: "empty chord sequence".to_string(),
+        });
+    }
+    let mut resolver = keymap.resolver();
+    let mut last = Resolution::Unbound;
+    for chord_text in sequence {
+        let chord: Chord = chord_text.parse()?;
+        last = resolver.feed(chord);
+    }
+    Ok(to_api_chord_resolution(last))
+}
+
+/// Map the engine's [`Resolution`] onto helm-api's wire [`ApiChordResolution`]
+/// — see [`resolve_chord_sequence`].
+fn to_api_chord_resolution(resolution: Resolution) -> ApiChordResolution {
+    match resolution {
+        Resolution::Command { id, args } => ApiChordResolution::Command { id, args },
+        Resolution::Pending => ApiChordResolution::Pending,
+        Resolution::Unbound => ApiChordResolution::Unbound,
     }
 }
 
@@ -234,16 +315,28 @@ fn workspace_snapshot(workspace: &Workspace) -> WorkspaceSnapshot {
 }
 
 /// Build the [`CommandInfo`] list for `Query::Commands` — bounded by
-/// registry size (ADR-0002).
-fn commands_snapshot(registry: &Registry<Workspace>) -> Vec<CommandInfo> {
+/// registry size (ADR-0002), optionally narrowed by a fuzzy subsequence
+/// `query` (the palette's search backend).
+///
+/// Always routes through [`Registry::fuzzy_match`], never branches to
+/// [`Registry::enumerate`] for the "no query" case: an empty query matches
+/// every candidate at rank `(0, 0, 0)` (see `crate::command::fuzzy`'s module
+/// docs), which degenerates to exactly `enumerate`'s own id-ascending order
+/// — one code path for both shapes, so a caller can never observe a
+/// list-then-narrow inconsistency.
+fn commands_snapshot(
+    registry: &Registry<Workspace>,
+    keymap: &Keymap,
+    query: Option<&str>,
+) -> Vec<CommandInfo> {
     registry
-        .enumerate()
+        .fuzzy_match(query.unwrap_or(""))
         .into_iter()
         .map(|meta| CommandInfo {
             id: meta.id.to_string(),
             title: meta.title.to_owned(),
             category: to_api_category(meta.category),
-            binding: meta.default_binding.map(str::to_owned),
+            bindings: bindings_for(keymap, meta.id.as_str()),
             // `meta.args_schema` is already computed once at catalog
             // registration time (`CommandMeta::new`) — rendered to plain
             // JSON here, not carried as the typed `schemars::RootSchema`,
@@ -256,6 +349,39 @@ fn commands_snapshot(registry: &Registry<Workspace>) -> Vec<CommandInfo> {
             args_schema: serde_json::to_value(&meta.args_schema).unwrap_or(serde_json::Value::Null),
         })
         .collect()
+}
+
+/// Every chord `id` is currently bound at in `keymap` — the wire-facing
+/// implementation of [`CommandInfo::bindings`]. Populated from the loaded
+/// [`Keymap`] itself (`Keymap::bindings`), never from
+/// [`crate::CommandMeta::default_binding`] — that field is a single
+/// catalog-authored representative chord by construction, so deriving this
+/// from it would reproduce exactly the single-binding gap this function
+/// exists to close (a chord like `Ctrl+PgUp`, an alternate binding for
+/// `nav.parent` alongside its catalog-listed `Backspace`, lives only in the
+/// keymap, never in the catalog).
+///
+/// Sorted lexicographically (byte-wise `String` order) on each chord
+/// SEQUENCE's canonical, comma-joined `Display` rendering — the same
+/// rendering `helm-cli`'s `commands list` used to compute client-side
+/// before this existed on the wire. Deterministic despite
+/// `Keymap::bindings`'s `HashMap`-backed, otherwise-unspecified iteration
+/// order; a `HashMap` gives no ordering of its own to preserve. Empty (never
+/// a one-element vector holding an empty string) when nothing in `keymap`
+/// targets `id`.
+fn bindings_for(keymap: &Keymap, id: &str) -> Vec<String> {
+    let mut chords: Vec<String> = keymap
+        .bindings()
+        .filter(|(_, binding)| binding.command == id)
+        .map(|(seq, _)| {
+            seq.iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(", ")
+        })
+        .collect();
+    chords.sort();
+    chords
 }
 
 /// Build the [`HotlistEntry`] list for `Query::Hotlist` — bounded by
@@ -342,6 +468,14 @@ mod dispatch_tests {
         Query::ListWindow { tab, offset, len }
     }
 
+    /// The shipped default keymap, for every test that needs SOME keymap in
+    /// scope to call `handle_query` — most of these tests aren't about
+    /// keymap resolution at all, so the shipped default (rather than a
+    /// hand-built one) keeps them from having to care.
+    fn test_keymap() -> Keymap {
+        crate::keymap::default_keymap().expect("shipped default keymap must load")
+    }
+
     fn expect_window(result: QueryResult) -> helm_api::WindowResult {
         match result {
             QueryResult::Window(window) => window,
@@ -363,10 +497,12 @@ mod dispatch_tests {
             .build();
         let mut ws = workspace(vfs, "/docs", "/docs");
         let registry = build_registry().expect("registry must build");
+        let keymap = test_keymap();
         let tab_id = ws.column(PaneSide::Left).active().id();
 
         let default_window = expect_window(
-            handle_query(&ws, &registry, list_window(tab_id, 0, 10)).expect("query must succeed"),
+            handle_query(Some(&ws), &registry, &keymap, list_window(tab_id, 0, 10))
+                .expect("query must succeed"),
         );
         let default_names: Vec<&str> = default_window
             .rows
@@ -390,7 +526,8 @@ mod dispatch_tests {
         .expect("SetSort dispatch should succeed");
 
         let window = expect_window(
-            handle_query(&ws, &registry, list_window(tab_id, 0, 10)).expect("query must succeed"),
+            handle_query(Some(&ws), &registry, &keymap, list_window(tab_id, 0, 10))
+                .expect("query must succeed"),
         );
         let names: Vec<&str> = window.rows.iter().map(|r| r.name.as_str()).collect();
         assert_eq!(
@@ -410,6 +547,7 @@ mod dispatch_tests {
             .build();
         let mut ws = workspace(vfs, "/docs", "/docs");
         let registry = build_registry().expect("registry must build");
+        let keymap = test_keymap();
         let tab_id = ws.column(PaneSide::Left).active().id();
 
         handle_command(
@@ -422,7 +560,8 @@ mod dispatch_tests {
         .expect("SetFilter dispatch should succeed");
 
         let window = expect_window(
-            handle_query(&ws, &registry, list_window(tab_id, 0, 10)).expect("query must succeed"),
+            handle_query(Some(&ws), &registry, &keymap, list_window(tab_id, 0, 10))
+                .expect("query must succeed"),
         );
         assert_eq!(
             window.total, 1,
@@ -444,7 +583,8 @@ mod dispatch_tests {
         )
         .expect("empty SetFilter should clear, not error");
         let cleared = expect_window(
-            handle_query(&ws, &registry, list_window(tab_id, 0, 10)).expect("query must succeed"),
+            handle_query(Some(&ws), &registry, &keymap, list_window(tab_id, 0, 10))
+                .expect("query must succeed"),
         );
         assert_eq!(cleared.total, 2);
     }
@@ -463,6 +603,7 @@ mod dispatch_tests {
             .build();
         let mut ws = workspace(vfs, "/a", "/a");
         let registry = build_registry().expect("registry must build");
+        let keymap = test_keymap();
 
         handle_command(
             &mut ws,
@@ -477,7 +618,8 @@ mod dispatch_tests {
         wait_complete(ws.column(PaneSide::Left).active().session());
         let tab_id = ws.column(PaneSide::Left).active().id();
         let window = expect_window(
-            handle_query(&ws, &registry, list_window(tab_id, 0, 10)).expect("query must succeed"),
+            handle_query(Some(&ws), &registry, &keymap, list_window(tab_id, 0, 10))
+                .expect("query must succeed"),
         );
         assert_eq!(
             window.rows.into_iter().map(|r| r.name).collect::<Vec<_>>(),
@@ -582,6 +724,7 @@ mod dispatch_tests {
             .build();
         let ws = workspace(vfs, "/left", "/right");
         let registry = build_registry().expect("registry must build");
+        let keymap = test_keymap();
         assert_eq!(ws.active_side(), PaneSide::Left);
 
         let left_tab = ws.column(PaneSide::Left).active().id();
@@ -589,7 +732,7 @@ mod dispatch_tests {
         assert_ne!(left_tab, right_tab);
 
         let left_window = expect_window(
-            handle_query(&ws, &registry, list_window(left_tab, 0, 10))
+            handle_query(Some(&ws), &registry, &keymap, list_window(left_tab, 0, 10))
                 .expect("left query must succeed"),
         );
         assert_eq!(
@@ -602,7 +745,7 @@ mod dispatch_tests {
         );
 
         let right_window = expect_window(
-            handle_query(&ws, &registry, list_window(right_tab, 0, 10))
+            handle_query(Some(&ws), &registry, &keymap, list_window(right_tab, 0, 10))
                 .expect("right query must succeed — even though it is NOT the active side"),
         );
         assert_eq!(
@@ -621,9 +764,10 @@ mod dispatch_tests {
         let vfs = FakeVfs::builder().dir("/a").build();
         let ws = workspace(vfs, "/a", "/a");
         let registry = build_registry().expect("registry must build");
+        let keymap = test_keymap();
 
         let bogus = TabId::new(999_999);
-        let err = handle_query(&ws, &registry, list_window(bogus, 0, 10))
+        let err = handle_query(Some(&ws), &registry, &keymap, list_window(bogus, 0, 10))
             .expect_err("an unknown TabId must be rejected, not silently answered");
         assert_eq!(err.kind, ApiErrorKind::UnknownTab);
         assert_eq!(err.target.as_deref(), Some("999999"));
@@ -644,6 +788,7 @@ mod dispatch_tests {
             .build();
         let mut ws = workspace(vfs, "/a", "/a");
         let registry = build_registry().expect("registry must build");
+        let keymap = test_keymap();
         let tab_id = ws.column(PaneSide::Left).active().id();
 
         let bbb_id = ws
@@ -659,7 +804,8 @@ mod dispatch_tests {
         }
 
         let window = expect_window(
-            handle_query(&ws, &registry, list_window(tab_id, 0, 10)).expect("query must succeed"),
+            handle_query(Some(&ws), &registry, &keymap, list_window(tab_id, 0, 10))
+                .expect("query must succeed"),
         );
         assert_eq!(window.cursor_index, Some(1));
         assert!(window.rows[0].name == "aaa.txt" && !window.rows[0].selected);
@@ -682,6 +828,7 @@ mod dispatch_tests {
             .build();
         let mut ws = workspace(vfs, "/a", "/a");
         let registry = build_registry().expect("registry must build");
+        let keymap = test_keymap();
         let tab_id = ws.column(PaneSide::Left).active().id();
 
         let drop_id = ws
@@ -704,7 +851,8 @@ mod dispatch_tests {
         .expect("SetFilter dispatch should succeed");
 
         let window = expect_window(
-            handle_query(&ws, &registry, list_window(tab_id, 0, 10)).expect("query must succeed"),
+            handle_query(Some(&ws), &registry, &keymap, list_window(tab_id, 0, 10))
+                .expect("query must succeed"),
         );
         assert_eq!(
             window.cursor_index, None,
@@ -721,6 +869,7 @@ mod dispatch_tests {
             .build();
         let mut ws = workspace(vfs, "/a", "/b");
         let registry = build_registry().expect("registry must build");
+        let keymap = test_keymap();
 
         handle_command(
             &mut ws,
@@ -731,7 +880,8 @@ mod dispatch_tests {
         )
         .expect("SetFilter dispatch should succeed");
 
-        let result = handle_query(&ws, &registry, Query::Workspace).expect("query must succeed");
+        let result = handle_query(Some(&ws), &registry, &keymap, Query::Workspace)
+            .expect("query must succeed");
         let snapshot = match result {
             QueryResult::Workspace(snapshot) => snapshot,
             other => panic!("expected QueryResult::Workspace, got {other:?}"),
@@ -757,6 +907,7 @@ mod dispatch_tests {
         let vfs = FakeVfs::builder().dir("/a").dir("/a/b").build();
         let mut ws = workspace(vfs, "/a/b", "/a");
         let registry = build_registry().expect("registry must build");
+        let keymap = test_keymap();
 
         handle_command(
             &mut ws,
@@ -768,7 +919,8 @@ mod dispatch_tests {
         )
         .expect("Execute(hotlist.add) should succeed");
 
-        let result = handle_query(&ws, &registry, Query::Hotlist).expect("query must succeed");
+        let result = handle_query(Some(&ws), &registry, &keymap, Query::Hotlist)
+            .expect("query must succeed");
         let entries = match result {
             QueryResult::Hotlist(entries) => entries,
             other => panic!("expected QueryResult::Hotlist, got {other:?}"),
@@ -782,13 +934,19 @@ mod dispatch_tests {
         assert_eq!(entries[0].path.as_str(), "/a/b");
     }
 
+    /// Task 8's "workspace-optional" follow-up: `Query::Commands` needs no
+    /// live workspace at all — dispatched here with `workspace: None`, not
+    /// `Some(&ws)`, since registry metadata has nothing to do with any open
+    /// directory. If this ever required `Some`, a consumer that only wants
+    /// the command catalog (a palette warming up before any workspace
+    /// exists) would have no way to ask for it without fabricating one.
     #[test]
-    fn query_commands_enumerates_the_registry_with_bindings() {
-        let vfs = FakeVfs::builder().dir("/a").build();
-        let ws = workspace(vfs, "/a", "/a");
+    fn query_commands_enumerates_the_registry_with_bindings_and_needs_no_workspace() {
         let registry = build_registry().expect("registry must build");
+        let keymap = test_keymap();
 
-        let result = handle_query(&ws, &registry, Query::Commands).expect("query must succeed");
+        let result = handle_query(None, &registry, &keymap, Query::Commands { query: None })
+            .expect("query must succeed with no workspace at all");
         let commands = match result {
             QueryResult::Commands(commands) => commands,
             other => panic!("expected QueryResult::Commands, got {other:?}"),
@@ -802,7 +960,13 @@ mod dispatch_tests {
             .iter()
             .find(|c| c.id == "nav.parent")
             .expect("nav.parent must be present");
-        assert_eq!(nav_parent.binding.as_deref(), Some("Backspace"));
+        assert_eq!(
+            nav_parent.bindings,
+            vec!["Backspace".to_string(), "Ctrl+PgUp".to_string()],
+            "nav.parent is bound at BOTH chords in the shipped keymap — reporting only \
+             one (e.g. the catalog's single default_binding hint) would be exactly the \
+             gap this field exists to close"
+        );
         assert_eq!(nav_parent.category, helm_api::Category::Navigation);
 
         // Finding 6: a generic palette needs to discover a command's
@@ -825,6 +989,198 @@ mod dispatch_tests {
             !nav_parent.args_schema.is_null(),
             "even a no-argument command must carry a real (non-null) schema document"
         );
+    }
+
+    /// The mutation-testing guard for the fifth boundary finding:
+    /// `CommandInfo.bindings` must report EVERY chord a command is bound at,
+    /// not a single representative one — a command palette rendering only
+    /// one would show a shortcut as unbound when it actually works, and for
+    /// `nav.parent` that missing chord is `Ctrl+PgUp`, the Total Commander
+    /// muscle memory P3 exists to preserve. Also pins the empty-vs-`[""]`
+    /// shape for a genuinely unbound command (`hotlist.add` — added from
+    /// inside the `Ctrl+D` popup, never via its own chord, per
+    /// `catalog.rs`), and that the set is sorted deterministically.
+    #[test]
+    fn query_commands_reports_every_bound_chord_not_just_one() {
+        let registry = build_registry().expect("registry must build");
+        let keymap = test_keymap();
+
+        let commands = match handle_query(None, &registry, &keymap, Query::Commands { query: None })
+            .expect("query must succeed")
+        {
+            QueryResult::Commands(commands) => commands,
+            other => panic!("expected QueryResult::Commands, got {other:?}"),
+        };
+
+        let nav_parent = commands
+            .iter()
+            .find(|c| c.id == "nav.parent")
+            .expect("nav.parent must be present");
+        assert_eq!(
+            nav_parent.bindings,
+            vec!["Backspace".to_string(), "Ctrl+PgUp".to_string()],
+            "both of nav.parent's real chords must be reported, sorted lexicographically"
+        );
+
+        let hotlist_add = commands
+            .iter()
+            .find(|c| c.id == "hotlist.add")
+            .expect("hotlist.add must be present");
+        assert_eq!(
+            hotlist_add.bindings,
+            Vec::<String>::new(),
+            "an unbound command must report an EMPTY vector, not a vector holding one \
+             empty string"
+        );
+    }
+
+    /// The mutation-testing guard the group brief calls out by name:
+    /// `Query::Commands`'s fuzzy `query` must actually narrow the result
+    /// over the wire, not merely be accepted and ignored — asserted as an
+    /// anti-no-op (strictly fewer results than the unfiltered enumeration),
+    /// same shape as `helm-cli`'s own `commands list --query` guard.
+    #[test]
+    fn query_commands_fuzzy_query_narrows_the_result_over_the_wire() {
+        let registry = build_registry().expect("registry must build");
+        let keymap = test_keymap();
+
+        let full = match handle_query(None, &registry, &keymap, Query::Commands { query: None })
+            .expect("query must succeed")
+        {
+            QueryResult::Commands(commands) => commands,
+            other => panic!("expected QueryResult::Commands, got {other:?}"),
+        };
+
+        let narrowed = match handle_query(
+            None,
+            &registry,
+            &keymap,
+            Query::Commands {
+                query: Some("swppn".to_string()),
+            },
+        )
+        .expect("query must succeed")
+        {
+            QueryResult::Commands(commands) => commands,
+            other => panic!("expected QueryResult::Commands, got {other:?}"),
+        };
+
+        assert!(
+            narrowed.iter().any(|c| c.id == "panel.swap"),
+            "panel.swap (title \"Swap Panes\") must match the fuzzy query `swppn`, got: {narrowed:?}"
+        );
+        assert!(
+            narrowed.len() < full.len(),
+            "a real fuzzy filter must narrow the result count ({} of {}), not return everything \
+             regardless of `query`",
+            narrowed.len(),
+            full.len()
+        );
+    }
+
+    /// The mutation-testing guard the group brief calls out by name:
+    /// `Query::ResolveChord` must distinguish `Pending` from `Unbound` —
+    /// collapsing them would break multi-key chords for any frontend using
+    /// them. Uses a hand-built two-chord-sequence keymap (the shipped
+    /// default has none) so `Pending` is genuinely reachable.
+    #[test]
+    fn resolve_chord_distinguishes_pending_from_unbound_and_resolves_the_full_sequence() {
+        let registry = build_registry().expect("registry must build");
+        let toml = r#"
+            [[binding]]
+            chord = "Ctrl+K, Ctrl+S"
+            command = "nav.parent"
+        "#;
+        let keymap = crate::keymap::load_keymap(toml, &crate::command::phase2a_commands())
+            .expect("hand-built keymap must load");
+
+        let first_key = handle_query(
+            None,
+            &registry,
+            &keymap,
+            Query::ResolveChord {
+                sequence: vec!["Ctrl+K".to_string()],
+            },
+        )
+        .expect("query must succeed with no workspace at all");
+        assert_eq!(
+            first_key,
+            QueryResult::ChordResolution(helm_api::ChordResolution::Pending),
+            "the first key of a two-key binding must report Pending, not Unbound"
+        );
+
+        let completed = handle_query(
+            None,
+            &registry,
+            &keymap,
+            Query::ResolveChord {
+                sequence: vec!["Ctrl+K".to_string(), "Ctrl+S".to_string()],
+            },
+        )
+        .expect("query must succeed");
+        assert_eq!(
+            completed,
+            QueryResult::ChordResolution(helm_api::ChordResolution::Command {
+                id: "nav.parent".to_string(),
+                args: serde_json::Value::Null,
+            })
+        );
+
+        let wrong_second_key = handle_query(
+            None,
+            &registry,
+            &keymap,
+            Query::ResolveChord {
+                sequence: vec!["Ctrl+K".to_string(), "F1".to_string()],
+            },
+        )
+        .expect("query must succeed");
+        assert_eq!(
+            wrong_second_key,
+            QueryResult::ChordResolution(helm_api::ChordResolution::Unbound),
+            "a wrong second key must report Unbound, distinctly from Pending"
+        );
+    }
+
+    /// A syntactically invalid chord in the sequence is a typed error, not
+    /// silently treated as Unbound.
+    #[test]
+    fn resolve_chord_with_an_unparseable_chord_is_a_typed_error() {
+        let registry = build_registry().expect("registry must build");
+        let keymap = test_keymap();
+
+        let err = handle_query(
+            None,
+            &registry,
+            &keymap,
+            Query::ResolveChord {
+                sequence: vec!["Ctrl+Bogus".to_string()],
+            },
+        )
+        .expect_err("an unparseable chord must be rejected");
+        assert_eq!(err.kind, ApiErrorKind::InvalidChord);
+    }
+
+    /// Workspace-scoped queries must still be REFUSED with `None` — the
+    /// other half of the workspace-optional split: `ListWindow`/`Workspace`/
+    /// `Hotlist` are meaningless without one, so `handle_query` must not
+    /// quietly answer with empty/default data.
+    #[test]
+    fn workspace_scoped_queries_reject_a_missing_workspace() {
+        let registry = build_registry().expect("registry must build");
+        let keymap = test_keymap();
+
+        let err = handle_query(None, &registry, &keymap, Query::Workspace)
+            .expect_err("Query::Workspace must require a live workspace");
+        assert_eq!(err.kind, ApiErrorKind::NoWorkspace);
+
+        let err = handle_query(None, &registry, &keymap, Query::Hotlist)
+            .expect_err("Query::Hotlist must require a live workspace");
+        assert_eq!(err.kind, ApiErrorKind::NoWorkspace);
+
+        let err = handle_query(None, &registry, &keymap, list_window(TabId::new(0), 0, 10))
+            .expect_err("Query::ListWindow must require a live workspace");
+        assert_eq!(err.kind, ApiErrorKind::NoWorkspace);
     }
 
     #[test]
@@ -856,22 +1212,49 @@ mod dispatch_tests {
     /// current state by re-querying the affected tab — no state is
     /// reachable only through the event stream.
     ///
-    /// Independent-review fix-round finding: the previous version of this
-    /// test never touched `ws.events()` at all, making it indistinguishable
-    /// from (and a near-duplicate of)
+    /// Independent-review fix-round finding (still honored, see below): an
+    /// earlier version of this test never touched any event stream at all,
+    /// making it indistinguishable from (and a near-duplicate of)
     /// `set_filter_command_narrows_window_and_total` — it would pass
     /// identically even if the event bus were entirely broken, since
-    /// nothing here checked that an event existed to be missed. Fixed by
-    /// EXPLICITLY draining the real event first (`std::sync::mpsc::Receiver`
-    /// has no non-consuming peek, so "received but discarded" is the
-    /// closest a single-subscriber channel can model "missed" — the
-    /// property under test, that recovery does not depend on the event's
-    /// payload, holds either way) and asserting on data the event
-    /// STRUCTURALLY cannot carry: `Event::ListingUpdated` is
-    /// `generation`/`total` only, per its own doc comment, never row
-    /// names — so `keep.txt` showing up after re-querying is proof the
-    /// state came from the query, not from anything smuggled through the
-    /// discarded event.
+    /// nothing here checked that an event existed to be missed. That finding
+    /// was fixed by reading and discarding a REAL event off `ws.events()`
+    /// (the workspace bus) before asserting recovery — which held until a
+    /// LATER fix-round finding: `ws.events()` is fed by a separate pump
+    /// thread relaying the session's own event across a genuine, real-time
+    /// thread hop, and this test bounded that read with a 5s
+    /// `recv_timeout` — a single, unretried wait whose pass/fail was a race
+    /// against real OS thread scheduling, not a property of the code. Under
+    /// a heavily parallel combined `cargo test -p helm-api -p helm-core
+    /// -p helm-cli`, it measurably flaked (~1 run in 3) — exactly what
+    /// `AGENTS.md` calls a bug in the test, not something to raise the
+    /// timeout on or quarantine (P4).
+    ///
+    /// Both findings are honored at once by splitting the ONE fact the
+    /// original combined test proved into two, at the layer where each is
+    /// actually decidable:
+    /// - "SetFilter really emits an event, not nothing" is now
+    ///   [`crate::session::tests::set_filter_synchronously_queues_a_listing_updated_before_returning`],
+    ///   proved WITHOUT any wait at all — one thread hop earlier (the
+    ///   session's own channel, not the bus), where the send is provably
+    ///   synchronous with the call that triggers it, not merely usually-fast.
+    /// - "A missed event costs nothing" is THIS test: it dispatches
+    ///   `SetFilter` and deliberately never reads `ws.events()` at all — no
+    ///   receiving, so nothing to time out waiting for — then asserts the
+    ///   re-query reflects the change, on data (row NAMES) `Event::ListingUpdated`
+    ///   structurally cannot carry (generation/total only per its own doc
+    ///   comment), so this could not be satisfied by anything leaking from
+    ///   an event even if one were read.
+    ///
+    /// This is not a reversion to the original, un-discriminating test: that
+    /// one asserted recovery with NOTHING anywhere establishing an event
+    /// existed to miss. Here, the sibling session-level test carries that
+    /// burden, deterministically. The bus/pump forwarding path itself (that
+    /// a `TaggedEvent` reaches `ws.events()` tagged with the right pane/tab)
+    /// is separately, already covered by
+    /// `workspace::events::tests::two_pumps_deliver_independently_tagged_events`
+    /// — this test does not need to re-cross that thread boundary to prove
+    /// what it's actually about.
     #[test]
     fn a_consumer_that_misses_an_event_recovers_current_state_by_requerying() {
         let vfs = FakeVfs::builder()
@@ -881,8 +1264,12 @@ mod dispatch_tests {
             .build();
         let mut ws = workspace(vfs, "/a", "/a");
         let registry = build_registry().expect("registry must build");
+        let keymap = test_keymap();
         let tab_id = ws.column(PaneSide::Left).active().id();
 
+        // Deliberately never touch `ws.events()` anywhere in this test —
+        // see the doc comment above for why, and where the "an event
+        // really was emitted" half of this property is proved instead.
         handle_command(
             &mut ws,
             &registry,
@@ -892,35 +1279,22 @@ mod dispatch_tests {
         )
         .expect("SetFilter dispatch should succeed");
 
-        // Prove an event genuinely fired for THIS change (not a vacuous
-        // "never checked" test) — tagged to the right tab — then discard
-        // it without reading anything from it into the recovery assertions
-        // below, simulating a consumer that missed its content.
-        let dropped_event = ws
-            .events()
-            .recv_timeout(Duration::from_secs(5))
-            .expect("SetFilter must produce a real event, or there is nothing to miss");
-        assert_eq!(
-            dropped_event.tab, tab_id,
-            "the event that gets dropped must be the one this test's recovery checks"
-        );
-        let _ = dropped_event; // deliberately unused from here on
-
         // Recovery: re-querying the SAME tab must reflect the change
         // anyway — including row NAMES, which `Event::ListingUpdated`
         // cannot carry at all (generation/total only), so this could not
-        // have been satisfied by anything leaking from the dropped event.
+        // have been satisfied by anything leaking from a missed event.
         let window = expect_window(
-            handle_query(&ws, &registry, list_window(tab_id, 0, 10)).expect("query must succeed"),
+            handle_query(Some(&ws), &registry, &keymap, list_window(tab_id, 0, 10))
+                .expect("query must succeed"),
         );
         assert_eq!(
             window.total, 1,
-            "state must be recoverable by re-querying even though the event was discarded"
+            "state must be recoverable by re-querying even though no event was ever read"
         );
         assert_eq!(
             window.rows.into_iter().map(|r| r.name).collect::<Vec<_>>(),
             vec!["keep.txt"],
-            "row names specifically — data the dropped event never carried in the first place"
+            "row names specifically — data a dropped event never carried in the first place"
         );
     }
 }

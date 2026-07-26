@@ -405,9 +405,11 @@ dependencies = [
  "clap",
  "helm-api",
  "helm-core",
+ "helm-platform",
  "helm-testkit",
  "helm-vfs",
  "insta",
+ "serde_json",
  "tempfile",
  "thiserror",
 ]

@@ -1,7 +1,7 @@
 ## MODIFIED Requirements
 
 ### Requirement: Bounded list window query
-The frontend API SHALL expose `Query::ListWindow { tab, offset, len }` — addressed by opaque `TabId`, not by path — returning `WindowResult { rows, total, generation, cursor_index }` where `rows.len()` MUST NOT exceed the requested `len`. `Row` SHALL carry `name`, `size`, `is_dir`, `mtime`, `is_symlink`, `is_hidden`, and `selected`. `cursor_index` SHALL be the cursor's position in the current view after sort and filter, and MUST be absent when the cursor's entry is not in the active view. Carrying selection and cursor in the window result is required so a frontend can repaint from a single round trip.
+The frontend API SHALL expose `Query::ListWindow { tab, offset, len }` — addressed by opaque `TabId`, not by path — returning `WindowResult { rows, total, generation, cursor_index, complete }` where `rows.len()` MUST NOT exceed the requested `len`. `Row` SHALL carry `name`, `size`, `is_dir`, `mtime`, `is_symlink`, `is_hidden`, and `selected`. `cursor_index` SHALL be the cursor's position in the current view after sort and filter, and MUST be absent when the cursor's entry is not in the active view. `complete` SHALL report whether the owning tab's enumeration has finished landing every entry, so a consumer with no in-process handle to poll (a remote frontend has no local `ListingSession`) can still tell whether the window may still grow or reorder. Carrying selection, cursor, and completion in the window result is required so a frontend can repaint (and know whether to expect more) from a single round trip.
 
 #### Scenario: Window respects len
 - **WHEN** a consumer requests `ListWindow` with `len = N`
@@ -23,8 +23,14 @@ The frontend API SHALL expose `Query::ListWindow { tab, offset, len }` — addre
 - **WHEN** the cursor's entry is excluded by the active filter and a window is requested
 - **THEN** `cursor_index` is absent
 
+#### Scenario: Completion flag reflects streaming state
+- **WHEN** a tab's enumeration is still landing batches and `ListWindow` is requested
+- **THEN** `complete` is `false`; once the stream ends, a later `ListWindow` for the same tab reports `complete = true`
+
 ### Requirement: Command Query Event contract seeded
-The API SHALL define serde-serializable `Command`, `Query`, and `Event` types. `Command` SHALL include `Execute { id, args }` for registry-dispatched commands alongside the typed `SetSort { key, direction }` and `SetFilter { pattern }`. `Query` SHALL include `ListWindow`, `Workspace` (pane and tab structure with each tab's path, sort, filter, and counts), and `Commands` (registry enumeration with current bindings). `Event` SHALL include `ListingUpdated { generation, total }`, and every event SHALL carry the pane and tab it originated from. `Command::Navigate` SHALL be implemented rather than returning an unsupported error.
+The API SHALL define serde-serializable `Command`, `Query`, and `Event` types. `Command` SHALL include `Execute { id, args }` for registry-dispatched commands alongside the typed `SetSort { key, direction }` and `SetFilter { pattern }`. `Query` SHALL include `ListWindow`, `Workspace` (pane and tab structure with each tab's path, sort, filter, and counts), `Commands { query }` (registry enumeration, optionally narrowed by a fuzzy subsequence query over ids/titles, where each entry's `bindings` is EVERY chord that command is currently bound at in the active keymap — not a single representative chord — so a consumer never has to hold its own keymap to render bindings correctly), and `ResolveChord { sequence }` (resolves a chord sequence against the active keymap). `Event` SHALL include `ListingUpdated { generation, total }`, and every event SHALL carry the pane and tab it originated from. `Command::Navigate` SHALL be implemented rather than returning an unsupported error.
+
+`ListWindow`, `Workspace`, and `Hotlist` are workspace-scoped and MUST be rejected with a typed `NoWorkspace` error when dispatched without a live workspace. `Commands` and `ResolveChord` are workspace-independent (registry metadata and keymap resolution depend on neither a workspace nor any open directory) and MUST be answerable with no workspace at all — a consumer that only needs the command catalog or chord resolution (e.g. a command palette warming up before any workspace exists) MUST NOT be forced to open one first.
 
 #### Scenario: Types serialize
 - **WHEN** seeded Command, Query, and Event values are serialized
@@ -41,6 +47,22 @@ The API SHALL define serde-serializable `Command`, `Query`, and `Event` types. `
 #### Scenario: Registry commands dispatch through Execute
 - **WHEN** a consumer dispatches `Execute` with a registered command id
 - **THEN** the command runs and the effect is visible through a subsequent query
+
+#### Scenario: Commands query narrows by fuzzy subsequence
+- **WHEN** a consumer dispatches `Commands` with a fuzzy `query` matching a subset of registered commands
+- **THEN** the result contains strictly fewer entries than an unqueried `Commands` request, and includes every command the query matches
+
+#### Scenario: Commands reports every bound chord, not one
+- **WHEN** a consumer dispatches `Commands` and a returned command is bound at more than one chord in the active keymap
+- **THEN** `bindings` lists every one of those chords, sorted deterministically; a command bound at no chord reports an empty list, never a list containing an empty string
+
+#### Scenario: Commands and ResolveChord need no workspace
+- **WHEN** a consumer dispatches `Commands` or `ResolveChord` with no live workspace
+- **THEN** the query succeeds and answers normally, never requiring a workspace to have been opened first
+
+#### Scenario: Workspace-scoped queries require a workspace
+- **WHEN** a consumer dispatches `ListWindow`, `Workspace`, or `Hotlist` with no live workspace
+- **THEN** the query fails with a `NoWorkspace` error rather than answering with default or empty data
 
 #### Scenario: Events identify their origin
 - **WHEN** a listing update occurs in a known tab
@@ -59,8 +81,23 @@ The API SHALL define serde-serializable `Command`, `Query`, and `Event` types. `
 - **WHEN** an `ApiError` is serialized and deserialized
 - **THEN** the round-tripped value is equal to the original
 
+### Requirement: Chord resolution reachable over the wire
+The API SHALL expose `Query::ResolveChord { sequence }`, resolving a chord sequence (one or more chord strings, fed in order) against the active keymap and answering with a `ChordResolution` modeling the same three outcomes the core resolver distinguishes: `Command { id, args }`, `Pending` (a proper prefix of a longer binding — more input could still complete it), and `Unbound` (no binding, complete or pending, matches). `Pending` MUST NOT be collapsed into `Unbound`: a frontend driving multi-key prefix chords needs to tell "no such binding" apart from "a real binding could still complete with one more key," and collapsing the two would make multi-key chords unusable over the wire even though the keymap layer itself supports them. Before this requirement, the keymap capability's "a frontend forwards keys; it MUST NOT map them to behavior itself" rule had no query to satisfy it with over a real transport.
+
+#### Scenario: A chord resolves to its command
+- **WHEN** a consumer dispatches `ResolveChord` with a sequence that completes a binding
+- **THEN** the result is `ChordResolution::Command` naming that binding's command id
+
+#### Scenario: A prefix chord reports pending, not unbound
+- **WHEN** a consumer dispatches `ResolveChord` with a sequence that is a proper prefix of a longer binding
+- **THEN** the result is `ChordResolution::Pending`, distinctly from `ChordResolution::Unbound`
+
+#### Scenario: An unbound chord reports unbound without failing
+- **WHEN** a consumer dispatches `ResolveChord` with a sequence matching no binding, complete or pending
+- **THEN** the result is `ChordResolution::Unbound` and the dispatch itself succeeds
+
 ### Requirement: v2 snapshot bump is explicit
-The `helm-api` schema snapshot SHALL be updated in this same change to the v2 shapes (tab addressing, `Execute`, `ApiError`, new queries, tagged events, `Row.selected`, `WindowResult.cursor_index`) per the regression contract; the snapshot test MUST pass against the committed snapshot.
+The `helm-api` schema snapshot SHALL be updated in this same change to the v2 shapes (tab addressing, `Execute`, `ApiError`, new queries, tagged events, `Row.selected`, `WindowResult.cursor_index`, `WindowResult.complete`, `Commands.query`, `CommandInfo.bindings`, `ResolveChord`/`ChordResolution`, `ApiErrorKind::NoWorkspace`) per the regression contract; the snapshot test MUST pass against the committed snapshot.
 
 #### Scenario: Snapshot matches v2
 - **WHEN** the schema snapshot test runs after this change

@@ -206,10 +206,25 @@ pub enum Query {
     /// The workspace's pane/tab structure: each pane's open tabs with their
     /// path, sort, filter, and counts. Bounded by tab count, never by
     /// directory size (ADR-0002) — see [`WorkspaceSnapshot`].
+    ///
+    /// Requires a live workspace — `helm_core::dispatch::handle_query`
+    /// answers this (and `ListWindow`/`Hotlist`) with
+    /// `ApiErrorKind::NoWorkspace` when dispatched with none.
     Workspace,
     /// The full command registry, enumerated with each command's current
-    /// binding. Bounded by registry size (ADR-0002) — see [`CommandInfo`].
-    Commands,
+    /// binding, optionally narrowed by a fuzzy subsequence `query` over
+    /// command ids/titles (see `helm_core::Registry::fuzzy_match`) — the
+    /// palette's search backend, reachable over the wire. `None` (or
+    /// omitted) lists the whole registry. Bounded by registry size
+    /// (ADR-0002) either way — see [`CommandInfo`].
+    ///
+    /// Answerable with NO live workspace (registry metadata has nothing to
+    /// do with any open directory) — `handle_query` accepts `None` for this
+    /// variant, unlike `ListWindow`/`Workspace`/`Hotlist`.
+    Commands {
+        #[serde(default)]
+        query: Option<String>,
+    },
     /// The in-memory directory hotlist. Bounded by hotlist size (ADR-0002)
     /// — see [`HotlistEntry`]. Added alongside `select.toggle_size`'s
     /// directory-size fix: `hotlist.add` was already dispatchable from the
@@ -217,6 +232,22 @@ pub enum Query {
     /// result — the same "invocable, but its effect is unobservable"
     /// defect class, just unnoticed until then.
     Hotlist,
+    /// Resolve a chord SEQUENCE (1 or more chord strings, in
+    /// [`helm_core::keymap::Chord`]'s grammar, e.g. `"Ctrl+PgUp"`) against
+    /// the active keymap, modeling all three outcomes a real resolver
+    /// distinguishes — see [`ChordResolution`]. `sequence` holds every
+    /// chord fed so far in one multi-key attempt (`["Ctrl+K"]`, then
+    /// `["Ctrl+K", "Ctrl+S"]`, …) — resolving the whole sequence fresh each
+    /// call keeps this a stateless, transport-friendly request/response
+    /// pair rather than requiring core to hold per-caller resolver state
+    /// between calls; a caller wanting the incremental, one-chord-at-a-time
+    /// feel a real `Resolver` provides just re-sends the growing sequence
+    /// and clears it on `Command`/`Unbound` (a resolved or dead end) the
+    /// same way a local `Resolver::feed` loop would.
+    ///
+    /// Answerable with no live workspace, like `Commands` — chord
+    /// resolution depends only on the active keymap.
+    ResolveChord { sequence: Vec<String> },
 }
 
 /// The answer to a [`Query`] — one variant per `Query` case, so a transport
@@ -232,6 +263,33 @@ pub enum QueryResult {
     Commands(Vec<CommandInfo>),
     /// Answers [`Query::Hotlist`].
     Hotlist(Vec<HotlistEntry>),
+    /// Answers [`Query::ResolveChord`].
+    ChordResolution(ChordResolution),
+}
+
+/// The outcome of resolving a chord sequence against a keymap — the wire
+/// mirror of `helm_core::keymap::Resolution`, answering [`Query::ResolveChord`].
+///
+/// Three outcomes, not `Option<Option<_>>` and not a two-way collapse of
+/// `Pending` into `Unbound`: a frontend driving multi-key prefix chords
+/// (`docs/ARCHITECTURE.md` §7's `Ctrl+K, Ctrl+S`-style bindings) needs to
+/// tell "no such binding, give up" apart from "a real binding could still
+/// complete with one more key" — collapsing the two would make multi-key
+/// chords unusable over the wire even though the keymap layer itself
+/// supports them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum ChordResolution {
+    /// The fed sequence resolved to this command.
+    Command {
+        id: String,
+        #[serde(default)]
+        args: serde_json::Value,
+    },
+    /// The fed sequence is a proper prefix of at least one longer binding;
+    /// resolution is not yet complete.
+    Pending,
+    /// No binding, complete or pending, matches the fed sequence.
+    Unbound,
 }
 
 /// Subscription events pushed from core to frontends.
@@ -319,6 +377,21 @@ pub struct WindowResult {
     /// alone — a real cursor position is decorated in by
     /// `helm_core::workspace::Tab::query_window`, same as [`Row::selected`].
     pub cursor_index: Option<u64>,
+    /// Whether the owning tab's enumeration has finished landing every
+    /// entry — `false` means this window may still grow or reorder as more
+    /// batches arrive. `true` when produced with no session context (e.g.
+    /// `ListingTable::query_window` called directly, outside a
+    /// `ListingSession` — there is nothing left to stream in that case).
+    ///
+    /// This is the wire-level answer to "is this listing still streaming?"
+    /// — without it, that state existed only in-process
+    /// (`helm_core::ListingSession::is_complete`), unreachable to any
+    /// remote frontend (ADR-0004), which is exactly the transport-
+    /// neutrality violation the ADR exists to prevent. A caller that wants
+    /// a deterministic, fully-landed window polls `Query::ListWindow` until
+    /// this is `true` — the same repaint it already issues, no extra round
+    /// trip.
+    pub complete: bool,
 }
 
 /// One tab's summary within [`PaneSnapshot`] — answers part of
@@ -367,9 +440,22 @@ pub struct CommandInfo {
     pub id: String,
     pub title: String,
     pub category: Category,
-    /// The command's currently configured default key binding, or `None`
-    /// if unbound.
-    pub binding: Option<String>,
+    /// EVERY chord this command is currently bound at in the active
+    /// keymap — not a single representative chord. Several commands are
+    /// bound at more than one chord (`nav.parent` is both `Backspace` and
+    /// `Ctrl+PgUp`); reporting only one would let a command palette render
+    /// a shortcut that looks unbound even though it works, which is worse
+    /// than reporting nothing (it teaches the wrong muscle memory). Empty
+    /// (never a one-element vector holding an empty string) when the
+    /// command is unbound. Populated from the loaded keymap actually in
+    /// effect (`helm_core::Keymap::bindings`), never from
+    /// `helm_core::CommandMeta::default_binding` — that field is a single
+    /// catalog-authored representative chord by construction, so deriving
+    /// this from it would reproduce exactly the single-binding gap this
+    /// field exists to close. Sorted lexicographically (byte-wise, by the
+    /// chord's canonical `Display` string) for a deterministic wire order
+    /// — a `HashMap`-backed keymap has no ordering of its own.
+    pub bindings: Vec<String>,
     /// JSON Schema for this command's argument type, rendered as plain
     /// JSON (a `schemars`-generated document, the same one
     /// `helm_core::CommandMeta::args_schema` computes at registration
@@ -426,6 +512,10 @@ pub enum ApiErrorKind {
     UnknownHotlistEntry,
     /// `cursor.to` named a row index outside the active view.
     CursorIndexOutOfRange,
+    /// A workspace-scoped query (`Query::ListWindow`/`Workspace`/`Hotlist`)
+    /// was dispatched with no live workspace — `Query::Commands`/
+    /// `ResolveChord` need none, but the rest do.
+    NoWorkspace,
 }
 
 /// A serde- and schema-derived error every core failure converts into
@@ -451,15 +541,15 @@ pub struct ApiError {
 /// Aggregate of the public API surface for JSON Schema snapshotting (v2).
 ///
 /// One field per [`QueryResult`] variant (`query_result_window`/
-/// `_workspace`/`_commands`/`_hotlist`), each populated with THAT variant
-/// in the round-trip test below — not one generic `query_result` field
-/// holding only one variant's value. A single field would still pull every
-/// variant's type definitions into the JSON Schema (schemars derives a
-/// type's schema from its definition, independent of which variant any
-/// test instance happens to hold), but the 7.7 round-trip test needs a REAL
-/// populated value of each variant to actually flow through
-/// serialize/deserialize/compare — otherwise a `#[serde(skip)]`ped field
-/// buried inside, say, `TabSnapshot` (reachable only via
+/// `_workspace`/`_commands`/`_hotlist`/`_chord_resolution`), each populated
+/// with THAT variant in the round-trip test below — not one generic
+/// `query_result` field holding only one variant's value. A single field
+/// would still pull every variant's type definitions into the JSON Schema
+/// (schemars derives a type's schema from its definition, independent of
+/// which variant any test instance happens to hold), but the 7.7 round-trip
+/// test needs a REAL populated value of each variant to actually flow
+/// through serialize/deserialize/compare — otherwise a `#[serde(skip)]`ped
+/// field buried inside, say, `TabSnapshot` (reachable only via
 /// `QueryResult::Workspace`) would never be exercised at all if nothing in
 /// this struct ever constructed one (independent-review fix-round finding).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -470,6 +560,7 @@ pub struct PublicApiSurface {
     pub query_result_workspace: QueryResult,
     pub query_result_commands: QueryResult,
     pub query_result_hotlist: QueryResult,
+    pub query_result_chord_resolution: QueryResult,
     pub event: Event,
     pub window_result: WindowResult,
     pub row: Row,
@@ -539,11 +630,13 @@ mod tests {
             total: 1,
             generation: 7,
             cursor_index: Some(0),
+            complete: true,
         };
         let value = serde_json::to_value(&result).expect("WindowResult should serialize");
         assert_eq!(value["total"], json!(1));
         assert_eq!(value["generation"], json!(7));
         assert_eq!(value["cursor_index"], json!(0));
+        assert_eq!(value["complete"], json!(true));
         assert_eq!(value["rows"][0]["name"], json!("readme.md"));
         assert_eq!(value["rows"][0]["size"], json!(128));
         assert_eq!(value["rows"][0]["is_dir"], json!(false));
@@ -560,11 +653,34 @@ mod tests {
             total: 0,
             generation: 1,
             cursor_index: None,
+            complete: false,
         };
         let value = serde_json::to_value(&result).expect("WindowResult should serialize");
         let round_tripped: WindowResult =
             serde_json::from_value(value).expect("WindowResult should deserialize");
         assert_eq!(round_tripped.cursor_index, None);
+    }
+
+    /// A still-streaming window (`complete: false`) must round-trip
+    /// faithfully — the flag this test exists for is exactly what tells a
+    /// remote frontend (no local `ListingSession` to poll) whether to
+    /// expect the window to change on a later re-query.
+    #[test]
+    fn window_result_complete_flag_round_trips_both_ways() {
+        for complete in [true, false] {
+            let result = WindowResult {
+                rows: Vec::new(),
+                total: 0,
+                generation: 1,
+                cursor_index: None,
+                complete,
+            };
+            let value = serde_json::to_value(&result).expect("WindowResult should serialize");
+            assert_eq!(value["complete"], json!(complete));
+            let round_tripped: WindowResult =
+                serde_json::from_value(value).expect("WindowResult should deserialize");
+            assert_eq!(round_tripped.complete, complete);
+        }
     }
 
     #[test]
@@ -676,10 +792,7 @@ mod tests {
             total: 7,
         };
         let value = serde_json::to_value(&event).expect("ListingUpdated should serialize");
-        assert_eq!(
-            value.pointer("/ListingUpdated/pane"),
-            Some(&json!("right"))
-        );
+        assert_eq!(value.pointer("/ListingUpdated/pane"), Some(&json!("right")));
         assert_eq!(value.pointer("/ListingUpdated/tab"), Some(&json!(3)));
         assert_eq!(
             value.pointer("/ListingUpdated/generation"),
@@ -692,19 +805,63 @@ mod tests {
     }
 
     #[test]
-    fn query_workspace_and_commands_serialize_as_unit_variants() {
+    fn query_workspace_and_hotlist_serialize_as_unit_variants() {
         assert_eq!(
             serde_json::to_value(Query::Workspace).expect("serialize"),
             json!("Workspace")
         );
         assert_eq!(
-            serde_json::to_value(Query::Commands).expect("serialize"),
-            json!("Commands")
-        );
-        assert_eq!(
             serde_json::to_value(Query::Hotlist).expect("serialize"),
             json!("Hotlist")
         );
+    }
+
+    /// `Query::Commands` carries an optional fuzzy `query` — omitted (or
+    /// `None`) must still deserialize (`#[serde(default)]`), and an
+    /// explicit query round-trips.
+    #[test]
+    fn query_commands_carries_an_optional_fuzzy_query() {
+        let omitted: Query = serde_json::from_str(r#"{"Commands":{}}"#).expect("must deserialize");
+        assert_eq!(omitted, Query::Commands { query: None });
+
+        let with_query = Query::Commands {
+            query: Some("swppn".into()),
+        };
+        let value = serde_json::to_value(&with_query).expect("serialize");
+        assert_eq!(value.pointer("/Commands/query"), Some(&json!("swppn")));
+        let round_tripped: Query = serde_json::from_value(value).expect("deserialize");
+        assert_eq!(round_tripped, with_query);
+    }
+
+    /// `Query::ResolveChord` and its three-way [`ChordResolution`] answer —
+    /// pinned separately from `Pending`/`Unbound` so a future change can't
+    /// silently collapse them into each other.
+    #[test]
+    fn resolve_chord_and_its_three_outcomes_round_trip() {
+        let query = Query::ResolveChord {
+            sequence: vec!["Ctrl+K".into(), "Ctrl+S".into()],
+        };
+        let value = serde_json::to_value(&query).expect("serialize");
+        assert_eq!(
+            value.pointer("/ResolveChord/sequence"),
+            Some(&json!(["Ctrl+K", "Ctrl+S"]))
+        );
+        let round_tripped: Query = serde_json::from_value(value).expect("deserialize");
+        assert_eq!(round_tripped, query);
+
+        for resolution in [
+            ChordResolution::Command {
+                id: "nav.parent".into(),
+                args: Value::Null,
+            },
+            ChordResolution::Pending,
+            ChordResolution::Unbound,
+        ] {
+            let result = QueryResult::ChordResolution(resolution.clone());
+            let value = serde_json::to_value(&result).expect("serialize");
+            let round_tripped: QueryResult = serde_json::from_value(value).expect("deserialize");
+            assert_eq!(round_tripped, QueryResult::ChordResolution(resolution));
+        }
     }
 
     #[test]
@@ -736,7 +893,7 @@ mod tests {
             id: "hotlist.go".into(),
             title: "Go to Hotlist Entry".into(),
             category: Category::Hotlist,
-            binding: None,
+            bindings: Vec::new(),
             args_schema: json!({
                 "type": "object",
                 "required": ["name"],
@@ -792,18 +949,24 @@ mod tests {
     #[test]
     fn command_info_round_trips_with_bounded_list() {
         let commands = vec![
+            // A command bound at MORE THAN ONE chord — the shape this
+            // field exists for (`nav.parent` is genuinely both of these in
+            // the shipped keymap). A single-element list here would not
+            // discriminate this from the old single-`binding` shape.
             CommandInfo {
                 id: "nav.parent".into(),
                 title: "Parent Directory".into(),
                 category: Category::Navigation,
-                binding: Some("Ctrl+PgUp".into()),
+                bindings: vec!["Backspace".into(), "Ctrl+PgUp".into()],
                 args_schema: json!({"type": "null"}),
             },
+            // An unbound command: empty, not a one-element list holding an
+            // empty string.
             CommandInfo {
                 id: "hotlist.go".into(),
                 title: "Go to Hotlist Entry".into(),
                 category: Category::Hotlist,
-                binding: None,
+                bindings: Vec::new(),
                 args_schema: json!({
                     "type": "object",
                     "required": ["name"],
@@ -813,6 +976,16 @@ mod tests {
         ];
         let result = QueryResult::Commands(commands.clone());
         let value = serde_json::to_value(&result).expect("QueryResult::Commands serializes");
+        assert_eq!(
+            value.pointer("/Commands/0/bindings"),
+            Some(&json!(["Backspace", "Ctrl+PgUp"])),
+            "a multi-chord binding must serialize as a plain array of every chord, not one"
+        );
+        assert_eq!(
+            value.pointer("/Commands/1/bindings"),
+            Some(&json!([])),
+            "an unbound command must serialize as an empty array, not [\"\"] or null"
+        );
         let round_tripped: QueryResult =
             serde_json::from_value(value).expect("QueryResult::Commands deserializes");
         assert_eq!(round_tripped, QueryResult::Commands(commands));
@@ -880,6 +1053,7 @@ mod tests {
                 total: 1,
                 generation: 5,
                 cursor_index: Some(0),
+                complete: false,
             }),
             query_result_workspace: QueryResult::Workspace(WorkspaceSnapshot {
                 active_side: PaneSide::Left,
@@ -912,7 +1086,7 @@ mod tests {
                 id: "hotlist.go".into(),
                 title: "Go to Hotlist Entry".into(),
                 category: Category::Hotlist,
-                binding: None,
+                bindings: vec!["Ctrl+D".to_string()],
                 args_schema: json!({
                     "type": "object",
                     "required": ["name"],
@@ -923,6 +1097,10 @@ mod tests {
                 name: "projects".into(),
                 path: VPathRepr::from("/home/me/projects"),
             }]),
+            query_result_chord_resolution: QueryResult::ChordResolution(ChordResolution::Command {
+                id: "nav.parent".into(),
+                args: Value::Null,
+            }),
             event: Event::ListingUpdated {
                 pane: PaneSide::Right,
                 tab: TabId::new(7),
@@ -934,6 +1112,7 @@ mod tests {
                 total: 0,
                 generation: 0,
                 cursor_index: None,
+                complete: true,
             },
             row: Row {
                 name: "readme.md".into(),

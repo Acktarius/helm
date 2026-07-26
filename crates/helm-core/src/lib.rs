@@ -73,12 +73,18 @@ mod listing_tests {
             total,
             generation: _,
             cursor_index: _,
+            complete,
         } = table.query_window(0, 100);
         assert_eq!(total, 4);
         let names: Vec<&str> = rows.iter().map(|r| r.name.as_str()).collect();
         assert_eq!(names, vec!["alpha", "zebra", "aardvark.txt", "beta.txt"]);
         assert!(rows[0].is_dir && rows[1].is_dir);
         assert!(!rows[2].is_dir && !rows[3].is_dir);
+        assert!(
+            complete,
+            "a bare ListingTable (no session) has nothing left to stream, so its window is \
+             always complete"
+        );
     }
 
     #[test]

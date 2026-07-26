@@ -111,10 +111,65 @@ impl EventBus {
     }
 }
 
+/// Test-only support shared across this crate's cross-thread bus/pump tests
+/// — `pub(crate)`, not merely private to [`tests`] below, so
+/// `workspace::selection`'s tests (which wait on the SAME kind of tagged
+/// event, via a live `Workspace`'s bus) can reuse it instead of a second,
+/// hand-rolled copy.
+#[cfg(test)]
+pub(crate) mod test_support {
+    use std::sync::mpsc::Receiver;
+    use std::time::{Duration, Instant};
+
+    use super::TaggedEvent;
+
+    /// The generous-but-bounded overall wait every caller of
+    /// [`poll_for_tagged_event`] uses.
+    pub(crate) const POLL_WITHIN: Duration = Duration::from_secs(5);
+
+    /// The retry tick — matches
+    /// `workspace::selection::tests::rescan_against_a_live_workspace_tab_clears_selection_and_cursor`'s
+    /// original hand-written loop, which this helper generalizes.
+    pub(crate) const POLL_TICK: Duration = Duration::from_millis(50);
+
+    /// Poll `rx` for a `TaggedEvent` matching `predicate`, retrying every
+    /// `tick` until `within` elapses — the bounded-retry-of-an-algorithmic-
+    /// condition shape every cross-thread bus/pump wait in this crate's
+    /// tests must use (`AGENTS.md`: a single UNRETRIED `recv_timeout` makes
+    /// one ordinary scheduling hiccup — the pump thread not yet having run
+    /// — indistinguishable from a genuine failure; that shape measured out
+    /// at roughly 1 run in 3 under a heavily parallel combined `cargo test
+    /// -p helm-api -p helm-core -p helm-cli` before this helper existed). A
+    /// tick that times out, or that delivers a NON-matching event (real
+    /// setup/enumeration noise legitimately interleaved with the one under
+    /// test), is not a failure — it just means "keep polling"; only
+    /// exhausting the whole `within` window without a match gives up
+    /// (`None`), which every caller here turns into a specific, named
+    /// panic message rather than a bare "channel timed out". `predicate`
+    /// returning `true` unconditionally (`|_| true`) recovers the simpler
+    /// "wait for whatever arrives next" shape.
+    pub(crate) fn poll_for_tagged_event(
+        rx: &Receiver<TaggedEvent>,
+        within: Duration,
+        tick: Duration,
+        mut predicate: impl FnMut(&TaggedEvent) -> bool,
+    ) -> Option<TaggedEvent> {
+        let deadline = Instant::now() + within;
+        while Instant::now() < deadline {
+            if let Ok(tagged) = rx.recv_timeout(tick) {
+                if predicate(&tagged) {
+                    return Some(tagged);
+                }
+            }
+        }
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use super::test_support::{poll_for_tagged_event, POLL_TICK, POLL_WITHIN};
     use super::*;
-    use std::time::Duration;
 
     fn update(generation: u64) -> ListingUpdated {
         ListingUpdated {
@@ -130,12 +185,14 @@ mod tests {
         bus.spawn_pump(PaneSide::Right, TabId::new(7), rx);
 
         tx.send(update(1)).expect("send");
-        let tagged = bus
-            .events()
-            .recv_timeout(Duration::from_secs(5))
-            .expect("event must arrive");
-        assert_eq!(tagged.side, PaneSide::Right);
-        assert_eq!(tagged.tab, TabId::new(7));
+        let tagged = poll_for_tagged_event(bus.events(), POLL_WITHIN, POLL_TICK, |t| {
+            t.side == PaneSide::Right && t.tab == TabId::new(7)
+        })
+        .unwrap_or_else(|| {
+            panic!(
+                "expected an event tagged (Right, TabId(7)) within {POLL_WITHIN:?}, none arrived"
+            )
+        });
         assert_eq!(tagged.event, WorkspaceEvent::Listing(update(1)));
     }
 
@@ -155,11 +212,14 @@ mod tests {
 
         let mut seen = Vec::new();
         for _ in 0..2 {
-            seen.push(
-                bus.events()
-                    .recv_timeout(Duration::from_secs(5))
-                    .expect("both events must arrive"),
-            );
+            let tagged = poll_for_tagged_event(bus.events(), POLL_WITHIN, POLL_TICK, |_| true)
+                .unwrap_or_else(|| {
+                    panic!(
+                        "expected both pumped events to arrive within {POLL_WITHIN:?}, only got {}",
+                        seen.len()
+                    )
+                });
+            seen.push(tagged);
         }
         seen.sort_by_key(|t| match t.event {
             WorkspaceEvent::Listing(update) => update.generation,
@@ -173,6 +233,13 @@ mod tests {
         assert_eq!(seen[1].event, WorkspaceEvent::Listing(update(20)));
     }
 
+    /// Proves a NEGATIVE — that one pump's source disconnecting does not
+    /// affect a sibling pump — so the retry loop backing this must still
+    /// fail if the surviving pump's event never arrives, not silently pass
+    /// because nothing arrived and nothing was checked. `poll_for_tagged_event`
+    /// returning `None` (the whole `POLL_WITHIN` window elapsed with no
+    /// match) is turned into an explicit `panic!` below, naming what was
+    /// expected — this test can still fail, and says why.
     #[test]
     fn a_disconnected_source_stops_its_pump_without_affecting_others() {
         let bus = EventBus::new();
@@ -185,10 +252,15 @@ mod tests {
         tx_b.send(update(1))
             .expect("send from the still-live source");
 
-        let tagged = bus
-            .events()
-            .recv_timeout(Duration::from_secs(5))
-            .expect("the live source's event must still arrive");
+        let tagged = poll_for_tagged_event(bus.events(), POLL_WITHIN, POLL_TICK, |t| {
+            t.tab == TabId::new(2)
+        })
+        .unwrap_or_else(|| {
+            panic!(
+                "expected the surviving pump's event (TabId(2)) to arrive within {POLL_WITHIN:?}, \
+                 none arrived — a disconnected sibling pump must not stop this one"
+            )
+        });
         assert_eq!(tagged.tab, TabId::new(2));
     }
 }

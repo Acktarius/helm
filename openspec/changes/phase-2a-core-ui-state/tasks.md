@@ -68,12 +68,12 @@
 
 ## 8. helm-cli wiring
 
-- [ ] 8.1 Add workspace subcommands opening a workspace and navigating panes and tabs, printing the resulting window
-- [ ] 8.2 Add tab subcommands proving two tabs on different paths list independently, and history navigation
-- [ ] 8.3 Add selection subcommands (toggle, pattern select/deselect, invert, select all) reporting the resulting selection
-- [ ] 8.4 Add a chord-resolution subcommand printing the resolved command id, and reporting unbound chords without failing
-- [ ] 8.5 Add a registry-listing subcommand with fuzzy query, printing ids and current bindings
-- [ ] 8.6 Assert domain side effects (paths, window contents, selection sets, resolved ids) in CLI tests rather than printed strings
+- [x] 8.1 Add workspace subcommands opening a workspace and navigating panes and tabs, printing the resulting window
+- [x] 8.2 Add tab subcommands proving two tabs on different paths list independently, and history navigation
+- [x] 8.3 Add selection subcommands (toggle, pattern select/deselect, invert, select all) reporting the resulting selection
+- [x] 8.4 Add a chord-resolution subcommand printing the resolved command id, and reporting unbound chords without failing
+- [x] 8.5 Add a registry-listing subcommand with fuzzy query, printing ids and current bindings
+- [x] 8.6 Assert domain side effects (paths, window contents, selection sets, resolved ids) in CLI tests rather than printed strings
 
 ## 9. CI and integrity
 

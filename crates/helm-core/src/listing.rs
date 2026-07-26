@@ -503,6 +503,12 @@ impl ListingTable {
     /// `generation` whenever one exists). Calling this method directly
     /// (outside a session — e.g. [`list_window`], or these unit tests) is the
     /// documented "no session context" case.
+    ///
+    /// `complete` is always `true` here for the same reason: a bare table
+    /// has no background enumeration to still be streaming, so there is
+    /// nothing left to wait on. A real [`crate::session::ListingSession`]
+    /// overwrites this with its own [`crate::session::ListingSession::is_complete`]
+    /// too.
     pub fn query_window(&self, offset: u64, len: u32) -> WindowResult {
         self.query_window_with_ids(offset, len).0
     }
@@ -518,7 +524,11 @@ impl ListingTable {
     /// row without a second (and by then possibly stale) lock acquisition
     /// per row — see that session-level method's doc comment for the
     /// concurrency hazard this closes.
-    pub(crate) fn query_window_with_ids(&self, offset: u64, len: u32) -> (WindowResult, Vec<EntryId>) {
+    pub(crate) fn query_window_with_ids(
+        &self,
+        offset: u64,
+        len: u32,
+    ) -> (WindowResult, Vec<EntryId>) {
         let active = self.active_view();
         let total = active.len() as u64;
         let start = offset as usize;
@@ -528,6 +538,7 @@ impl ListingTable {
                 total,
                 generation: 0,
                 cursor_index: None,
+                complete: true,
             };
             return (result, Vec::new());
         }
@@ -555,6 +566,7 @@ impl ListingTable {
             // layer decorates" requirement. `helm_core::workspace::Tab::
             // query_window` fills this in for a real tab.
             cursor_index: None,
+            complete: true,
         };
         (result, ids)
     }
@@ -2166,7 +2178,10 @@ mod tests {
         }]);
         let id = table.id_at(0).expect("one row");
 
-        assert!(table.set_size(id, 7), "applying to a live entry must report success");
+        assert!(
+            table.set_size(id, 7),
+            "applying to a live entry must report success"
+        );
 
         let row = table.get(id).expect("entry must still be live");
         assert_eq!(row.size(), 7);
@@ -2216,7 +2231,12 @@ mod tests {
         ]);
         table.set_sort(SortKey::Size, SortDirection::Desc);
         assert_eq!(
-            table.query_window(0, 10).rows.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(),
+            table
+                .query_window(0, 10)
+                .rows
+                .iter()
+                .map(|r| r.name.as_str())
+                .collect::<Vec<_>>(),
             vec!["aaa", "bbb"],
             "test fixture assumption: aaa starts ahead of bbb under size-desc"
         );
@@ -2225,7 +2245,12 @@ mod tests {
         assert!(table.set_size(bbb_id, 1000));
 
         assert_eq!(
-            table.query_window(0, 10).rows.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(),
+            table
+                .query_window(0, 10)
+                .rows
+                .iter()
+                .map(|r| r.name.as_str())
+                .collect::<Vec<_>>(),
             vec!["bbb", "aaa"],
             "bbb must now sort first under size-desc after its size grew past aaa's"
         );

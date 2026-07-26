@@ -5,7 +5,7 @@ expression: rendered
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
   "title": "PublicApiSurface",
-  "description": "Aggregate of the public API surface for JSON Schema snapshotting (v2).\n\nOne field per [`QueryResult`] variant (`query_result_window`/ `_workspace`/`_commands`/`_hotlist`), each populated with THAT variant in the round-trip test below — not one generic `query_result` field holding only one variant's value. A single field would still pull every variant's type definitions into the JSON Schema (schemars derives a type's schema from its definition, independent of which variant any test instance happens to hold), but the 7.7 round-trip test needs a REAL populated value of each variant to actually flow through serialize/deserialize/compare — otherwise a `#[serde(skip)]`ped field buried inside, say, `TabSnapshot` (reachable only via `QueryResult::Workspace`) would never be exercised at all if nothing in this struct ever constructed one (independent-review fix-round finding).",
+  "description": "Aggregate of the public API surface for JSON Schema snapshotting (v2).\n\nOne field per [`QueryResult`] variant (`query_result_window`/ `_workspace`/`_commands`/`_hotlist`/`_chord_resolution`), each populated with THAT variant in the round-trip test below — not one generic `query_result` field holding only one variant's value. A single field would still pull every variant's type definitions into the JSON Schema (schemars derives a type's schema from its definition, independent of which variant any test instance happens to hold), but the 7.7 round-trip test needs a REAL populated value of each variant to actually flow through serialize/deserialize/compare — otherwise a `#[serde(skip)]`ped field buried inside, say, `TabSnapshot` (reachable only via `QueryResult::Workspace`) would never be exercised at all if nothing in this struct ever constructed one (independent-review fix-round finding).",
   "type": "object",
   "required": [
     "command",
@@ -13,6 +13,7 @@ expression: rendered
     "event",
     "path",
     "query",
+    "query_result_chord_resolution",
     "query_result_commands",
     "query_result_hotlist",
     "query_result_window",
@@ -35,6 +36,9 @@ expression: rendered
     },
     "query": {
       "$ref": "#/definitions/Query"
+    },
+    "query_result_chord_resolution": {
+      "$ref": "#/definitions/QueryResult"
     },
     "query_result_commands": {
       "$ref": "#/definitions/QueryResult"
@@ -194,6 +198,13 @@ expression: rendered
           "enum": [
             "CursorIndexOutOfRange"
           ]
+        },
+        {
+          "description": "A workspace-scoped query (`Query::ListWindow`/`Workspace`/`Hotlist`) was dispatched with no live workspace — `Query::Commands`/ `ResolveChord` need none, but the rest do.",
+          "type": "string",
+          "enum": [
+            "NoWorkspace"
+          ]
         }
       ]
     },
@@ -209,6 +220,49 @@ expression: rendered
         "Cursor",
         "Selection",
         "Palette"
+      ]
+    },
+    "ChordResolution": {
+      "description": "The outcome of resolving a chord sequence against a keymap — the wire mirror of `helm_core::keymap::Resolution`, answering [`Query::ResolveChord`].\n\nThree outcomes, not `Option<Option<_>>` and not a two-way collapse of `Pending` into `Unbound`: a frontend driving multi-key prefix chords (`docs/ARCHITECTURE.md` §7's `Ctrl+K, Ctrl+S`-style bindings) needs to tell \"no such binding, give up\" apart from \"a real binding could still complete with one more key\" — collapsing the two would make multi-key chords unusable over the wire even though the keymap layer itself supports them.",
+      "oneOf": [
+        {
+          "description": "The fed sequence resolved to this command.",
+          "type": "object",
+          "required": [
+            "Command"
+          ],
+          "properties": {
+            "Command": {
+              "type": "object",
+              "required": [
+                "id"
+              ],
+              "properties": {
+                "args": {
+                  "default": null
+                },
+                "id": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "The fed sequence is a proper prefix of at least one longer binding; resolution is not yet complete.",
+          "type": "string",
+          "enum": [
+            "Pending"
+          ]
+        },
+        {
+          "description": "No binding, complete or pending, matches the fed sequence.",
+          "type": "string",
+          "enum": [
+            "Unbound"
+          ]
+        }
       ]
     },
     "Command": {
@@ -312,6 +366,7 @@ expression: rendered
       "type": "object",
       "required": [
         "args_schema",
+        "bindings",
         "category",
         "id",
         "title"
@@ -320,12 +375,12 @@ expression: rendered
         "args_schema": {
           "description": "JSON Schema for this command's argument type, rendered as plain JSON (a `schemars`-generated document, the same one `helm_core::CommandMeta::args_schema` computes at registration time) — without this, a frontend can learn a command's id and title but not what shape of `args` `Command::Execute` expects it to send, which defeats `Query::Commands`' purpose of driving a generic command palette. A no-argument command's schema describes `null` (see `helm_core::NoArgs`)."
         },
-        "binding": {
-          "description": "The command's currently configured default key binding, or `None` if unbound.",
-          "type": [
-            "string",
-            "null"
-          ]
+        "bindings": {
+          "description": "EVERY chord this command is currently bound at in the active keymap — not a single representative chord. Several commands are bound at more than one chord (`nav.parent` is both `Backspace` and `Ctrl+PgUp`); reporting only one would let a command palette render a shortcut that looks unbound even though it works, which is worse than reporting nothing (it teaches the wrong muscle memory). Empty (never a one-element vector holding an empty string) when the command is unbound. Populated from the loaded keymap actually in effect (`helm_core::Keymap::bindings`), never from `helm_core::CommandMeta::default_binding` — that field is a single catalog-authored representative chord by construction, so deriving this from it would reproduce exactly the single-binding gap this field exists to close. Sorted lexicographically (byte-wise, by the chord's canonical `Display` string) for a deterministic wire order — a `HashMap`-backed keymap has no ordering of its own.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
         },
         "category": {
           "$ref": "#/definitions/Category"
@@ -510,18 +565,33 @@ expression: rendered
           "additionalProperties": false
         },
         {
-          "description": "The workspace's pane/tab structure: each pane's open tabs with their path, sort, filter, and counts. Bounded by tab count, never by directory size (ADR-0002) — see [`WorkspaceSnapshot`].",
+          "description": "The workspace's pane/tab structure: each pane's open tabs with their path, sort, filter, and counts. Bounded by tab count, never by directory size (ADR-0002) — see [`WorkspaceSnapshot`].\n\nRequires a live workspace — `helm_core::dispatch::handle_query` answers this (and `ListWindow`/`Hotlist`) with `ApiErrorKind::NoWorkspace` when dispatched with none.",
           "type": "string",
           "enum": [
             "Workspace"
           ]
         },
         {
-          "description": "The full command registry, enumerated with each command's current binding. Bounded by registry size (ADR-0002) — see [`CommandInfo`].",
-          "type": "string",
-          "enum": [
+          "description": "The full command registry, enumerated with each command's current binding, optionally narrowed by a fuzzy subsequence `query` over command ids/titles (see `helm_core::Registry::fuzzy_match`) — the palette's search backend, reachable over the wire. `None` (or omitted) lists the whole registry. Bounded by registry size (ADR-0002) either way — see [`CommandInfo`].\n\nAnswerable with NO live workspace (registry metadata has nothing to do with any open directory) — `handle_query` accepts `None` for this variant, unlike `ListWindow`/`Workspace`/`Hotlist`.",
+          "type": "object",
+          "required": [
             "Commands"
-          ]
+          ],
+          "properties": {
+            "Commands": {
+              "type": "object",
+              "properties": {
+                "query": {
+                  "default": null,
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              }
+            }
+          },
+          "additionalProperties": false
         },
         {
           "description": "The in-memory directory hotlist. Bounded by hotlist size (ADR-0002) — see [`HotlistEntry`]. Added alongside `select.toggle_size`'s directory-size fix: `hotlist.add` was already dispatchable from the wire via `Command::Execute` with no query able to observe its result — the same \"invocable, but its effect is unobservable\" defect class, just unnoticed until then.",
@@ -529,6 +599,30 @@ expression: rendered
           "enum": [
             "Hotlist"
           ]
+        },
+        {
+          "description": "Resolve a chord SEQUENCE (1 or more chord strings, in [`helm_core::keymap::Chord`]'s grammar, e.g. `\"Ctrl+PgUp\"`) against the active keymap, modeling all three outcomes a real resolver distinguishes — see [`ChordResolution`]. `sequence` holds every chord fed so far in one multi-key attempt (`[\"Ctrl+K\"]`, then `[\"Ctrl+K\", \"Ctrl+S\"]`, …) — resolving the whole sequence fresh each call keeps this a stateless, transport-friendly request/response pair rather than requiring core to hold per-caller resolver state between calls; a caller wanting the incremental, one-chord-at-a-time feel a real `Resolver` provides just re-sends the growing sequence and clears it on `Command`/`Unbound` (a resolved or dead end) the same way a local `Resolver::feed` loop would.\n\nAnswerable with no live workspace, like `Commands` — chord resolution depends only on the active keymap.",
+          "type": "object",
+          "required": [
+            "ResolveChord"
+          ],
+          "properties": {
+            "ResolveChord": {
+              "type": "object",
+              "required": [
+                "sequence"
+              ],
+              "properties": {
+                "sequence": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          },
+          "additionalProperties": false
         }
       ]
     },
@@ -589,6 +683,19 @@ expression: rendered
               "items": {
                 "$ref": "#/definitions/HotlistEntry"
               }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Answers [`Query::ResolveChord`].",
+          "type": "object",
+          "required": [
+            "ChordResolution"
+          ],
+          "properties": {
+            "ChordResolution": {
+              "$ref": "#/definitions/ChordResolution"
             }
           },
           "additionalProperties": false
@@ -720,11 +827,16 @@ expression: rendered
       "description": "Bounded listing window returned for [`Query::ListWindow`].\n\n`rows.len()` MUST NOT exceed the requested `len` (enforced by core).",
       "type": "object",
       "required": [
+        "complete",
         "generation",
         "rows",
         "total"
       ],
       "properties": {
+        "complete": {
+          "description": "Whether the owning tab's enumeration has finished landing every entry — `false` means this window may still grow or reorder as more batches arrive. `true` when produced with no session context (e.g. `ListingTable::query_window` called directly, outside a `ListingSession` — there is nothing left to stream in that case).\n\nThis is the wire-level answer to \"is this listing still streaming?\" — without it, that state existed only in-process (`helm_core::ListingSession::is_complete`), unreachable to any remote frontend (ADR-0004), which is exactly the transport- neutrality violation the ADR exists to prevent. A caller that wants a deterministic, fully-landed window polls `Query::ListWindow` until this is `true` — the same repaint it already issues, no extra round trip.",
+          "type": "boolean"
+        },
         "cursor_index": {
           "description": "The cursor's position in the CURRENT VIEW (post sort and filter) — not an `EntryId`, and not an offset within `rows`. `None` when there is no cursor, or its entry is not in the active view right now (e.g. filtered out). Always `None` from the listing engine/session layer alone — a real cursor position is decorated in by `helm_core::workspace::Tab::query_window`, same as [`Row::selected`].",
           "type": [

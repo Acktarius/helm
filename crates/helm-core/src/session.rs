@@ -270,7 +270,6 @@ impl DirectorySizeHandle {
             self.shared.bump_and_emit();
         }
     }
-
 }
 
 /// State shared between a [`ListingSession`] handle and its worker thread(s).
@@ -487,9 +486,18 @@ impl ListingSession {
     /// `generation` once one exists; the table-level `0` only ever surfaces
     /// when a `ListingTable` is queried with no owning session (documented
     /// there).
+    ///
+    /// `complete`: same story — [`ListingTable::query_window`] always fills
+    /// this with `true` (no session, nothing to stream), and this method
+    /// overwrites it with [`Self::is_complete`], the session's real
+    /// "has enumeration finished landing every entry" flag. This is what a
+    /// remote frontend polls (`helm_api::WindowResult::complete`) instead
+    /// of reaching for `Self::is_complete` directly — the wire-level answer
+    /// to "is this listing still streaming?" (ADR-0004).
     pub fn query_window(&self, offset: u64, len: u32) -> WindowResult {
         let mut result = lock_or_recover(&self.shared.table).query_window(offset, len);
         result.generation = self.generation();
+        result.complete = self.is_complete();
         result
     }
 
@@ -519,6 +527,7 @@ impl ListingSession {
         let (mut result, ids) =
             lock_or_recover(&self.shared.table).query_window_with_ids(offset, len);
         result.generation = self.generation();
+        result.complete = self.is_complete();
         (result, ids)
     }
 
@@ -1431,12 +1440,13 @@ mod tests {
         assert_eq!(names_in(&session), vec!["aaa.txt", "bbb.txt", "ccc.txt"]);
 
         // --- Reproduce the hazard the OLD split-lock pattern had ---
-        let old_style_rows = session.query_window(0, 3).rows; // 1st acquisition
+        // 1st acquisition.
+        let old_style_rows = session.query_window(0, 3).rows;
+
         // Something lands "in between" the two phases. A real background
-        // batch/watch-patch landing between two separately held locks
-        // shifts view indices exactly like this does — the synchronous
-        // `set_sort` is a deterministic stand-in for that same effect, not
-        // a different bug.
+        // batch/watch-patch landing between two separately held locks shifts
+        // view indices exactly like this does — the synchronous `set_sort` is
+        // a deterministic stand-in for that same effect, not a different bug.
         session.set_sort(SortKey::Name, SortDirection::Desc);
         let old_style_ids: Vec<EntryId> = (0..3)
             .map(|i| session.id_at(i).expect("id at index")) // 2nd..4th acquisitions, AFTER the shift
@@ -1541,6 +1551,11 @@ mod tests {
             "WindowResult.generation must carry the session's real counter, not the \
              table-level 0"
         );
+        assert!(
+            !session.query_window(0, 10).complete,
+            "WindowResult.complete must report false while the session is still streaming — \
+             a remote frontend has no `is_complete()` of its own to poll, only this field"
+        );
 
         for i in 3..10 {
             tx.send(GatedItem::Entry(file_entry(&format!("file{i}"))))
@@ -1567,6 +1582,11 @@ mod tests {
             session.generation(),
             "generation must have advanced across enumeration and stay in sync with \
              WindowResult"
+        );
+        assert!(
+            session.query_window(0, 10).complete,
+            "WindowResult.complete must flip to true once the stream ends — the wire-level \
+             signal a remote frontend polls instead of a local `is_complete()` call"
         );
     }
 
@@ -1853,6 +1873,63 @@ mod tests {
         assert!(
             wait_for(|| session.is_complete(), POLL_TIMEOUT),
             "session never reached completion"
+        );
+    }
+
+    /// `set_filter` (via `Shared::bump_and_emit`) must have already queued a
+    /// [`ListingUpdated`] on [`ListingSession::events`] by the time it
+    /// RETURNS — deterministically, not "eventually": `Shared::emit`'s
+    /// `event_tx.send(..)` is an `mpsc::Sender::send` on the UNBOUNDED
+    /// channel [`new_shared`] builds, which never blocks and touches no
+    /// other thread — it runs on whichever thread calls `set_filter`, same
+    /// as the generation bump right next to it in `bump_and_emit`. So
+    /// `try_recv()` immediately afterward — no wait, no timeout, nothing
+    /// that could be "too slow under load" — must already see it.
+    ///
+    /// This is the mutation-testing guard for
+    /// `dispatch::dispatch_tests::a_consumer_that_misses_an_event_recovers_current_state_by_requerying`,
+    /// which deliberately never reads any event itself (see that test's doc
+    /// comment for why) and relies on THIS test to prove one really would
+    /// have been there to miss. Fix-round finding: the original single test
+    /// proved emission by reading `ws.events()` — the WORKSPACE BUS, fed by
+    /// a separate pump thread relaying THIS session's own event across a
+    /// real thread hop — bounded by a 5s `recv_timeout`. That crossed a
+    /// genuinely asynchronous, load-dependent boundary for no reason (nothing
+    /// about "was an event emitted" requires observing the pump), and it
+    /// measurably flaked (~1 run in 3) under a heavily parallel combined
+    /// `cargo test` invocation. This test proves the same fact — an event
+    /// was really queued — one thread hop earlier, where it is provably
+    /// synchronous instead of merely usually-fast.
+    #[test]
+    fn set_filter_synchronously_queues_a_listing_updated_before_returning() {
+        let (provider, tx) = GatedProvider::new();
+        let session = ListingSession::open(provider, root()).expect("open must succeed");
+        tx.send(GatedItem::Entry(file_entry("f"))).unwrap();
+        drop(tx);
+        assert!(
+            wait_for(|| session.is_complete(), POLL_TIMEOUT),
+            "session never reached completion"
+        );
+
+        let events = session.events();
+        // Drain whatever enumeration-phase events already queued — this
+        // test is about `set_filter`'s OWN emit, not enumeration's, and
+        // both land on the same unbounded, ordered channel.
+        while events.try_recv().is_ok() {}
+
+        let generation_before = session.generation();
+        session.set_filter("f");
+
+        let update = events.try_recv().unwrap_or_else(|err| {
+            panic!(
+                "set_filter must have already queued a ListingUpdated by the time it \
+                 returns (no wait performed — this is a synchronous, same-thread channel \
+                 send, not an eventual one): {err}"
+            )
+        });
+        assert!(
+            update.generation > generation_before,
+            "the queued event must carry the bumped generation"
         );
     }
 

@@ -210,6 +210,7 @@ mod tests {
     use std::sync::Mutex;
     use std::time::{Duration, Instant};
 
+    use super::super::events::test_support::{poll_for_tagged_event, POLL_TICK};
     use super::super::events::WorkspaceEvent;
 
     use super::super::TabId;
@@ -614,35 +615,30 @@ mod tests {
         (ws, gate_tx)
     }
 
-    /// Poll (bounded) for a tagged `Listing` event whose `(side, tab)`
-    /// matches `expected`, ignoring anything else already sitting on the
-    /// bus — ordinary enumeration/navigation noise is expected here too.
     /// Poll (bounded) for a tagged `Listing` event matching `expected` whose
     /// `generation` is STRICTLY GREATER than `after` — not merely the first
     /// matching event, since setup/enumeration noise for the same tab can
     /// already be queued ahead of the one the size update actually caused.
+    ///
+    /// Built on `events::test_support::poll_for_tagged_event` — a bounded
+    /// RETRY poll (many short ticks across `within`), not a single
+    /// unretried `recv_timeout` — see that function's doc comment for why
+    /// the difference matters (`AGENTS.md`; this exact single-attempt shape
+    /// measured out at roughly 1 run in 3 under a heavily parallel combined
+    /// `cargo test -p helm-api -p helm-core -p helm-cli` elsewhere in this
+    /// crate before it was generalized into a shared helper).
     fn wait_for_listing_event(
         ws: &Workspace,
         expected: (PaneSide, TabId),
         after: u64,
         within: Duration,
     ) -> Option<ListingUpdated> {
-        let deadline = Instant::now() + within;
-        loop {
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
-                return None;
-            }
-            match ws.events().recv_timeout(remaining) {
-                Ok(tagged) => {
-                    let WorkspaceEvent::Listing(update) = tagged.event;
-                    if (tagged.side, tagged.tab) == expected && update.generation > after {
-                        return Some(update);
-                    }
-                }
-                Err(_) => return None,
-            }
-        }
+        let tagged = poll_for_tagged_event(ws.events(), within, POLL_TICK, |tagged| {
+            let WorkspaceEvent::Listing(update) = tagged.event;
+            (tagged.side, tagged.tab) == expected && update.generation > after
+        })?;
+        let WorkspaceEvent::Listing(update) = tagged.event;
+        Some(update)
     }
 
     /// A completed `select.toggle_size` job must leave its result somewhere
@@ -907,26 +903,19 @@ mod tests {
         // tagged with the LEFT tab — proof the pump spawned for this tab's
         // session forwards a watch-driven update the same way it forwards
         // an enumeration batch, not just at tab-open time.
-        let mut saw_tagged_listing_update = false;
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while Instant::now() < deadline {
-            match ws.events().recv_timeout(Duration::from_millis(50)) {
-                Ok(tagged) => {
-                    if tagged.side == PaneSide::Left
-                        && tagged.tab == left_tab_id
-                        && matches!(tagged.event, WorkspaceEvent::Listing(_))
-                    {
-                        saw_tagged_listing_update = true;
-                        break;
-                    }
-                }
-                Err(_) => continue,
-            }
-        }
-        assert!(
-            saw_tagged_listing_update,
-            "the rescan's update must arrive on the bus tagged with the left tab"
-        );
+        //
+        // This is the original hand-written bounded-retry loop
+        // `events::test_support::poll_for_tagged_event` generalizes —
+        // calling that shared helper here instead of keeping this as a
+        // second copy of the same shape.
+        poll_for_tagged_event(ws.events(), Duration::from_secs(5), POLL_TICK, |tagged| {
+            tagged.side == PaneSide::Left
+                && tagged.tab == left_tab_id
+                && matches!(tagged.event, WorkspaceEvent::Listing(_))
+        })
+        .unwrap_or_else(|| {
+            panic!("the rescan's update must arrive on the bus tagged with the left tab")
+        });
 
         // Reconciliation is lazy (see `cursor::Workspace::active_tab_mut`) —
         // it runs on the NEXT command that touches this tab. A pattern that
