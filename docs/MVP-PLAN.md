@@ -66,6 +66,18 @@ The performance-critical heart, built and proven without any UI.
 
 The first pixels — and the phase where "feels like TC, looks modern" is won or lost.
 
+**Delivered as two tracked changes.** Most of what this phase lists is product logic,
+not UI: panes, tabs, cursor, navigation, history, selection, the command registry, and
+keymap resolution all belong in core under P2 and are provable through `helm-cli`
+without pixels. So **2A** builds that core UI-state layer headless (plus the
+`helm-platform` v0 drive enumeration it needs and the API rework it forces — addressing
+moves from paths to opaque pane/tab IDs), and **2B** builds the Tauri/SolidJS shell
+against an API that is already proven. If the shell does not turn out to be thin, that
+is a core defect caught before it calcifies around one frontend — the same argument
+Phase 3½ makes for the TUI, applied a phase earlier where it is cheaper. The exit
+criteria below are unchanged; only the delivery is staged. The Linux webview spike (R9)
+runs during 2A so 2B never starts on an unvalidated assumption.
+
 - Tauri 2 shell; SolidJS app skeleton; design tokens + light/dark themes from the start (retrofitting theming is misery).
 - Virtualized file panel over windowed queries: 60 fps scrolling on the 100k fixture is the acceptance test, measured, on all three OSes.
 - Dual panes + tabs (Ctrl+T/W), active-pane model (Tab), path breadcrumb/editor.
@@ -191,6 +203,7 @@ Run spikes early, timeboxed, before their dependent phase commits to an approach
 | R6 | **Windows long-path + hostile-name edge cases** silently corrupting operations | Data safety | Fixture library covers them from Phase 1; real-FS CI matrix on all OSes from Phase 0 | Continuous |
 | R7 | **Scope creep toward TC parity** | MVP never ships | The §1 out-of-scope table is a contract; additions require removing something or a written decision-log entry | Continuous |
 | R8 | **Foreclosing the remote-core topology** — an `helm-api` addition that assumes same-process (handles, shared memory, callbacks, non-resumable events) silently kills the post-MVP remote core ([ADR-0004](adr/0004-remote-core-topology-ssh-stdio.md)) | Post-MVP flagship option lost | Standing review question on every API change: "could this call cross a socket?"; events stay invalidation-shaped and resumable | Continuous |
+| R9 | **WebKitGTK rendering/compositing quality on Linux.** Tauri's Linux webview is the weakest of the three (GPU/compositing issues especially on NVIDIA and some Wayland compositors, distro-fragmented `webkit2gtk` versions, slower than Chromium) — the desktop shell's viability rests on it | Phase 2B feel; potentially the shell choice | Timeboxed throwaway spike **during 2A, off the critical path**: virtualized 100k-row list in a Tauri window held to the 60 fps budget on X11 **and** Wayland across Intel/AMD/NVIDIA. If it fails, the escape hatch is cheap because of P2 — the same SolidJS app in a different shell on Linux only — and the swap is an ADR per `tech-stack.md` §4. Note Helm's panel is unusually webview-friendly (virtualized text and icons; no canvas/WebGL) | Before Phase 2B commits; spike runs during 2A |
 
 ---
 
