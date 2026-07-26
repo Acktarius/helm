@@ -1,0 +1,135 @@
+<!-- forge-brief-specs-hash:d046acdfd7bb5da3 -->
+<style>
+  body {
+    max-width: 48rem;
+    margin: 2.5rem auto;
+    padding: 0 1.25rem;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    line-height: 1.6;
+    color: #1c1c1e;
+    background: #fff;
+  }
+  h1 { font-size: 1.6rem; margin-bottom: 0.2rem; }
+  h2 { font-size: 1.15rem; margin-top: 2.2rem; border-bottom: 1px solid #e3e3e6; padding-bottom: 0.3rem; }
+  .sub { color: #6b6b70; margin-top: 0; font-size: 0.95rem; }
+  code { background: #f3f3f5; padding: 0.1rem 0.32rem; border-radius: 3px; font-size: 0.9em; }
+  ul { padding-left: 1.3rem; }
+  li { margin: 0.4rem 0; }
+  .callout { background: #f7f7f9; border-left: 3px solid #9a9aa0; padding: 0.8rem 1rem; margin: 1.2rem 0; }
+  .warn { border-left-color: #c08a2e; background: #fdf8ef; }
+  table { border-collapse: collapse; width: 100%; margin: 1rem 0; font-size: 0.94rem; }
+  th, td { text-align: left; padding: 0.45rem 0.6rem; border-bottom: 1px solid #e3e3e6; vertical-align: top; }
+  th { font-weight: 600; }
+  pre.mermaid { background: #fafafa; padding: 0.8rem; border-radius: 4px; overflow-x: auto; }
+</style>
+
+<h1>Phase 2A — the file manager starts behaving like one</h1>
+<p class="sub">Change <code>phase-2a-core-ui-state</code> · planned 2026-07-26 · 59 tasks</p>
+
+<h2>TL;DR</h2>
+<p>
+  Helm can currently list a directory very fast, and that is all it can do — there are no
+  panes, no tabs, no cursor, no selection, no keyboard shortcuts, and "go to another folder"
+  literally returns an error saying it is not supported. This change builds all of that,
+  <strong>without building any user interface</strong>. Afterwards you can drive a real
+  two-pane file manager from the command line: navigate, open tabs, select files by pattern,
+  press Total Commander keys and see what they do. The window dressing comes next, in 2B.
+</p>
+
+<h2>What you'll get</h2>
+<ul>
+  <li>Two panes, each with its own tabs, each tab remembering its own folder, cursor position, selection, sort order, and back/forward history.</li>
+  <li>Navigation that works: enter a folder, go to the parent, jump to root, refresh, swap the two panes, open a folder in the opposite pane.</li>
+  <li>Total Commander's selection behaviour exactly — <code>Insert</code> toggles and moves down, <code>Space</code> toggles and measures folder size, the numeric-pad keys select, deselect and invert by pattern, <code>Ctrl+A</code> takes everything.</li>
+  <li>Selection that <em>stays put</em> when you re-sort or filter the list. Sort by size and your marked files are still marked.</li>
+  <li>Every action is a named command, and keys are bound to those names in an editable file — so rebinding never means changing code.</li>
+  <li>The shipped keyboard layout is Total Commander's, and it is now protected by an automated check: nobody can quietly change a default shortcut.</li>
+  <li>Your drives and mounts are properly enumerated for the first time (and a real bug is fixed along the way — on Windows the current code re-scans every drive letter on every single call).</li>
+</ul>
+
+<h2>How it works</h2>
+<p>
+  Everything above is <em>product behaviour</em>, not screen drawing, so it belongs in Helm's
+  core where it can be tested without a window. The core gains a workspace that owns the two
+  panes and their tabs; each tab owns one directory listing plus its cursor and selection. A
+  command registry holds every action under a name like <code>nav.parent</code>, and a keymap
+  file maps key combinations onto those names. The command-line tool drives the whole thing,
+  which is how we prove it works. When the desktop app arrives in 2B, it forwards keystrokes
+  and paints rows — nothing more.
+</p>
+
+<pre class="mermaid">
+flowchart TD
+  K["Key press<br/>(Ctrl+PgUp)"] --> KM["Keymap<br/>chord to command name"]
+  KM --> R["Command registry<br/>nav.parent"]
+  R --> W["Workspace<br/>panes and tabs"]
+  W --> T["Active tab<br/>cursor + selection + history"]
+  T --> L["Listing engine<br/>(built in Phase 1)"]
+  L --> V["Window of rows<br/>+ what's selected + where the cursor is"]
+  V --> C["helm-cli<br/>proves it today"]
+  V --> D["Desktop app<br/>Phase 2B"]
+</pre>
+
+<p>
+  One deliberate detail worth knowing: a request for a screenful of rows comes back already
+  carrying which rows are selected and where the cursor sits. That is so redrawing the screen
+  never needs a second round trip — which matters a lot once this is running over a real
+  interface at sixty frames per second.
+</p>
+
+<h2>What changes for you</h2>
+<table>
+  <tr><th>New command</th><th>What it does</th></tr>
+  <tr><td><code>helm-cli workspace --root DIR</code></td><td>Opens a workspace and reads actions from standard input, so a whole session can be scripted and asserted.</td></tr>
+  <tr><td><code>helm-cli keymap resolve 'Ctrl+PgUp'</code></td><td>Tells you which command a key combination is bound to.</td></tr>
+  <tr><td><code>helm-cli commands list [--query …]</code></td><td>Lists every available command with its current shortcut; the fuzzy query is what the command palette will use.</td></tr>
+  <tr><td><code>helm-cli drives</code></td><td>Lists the drives and mount points Helm can see.</td></tr>
+</table>
+<p>
+  Behaving differently: <code>Navigate</code> now works instead of returning "unsupported",
+  and requests for a listing are addressed by tab rather than by path — necessary because two
+  tabs can sit on the same folder, which the current path-based scheme cannot tell apart.
+  This is a breaking change to the internal interface between core and any front end. Nothing
+  outside this repository consumes it, and the automated shape check is updated in the same
+  change.
+</p>
+
+<h2>Risks and open questions</h2>
+<div class="callout warn">
+  <strong>The biggest open question is not in this change.</strong> Phase 2B's desktop shell
+  depends on Linux's built-in web view being fast enough to scroll a hundred thousand rows
+  smoothly, and it is the weakest of the three platforms. A short throwaway experiment runs
+  alongside this work specifically so we find out before committing to the shell — not after.
+</div>
+<ul>
+  <li>This is the largest single change to the core interface the project has made. It is contained — the command-line tool is the only consumer today — but everything moves at once.</li>
+  <li>Measuring a folder's size means walking it recursively, which can take a long time. It runs in the background and is cancelled if you navigate away, so a keystroke can never freeze a pane. That cancellation is tested, not assumed.</li>
+  <li>The automated shortcut check is only useful if it stays meaningful, so it covers command names, their arguments, and default shortcuts — deliberately not cosmetic things like menu titles, which would make it noisy and get rubber-stamped.</li>
+  <li>Every new interface addition is checked against one question — could this work over a network connection — to keep the option of running Helm's core on a remote machine open.</li>
+</ul>
+
+<h2>Out of scope</h2>
+<ul>
+  <li>Anything visual: the desktop app, styling, themes, smooth scrolling, the command palette's on-screen appearance. All 2B.</li>
+  <li>Remembering your panes and tabs between restarts — it needs the settings format that 2B introduces.</li>
+  <li>Copying, moving, deleting and renaming files. That is Phase 3, and those commands are deliberately not registered yet so the shortcut check does not churn when they land.</li>
+  <li>Archives (Phase 4) and network locations (Phase 5).</li>
+</ul>
+
+<h2>Work overview</h2>
+<table>
+  <tr><th>Group</th><th>Size</th></tr>
+  <tr><td>Drive and mount enumeration, cached, per operating system</td><td>6 tasks</td></tr>
+  <tr><td>Point path resolution at that enumeration instead of re-scanning</td><td>3 tasks</td></tr>
+  <tr><td>Command registry: names, typed arguments, listing, fuzzy search</td><td>6 tasks</td></tr>
+  <tr><td>Keymap: file format, key parsing, layered variants, Total Commander defaults, shortcut guard</td><td>6 tasks</td></tr>
+  <tr><td>Workspace: panes, tabs, navigation, history, cursor, event delivery</td><td>10 tasks</td></tr>
+  <tr><td>Selection: the full Total Commander behaviour plus background folder sizing</td><td>7 tasks</td></tr>
+  <tr><td>Interface rework: tab addressing, error reporting, new queries, shape snapshot</td><td>9 tasks</td></tr>
+  <tr><td>Command-line commands that drive and prove all of it</td><td>6 tasks</td></tr>
+  <tr><td>Automated checks and coverage</td><td>4 tasks</td></tr>
+  <tr><td>End-to-end acceptance run</td><td>2 tasks</td></tr>
+</table>
+
+<script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+<script>mermaid.initialize({ startOnLoad: true });</script>

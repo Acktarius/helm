@@ -1,0 +1,100 @@
+{
+  "change": "phase-2a-core-ui-state",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "build-release-binary",
+      "cmd": "cargo build --release -p helm-cli",
+      "timeoutMs": 600000
+    },
+    {
+      "name": "seed-real-directory",
+      "cmd": "rm -rf target/e2e-2a && mkdir -p target/e2e-2a/sub && head -c 900 /dev/zero > target/e2e-2a/alpha.txt && head -c 10 /dev/zero > target/e2e-2a/beta.txt && head -c 400 /dev/zero > target/e2e-2a/gamma.log && head -c 5 /dev/zero > target/e2e-2a/sub/inner.txt && ls target/e2e-2a",
+      "expect": "alpha\\.txt[\\s\\S]*beta\\.txt[\\s\\S]*gamma\\.log[\\s\\S]*sub"
+    },
+    {
+      "name": "navigate-into-subdirectory-lists-its-real-entries",
+      "cmd": "printf 'exec nav.enter {\"name\":\"sub\"}\\nquery window left\\n' | ./target/release/helm-cli workspace --root target/e2e-2a",
+      "expect": "inner\\.txt",
+      "timeoutMs": 60000
+    },
+    {
+      "name": "two-tabs-on-different-paths-list-independently",
+      "cmd": "printf 'exec tab.new\\nexec nav.enter {\"name\":\"sub\"}\\nquery window left\\nexec tab.prev\\nquery window left\\n' | ./target/release/helm-cli workspace --root target/e2e-2a",
+      "expect": "inner\\.txt[\\s\\S]*alpha\\.txt",
+      "timeoutMs": 60000
+    },
+    {
+      "name": "pattern-select-marks-exactly-the-matching-entries",
+      "cmd": "printf 'exec select.pattern {\"pattern\":\"*.txt\"}\\nquery selection left\\n' | ./target/release/helm-cli workspace --root target/e2e-2a",
+      "expect": "selection: alpha\\.txt beta\\.txt",
+      "timeoutMs": 60000
+    },
+    {
+      "name": "selection-survives-a-resort-that-reorders-the-view",
+      "cmd": "printf 'exec select.pattern {\"pattern\":\"*.txt\"}\\nquery selection left\\nexec view.sort {\"key\":\"size\",\"direction\":\"desc\"}\\nquery window left\\nquery selection left\\n' | ./target/release/helm-cli workspace --root target/e2e-2a",
+      "expect": "selection: alpha\\.txt beta\\.txt[\\s\\S]*alpha\\.txt[\\s\\S]*gamma\\.log[\\s\\S]*beta\\.txt[\\s\\S]*selection: alpha\\.txt beta\\.txt",
+      "timeoutMs": 60000
+    },
+    {
+      "name": "filtered-out-entry-is-not-selected-by-a-pattern-command",
+      "cmd": "printf 'exec view.filter {\"pattern\":\"beta\"}\\nexec select.pattern {\"pattern\":\"*.txt\"}\\nquery selection left\\n' | ./target/release/helm-cli workspace --root target/e2e-2a",
+      "expect": "selection: beta\\.txt",
+      "timeoutMs": 60000
+    },
+    {
+      "name": "navigation-clears-selection-because-entry-ids-are-reassigned",
+      "cmd": "printf 'exec select.all\\nquery selection left\\nexec nav.enter {\"name\":\"sub\"}\\nquery selection left\\n' | ./target/release/helm-cli workspace --root target/e2e-2a",
+      "expect": "selection: alpha\\.txt beta\\.txt gamma\\.log sub[\\s\\S]*selection: \\(none\\)",
+      "timeoutMs": 60000
+    },
+    {
+      "name": "history-back-returns-to-the-previous-directory",
+      "cmd": "printf 'exec nav.enter {\"name\":\"sub\"}\\nexec nav.back\\nquery window left\\n' | ./target/release/helm-cli workspace --root target/e2e-2a",
+      "expect": "alpha\\.txt[\\s\\S]*gamma\\.log",
+      "timeoutMs": 60000
+    },
+    {
+      "name": "failed-navigation-leaves-the-tab-on-its-original-path",
+      "cmd": "printf 'exec nav.enter {\"name\":\"does-not-exist\"}\\nquery window left\\n' | ./target/release/helm-cli workspace --root target/e2e-2a",
+      "expect": "alpha\\.txt",
+      "timeoutMs": 60000
+    },
+    {
+      "name": "tc-chord-resolves-to-its-command-id",
+      "cmd": "./target/release/helm-cli keymap resolve 'Ctrl+PgUp'",
+      "expect": "nav\\.parent",
+      "timeoutMs": 60000
+    },
+    {
+      "name": "unbound-chord-reports-no-binding-without-failing",
+      "cmd": "./target/release/helm-cli keymap resolve 'Ctrl+Alt+Shift+F12' && echo EXIT_ZERO",
+      "expect": "(no binding|unbound)[\\s\\S]*EXIT_ZERO",
+      "timeoutMs": 60000
+    },
+    {
+      "name": "registry-lists-commands-with-their-current-bindings",
+      "cmd": "./target/release/helm-cli commands list | grep 'nav.parent'",
+      "expect": "nav\\.parent[\\s\\S]*Ctrl\\+PgUp",
+      "timeoutMs": 60000
+    },
+    {
+      "name": "fuzzy-query-narrows-the-registry",
+      "cmd": "./target/release/helm-cli commands list --query 'swppn'",
+      "expect": "panel\\.swap",
+      "timeoutMs": 60000
+    },
+    {
+      "name": "unknown-command-id-exits-non-zero-naming-the-id",
+      "cmd": "printf 'exec no.such.command\\n' | ./target/release/helm-cli workspace --root target/e2e-2a 2>&1; test $? -ne 0 && echo DISPATCH_REJECTS",
+      "expect": "no\\.such\\.command[\\s\\S]*DISPATCH_REJECTS",
+      "timeoutMs": 60000
+    },
+    {
+      "name": "drive-enumeration-reports-a-listable-mount-root",
+      "cmd": "./target/release/helm-cli drives",
+      "expect": ".",
+      "timeoutMs": 60000
+    }
+  ]
+}

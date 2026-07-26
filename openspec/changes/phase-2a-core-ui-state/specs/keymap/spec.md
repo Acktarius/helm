@@ -1,0 +1,68 @@
+## ADDED Requirements
+
+### Requirement: Keymaps are data mapping chords to command ids
+Keymaps SHALL be loaded from TOML data binding a chord to a command id with optional arguments. Keymap data MUST NOT contain behavior — only bindings — so that rebinding never requires a code change. Malformed keymap data MUST fail loading with a typed, actionable error rather than being silently ignored.
+
+#### Scenario: Binding resolves to its command
+- **WHEN** a keymap binds a chord to a registered command id and that chord is resolved
+- **THEN** the resolution yields that command id
+
+#### Scenario: Binding to an unknown command fails loudly
+- **WHEN** a keymap binds a chord to a command id that is not registered
+- **THEN** loading fails with an error naming the offending binding
+
+#### Scenario: Malformed keymap is rejected
+- **WHEN** a keymap file contains an unparseable chord
+- **THEN** loading fails with an error identifying the chord and its location
+
+### Requirement: Chord resolution happens in core
+Key chord resolution SHALL be performed by `helm-core`, including modifier and named-key parsing and multi-key prefix chords. Frontends forward key events and MUST NOT map keys to behavior themselves.
+
+#### Scenario: Modified chord resolves
+- **WHEN** the chord `Ctrl+PgUp` is resolved against the default map
+- **THEN** the parent-directory command id is returned
+
+#### Scenario: Prefix chord awaits its second key
+- **WHEN** the first key of a two-key prefix chord is resolved
+- **THEN** the resolver reports a pending prefix state rather than a command
+
+#### Scenario: Completed prefix chord resolves
+- **WHEN** the second key of a pending prefix chord arrives
+- **THEN** the bound command id is returned and the pending state clears
+
+#### Scenario: Unbound chord resolves to nothing
+- **WHEN** a chord with no binding is resolved
+- **THEN** no command is returned and no error is raised
+
+### Requirement: Variant layers overlay a base map
+The keymap system SHALL support layering a variant map over a base map, where the variant adds or overrides bindings without redefining the base. This exists so the terminal-safe alternates `helm-tui` needs at Phase 3½ are a data file rather than a code change.
+
+#### Scenario: Variant adds an alternate chord
+- **WHEN** a variant layer binds an additional chord to a command already bound in the base map
+- **THEN** both chords resolve to that command
+
+#### Scenario: Variant overrides a base binding
+- **WHEN** a variant layer binds a chord that the base map binds to a different command
+- **THEN** the variant's binding wins
+
+### Requirement: Total Commander default map ships as the default
+The shipped default keymap SHALL implement the Total Commander bindings for the navigation and selection commands in this phase, together with the documented deviations for quick filter and the command palette.
+
+#### Scenario: TC navigation bindings resolve
+- **WHEN** `Tab`, `Enter`, `Backspace`, `Ctrl+PgUp`, `Ctrl+PgDn`, `Ctrl+R`, `Ctrl+U`, `Ctrl+T`, and `Ctrl+W` are resolved against the default map
+- **THEN** each yields its corresponding Total Commander command
+
+#### Scenario: TC selection bindings resolve
+- **WHEN** `Insert`, `Space`, `Ctrl+A`, and the numeric pad select, deselect, and invert chords are resolved
+- **THEN** each yields its corresponding selection command
+
+### Requirement: Default bindings are snapshot-guarded
+The default keymap SHALL be covered by a committed snapshot of command ids and their default bindings. Changing or removing a default binding MUST fail CI until the snapshot is deliberately updated in the same change, making the Total Commander compatibility contract mechanically enforced rather than prose.
+
+#### Scenario: Silent binding change fails CI
+- **WHEN** a default binding is changed without updating the committed snapshot
+- **THEN** the snapshot test fails
+
+#### Scenario: Deliberate change passes with an updated snapshot
+- **WHEN** a default binding is changed and the snapshot is updated in the same change
+- **THEN** the snapshot test passes

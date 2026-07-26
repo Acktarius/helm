@@ -1,0 +1,78 @@
+{
+  "change": "phase-2a-core-ui-state",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "platform-drives (enumeration behind portable traits, cached)",
+      "library": "crates/helm-platform/src/drives.rs",
+      "runtimeOwner": "helm-cli drives (and MountTable::platform_local at workspace open)",
+      "writes": "cached drive/mount enumeration (mount root, label, volume kind)",
+      "reads": "OS volume/mount APIs",
+      "uiConsumer": "helm-cli stdout; helm-api Query::Workspace mount roots",
+      "evidence": "PLANNED crates/helm-platform/tests/drives.rs — enumeration returns a listable mount root; repeated reads probe once (counting probe calls, not wall-clock) while explicit refresh re-probes; one unreadable mount yields a typed error without discarding the rest. A no-op enumerator fails the first; a non-caching one fails the second."
+    },
+    {
+      "capability": "vfs-provider (MountTable resolves from helm-platform, no per-call probing)",
+      "library": "crates/helm-vfs/src/mount.rs",
+      "runtimeOwner": "helm-cli ls/workspace path resolution via MountTable::platform_local",
+      "writes": "N/A (resolution only)",
+      "reads": "helm-platform drive enumeration",
+      "uiConsumer": "every helm-cli subcommand that resolves a path",
+      "evidence": "PLANNED crates/helm-vfs/tests/mount_platform.rs — many successive resolutions perform zero per-resolution drive-root existence probes (probe counter through a test seam); existing prefix-resolution tests stay green. Restoring the per-call probe fails the counter assertion."
+    },
+    {
+      "capability": "command-registry (ids, typed args, enumeration, fuzzy match)",
+      "library": "crates/helm-core/src/command/",
+      "runtimeOwner": "helm-cli commands (list/query) and helm-api Command::Execute dispatch",
+      "writes": "workspace state mutations performed by dispatched handlers",
+      "reads": "registry metadata and caller-supplied arguments",
+      "uiConsumer": "helm-cli stdout; helm-api Query::Commands",
+      "evidence": "PLANNED apps/helm-cli/tests/registry.rs — binary-level: listing prints ids with current bindings; a fuzzy subsequence query returns the expected command; an unknown id exits non-zero naming the id; a wrong-typed argument is rejected without mutating workspace state (asserted by re-querying the window). A handler that accepted anything fails the argument case."
+    },
+    {
+      "capability": "keymap (chord + prefix resolution, variant layers, TC default map)",
+      "library": "crates/helm-core/src/keymap/",
+      "runtimeOwner": "helm-cli keymap resolve <chord>; core chord resolution on forwarded key events",
+      "writes": "N/A (resolution only); pending-prefix state is transient",
+      "reads": "TOML keymap data (base map plus optional variant layer)",
+      "uiConsumer": "helm-cli stdout; helm-api Query::Commands binding column",
+      "evidence": "PLANNED apps/helm-cli/tests/keymap.rs — Ctrl+PgUp resolves to the parent command id; a two-key prefix reports pending then resolves; an unbound chord reports no binding and exits 0; a variant layer both adds and overrides. Plus the default-binding snapshot test, which fails on an unannounced binding change."
+    },
+    {
+      "capability": "workspace-session (panes, tabs, navigation, history, event bus)",
+      "library": "crates/helm-core/src/workspace/",
+      "runtimeOwner": "helm-cli workspace subcommands (navigate, tab new/close, history back)",
+      "writes": "per-tab path, cursor, history stacks; replaced ListingSession per navigation",
+      "reads": "VFS listings through MountTable-resolved providers",
+      "uiConsumer": "helm-cli stdout; helm-api Query::ListWindow and Query::Workspace",
+      "evidence": "PLANNED apps/helm-cli/tests/workspace.rs — navigating into a subdirectory lists that directory's real entries; two tabs on different paths list independently (proving id addressing, which path addressing could not distinguish); back returns to the prior directory and a new navigation clears forward; failed navigation leaves the original path and contents intact; closing the last tab exits non-zero. Events tagged with pane/tab observed for two tabs independently."
+    },
+    {
+      "capability": "selection-model (TC semantics over stable EntryIds, dir-size job)",
+      "library": "crates/helm-core/src/selection/",
+      "runtimeOwner": "helm-cli select subcommands (toggle, pattern, invert, all)",
+      "writes": "per-tab selection set; asynchronous directory-size results",
+      "reads": "active view of the tab's listing table",
+      "uiConsumer": "helm-cli stdout; helm-api Row.selected in ListWindow",
+      "evidence": "PLANNED apps/helm-cli/tests/selection.rs — pattern select yields exactly the matching entries; selection is unchanged after a re-sort (the reason stable EntryIds exist); a filtered-out entry is not selected by a pattern command and reappears selected when the filter clears; navigation clears selection. Directory size reports asynchronously and a cancelled job never reports against the new listing."
+    },
+    {
+      "capability": "frontend-api v2 (tab addressing, Execute, ApiError, tagged events)",
+      "library": "crates/helm-api/src/lib.rs",
+      "runtimeOwner": "helm-cli dispatch through helm_core::handle_command / handle_query",
+      "writes": "N/A (contract types); schema snapshot artifact",
+      "reads": "core workspace state",
+      "uiConsumer": "helm-cli today; helm-desktop in Phase 2B",
+      "evidence": "PLANNED crates/helm-api/tests/ — v2 schema snapshot updated in this change and failing on unreviewed drift; ApiError round-trips; a failing command surfaces an actionable error naming the target; the surface is plain serializable data with no process-local references (risk R8 / ADR-0004); a consumer that misses an event recovers current state by re-querying."
+    },
+    {
+      "capability": "ci-reliability (command-registry snapshot gate enforcing P3)",
+      "library": "crates/helm-core (registry snapshot test) + .github/workflows/ci.yml",
+      "runtimeOwner": "CI job running the registry snapshot test",
+      "writes": "N/A (gate exit code)",
+      "reads": "committed registry snapshot (ids, argument schemas, default bindings)",
+      "uiConsumer": "CI job status; ARCHITECTURE.md §7.2 deviation table on deliberate updates",
+      "evidence": "PLANNED — proven live by a pair, as the bench gate was: removing a command and changing a default binding each fail the snapshot test, while a deliberate same-change snapshot update passes. A gate that always passed would fail the first two."
+    }
+  ]
+}
