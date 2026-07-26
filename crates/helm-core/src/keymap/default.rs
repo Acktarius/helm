@@ -238,4 +238,72 @@ mod tests {
 
         insta::assert_snapshot!(lines.join("\n"));
     }
+
+    /// Task 9.1: the registry snapshot gate (ci-reliability spec, "Command
+    /// registry snapshot gate enforces the keymap contract"). Unlike
+    /// [`default_bindings_snapshot`] above (chord -> command, useful for
+    /// auditing against `docs/ARCHITECTURE.md` §7.1), this is command ->
+    /// contract: every id `phase2a_commands()` registers, paired with its
+    /// typed argument schema AND every chord it currently resolves at in
+    /// the shipped keymap. Closing this gate closes the real hole named in
+    /// the group-9 brief: `args_schema` is `serde_json::Value` on the wire,
+    /// so changing a command's argument type (e.g. `select.pattern` from
+    /// `PatternArgs` to something else) silently changes the
+    /// `Command::Execute` wire contract while every OTHER snapshot
+    /// (bindings-only, or "this field is arbitrary JSON") stays green.
+    ///
+    /// `bindings` mirrors `helm_api::CommandInfo::bindings`'s contract
+    /// exactly: EVERY chord in `Keymap::bindings()` whose `command` matches
+    /// this id, never `CommandMeta::default_binding` — that field is a
+    /// single catalog-authored representative chord by construction (e.g.
+    /// `nav.parent`'s `Backspace`), so deriving from it would under-report
+    /// alternates like `Ctrl+PgUp` and reproduce the exact single-binding
+    /// gap `helm_api::CommandInfo::bindings` was built to close.
+    ///
+    /// Deliberately excludes title and category, per the spec: those churn
+    /// for cosmetic reasons and would make this gate noisy enough to
+    /// rubber-stamp. Sorted by id — [`Registry`](crate::Registry)'s
+    /// `BTreeMap`-backed `enumerate()` already does this — so the diff is
+    /// stable and reviewable line by line, not spuriously reordered.
+    #[test]
+    fn registry_snapshot() {
+        let keymap = default_keymap().expect("load");
+
+        let mut registry = crate::Registry::<()>::new();
+        for meta in phase2a_commands() {
+            registry
+                .register_meta(meta)
+                .expect("catalog ids must be unique");
+        }
+
+        #[derive(serde::Serialize)]
+        struct RegistryEntry {
+            id: &'static str,
+            args_schema: serde_json::Value,
+            bindings: Vec<String>,
+        }
+
+        let entries: Vec<RegistryEntry> = registry
+            .enumerate()
+            .into_iter()
+            .map(|meta| {
+                let mut bindings: Vec<String> = keymap
+                    .bindings()
+                    .filter(|(_, binding)| binding.command == meta.id.as_str())
+                    .map(|(seq, _)| display_sequence(seq))
+                    .collect();
+                bindings.sort();
+                RegistryEntry {
+                    id: meta.id.as_str(),
+                    args_schema: serde_json::to_value(&meta.args_schema)
+                        .expect("args_schema must serialize"),
+                    bindings,
+                }
+            })
+            .collect();
+
+        let rendered =
+            serde_json::to_string_pretty(&entries).expect("registry snapshot must serialize");
+        insta::assert_snapshot!(rendered);
+    }
 }

@@ -77,10 +77,10 @@
 
 ## 9. CI and integrity
 
-- [ ] 9.1 Add the command-registry snapshot gate (ids, argument schemas, default bindings) to CI
-- [ ] 9.2 Verify the gate fails on a removed command and on a changed default binding, and passes when the snapshot is updated in the same change
-- [ ] 9.3 Run the full workspace suite, clippy with `-D warnings`, and `cargo fmt --check`; confirm coverage floors hold for `helm-core` and `helm-platform`
-- [ ] 9.4 Re-check the benchmark budget gate still passes after the listing-engine row-shape change
+- [x] 9.1 Add the command-registry snapshot gate (ids, argument schemas, default bindings) to CI
+- [x] 9.2 Verify the gate fails on a removed command and on a changed default binding, and passes when the snapshot is updated in the same change
+- [x] 9.3 Run the full workspace suite, clippy with `-D warnings`, and `cargo fmt --check`; confirm coverage floors hold for `helm-core` and `helm-platform`
+- [x] 9.4 Re-check the benchmark budget gate still passes after the listing-engine row-shape change
 
 ## 10. Product loop acceptance
 

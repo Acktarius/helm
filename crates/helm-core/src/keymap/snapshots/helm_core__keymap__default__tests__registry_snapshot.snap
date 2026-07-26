@@ -1,0 +1,591 @@
+---
+source: crates/helm-core/src/keymap/default.rs
+expression: rendered
+---
+[
+  {
+    "id": "cursor.down",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "Explicit \"this command takes no arguments\" marker — Task 3.1's required \"no-args representation\".\n\nA true unit struct: `serde` derives `Deserialize` for it as expecting JSON `null`, so a call carrying any other JSON value (an object, a string, …) fails to deserialize into `NoArgs` and is rejected as a typed [`crate::CoreError::InvalidArguments`] before a handler ever runs — the command-registry spec's \"a command registered as taking no arguments MUST reject a call carrying arguments\", satisfied without a hand-written check.",
+      "title": "NoArgs",
+      "type": "null"
+    },
+    "bindings": [
+      "Down"
+    ]
+  },
+  {
+    "id": "cursor.first",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "Explicit \"this command takes no arguments\" marker — Task 3.1's required \"no-args representation\".\n\nA true unit struct: `serde` derives `Deserialize` for it as expecting JSON `null`, so a call carrying any other JSON value (an object, a string, …) fails to deserialize into `NoArgs` and is rejected as a typed [`crate::CoreError::InvalidArguments`] before a handler ever runs — the command-registry spec's \"a command registered as taking no arguments MUST reject a call carrying arguments\", satisfied without a hand-written check.",
+      "title": "NoArgs",
+      "type": "null"
+    },
+    "bindings": [
+      "Home"
+    ]
+  },
+  {
+    "id": "cursor.last",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "Explicit \"this command takes no arguments\" marker — Task 3.1's required \"no-args representation\".\n\nA true unit struct: `serde` derives `Deserialize` for it as expecting JSON `null`, so a call carrying any other JSON value (an object, a string, …) fails to deserialize into `NoArgs` and is rejected as a typed [`crate::CoreError::InvalidArguments`] before a handler ever runs — the command-registry spec's \"a command registered as taking no arguments MUST reject a call carrying arguments\", satisfied without a hand-written check.",
+      "title": "NoArgs",
+      "type": "null"
+    },
+    "bindings": [
+      "End"
+    ]
+  },
+  {
+    "id": "cursor.page_down",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "The frontend-supplied page size for `cursor.page_up`/`cursor.page_down`.\n\nCore has no notion of viewport geometry — a page is however many rows the renderer currently shows, which only the frontend knows — so this is how it tells core. `rows` defaults to `1` when omitted: with no viewport information at all, degrading to the smallest meaningful step (the same movement `cursor.up`/`cursor.down` makes) is the one choice that carries no assumption about screen geometry; an arbitrary constant like `10` would be exactly that, a guess this crate has no basis for.",
+      "properties": {
+        "rows": {
+          "default": 1,
+          "description": "Rows to move. `0` is a legal, if degenerate, no-move page size.",
+          "format": "uint32",
+          "minimum": 0.0,
+          "type": "integer"
+        }
+      },
+      "title": "PageArgs",
+      "type": "object"
+    },
+    "bindings": [
+      "PgDn"
+    ]
+  },
+  {
+    "id": "cursor.page_up",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "The frontend-supplied page size for `cursor.page_up`/`cursor.page_down`.\n\nCore has no notion of viewport geometry — a page is however many rows the renderer currently shows, which only the frontend knows — so this is how it tells core. `rows` defaults to `1` when omitted: with no viewport information at all, degrading to the smallest meaningful step (the same movement `cursor.up`/`cursor.down` makes) is the one choice that carries no assumption about screen geometry; an arbitrary constant like `10` would be exactly that, a guess this crate has no basis for.",
+      "properties": {
+        "rows": {
+          "default": 1,
+          "description": "Rows to move. `0` is a legal, if degenerate, no-move page size.",
+          "format": "uint32",
+          "minimum": 0.0,
+          "type": "integer"
+        }
+      },
+      "title": "PageArgs",
+      "type": "object"
+    },
+    "bindings": [
+      "PgUp"
+    ]
+  },
+  {
+    "id": "cursor.to",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "`cursor.to`'s argument: a position in the active tab's ACTIVE view (post sort and filter), not a stable `EntryId` — this is what a frontend actually has after rendering a `WindowResult` (a mouse click on row N), so that's what it sends back. An out-of-range `index` is rejected with [`crate::CoreError::CursorIndexOutOfRange`] rather than silently clamped — see that variant's doc comment.",
+      "properties": {
+        "index": {
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "index"
+      ],
+      "title": "CursorToArgs",
+      "type": "object"
+    },
+    "bindings": []
+  },
+  {
+    "id": "cursor.up",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "Explicit \"this command takes no arguments\" marker — Task 3.1's required \"no-args representation\".\n\nA true unit struct: `serde` derives `Deserialize` for it as expecting JSON `null`, so a call carrying any other JSON value (an object, a string, …) fails to deserialize into `NoArgs` and is rejected as a typed [`crate::CoreError::InvalidArguments`] before a handler ever runs — the command-registry spec's \"a command registered as taking no arguments MUST reject a call carrying arguments\", satisfied without a hand-written check.",
+      "title": "NoArgs",
+      "type": "null"
+    },
+    "bindings": [
+      "Up"
+    ]
+  },
+  {
+    "id": "hotlist.add",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "Explicit \"this command takes no arguments\" marker — Task 3.1's required \"no-args representation\".\n\nA true unit struct: `serde` derives `Deserialize` for it as expecting JSON `null`, so a call carrying any other JSON value (an object, a string, …) fails to deserialize into `NoArgs` and is rejected as a typed [`crate::CoreError::InvalidArguments`] before a handler ever runs — the command-registry spec's \"a command registered as taking no arguments MUST reject a call carrying arguments\", satisfied without a hand-written check.",
+      "title": "NoArgs",
+      "type": "null"
+    },
+    "bindings": []
+  },
+  {
+    "id": "hotlist.go",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "Identifies one hotlist entry by its stored label (`hotlist.go`).",
+      "properties": {
+        "name": {
+          "description": "The hotlist entry's label, as added via `hotlist.add`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "HotlistTargetArgs",
+      "type": "object"
+    },
+    "bindings": [
+      "Ctrl+D"
+    ]
+  },
+  {
+    "id": "nav.enter",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "Explicit \"this command takes no arguments\" marker — Task 3.1's required \"no-args representation\".\n\nA true unit struct: `serde` derives `Deserialize` for it as expecting JSON `null`, so a call carrying any other JSON value (an object, a string, …) fails to deserialize into `NoArgs` and is rejected as a typed [`crate::CoreError::InvalidArguments`] before a handler ever runs — the command-registry spec's \"a command registered as taking no arguments MUST reject a call carrying arguments\", satisfied without a hand-written check.",
+      "title": "NoArgs",
+      "type": "null"
+    },
+    "bindings": [
+      "Ctrl+PgDn",
+      "Enter"
+    ]
+  },
+  {
+    "id": "nav.history_back",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "Explicit \"this command takes no arguments\" marker — Task 3.1's required \"no-args representation\".\n\nA true unit struct: `serde` derives `Deserialize` for it as expecting JSON `null`, so a call carrying any other JSON value (an object, a string, …) fails to deserialize into `NoArgs` and is rejected as a typed [`crate::CoreError::InvalidArguments`] before a handler ever runs — the command-registry spec's \"a command registered as taking no arguments MUST reject a call carrying arguments\", satisfied without a hand-written check.",
+      "title": "NoArgs",
+      "type": "null"
+    },
+    "bindings": [
+      "Alt+Left"
+    ]
+  },
+  {
+    "id": "nav.history_forward",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "Explicit \"this command takes no arguments\" marker — Task 3.1's required \"no-args representation\".\n\nA true unit struct: `serde` derives `Deserialize` for it as expecting JSON `null`, so a call carrying any other JSON value (an object, a string, …) fails to deserialize into `NoArgs` and is rejected as a typed [`crate::CoreError::InvalidArguments`] before a handler ever runs — the command-registry spec's \"a command registered as taking no arguments MUST reject a call carrying arguments\", satisfied without a hand-written check.",
+      "title": "NoArgs",
+      "type": "null"
+    },
+    "bindings": [
+      "Alt+Right"
+    ]
+  },
+  {
+    "id": "nav.history_list",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "Explicit \"this command takes no arguments\" marker — Task 3.1's required \"no-args representation\".\n\nA true unit struct: `serde` derives `Deserialize` for it as expecting JSON `null`, so a call carrying any other JSON value (an object, a string, …) fails to deserialize into `NoArgs` and is rejected as a typed [`crate::CoreError::InvalidArguments`] before a handler ever runs — the command-registry spec's \"a command registered as taking no arguments MUST reject a call carrying arguments\", satisfied without a hand-written check.",
+      "title": "NoArgs",
+      "type": "null"
+    },
+    "bindings": [
+      "Alt+Down"
+    ]
+  },
+  {
+    "id": "nav.open_in_other_pane",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "definitions": {
+        "PaneSide": {
+          "description": "Which pane a pane-targeted value refers to.\n\nMoved here from `helm-core` (Phase 2, group 7): it already appeared inside command argument payloads that cross the wire as JSON (e.g. `nav.open_in_other_pane`'s pane argument), so its schema was always part of the public surface even before `helm-api` had a copy of its own. `helm-core` re-exports this one definition (`pub use helm_api::PaneSide`) instead of keeping a second, parallel type with a boundary conversion — see the group-7 report for the reasoning.",
+          "oneOf": [
+            {
+              "description": "The left pane.",
+              "enum": [
+                "left"
+              ],
+              "type": "string"
+            },
+            {
+              "description": "The right pane.",
+              "enum": [
+                "right"
+              ],
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "description": "A single pane-side argument, shared by `panel.drive_menu` and `nav.open_in_other_pane` (see [`PaneSide`]).",
+      "properties": {
+        "pane": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/PaneSide"
+            }
+          ],
+          "description": "The targeted pane."
+        }
+      },
+      "required": [
+        "pane"
+      ],
+      "title": "PaneArgs",
+      "type": "object"
+    },
+    "bindings": [
+      "Ctrl+Left",
+      "Ctrl+Right"
+    ]
+  },
+  {
+    "id": "nav.parent",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "Explicit \"this command takes no arguments\" marker — Task 3.1's required \"no-args representation\".\n\nA true unit struct: `serde` derives `Deserialize` for it as expecting JSON `null`, so a call carrying any other JSON value (an object, a string, …) fails to deserialize into `NoArgs` and is rejected as a typed [`crate::CoreError::InvalidArguments`] before a handler ever runs — the command-registry spec's \"a command registered as taking no arguments MUST reject a call carrying arguments\", satisfied without a hand-written check.",
+      "title": "NoArgs",
+      "type": "null"
+    },
+    "bindings": [
+      "Backspace",
+      "Ctrl+PgUp"
+    ]
+  },
+  {
+    "id": "nav.quick_filter",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "A single filter/select pattern string, shared by every Phase-2A command that takes one (`nav.quick_filter`, `select.pattern`, `select.pattern_deselect`).",
+      "properties": {
+        "pattern": {
+          "description": "The glob/substring pattern to match against the active view.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "pattern"
+      ],
+      "title": "PatternArgs",
+      "type": "object"
+    },
+    "bindings": [
+      "Ctrl+F"
+    ]
+  },
+  {
+    "id": "nav.refresh",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "Explicit \"this command takes no arguments\" marker — Task 3.1's required \"no-args representation\".\n\nA true unit struct: `serde` derives `Deserialize` for it as expecting JSON `null`, so a call carrying any other JSON value (an object, a string, …) fails to deserialize into `NoArgs` and is rejected as a typed [`crate::CoreError::InvalidArguments`] before a handler ever runs — the command-registry spec's \"a command registered as taking no arguments MUST reject a call carrying arguments\", satisfied without a hand-written check.",
+      "title": "NoArgs",
+      "type": "null"
+    },
+    "bindings": [
+      "Ctrl+R"
+    ]
+  },
+  {
+    "id": "nav.root",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "Explicit \"this command takes no arguments\" marker — Task 3.1's required \"no-args representation\".\n\nA true unit struct: `serde` derives `Deserialize` for it as expecting JSON `null`, so a call carrying any other JSON value (an object, a string, …) fails to deserialize into `NoArgs` and is rejected as a typed [`crate::CoreError::InvalidArguments`] before a handler ever runs — the command-registry spec's \"a command registered as taking no arguments MUST reject a call carrying arguments\", satisfied without a hand-written check.",
+      "title": "NoArgs",
+      "type": "null"
+    },
+    "bindings": [
+      "Ctrl+\\"
+    ]
+  },
+  {
+    "id": "palette.open",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "Explicit \"this command takes no arguments\" marker — Task 3.1's required \"no-args representation\".\n\nA true unit struct: `serde` derives `Deserialize` for it as expecting JSON `null`, so a call carrying any other JSON value (an object, a string, …) fails to deserialize into `NoArgs` and is rejected as a typed [`crate::CoreError::InvalidArguments`] before a handler ever runs — the command-registry spec's \"a command registered as taking no arguments MUST reject a call carrying arguments\", satisfied without a hand-written check.",
+      "title": "NoArgs",
+      "type": "null"
+    },
+    "bindings": [
+      "Ctrl+P"
+    ]
+  },
+  {
+    "id": "panel.drive_menu",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "definitions": {
+        "PaneSide": {
+          "description": "Which pane a pane-targeted value refers to.\n\nMoved here from `helm-core` (Phase 2, group 7): it already appeared inside command argument payloads that cross the wire as JSON (e.g. `nav.open_in_other_pane`'s pane argument), so its schema was always part of the public surface even before `helm-api` had a copy of its own. `helm-core` re-exports this one definition (`pub use helm_api::PaneSide`) instead of keeping a second, parallel type with a boundary conversion — see the group-7 report for the reasoning.",
+          "oneOf": [
+            {
+              "description": "The left pane.",
+              "enum": [
+                "left"
+              ],
+              "type": "string"
+            },
+            {
+              "description": "The right pane.",
+              "enum": [
+                "right"
+              ],
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "description": "A single pane-side argument, shared by `panel.drive_menu` and `nav.open_in_other_pane` (see [`PaneSide`]).",
+      "properties": {
+        "pane": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/PaneSide"
+            }
+          ],
+          "description": "The targeted pane."
+        }
+      },
+      "required": [
+        "pane"
+      ],
+      "title": "PaneArgs",
+      "type": "object"
+    },
+    "bindings": [
+      "Alt+F1",
+      "Alt+F2"
+    ]
+  },
+  {
+    "id": "panel.swap",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "Explicit \"this command takes no arguments\" marker — Task 3.1's required \"no-args representation\".\n\nA true unit struct: `serde` derives `Deserialize` for it as expecting JSON `null`, so a call carrying any other JSON value (an object, a string, …) fails to deserialize into `NoArgs` and is rejected as a typed [`crate::CoreError::InvalidArguments`] before a handler ever runs — the command-registry spec's \"a command registered as taking no arguments MUST reject a call carrying arguments\", satisfied without a hand-written check.",
+      "title": "NoArgs",
+      "type": "null"
+    },
+    "bindings": [
+      "Ctrl+U"
+    ]
+  },
+  {
+    "id": "panel.switch",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "Explicit \"this command takes no arguments\" marker — Task 3.1's required \"no-args representation\".\n\nA true unit struct: `serde` derives `Deserialize` for it as expecting JSON `null`, so a call carrying any other JSON value (an object, a string, …) fails to deserialize into `NoArgs` and is rejected as a typed [`crate::CoreError::InvalidArguments`] before a handler ever runs — the command-registry spec's \"a command registered as taking no arguments MUST reject a call carrying arguments\", satisfied without a hand-written check.",
+      "title": "NoArgs",
+      "type": "null"
+    },
+    "bindings": [
+      "Tab"
+    ]
+  },
+  {
+    "id": "select.all",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "Explicit \"this command takes no arguments\" marker — Task 3.1's required \"no-args representation\".\n\nA true unit struct: `serde` derives `Deserialize` for it as expecting JSON `null`, so a call carrying any other JSON value (an object, a string, …) fails to deserialize into `NoArgs` and is rejected as a typed [`crate::CoreError::InvalidArguments`] before a handler ever runs — the command-registry spec's \"a command registered as taking no arguments MUST reject a call carrying arguments\", satisfied without a hand-written check.",
+      "title": "NoArgs",
+      "type": "null"
+    },
+    "bindings": [
+      "Ctrl+A"
+    ]
+  },
+  {
+    "id": "select.invert",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "Explicit \"this command takes no arguments\" marker — Task 3.1's required \"no-args representation\".\n\nA true unit struct: `serde` derives `Deserialize` for it as expecting JSON `null`, so a call carrying any other JSON value (an object, a string, …) fails to deserialize into `NoArgs` and is rejected as a typed [`crate::CoreError::InvalidArguments`] before a handler ever runs — the command-registry spec's \"a command registered as taking no arguments MUST reject a call carrying arguments\", satisfied without a hand-written check.",
+      "title": "NoArgs",
+      "type": "null"
+    },
+    "bindings": [
+      "Num *"
+    ]
+  },
+  {
+    "id": "select.pattern",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "A single filter/select pattern string, shared by every Phase-2A command that takes one (`nav.quick_filter`, `select.pattern`, `select.pattern_deselect`).",
+      "properties": {
+        "pattern": {
+          "description": "The glob/substring pattern to match against the active view.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "pattern"
+      ],
+      "title": "PatternArgs",
+      "type": "object"
+    },
+    "bindings": [
+      "Num +"
+    ]
+  },
+  {
+    "id": "select.pattern_deselect",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "A single filter/select pattern string, shared by every Phase-2A command that takes one (`nav.quick_filter`, `select.pattern`, `select.pattern_deselect`).",
+      "properties": {
+        "pattern": {
+          "description": "The glob/substring pattern to match against the active view.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "pattern"
+      ],
+      "title": "PatternArgs",
+      "type": "object"
+    },
+    "bindings": [
+      "Num -"
+    ]
+  },
+  {
+    "id": "select.toggle",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "Explicit \"this command takes no arguments\" marker — Task 3.1's required \"no-args representation\".\n\nA true unit struct: `serde` derives `Deserialize` for it as expecting JSON `null`, so a call carrying any other JSON value (an object, a string, …) fails to deserialize into `NoArgs` and is rejected as a typed [`crate::CoreError::InvalidArguments`] before a handler ever runs — the command-registry spec's \"a command registered as taking no arguments MUST reject a call carrying arguments\", satisfied without a hand-written check.",
+      "title": "NoArgs",
+      "type": "null"
+    },
+    "bindings": [
+      "Insert"
+    ]
+  },
+  {
+    "id": "select.toggle_size",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "Explicit \"this command takes no arguments\" marker — Task 3.1's required \"no-args representation\".\n\nA true unit struct: `serde` derives `Deserialize` for it as expecting JSON `null`, so a call carrying any other JSON value (an object, a string, …) fails to deserialize into `NoArgs` and is rejected as a typed [`crate::CoreError::InvalidArguments`] before a handler ever runs — the command-registry spec's \"a command registered as taking no arguments MUST reject a call carrying arguments\", satisfied without a hand-written check.",
+      "title": "NoArgs",
+      "type": "null"
+    },
+    "bindings": [
+      "Space"
+    ]
+  },
+  {
+    "id": "tab.close",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "Explicit \"this command takes no arguments\" marker — Task 3.1's required \"no-args representation\".\n\nA true unit struct: `serde` derives `Deserialize` for it as expecting JSON `null`, so a call carrying any other JSON value (an object, a string, …) fails to deserialize into `NoArgs` and is rejected as a typed [`crate::CoreError::InvalidArguments`] before a handler ever runs — the command-registry spec's \"a command registered as taking no arguments MUST reject a call carrying arguments\", satisfied without a hand-written check.",
+      "title": "NoArgs",
+      "type": "null"
+    },
+    "bindings": [
+      "Ctrl+W"
+    ]
+  },
+  {
+    "id": "tab.new",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "Explicit \"this command takes no arguments\" marker — Task 3.1's required \"no-args representation\".\n\nA true unit struct: `serde` derives `Deserialize` for it as expecting JSON `null`, so a call carrying any other JSON value (an object, a string, …) fails to deserialize into `NoArgs` and is rejected as a typed [`crate::CoreError::InvalidArguments`] before a handler ever runs — the command-registry spec's \"a command registered as taking no arguments MUST reject a call carrying arguments\", satisfied without a hand-written check.",
+      "title": "NoArgs",
+      "type": "null"
+    },
+    "bindings": [
+      "Ctrl+T"
+    ]
+  },
+  {
+    "id": "tab.next",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "Explicit \"this command takes no arguments\" marker — Task 3.1's required \"no-args representation\".\n\nA true unit struct: `serde` derives `Deserialize` for it as expecting JSON `null`, so a call carrying any other JSON value (an object, a string, …) fails to deserialize into `NoArgs` and is rejected as a typed [`crate::CoreError::InvalidArguments`] before a handler ever runs — the command-registry spec's \"a command registered as taking no arguments MUST reject a call carrying arguments\", satisfied without a hand-written check.",
+      "title": "NoArgs",
+      "type": "null"
+    },
+    "bindings": [
+      "Ctrl+Tab"
+    ]
+  },
+  {
+    "id": "tab.prev",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "Explicit \"this command takes no arguments\" marker — Task 3.1's required \"no-args representation\".\n\nA true unit struct: `serde` derives `Deserialize` for it as expecting JSON `null`, so a call carrying any other JSON value (an object, a string, …) fails to deserialize into `NoArgs` and is rejected as a typed [`crate::CoreError::InvalidArguments`] before a handler ever runs — the command-registry spec's \"a command registered as taking no arguments MUST reject a call carrying arguments\", satisfied without a hand-written check.",
+      "title": "NoArgs",
+      "type": "null"
+    },
+    "bindings": [
+      "Ctrl+Shift+Tab"
+    ]
+  },
+  {
+    "id": "view.sort",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "definitions": {
+        "SortDirection": {
+          "description": "Sort direction for [`Command::SetSort`].\n\nWire-level mirror of `helm_core::listing::SortDirection` — see [`SortKey`]'s doc comment for why this is a distinct type rather than a shared one.",
+          "enum": [
+            "Asc",
+            "Desc"
+          ],
+          "type": "string"
+        },
+        "SortKey": {
+          "description": "Sort key for [`Command::SetSort`].\n\nWire-level mirror of `helm_core::listing::SortKey` — kept as a distinct enum (not shared) because helm-api and helm-core are separate namespaces: helm-api must not leak the engine's internal type across the frontend boundary, and helm-core must not take on a serde/schemars dependency on the wire format just to be queried. `helm_core::dispatch` maps one onto the other at the boundary.",
+          "oneOf": [
+            {
+              "enum": [
+                "Size",
+                "Mtime"
+              ],
+              "type": "string"
+            },
+            {
+              "description": "Natural, case-insensitive display name.",
+              "enum": [
+                "Name"
+              ],
+              "type": "string"
+            },
+            {
+              "description": "File extension.",
+              "enum": [
+                "Ext"
+              ],
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "description": "`view.sort`'s arguments: reuses `helm_api`'s wire-level `SortKey`/ `SortDirection` directly (the same pair `Command::SetSort` already carries) rather than yet a THIRD parallel enum pair alongside `helm_api`'s and the listing engine's own (`crate::listing::SortKey`/`SortDirection`) — `crate::dispatch` already maps the wire pair onto the engine's, and `workspace::commands` reuses that same mapping for `view.sort`.\n\n`direction` is deliberately `Option`, not a plain `SortDirection` defaulted to `Asc`: the handler needs to tell \"omitted\" apart from \"explicitly ascending\" so a chord that names only `key` (e.g. `Ctrl+F3` -> `{key: name}`) can toggle direction on a repeat of the same key rather than always forcing ascending — see `workspace::commands`'s module docs for the exact rule.",
+      "properties": {
+        "direction": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/SortDirection"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "key": {
+          "$ref": "#/definitions/SortKey"
+        }
+      },
+      "required": [
+        "key"
+      ],
+      "title": "SortArgs",
+      "type": "object"
+    },
+    "bindings": [
+      "Ctrl+F3",
+      "Ctrl+F4",
+      "Ctrl+F5",
+      "Ctrl+F6"
+    ]
+  }
+]
