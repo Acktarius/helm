@@ -30,8 +30,9 @@ is closed on that basis.
 | OS | Linux 6.8.0 (Linux Mint) |
 | Toolchain | rustc 1.91.1, cargo 1.91.1, `--release` |
 
-This is a working laptop, not a dedicated benchmark host. That matters — see
-[Methodology](#methodology).
+This is a working laptop, not a dedicated benchmark host — **and the numbers above
+were taken on the metal, not in a virtual machine.** Both matter; see
+[Methodology](#methodology), rules 0 and 1.
 
 ## Full results
 
@@ -102,6 +103,20 @@ least-contaminated sample, so it is the estimator used here; medians are
 reported alongside so the spread is visible.
 
 Rules that produced the numbers above, and that a re-calibration should follow:
+
+0. **Confirm you are on the metal, not in a guest** — `systemd-detect-virt`
+   should say `none`. A VM hosted on the reference laptop reports the *same*
+   `/proc/cpuinfo` model string, so a CPU check alone will happily tell you
+   the hardware matches when it does not. `enumerate` is dominated by
+   `readdir`/`stat` syscalls, and a virtualized filesystem is far slower than
+   the host's, so guest numbers run several times the table above and are not
+   comparable to it at all.
+
+   This is not hypothetical: during Phase 2A a ~2.7× `enumerate` reading was
+   investigated as a suspected P1 regression on the strength of `/proc/cpuinfo`
+   matching the reference machine. It was a VMware guest. Rule 2 caught it —
+   building the previous phase's binary and running both interleaved showed the
+   old code equally slow — but rule 0 would have caught it sooner.
 
 1. **Check the host is quiet first** (`uptime`, and `pgrep -af "bench|listing-"`
    for orphaned runs). An orphaned Criterion process once inflated an entire
