@@ -1,11 +1,11 @@
 ## 1. Platform drive enumeration
 
-- [ ] 1.1 Define the portable drive-enumeration trait in `helm-platform` (mount root, display label, volume kind) with a typed error, plus unit tests for the error path
-- [ ] 1.2 Implement the Unix enumerator (root mount, plus mounted volumes where cheaply discoverable) behind `#[cfg(target_os)]` inside `helm-platform` only
-- [ ] 1.3 Implement the Windows enumerator, probing drive roots once rather than per call
-- [ ] 1.4 Add the enumeration cache with an explicit refresh; test that repeated reads probe once and that refresh observes a changed drive set
-- [ ] 1.5 Test that a single unreadable mount degrades to a typed error without discarding successfully enumerated entries
-- [ ] 1.6 Verify `helm-platform` meets its ≥80% coverage floor on real code
+- [x] 1.1 Define the portable drive-enumeration trait in `helm-platform` (mount root, display label, volume kind) with a typed error, plus unit tests for the error path
+- [x] 1.2 Implement the Unix enumerator (root mount, plus mounted volumes where cheaply discoverable) behind `#[cfg(target_os)]` inside `helm-platform` only
+- [x] 1.3 Implement the Windows enumerator, probing drive roots once rather than per call
+- [x] 1.4 Add the enumeration cache with an explicit refresh; test that repeated reads probe once and that refresh observes a changed drive set
+- [x] 1.5 Test that a single unreadable mount degrades to a typed error without discarding successfully enumerated entries
+- [x] 1.6 Verify `helm-platform` meets its ≥80% coverage floor on real code
 
 ## 2. MountTable delegation
 

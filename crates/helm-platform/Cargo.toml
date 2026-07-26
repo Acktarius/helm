@@ -6,3 +6,9 @@ description = "Helm OS-specific integration behind portable traits"
 
 [dependencies]
 thiserror = { workspace = true }
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true

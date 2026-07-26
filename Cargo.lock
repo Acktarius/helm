@@ -440,6 +440,7 @@ dependencies = [
 name = "helm-platform"
 version = "0.1.0"
 dependencies = [
+ "tempfile",
  "thiserror",
 ]
 
