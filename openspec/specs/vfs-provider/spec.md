@@ -29,7 +29,7 @@ TBD - created by archiving change phase-0-bedrock. Update Purpose after archive.
 - **THEN** `as_os_str()` returns the identical value and `display()` returns a lossy UTF-8 string
 
 ### Requirement: MountTable prefix resolution
-`helm-vfs` SHALL provide a `MountTable` that resolves a `VPath` to `(provider, provider-relative VPath)` by longest mount-point prefix. Resolution of a path with no matching mount MUST return a typed error, not panic.
+`helm-vfs` SHALL provide a `MountTable` that resolves a `VPath` to `(provider, provider-relative VPath)` by longest mount-point prefix. Resolution of a path with no matching mount MUST return a typed error, not panic. The platform-local mount set SHALL be built from `helm-platform` drive enumeration rather than probed by `MountTable` itself, and MUST NOT perform filesystem probing on each resolution call.
 
 #### Scenario: Longest prefix wins
 - **WHEN** mounts exist at `/` and `/mnt/zip` and `/mnt/zip/photos/a.jpg` is resolved
@@ -38,6 +38,14 @@ TBD - created by archiving change phase-0-bedrock. Update Purpose after archive.
 #### Scenario: Root mount resolves everything
 - **WHEN** only a root mount is registered
 - **THEN** any absolute `VPath` resolves to that provider with the full path as relative
+
+#### Scenario: Mount set comes from helm-platform
+- **WHEN** the platform-local mount table is constructed
+- **THEN** its mount roots are those reported by `helm-platform` drive enumeration
+
+#### Scenario: Resolution does not probe the filesystem
+- **WHEN** many paths are resolved in succession against the platform-local mount table
+- **THEN** no per-resolution filesystem existence probing of candidate drive roots occurs
 
 ### Requirement: Metadata carries file type and hidden flag
 `Metadata` SHALL expose a `FileType` distinguishing `File`, `Dir`, and `Symlink` (with optional target kind, representing broken links), plus `size`, `mtime`, and `is_hidden`.

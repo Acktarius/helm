@@ -90,3 +90,9 @@ config format), and file operations F5–F8 (Phase 3).
   used by `helm-testkit`) and a fuzzy matcher for the palette.
 - Every API addition is reviewed against risk **R8** ("could this call cross a
   socket?") so the post-MVP remote-core topology stays open (ADR-0004).
+
+## Decision record
+
+This change is recorded as ADR-0009 (docs/adr/0009-string-command-ids-with-snapshotted-registry.md),
+ADR-0010 (docs/adr/0010-tab-addressed-transport-neutral-api.md), and
+ADR-0011 (docs/adr/0011-entryid-stability-scoped-to-one-enumeration.md).

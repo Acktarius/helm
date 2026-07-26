@@ -1,0 +1,149 @@
+# workspace-session Specification
+
+## Purpose
+TBD - created by archiving change phase-2a-core-ui-state. Update Purpose after archive.
+## Requirements
+### Requirement: Workspace holds two pane columns with independent tab strips
+`helm-core` SHALL provide a `Workspace` owning exactly two pane columns (left and right), each owning its own ordered tab strip and an active tab index, plus a workspace-level active side. Each tab SHALL own a `ListingSession`, a cursor, a selection set, and a directory history, so switching tabs restores that tab's full state.
+
+#### Scenario: Each column tracks its own active tab
+- **WHEN** the left column's active tab is changed while the right column has two tabs open
+- **THEN** the right column's active tab is unchanged
+
+#### Scenario: Switching active side does not change tab state
+- **WHEN** the active side is toggled and then toggled back
+- **THEN** both columns report the same active tab, cursor, and selection as before
+
+### Requirement: Active side toggles between columns
+The workspace SHALL expose a command that moves the active side from one column to the other, and all pane-relative commands SHALL act on the active side unless given an explicit pane.
+
+#### Scenario: Toggle moves focus
+- **WHEN** the active side is left and the switch command executes
+- **THEN** the active side becomes right
+
+### Requirement: Navigation replaces the tab's listing session
+Navigating a tab to a new path SHALL construct a new `ListingSession` for that path and drop the previous one, rather than re-pointing the existing session. Navigation to a nonexistent or unreadable path MUST leave the tab on its current path and return a typed error.
+
+#### Scenario: Navigate changes the tab's path
+- **WHEN** a tab at `/a` navigates to `/a/sub`
+- **THEN** the tab's reported path is `/a/sub` and its window reflects that directory's contents
+
+#### Scenario: Failed navigation is non-destructive
+- **WHEN** a tab at `/a` navigates to a path that does not exist
+- **THEN** a typed error is returned and the tab still reports `/a` with its prior contents
+
+### Requirement: Navigation command set
+The workspace SHALL implement navigation as named commands covering: enter the directory or archive under the cursor, go to parent, go to root, refresh the pane, swap the two panes, and open the directory under the cursor in the other pane.
+
+#### Scenario: Parent navigation
+- **WHEN** the parent command executes on a tab at `/a/b`
+- **THEN** the tab navigates to `/a`
+
+#### Scenario: Parent at root is a no-op
+- **WHEN** the parent command executes on a tab already at the mount root
+- **THEN** the tab remains at the root and no error is raised
+
+#### Scenario: Swap exchanges the columns
+- **WHEN** the swap command executes with left at `/a` and right at `/b`
+- **THEN** left reports `/b` and right reports `/a`
+
+### Requirement: Per-tab directory history
+Each tab SHALL maintain its own back/forward directory history. Navigating pushes the previous path onto the back stack and clears the forward stack; going back moves the current path to the forward stack.
+
+#### Scenario: Back returns to the previous directory
+- **WHEN** a tab navigates `/a` → `/b` → back
+- **THEN** the tab reports `/a` and `/b` is available on the forward stack
+
+#### Scenario: New navigation clears forward history
+- **WHEN** a tab goes back and then navigates to a different path
+- **THEN** the forward stack is empty
+
+### Requirement: Tab lifecycle
+The workspace SHALL support opening a new tab in a column (duplicating the active tab's path) and closing a tab. Closing the last remaining tab in a column MUST be refused with a typed error rather than leaving the column empty.
+
+#### Scenario: New tab inherits the current path
+- **WHEN** a new tab is opened in a column whose active tab is at `/a`
+- **THEN** the new tab is at `/a` and becomes the active tab
+
+#### Scenario: Cannot close the last tab
+- **WHEN** the close command executes on a column with exactly one tab
+- **THEN** a typed error is returned and the tab remains open
+
+### Requirement: Cursor tracks a stable entry
+Each tab SHALL track a cursor identifying at most one entry by stable `EntryId`. The cursor MUST remain on the same entry across sort and filter changes when that entry is still in the active view, and MUST be reported as absent when the entry is filtered out.
+
+#### Scenario: Cursor survives a re-sort
+- **WHEN** the cursor is on an entry and the sort key changes
+- **THEN** the cursor is still on that same entry at its new view position
+
+#### Scenario: Cursor absent when filtered out
+- **WHEN** the cursor's entry no longer matches the active filter
+- **THEN** the reported cursor index is absent
+
+### Requirement: Cursor is movable through commands
+The workspace SHALL provide commands that move the cursor one row, to the first or last row, by a page, and directly to a given view index. Movement SHALL operate on the **active view** (post sort and filter), so a filtered-out entry is never reachable by stepping. Because core does not know the frontend's viewport height, paging SHALL take the page size as an argument. Moving within an empty view MUST be a no-op rather than an error or a panic, and a direct move to an out-of-range index MUST return a typed error rather than silently clamping.
+
+Without this, `nav.enter` — which enters the directory under the cursor — cannot be driven at all, and `Insert`'s toggle-then-advance has no way to position itself.
+
+#### Scenario: Stepping follows the active view
+- **WHEN** a sort is applied that reorders entries and the cursor is moved down one row
+- **THEN** the cursor lands on the next entry in view order, not in the table's insertion order
+
+#### Scenario: Filtered-out entries are not reachable by stepping
+- **WHEN** a filter hides an entry and the cursor is stepped across its position
+- **THEN** the cursor never lands on the hidden entry
+
+#### Scenario: Direct move rejects an out-of-range index
+- **WHEN** the cursor is moved to an index beyond the active view
+- **THEN** a typed error is returned and the cursor is unchanged
+
+#### Scenario: Movement in an empty view is a no-op
+- **WHEN** any cursor movement runs against an empty view
+- **THEN** no error is raised and no cursor is reported
+
+### Requirement: Tabs are activatable
+The workspace SHALL provide commands that activate the next and previous tab within the active column, wrapping at the ends. Opening and closing tabs without being able to switch between them leaves the tab strip unusable.
+
+#### Scenario: Next tab advances and wraps
+- **WHEN** the next-tab command runs with the last tab active
+- **THEN** the first tab in that column becomes active
+
+#### Scenario: Switching tabs does not disturb the other column
+- **WHEN** the active column's tab is switched
+- **THEN** the other column's active tab is unchanged
+
+### Requirement: Workspace event bus republishes tagged events
+Because `ListingSession` exposes a single-subscriber event channel, the workspace SHALL own one event bus, pump each tab's session events, and republish them tagged with the originating pane and tab. Consumers SHALL be able to subscribe to the workspace bus without disturbing session-level delivery.
+
+#### Scenario: Events carry their origin
+- **WHEN** a listing update occurs in the right column's second tab
+- **THEN** the workspace bus emits an event identifying that pane and tab
+
+#### Scenario: Multiple tabs deliver independently
+- **WHEN** two tabs in different columns both receive listing updates
+- **THEN** the bus emits events for both, each tagged with its own origin
+
+### Requirement: Tabs observe filesystem changes
+Tabs SHALL open their listing sessions with watching enabled, so a tab reflects changes made outside Helm rather than going stale until a manual refresh. Providers that do not advertise the watch capability degrade to non-watching behaviour rather than failing.
+
+This is what makes the `Rescan` reset above reachable: a re-enumeration that clears selection and cursor cannot occur at all if no tab is watching, leaving that safety mechanism as dead code that reads as protection it does not provide.
+
+#### Scenario: An external change reaches the tab
+- **WHEN** a file is created in a watched tab's directory by something other than Helm
+- **THEN** the workspace bus emits a listing event tagged with that tab, without a manual refresh
+
+#### Scenario: Rescan through a live tab clears selection
+- **WHEN** a watch `Rescan` re-enumerates a live workspace tab that has entries selected
+- **THEN** that tab's selection and cursor are cleared, exercised through the workspace rather than only at the session level
+
+#### Scenario: Non-watching providers still open
+- **WHEN** a tab opens against a provider that does not support watching
+- **THEN** the tab opens successfully and behaves as an unwatched listing
+
+### Requirement: Directory hotlist
+The workspace SHALL maintain an in-memory hotlist of named directory shortcuts with commands to add the active tab's path and to navigate the active tab to a hotlist entry. Persistence of the hotlist across restarts is out of scope for this capability.
+
+#### Scenario: Navigate to a hotlist entry
+- **WHEN** a hotlist entry pointing at `/a/b` is activated on a tab at `/x`
+- **THEN** the active tab navigates to `/a/b`
+

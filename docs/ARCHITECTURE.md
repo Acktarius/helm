@@ -448,5 +448,8 @@ Phases gate on the founding principles, not on dates:
 | 10 | Monorepo: one repository, one workspace, all frontends included; the versioned API preserves the option to split later | Adopted (founding) |
 | 11 | `helm-tui` (ratatui) is the committed second frontend, consuming core in-process; TUI skeleton lands during MVP as P2 proof, full TUI is the first post-MVP release | Adopted |
 | 12 | Remote core over SSH stdio is a supported future topology, distinct from remote VFS providers; MVP keeps every API addition socket-clean ([ADR-0004](adr/0004-remote-core-topology-ssh-stdio.md)) | Adopted |
+| 13 | Commands are string-identified in a core registry with typed argument schemas; the registry snapshot makes the P3 keymap contract a CI gate ([ADR-0009](adr/0009-string-command-ids-with-snapshotted-registry.md)) | Adopted |
+| 14 | The frontend API is addressed by opaque tab ids and held to transport neutrality — plain data only, events invalidation-shaped ([ADR-0010](adr/0010-tab-addressed-transport-neutral-api.md)) | Adopted |
+| 15 | `EntryId` stability is scoped to one enumeration; every holder reconciles by epoch ([ADR-0011](adr/0011-entryid-stability-scoped-to-one-enumeration.md)) | Adopted |
 
 Future significant decisions get an entry here or a linked ADR under `docs/adr/`.
