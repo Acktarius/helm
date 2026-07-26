@@ -183,20 +183,18 @@ pub enum Commands {
     /// Filter a real local directory (`SetFilter` + `ListWindow`) and print
     /// the resulting bounded window of rows.
     Filter {
-        /// OS path to list.
-        ///
-        /// Deliberately NO `#[arg(default_value = ".")]` here, unlike
-        /// `Ls`/`Sort`/`Watch` (fix-round brief finding 8 nit): `Filter` has
-        /// a second positional (`pattern`, required, no default), and clap
-        /// rejects an optional positional at a lower index than a required
-        /// one at parse-build time (a hard `debug_assert!` panic on every
-        /// invocation, not a graceful clap error) — verified locally.
-        /// Making `path` consistent with the others here would require
-        /// either reordering the positionals (`filter <pattern> [path]`,
-        /// a bigger surface change than this nit asks for) or giving
-        /// `pattern` a default too (changing its semantics, since an empty
-        /// pattern already means "clear filter" at the engine layer).
-        /// Neither is a "cheap" fix, so `path` stays required here.
+        /// OS path to list (required — see the note below).
+        // Deliberately NO `#[arg(default_value = ".")]` here, unlike
+        // `Ls`/`Sort`/`Watch`: `Filter` has a second positional (`pattern`,
+        // required, no default), and clap rejects an optional positional at a
+        // lower index than a required one at parse-build time — a hard
+        // `debug_assert!` panic on every invocation, not a graceful clap
+        // error. Making `path` consistent with the others would require
+        // either reordering the positionals (`filter <pattern> [path]`) or
+        // giving `pattern` a default too, which would change its semantics
+        // since an empty pattern already means "clear filter" at the engine
+        // layer. Kept as a plain comment, not a doc comment: clap renders doc
+        // comments into `--help`, and this rationale is for maintainers.
         path: PathBuf,
         /// Filter pattern: case-insensitive substring match, or a whole-name
         /// glob (`*`/`?`) if the pattern contains either wildcard character.

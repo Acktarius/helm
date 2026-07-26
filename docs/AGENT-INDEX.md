@@ -10,6 +10,7 @@ Paths are relative to the repo root unless noted.
 | Topic | Path | When to read |
 | ----- | ---- | ------------ |
 | Agent instructions (canonical) | [../AGENTS.md](../AGENTS.md) | Any agent, any task — behavioral rules, tests, ecosystem impact, git, OpenSpec |
+| **Running Helm** | [running-helm.md](running-helm.md) | How to actually build and drive the product today — every `helm-cli` command, the workspace session grammar, and why there is no GUI yet |
 | Conceptual architecture | [architecture.md](architecture.md) | High-level structure, layering, how pieces fit |
 | Founding architecture | [ARCHITECTURE.md](ARCHITECTURE.md) | Principles P1–P4, budgets, keymap, reliability, roadmap skeleton |
 | Repository layout | [monorepo.md](monorepo.md) | Workspace layout, cargo commands, what not to do |

@@ -1,0 +1,239 @@
+# Running Helm
+
+> **Status as of Phase 2A (2026-07-26).** There is **no GUI yet** — `apps/helm-desktop` is
+> still an empty shell, and so is `apps/helm-tui`. Everything Helm can do today is driven from
+> **`helm-cli`**, which is a complete client, not a debugging stub: it opens a real two-pane
+> workspace, navigates, selects, sorts, filters, resolves Total Commander keys, and watches the
+> filesystem live.
+>
+> That is by design, not by accident — see [Why there is no GUI yet](#why-there-is-no-gui-yet).
+
+---
+
+## 1. Build
+
+```bash
+cargo build --release -p helm-cli
+```
+
+The binary lands at `./target/release/helm-cli`. A debug build works too (`cargo build -p
+helm-cli`) but is much slower on large directories — use release for anything real.
+
+Some commands need the `dev-fixtures` feature (the in-memory fake filesystem and the benchmark
+stress-tree generator):
+
+```bash
+cargo build --release -p helm-cli --features dev-fixtures
+```
+
+---
+
+## 2. One-shot commands
+
+These open a directory, do one thing, print, and exit.
+
+| Command | What it does |
+| --- | --- |
+| `helm-cli ls [PATH]` | List a bounded window of rows. Defaults to `.` |
+| `helm-cli sort [PATH] --key <name\|ext\|size\|mtime> [--desc]` | Re-sort and print |
+| `helm-cli filter <PATH> <PATTERN>` | Filter and print |
+| `helm-cli watch [PATH] [--take N]` | Print live `ListingUpdated` events as the directory changes |
+| `helm-cli drives` | Enumerate mount roots |
+| `helm-cli keymap resolve '<CHORD>'` | Print the command a key chord is bound to |
+| `helm-cli commands list [--query <q>]` | List every command with its bindings |
+| `helm-cli bench [--check]` | Run the performance budget suite |
+
+Windowing options on `ls`/`sort`/`filter`: `--offset` (default `0`) and `--len` (default `50`).
+**Nothing ever returns a whole directory** — that is an architectural rule (ADR-0002), not a
+convenience default.
+
+### Examples
+
+```bash
+# List the current directory, directories first, natural order
+./target/release/helm-cli ls
+
+# Biggest files first, top 20
+./target/release/helm-cli sort ~/Downloads --key size --desc --len 20
+
+# Case-insensitive substring, or a glob if the pattern has * or ?
+./target/release/helm-cli filter ~/Documents '*.pdf'
+
+# Watch a directory; try touching a file in it from another terminal.
+# Enumeration itself emits events, so the first one or two are the initial
+# listing landing — a filesystem change shows up as a later generation with
+# a changed `total`.
+./target/release/helm-cli watch /tmp --take 3
+#   ListingUpdated generation=1 total=4
+#   ListingUpdated generation=2 total=4     <- enumeration settling
+#   ListingUpdated generation=3 total=5     <- a file appeared
+
+# What does Total Commander's "parent directory" key do here?
+./target/release/helm-cli keymap resolve 'Ctrl+PgUp'
+#   nav.parent
+
+# Fuzzy-search the command registry the way a palette will
+./target/release/helm-cli commands list --query 'swppn'
+#   panel.swap Ctrl+U
+```
+
+---
+
+## 3. The workspace session — the actual file manager
+
+`helm-cli workspace --root <DIR>` opens **one real two-pane workspace** (both panes start at
+`--root`) and reads newline-delimited directives from **stdin**. This exists because a workspace
+is *stateful* — panes, tabs, cursor, selection and history persist across directives — which a
+one-shot command cannot express.
+
+### Directive grammar
+
+| Directive | Meaning |
+| --- | --- |
+| `exec <command-id>` | Run a registry command with no arguments |
+| `exec <command-id> <json>` | Run a command with a JSON argument object |
+| `query window <pane>` | Print the pane's active tab window, one entry name per line |
+| `query selection <pane>` | Print `selection: <name> <name> …` sorted, or `selection: (none)` |
+| `query cursor <pane>` | Print `cursor: <name>`, or `cursor: (none)` |
+
+`<pane>` is `left` or `right`.
+
+### Try it
+
+```bash
+mkdir -p /tmp/helm-demo/sub && cd /tmp/helm-demo
+printf 'aaa' > alpha.txt; printf 'b' > beta.txt; printf 'cc' > gamma.log; printf 'x' > sub/inner.txt
+cd -
+
+printf 'exec cursor.first\nexec nav.enter\nquery window left\n' \
+  | ./target/release/helm-cli workspace --root /tmp/helm-demo
+#   inner.txt
+```
+
+A longer session showing the property the whole design turns on — **selection survives a
+re-sort**, because selection is keyed on stable entry ids rather than screen position:
+
+```bash
+printf 'exec select.pattern {"pattern":"*.txt"}\nquery selection left\nexec view.sort {"key":"Size","direction":"Desc"}\nquery window left\nquery selection left\n' \
+  | ./target/release/helm-cli workspace --root /tmp/helm-demo
+#   selection: alpha.txt beta.txt
+#   sub
+#   alpha.txt
+#   gamma.log
+#   beta.txt
+#   selection: alpha.txt beta.txt      <- same files, view reordered
+```
+
+Errors are actionable and exit non-zero — an unknown command names the id, and a command that
+exists but has no implementation **fails closed** rather than pretending to succeed:
+
+```bash
+printf 'exec no.such.command\n' | ./target/release/helm-cli workspace --root /tmp/helm-demo; echo "exit=$?"
+printf 'exec palette.open\n'    | ./target/release/helm-cli workspace --root /tmp/helm-demo; echo "exit=$?"
+```
+
+---
+
+## 4. Every command available today
+
+33 commands. `helm-cli commands list` prints this live; the bindings come from the shipped
+Total Commander keymap and are snapshot-guarded in CI (ADR-0009).
+
+| Command | Binding(s) | Notes |
+| --- | --- | --- |
+| `panel.switch` | `Tab` | Switch active pane |
+| `panel.swap` | `Ctrl+U` | Swap the two panes |
+| `panel.drive_menu` | `Alt+F1` `Alt+F2` | **Not wired** — needs a frontend menu |
+| `nav.enter` | `Enter` `Ctrl+PgDn` | Enter the directory under the cursor |
+| `nav.parent` | `Backspace` `Ctrl+PgUp` | Parent directory |
+| `nav.root` | `Ctrl+\` | Mount root |
+| `nav.refresh` | `Ctrl+R` | Re-read the directory |
+| `nav.open_in_other_pane` | `Ctrl+Left` `Ctrl+Right` | Takes `{"pane":"left"\|"right"}` |
+| `nav.quick_filter` | `Ctrl+F` | Takes `{"pattern":"…"}` |
+| `nav.history_back` / `_forward` | `Alt+Left` / `Alt+Right` | Per-tab history |
+| `nav.history_list` | `Alt+Down` | **Not wired** — needs a frontend menu |
+| `view.sort` | `Ctrl+F3`–`Ctrl+F6` | `{"key":"Name\|Ext\|Size\|Mtime","direction":"Asc\|Desc"}` |
+| `cursor.up` / `.down` | `Up` / `Down` | One row, in view order |
+| `cursor.first` / `.last` | `Home` / `End` | |
+| `cursor.page_up` / `.page_down` | `PgUp` / `PgDn` | Takes `{"rows":N}` |
+| `cursor.to` | — | `{"index":N}`; rejects out-of-range rather than clamping |
+| `tab.new` / `tab.close` | `Ctrl+T` / `Ctrl+W` | Closing the last tab in a column is refused |
+| `tab.next` / `tab.prev` | `Ctrl+Tab` / `Ctrl+Shift+Tab` | Wraps |
+| `select.toggle` | `Insert` | Toggle, then advance |
+| `select.toggle_size` | `Space` | Toggle; on a directory also computes its size |
+| `select.pattern` / `_deselect` | `Num +` / `Num -` | `{"pattern":"*.txt"}` |
+| `select.invert` | `Num *` | |
+| `select.all` | `Ctrl+A` | |
+| `hotlist.add` / `hotlist.go` | — / `Ctrl+D` | In-memory only; not persisted yet |
+| `palette.open` | `Ctrl+P` | **Not wired** — needs a frontend overlay |
+
+**Three commands deliberately fail closed** (`panel.drive_menu`, `nav.history_list`,
+`palette.open`). Each surfaces a menu or overlay that only a frontend can draw, so there is no
+core-side action to perform. They are registered so a frontend can *discover* them; inventing
+handlers that returned success would be worse than leaving them honest.
+
+File operations — copy, move, delete, rename, mkdir — are **Phase 3** and deliberately not
+registered.
+
+---
+
+## 5. Performance
+
+```bash
+cargo run --release -p helm-cli --features dev-fixtures -- bench --check
+```
+
+Generates a 100 000-entry tree and measures enumerate, re-sort, and filter-keystroke against the
+budgets in [ARCHITECTURE.md](ARCHITECTURE.md) §3. `--check` exits non-zero if a budget is
+breached, scaled by `HELM_BENCH_MULTIPLIER` (CI uses `3`, because shared runners are noisy).
+
+⚠️ **Measure on a quiet machine.** Background load easily doubles these numbers — see
+[benchmarks.md](benchmarks.md) for the methodology, and note that the strict budgets currently
+want re-verifying on an idle host.
+
+---
+
+## 6. Why there is no GUI yet
+
+Phase 2 was deliberately split. **2A** — this — built the entire UI *state* layer in `helm-core`:
+panes, tabs, cursor, selection, navigation, history, commands, keymaps. **2B** builds the Tauri +
+SolidJS shell on top of it.
+
+The reason is founding principle **P2**: if a behaviour can be described without pixels, it
+belongs in core, and `helm-cli` must be able to drive it. Building the state layer first means
+the desktop shell is a renderer over a proven API rather than the place that logic gets invented —
+and if the shell turns out *not* to be thin, that is a core defect caught before it calcifies.
+
+That paid off immediately. When `helm-cli` became a real frontend it exposed five gaps in the API
+that no unit test could see, all of which would have been fatal to a remote or second frontend —
+for instance, nothing on the wire reported whether a listing was still streaming, and there was
+no way to ask core to resolve a key chord even though the spec forbids frontends from mapping
+keys themselves. Those are fixed. Finding them in 2A cost a few rounds; finding them in 2B would
+have meant reworking a shipped contract.
+
+**Before 2B starts**, one open question needs answering: whether WebKitGTK on Linux can hold
+60 fps scrolling a 100 000-row virtualized list. It is the weakest of the three platform
+webviews, and the desktop shell's viability rests on it — recorded as risk **R9** in
+[MVP-PLAN.md](MVP-PLAN.md).
+
+The TUI (`apps/helm-tui`) is scheduled for Phase 3½, once the operation queue exists for it to
+exercise.
+
+---
+
+## 7. Troubleshooting
+
+**`--provider fake` says the feature is missing** — rebuild with `--features dev-fixtures`.
+
+**`bench` fails instantly** — same cause; the stress-tree generator is behind `dev-fixtures`.
+
+**`watch` seems to miss my change** — enumeration emits events too, so a small `--take` can
+exit before your change arrives. Give it `--take 3` or more; the filesystem change is the event
+whose `total` differs. Without `--take` it runs until killed.
+
+**`filter` demands a path** — unlike `ls`/`sort`/`watch` it has no default, because clap cannot
+place an optional positional before a required one. Pass `.` explicitly.
+
+**A `workspace` directive exits non-zero** — that is usually correct. Unknown ids, unwired
+commands, malformed JSON arguments and out-of-range cursor indices all fail loudly by design.
+The stderr message names what failed, on which target, and what to do about it.

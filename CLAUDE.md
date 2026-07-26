@@ -5,6 +5,8 @@ behavioral rules, tests, ecosystem impact, git policy, and OpenSpec/Forge workfl
 
 Quick orientation:
 
+- **Running the product:** [`docs/running-helm.md`](docs/running-helm.md) — build and drive
+  Helm today via `helm-cli` (no GUI yet; that is Phase 2B)
 - Architecture map: [`docs/architecture.md`](docs/architecture.md)
 - Doc index: [`docs/AGENT-INDEX.md`](docs/AGENT-INDEX.md)
 - Founding principles / budgets / keymap: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)
