@@ -176,6 +176,103 @@ pub struct ListingUpdated {
     pub total: u64,
 }
 
+/// A lightweight, `Send + Sync + 'static` handle for applying an
+/// externally-computed entry size into a session's table from OUTSIDE its
+/// own worker threads — `workspace::selection`'s `select.toggle_size`
+/// background job is the one caller today (group-7 follow-up:
+/// `Command::Execute` made that command dispatchable from the wire, but its
+/// result — a computed directory size — had no wire representation at all,
+/// neither event nor query; a command a frontend can invoke whose entire
+/// result is unobservable is not a wired capability, so this closes that
+/// gap by making the size land in the SAME queryable state (`Row.size`)
+/// every other listing value already crosses the boundary through, rather
+/// than inventing a data-carrying event that would be state reachable only
+/// through the event stream — exactly what ADR-0004 rules out).
+///
+/// Deliberately NOT a [`ListingSession`] clone: [`ListingSession`] carries
+/// cancel-on-`Drop` semantics for ITS OWN enumeration/watch workers (see
+/// that type's `Drop` impl), which a short-lived background thread must
+/// never accidentally trigger or be tied to. `DirectorySizeHandle` shares
+/// only the underlying [`Shared`] state (via `Arc`, cheap to clone) and
+/// carries no `Drop` behavior of its own — dropping it does nothing.
+///
+/// # The Rescan aliasing hazard (fix-round finding, blocker)
+/// A `Rescan` does `*table = fresh` — it does not remove-then-reinsert, it
+/// REPLACES the table object this handle's `Arc<Shared>` still points at,
+/// starting a fresh `EntryId` space from slot 0 again (see the free
+/// function `rescan`'s doc comment). A background job's captured `id` is
+/// therefore not merely "possibly gone" across a `Rescan` the way it is
+/// across an ordinary removal — the SAME numeric id can come back OCCUPIED
+/// by a completely unrelated fresh entry, and [`ListingTable::set_size`]'s
+/// occupancy check cannot tell the difference (a table has no memory of
+/// its own past incarnations). Demonstrated: mint a handle, let a `Rescan`
+/// land, then `apply` the stale id — without the epoch check below, this
+/// silently overwrote whatever entry now occupies that slot, reported
+/// success, and bumped generation, making the corrupted value both
+/// wire-visible and persistent. `Self::epoch`, captured when the handle is
+/// minted, is what [`Self::apply`] compares against the CURRENT
+/// [`ListingSession::enumeration_epoch`] — read under the same table lock
+/// as the write, not before it, so a `Rescan` landing between the epoch
+/// check and the write (impossible here, since `rescan` bumps its epoch
+/// while still holding the very same lock) can never be missed.
+#[derive(Clone)]
+pub struct DirectorySizeHandle {
+    shared: Arc<Shared>,
+    /// [`ListingSession::enumeration_epoch`] as observed when this handle
+    /// was minted ([`ListingSession::directory_size_handle`]) — see the
+    /// struct doc comment.
+    epoch: u64,
+}
+
+impl DirectorySizeHandle {
+    /// Apply `size` for `id`, then bump [`ListingSession::generation`] and
+    /// emit a [`ListingUpdated`] exactly like `set_sort`/`set_filter` do —
+    /// so the tab's EXISTING pump (`workspace::EventBus::spawn_pump`, which
+    /// was already forwarding every other [`ListingUpdated`] this session
+    /// emits) republishes it pane/tab-tagged, with no new event variant and
+    /// no new pump needed.
+    ///
+    /// A no-op — no table write, no generation bump, no event — when:
+    /// - a `Rescan` has landed since this handle was minted (`Self::epoch`
+    ///   no longer matches [`ListingSession::enumeration_epoch`]) — see the
+    ///   struct doc comment for why this check exists at all and why it
+    ///   must run under the SAME lock acquisition as the write;
+    /// - `id` no longer names a live entry WITHIN THE SAME epoch (plainly
+    ///   removed by an ordinary watch patch) — see
+    ///   [`ListingTable::set_size`], which reports this back so the
+    ///   generation bump / event below is skipped too: a no-op must not
+    ///   even LOOK like a change.
+    ///
+    /// Whether the OWNING session has already been dropped (tab navigated
+    /// away, or closed) is deliberately not checked here as a separate
+    /// fast path: the [`super::selection::SizeJobHandle`] cancel flag
+    /// `select.toggle_size`'s background job already polls stops the walk
+    /// itself before this is ever reached in that case (see this method's
+    /// caller) — a second guard here would be unverifiable, redundant
+    /// belt-and-suspenders code, not a load-bearing one. If the walk
+    /// somehow DOES reach this call against an abandoned session, applying
+    /// the size costs one lock + rebuild against a table nothing will ever
+    /// query again — wasted work, not a correctness hazard (unlike the
+    /// Rescan case above, an abandoned-but-not-rescanned session's `EntryId`
+    /// space is still its OWN, so there is no aliasing risk to guard).
+    pub fn apply(&self, id: EntryId, size: u64) {
+        let mut table = lock_or_recover(&self.shared.table);
+        if self.shared.enumeration_epoch.load(Ordering::SeqCst) != self.epoch {
+            // A `Rescan` replaced the table (and its `EntryId` space) since
+            // this handle was minted — `id` may now alias an unrelated
+            // entry in the fresh table. Discard rather than risk exactly
+            // that; see the struct doc comment.
+            return;
+        }
+        let applied = table.set_size(id, size);
+        drop(table);
+        if applied {
+            self.shared.bump_and_emit();
+        }
+    }
+
+}
+
 /// State shared between a [`ListingSession`] handle and its worker thread(s).
 struct Shared {
     table: Mutex<ListingTable>,
@@ -396,6 +493,35 @@ impl ListingSession {
         result
     }
 
+    /// Like [`Self::query_window`], but also returns each row's [`EntryId`],
+    /// aligned by index, from the SAME table-lock acquisition — one lock
+    /// hold, not one-per-row.
+    ///
+    /// # Why this exists (fix-round finding, group 7)
+    /// `workspace::Tab::query_window` used to call [`Self::query_window`]
+    /// once, then [`Self::id_at`] once PER ROW to recover the id behind
+    /// each one, for its `selected` decoration — each of those a SEPARATE
+    /// lock acquisition. A batch landing (or a watch patch applying)
+    /// between any two of those acquisitions shifts view indices, so a
+    /// later `id_at(i)` could name a DIFFERENT entry than the row already
+    /// fetched at that position — attaching `selected` to the wrong row,
+    /// transiently, on the repaint path, while also contending the table
+    /// lock N+1 times against the enumeration batcher for one window.
+    /// Reading rows and ids together, once, under one lock, makes that
+    /// class of bug structurally impossible: nothing else can touch the
+    /// table between "read the row" and "read its id" when there is no gap
+    /// between them for another lock acquisition to land in.
+    pub(crate) fn query_window_with_ids(
+        &self,
+        offset: u64,
+        len: u32,
+    ) -> (WindowResult, Vec<EntryId>) {
+        let (mut result, ids) =
+            lock_or_recover(&self.shared.table).query_window_with_ids(offset, len);
+        result.generation = self.generation();
+        (result, ids)
+    }
+
     /// Re-sort the current view. A view change, so it bumps [`Self::generation`]
     /// and emits a [`ListingUpdated`], just like a landed batch does.
     pub fn set_sort(&self, key: SortKey, direction: SortDirection) {
@@ -481,6 +607,10 @@ impl ListingSession {
             is_symlink: row_ref.is_symlink(),
             is_hidden: row_ref.is_hidden(),
             mtime: row_ref.mtime(),
+            // A session has no tab/selection context of its own — see
+            // `ListingTable::row_for`'s matching note. Callers that need a
+            // selection-decorated row go through `workspace::Tab::query_window`.
+            selected: false,
         })
     }
 
@@ -511,6 +641,26 @@ impl ListingSession {
     /// session — there is no "re-point an existing session" operation.
     pub fn path(&self) -> &VPath {
         &self.path
+    }
+
+    /// Build a [`DirectorySizeHandle`] for this session — the write path
+    /// `select.toggle_size`'s background job uses to land a computed
+    /// recursive directory size into queryable state (`Row.size`) once it
+    /// finishes, instead of reporting the result ONLY through an event (see
+    /// that type's doc comment for why: a command whose entire result was
+    /// otherwise unobservable on the wire is not a wired capability).
+    ///
+    /// Captures [`Self::enumeration_epoch`] AT MINT TIME — the anchor
+    /// [`DirectorySizeHandle::apply`] checks against before ever writing,
+    /// so a job whose target directory gets `Rescan`ned while the walk is
+    /// still running can never alias its stale id onto an unrelated entry
+    /// in the fresh table (see that type's doc comment for the hazard this
+    /// closes).
+    pub fn directory_size_handle(&self) -> DirectorySizeHandle {
+        DirectorySizeHandle {
+            shared: Arc::clone(&self.shared),
+            epoch: self.enumeration_epoch(),
+        }
     }
 
     /// Live entry count landed so far (grows as enumeration proceeds).
@@ -1244,6 +1394,82 @@ mod tests {
         assert_eq!(
             session.entry(aaa_id).map(|r| r.name),
             Some("aaa.txt".to_owned())
+        );
+    }
+
+    /// Independent-review fix-round finding: `workspace::Tab::query_window`
+    /// used to call [`ListingSession::query_window`] once (one lock
+    /// acquisition), then [`ListingSession::id_at`] once PER ROW (one MORE
+    /// acquisition each) to recover each row's id for `selected`
+    /// decoration. This demonstrates the hazard class that split-lock
+    /// pattern had: a mutation landing BETWEEN the row fetch and the id
+    /// fetches shifts view indices, so a row already fetched no longer
+    /// corresponds to the id fetched moments later at that same index — a
+    /// real background batch/watch-patch landing between two separately
+    /// held locks has the IDENTICAL effect on view indices as the
+    /// synchronous `set_sort` used here to land it deterministically,
+    /// without needing a real thread race.
+    /// [`ListingSession::query_window_with_ids`] (what `Tab::query_window`
+    /// now calls) reads rows and ids together under ONE acquisition, so
+    /// there is no gap for anything to land in — proved on the same
+    /// fixture, after the same mutation.
+    #[test]
+    fn query_window_with_ids_is_immune_to_the_split_lock_hazard_the_old_pattern_had() {
+        use helm_testkit::FakeVfs;
+
+        let vfs = FakeVfs::builder()
+            .dir("/")
+            .file("/aaa.txt", 1)
+            .file("/bbb.txt", 2)
+            .file("/ccc.txt", 3)
+            .build();
+        let session = ListingSession::open(Arc::new(vfs), root()).expect("open must succeed");
+        assert!(
+            wait_for(|| session.len() == 3, POLL_TIMEOUT),
+            "enumeration never completed"
+        );
+        assert_eq!(names_in(&session), vec!["aaa.txt", "bbb.txt", "ccc.txt"]);
+
+        // --- Reproduce the hazard the OLD split-lock pattern had ---
+        let old_style_rows = session.query_window(0, 3).rows; // 1st acquisition
+        // Something lands "in between" the two phases. A real background
+        // batch/watch-patch landing between two separately held locks
+        // shifts view indices exactly like this does — the synchronous
+        // `set_sort` is a deterministic stand-in for that same effect, not
+        // a different bug.
+        session.set_sort(SortKey::Name, SortDirection::Desc);
+        let old_style_ids: Vec<EntryId> = (0..3)
+            .map(|i| session.id_at(i).expect("id at index")) // 2nd..4th acquisitions, AFTER the shift
+            .collect();
+        let old_style_names: Vec<String> = old_style_ids
+            .iter()
+            .map(|&id| session.entry(id).expect("live entry").name)
+            .collect();
+        assert_ne!(
+            old_style_rows
+                .iter()
+                .map(|r| r.name.clone())
+                .collect::<Vec<_>>(),
+            old_style_names,
+            "the hazard: rows fetched BEFORE the shift no longer correspond \
+             to the ids fetched AFTER it — this is what let `selected` land \
+             on the wrong row under the old split-lock pattern"
+        );
+
+        // --- The fix: one acquisition, always self-consistent ---
+        let (window, ids) = session.query_window_with_ids(0, 3);
+        let paired_names: Vec<String> = ids
+            .iter()
+            .map(|&id| session.entry(id).expect("live entry").name)
+            .collect();
+        assert_eq!(
+            window
+                .rows
+                .iter()
+                .map(|r| r.name.clone())
+                .collect::<Vec<_>>(),
+            paired_names,
+            "query_window_with_ids's rows and ids must always name the same entries"
         );
     }
 
@@ -2032,6 +2258,95 @@ mod tests {
                 session.sort(),
                 (SortKey::Name, SortDirection::Desc),
                 "rescan must preserve the session's active sort"
+            );
+        }
+
+        /// Independent-review fix-round finding (blocker): reproduces the
+        /// reviewer's exact probe for `DirectorySizeHandle::apply`'s
+        /// id-aliasing hazard across a `Rescan`. Before the epoch guard,
+        /// `apply` relied only on [`ListingTable::set_size`]'s slot-occupancy
+        /// check, which cannot tell a truly-live id from one whose numeric
+        /// slot was reused by an UNRELATED entry after `*table = fresh`
+        /// replaced the whole table (see that method's doc comment). Here:
+        /// `aaa_dir`'s id (0 — directories sort first) is captured, then a
+        /// `Rescan` removes `aaa_dir` entirely, leaving `keep.txt` as the
+        /// ONLY entry — which then gets the SAME numeric id (0) in the fresh
+        /// table. Applying the stale `aaa_dir` id must not silently land its
+        /// size on `keep.txt`.
+        #[test]
+        fn apply_after_a_rescan_does_not_alias_an_unrelated_entry() {
+            let path = VPath::parse("/docs").expect("path");
+            let initial = FakeVfs::builder()
+                .dir("/docs")
+                .dir("/docs/aaa_dir")
+                .file("/docs/keep.txt", 42)
+                .build();
+            let current = FakeVfs::builder()
+                .dir("/docs")
+                .file("/docs/keep.txt", 42)
+                .build();
+            let (provider, script) = two_phase(initial, current, &path);
+            let clock = LocalTestClock::new();
+
+            let session =
+                ListingSession::open_with_watch(provider, path.clone(), Arc::new(clock.clone()))
+                    .expect("open_with_watch must succeed");
+            assert!(
+                wait_for(|| session.is_complete(), POLL_TIMEOUT),
+                "initial enumeration never completed"
+            );
+            assert_eq!(names_in(&session), vec!["aaa_dir", "keep.txt"]);
+
+            let stale_id = session
+                .id_at(0)
+                .expect("aaa_dir at index 0 (dirs sort first)");
+            assert_eq!(
+                session.entry(stale_id).map(|r| r.name),
+                Some("aaa_dir".to_owned()),
+                "test fixture assumption: index 0 is aaa_dir before the rescan"
+            );
+            // Minted BEFORE the rescan — this is what a real
+            // `select.toggle_size` background job would have captured the
+            // moment it started walking `aaa_dir`.
+            let handle = session.directory_size_handle();
+
+            script.emit(WatchEvent {
+                path: path.clone(),
+                kind: WatchEventKind::Rescan,
+            });
+            settle_then_advance_past_debounce(&clock);
+            assert!(
+                wait_for(|| session.enumeration_epoch() > 0, POLL_TIMEOUT),
+                "the rescan never landed"
+            );
+            assert_eq!(names_in(&session), vec!["keep.txt"]);
+
+            let fresh_keep_id = session
+                .id_at(0)
+                .expect("keep.txt is now the only entry, at index 0");
+            assert_eq!(
+                fresh_keep_id, stale_id,
+                "test fixture assumption: the fresh table reused the SAME \
+                 numeric id — this is exactly what makes the aliasing hazard \
+                 possible in the first place"
+            );
+            let generation_before_apply = session.generation();
+
+            // The probe: apply the STALE id (captured before the rescan,
+            // naming the now-gone `aaa_dir`) — without the epoch guard, this
+            // corrupts `keep.txt`, which now occupies that same numeric slot.
+            handle.apply(stale_id, 999_999);
+
+            assert_eq!(
+                session.entry(fresh_keep_id).map(|r| r.size),
+                Some(42),
+                "a stale id from a superseded enumeration must never overwrite \
+                 whatever unrelated entry now occupies its numeric slot"
+            );
+            assert_eq!(
+                session.generation(),
+                generation_before_apply,
+                "a discarded (epoch-mismatched) apply must not even bump generation"
             );
         }
 

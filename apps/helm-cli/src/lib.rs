@@ -16,10 +16,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use clap::{Parser, Subcommand, ValueEnum};
-use helm_api::{
-    Command, Event, Query, SortDirection as ApiSortDirection, SortKey as ApiSortKey, VPathRepr,
-    WindowResult,
-};
+use helm_api::{Event, SortKey as ApiSortKey, WindowResult};
 #[cfg(feature = "dev-fixtures")]
 use helm_core::list_window;
 use helm_core::{ListingSession, SystemClock};
@@ -335,33 +332,57 @@ fn resolve_local_path(
         .map_err(|e| CliError::Path(e.to_string()))
 }
 
-/// Dispatch [`Query::ListWindow`] for `session.path()` through
-/// [`helm_core::handle_query`] and format the rows — the tail shared by
-/// `ls`/`sort`/`filter`'s real-local-disk mode.
+/// Query `session`'s bounded window directly and format the rows — the tail
+/// shared by `ls`/`sort`/`filter`'s real-local-disk mode.
+///
+/// Group 7 re-addressed `helm_api::Query::ListWindow` by `TabId` and moved
+/// `helm_core::dispatch::handle_query`/`handle_command` onto a
+/// `helm_core::Workspace` — this CLI tracer bullet predates `Workspace`
+/// entirely (it drives a bare [`ListingSession`], one directory, no tabs),
+/// so there is no `TabId` to address a wire-level `Query::ListWindow` with
+/// here. Calling `session.query_window` directly (the same method the new
+/// dispatch surface itself calls, one layer down) keeps this command
+/// working without inventing a placeholder workspace — group 8 replaces
+/// this whole tracer-bullet path with real `Workspace`-backed subcommands.
 fn query_window_output(
     session: &ListingSession,
     offset: u64,
     len: u32,
 ) -> Result<String, CliError> {
-    let query = Query::ListWindow {
-        path: VPathRepr::from(session.path().display()),
-        offset,
-        len,
-    };
-    let window = helm_core::handle_query(session, query)?;
+    let window = session.query_window(offset, len);
     Ok(format_window(&window))
 }
 
-/// List a real local directory: reuse `open_local_session`, then dispatch
-/// [`Query::ListWindow`] and format the rows exactly like fixture mode.
+/// List a real local directory: reuse `open_local_session`, then query its
+/// bounded window and format the rows exactly like fixture mode.
 pub fn run_ls_local(os_path: &Path, offset: u64, len: u32) -> Result<String, CliError> {
     let session = open_local_session(os_path)?;
     query_window_output(&session, offset, len)
 }
 
-/// Re-sort a real local directory: reuse `open_local_session`, dispatch
-/// [`Command::SetSort`] (mapping `key`/`desc` onto helm-api's wire enums),
-/// then [`Query::ListWindow`] and format the rows.
+/// Map the CLI's `--key`/`--desc` flags onto the engine's own sort enums —
+/// see [`query_window_output`]'s doc comment for why this goes straight to
+/// `helm_core::{SortKey, SortDirection}` rather than through
+/// `helm_api::Command::SetSort` + `helm_core::dispatch::handle_command`
+/// (which now takes a `Workspace`, not a bare `ListingSession`).
+fn to_core_sort(key: CliSortKey, desc: bool) -> (helm_core::SortKey, helm_core::SortDirection) {
+    let core_key = match ApiSortKey::from(key) {
+        ApiSortKey::Name => helm_core::SortKey::Name,
+        ApiSortKey::Ext => helm_core::SortKey::Ext,
+        ApiSortKey::Size => helm_core::SortKey::Size,
+        ApiSortKey::Mtime => helm_core::SortKey::Mtime,
+    };
+    let core_direction = if desc {
+        helm_core::SortDirection::Desc
+    } else {
+        helm_core::SortDirection::Asc
+    };
+    (core_key, core_direction)
+}
+
+/// Re-sort a real local directory: reuse `open_local_session`, re-sort the
+/// session directly (see [`query_window_output`]'s doc comment), then query
+/// its bounded window and format the rows.
 pub fn run_sort_local(
     os_path: &Path,
     key: CliSortKey,
@@ -370,23 +391,14 @@ pub fn run_sort_local(
     len: u32,
 ) -> Result<String, CliError> {
     let session = open_local_session(os_path)?;
-    let direction = if desc {
-        ApiSortDirection::Desc
-    } else {
-        ApiSortDirection::Asc
-    };
-    helm_core::handle_command(
-        &session,
-        Command::SetSort {
-            key: key.into(),
-            direction,
-        },
-    )?;
+    let (core_key, core_direction) = to_core_sort(key, desc);
+    session.set_sort(core_key, core_direction);
     query_window_output(&session, offset, len)
 }
 
-/// Filter a real local directory: reuse `open_local_session`, dispatch
-/// [`Command::SetFilter`], then [`Query::ListWindow`] and format the rows.
+/// Filter a real local directory: reuse `open_local_session`, filter the
+/// session directly (see [`query_window_output`]'s doc comment), then query
+/// its bounded window and format the rows.
 pub fn run_filter_local(
     os_path: &Path,
     pattern: &str,
@@ -394,12 +406,7 @@ pub fn run_filter_local(
     len: u32,
 ) -> Result<String, CliError> {
     let session = open_local_session(os_path)?;
-    helm_core::handle_command(
-        &session,
-        Command::SetFilter {
-            pattern: pattern.to_owned(),
-        },
-    )?;
+    session.set_filter(pattern);
     query_window_output(&session, offset, len)
 }
 
@@ -423,6 +430,15 @@ pub fn run_filter_local(
 /// `None` runs until the event channel disconnects or the process is killed
 /// — callers that want a bounded run (all current tests) must pass
 /// `Some(_)`.
+///
+/// Group 7 tagged every wire [`Event`] with the [`PaneSide`]/[`TabId`] it
+/// originated from ([`helm_core::to_api_event`] now takes a
+/// [`helm_core::TaggedEvent`], not a bare `ListingUpdated`) — this tracer
+/// bullet drives a bare [`ListingSession`] with no workspace/pane/tab of its
+/// own (see [`query_window_output`]'s doc comment), so it tags every event
+/// with a fixed placeholder `(PaneSide::Left, TabId::new(0))` purely to
+/// satisfy the wire shape. Group 8's real `watch` subcommand, built on a
+/// `Workspace`, reports the tab's real identity instead.
 pub fn run_watch_local(os_path: &Path, take: Option<u64>) -> Result<(), CliError> {
     let (provider, relative) = resolve_local_path(os_path)?;
     let session = ListingSession::open_with_watch(provider, relative, Arc::new(SystemClock))?;
@@ -441,24 +457,40 @@ pub fn run_watch_local(os_path: &Path, take: Option<u64>) -> Result<(), CliError
             // channel's `Err` should never crash a caller.
             return Ok(());
         };
+        let tagged = helm_core::TaggedEvent {
+            side: helm_api::PaneSide::Left,
+            tab: helm_api::TabId::new(0),
+            event: helm_core::WorkspaceEvent::Listing(update),
+        };
         // Exhaustive `match`, not `if let` (fix-round brief finding 8):
-        // `helm_core::to_api_event` only ever produces `ListingUpdated`
-        // today, so an `if let` silently drops anything else without
-        // incrementing `printed` — harmless while `Event` has one live
-        // variant, but a future second variant would turn `--take N` into a
-        // silent hang instead of a compile error demanding this match be
-        // updated.
-        match helm_core::to_api_event(update) {
-            Event::ListingUpdated { generation, total } => {
+        // `helm_core::to_api_event` only ever produces `Some(ListingUpdated)`
+        // for a `Listing` event today, so an `if let` silently drops anything
+        // else without incrementing `printed` — harmless while that holds,
+        // but a future second variant would turn `--take N` into a silent
+        // hang instead of a compile error demanding this match be updated.
+        match helm_core::to_api_event(tagged) {
+            Some(Event::ListingUpdated {
+                generation, total, ..
+            }) => {
                 println!("ListingUpdated generation={generation} total={total}");
                 io::stdout().flush()?;
                 printed += 1;
             }
-            Event::ListingInvalidated { .. } => {
-                // Not produced by `to_api_event` today (see its doc
-                // comment); matched explicitly so adding a variant that
-                // `run_watch_local` genuinely needs to handle is a compile
-                // error here, not a silent drop.
+            Some(Event::ListingInvalidated { .. }) => {
+                // Not produced by `to_api_event` for a `Listing` event
+                // today; matched explicitly so a future change that made it
+                // reachable here is a compile error, not a silent drop.
+            }
+            None => {
+                // `to_api_event` returns `None` for a `WorkspaceEvent` kind
+                // with no wire representation — currently none exist
+                // (`WorkspaceEvent` has exactly one variant, `Listing`,
+                // which always maps to `Some`), so this arm is unreachable
+                // today, but kept (rather than an `unreachable!()`, which
+                // this crate's no-panic-in-production discipline forbids
+                // anyway) so a future non-wire-mappable `WorkspaceEvent`
+                // variant degrades to "not counted as printed" instead of a
+                // silent match-arm gap.
             }
         }
     }
@@ -616,16 +648,16 @@ fn measure_bench_sample(
     // would tie-break straight back to name-ascending — i.e. the *current*
     // default order, an anti-no-op violation in disguise. Reversing the one
     // column that actually varies (name) guarantees a genuinely different
-    // final order while still measuring a real `handle_command` dispatch
-    // plus full `rebuild_view`.
+    // final order while still measuring a full `rebuild_view`.
+    //
+    // Calls `session.set_sort` directly rather than
+    // `helm_api::Command::SetSort` + `helm_core::dispatch::handle_command`
+    // (group 7 moved that onto a `Workspace`, which this bare-session bench
+    // has none of — see `query_window_output`'s doc comment for the same
+    // reasoning): `handle_command`'s `SetSort` arm does nothing more than
+    // this same call, so the measured cost is identical either way.
     let resort_start = Instant::now();
-    helm_core::handle_command(
-        &session,
-        Command::SetSort {
-            key: ApiSortKey::Name,
-            direction: ApiSortDirection::Desc,
-        },
-    )?;
+    session.set_sort(helm_core::SortKey::Name, helm_core::SortDirection::Desc);
     let resort = resort_start.elapsed();
 
     // Matches exactly the first stress-tree entry's name (see
@@ -634,12 +666,7 @@ fn measure_bench_sample(
     // than a pattern that happens to match everything, so this exercises
     // the same narrowing work a real type-to-filter keystroke would.
     let filter_start = Instant::now();
-    helm_core::handle_command(
-        &session,
-        Command::SetFilter {
-            pattern: "stress_000000".to_owned(),
-        },
-    )?;
+    session.set_filter("stress_000000");
     let filter = filter_start.elapsed();
 
     Ok([enumerate, resort, filter])
@@ -786,21 +813,22 @@ fn wait_for_session_complete(session: &ListingSession) -> Result<(), CliError> {
     Ok(())
 }
 
-/// Load `fixture` into a `FakeVfs`, dispatch [`Query::ListWindow`] through core, format rows.
+/// Load `fixture` into a `FakeVfs` and list its root through
+/// [`helm_core::list_window`], format rows.
+///
+/// Calls the one-shot [`list_window`] free function directly rather than
+/// building a wire-level `Query::ListWindow` (group 7 re-addressed that by
+/// `TabId`, which a bare `FakeVfs` fixture with no `Workspace` has none of
+/// — see [`query_window_output`]'s doc comment for the same reasoning).
 #[cfg(feature = "dev-fixtures")]
 pub fn run_ls_fake(fixture: &Path, offset: u64, len: u32) -> Result<String, CliError> {
     use helm_testkit::FakeVfs;
 
     let toml_src = std::fs::read_to_string(fixture)?;
     let vfs = FakeVfs::from_toml(&toml_src).map_err(|e| CliError::Fixture(e.to_string()))?;
+    let root = VPath::parse("/").map_err(|e| CliError::Path(e.to_string()))?;
 
-    let query = Query::ListWindow {
-        path: VPathRepr::from("/"),
-        offset,
-        len,
-    };
-
-    let window = dispatch_list_window(&vfs, query)?;
+    let window = list_window(&vfs, &root, offset, len)?;
     Ok(format_window(&window))
 }
 
@@ -809,22 +837,6 @@ pub fn run_ls_fake(_fixture: &Path, _offset: u64, _len: u32) -> Result<String, C
     Err(CliError::Msg(
         "`run_ls_fake` requires the `dev-fixtures` feature".into(),
     ))
-}
-
-/// `#[cfg(feature = "dev-fixtures")]` (fix-round brief finding 6): the only
-/// caller is [`run_ls_fake`]'s feature-gated definition, so without the
-/// feature this was otherwise dead code.
-#[cfg(feature = "dev-fixtures")]
-fn dispatch_list_window(
-    provider: &dyn VfsProvider,
-    query: Query,
-) -> Result<WindowResult, CliError> {
-    match query {
-        Query::ListWindow { path, offset, len } => {
-            let vpath = VPath::parse(path.as_str()).map_err(|e| CliError::Path(e.to_string()))?;
-            Ok(list_window(provider, &vpath, offset, len)?)
-        }
-    }
 }
 
 fn format_window(window: &WindowResult) -> String {

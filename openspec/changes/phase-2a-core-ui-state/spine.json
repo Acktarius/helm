@@ -59,11 +59,11 @@
     {
       "capability": "frontend-api v2 (tab addressing, Execute, ApiError, tagged events)",
       "library": "crates/helm-api/src/lib.rs",
-      "runtimeOwner": "helm-cli dispatch through helm_core::handle_command / handle_query",
+      "runtimeOwner": "helm_core::dispatch::handle_command / handle_query (returning ApiError); helm-cli subcommands land in group 8",
       "writes": "N/A (contract types); schema snapshot artifact",
       "reads": "core workspace state",
       "uiConsumer": "helm-cli today; helm-desktop in Phase 2B",
-      "evidence": "PLANNED crates/helm-api/tests/ \u2014 v2 schema snapshot updated in this change and failing on unreviewed drift; ApiError round-trips; a failing command surfaces an actionable error naming the target; the surface is plain serializable data with no process-local references (risk R8 / ADR-0004); a consumer that misses an event recovers current state by re-querying."
+      "evidence": "LANDED crates/helm-api/src/lib.rs + v2 snapshot, dispatch re-founded on Workspace \u2014 `cargo test -p helm-api -p helm-core -p helm-cli` exit 0, 366 pass; workspace clippy clean. Addressing moved from rendered path strings to opaque TabId, closing the ambiguity dispatch.rs documented as Phase 2's job; Navigate implemented; PathMismatch and Unsupported DELETED once nothing could construct them. This group had the change's only independent reviewer, which REJECTED round 1 on three findings it demonstrated by experiment: (a) DirectorySizeHandle::apply wrote a computed size onto an unrelated row after a Rescan \u2014 the same EntryId aliasing hazard group 6 fixed for selection, on a new path, and made worse by moving the size into queryable state; (b) set_size's doc comment asserted that exact protection while the code lacked it; (c) ApiError had no production writer, so the error half of the boundary was schema fiction. All closed: the epoch guard is checked under the same table-lock acquisition as the write, and is mutation-verified independently by the coordinator (guard disabled -> keep.txt corrupted to Some(999999); session.rs restored byte-identical). Transport neutrality is proved structurally \u2014 the reviewer added a #[serde(skip)] Arc handle to Row and watched the round-trip test fail. Also closed before the snapshot froze: Query::Hotlist (hotlist.add was wire-dispatchable with an unobservable result), CommandInfo.args_schema, and a per-row locking race that could attach selected flags to wrong rows."
     },
     {
       "capability": "ci-reliability (command-registry snapshot gate enforcing P3)",

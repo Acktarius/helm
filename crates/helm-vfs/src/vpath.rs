@@ -201,10 +201,11 @@ mod tests {
     /// Mutation-testing finding (docs/mutation-testing.md, task 8.4): both
     /// `Display` impls in this module could be replaced by a no-op that
     /// renders the empty string without any test noticing. They are not
-    /// cosmetic: `helm_core::dispatch` builds its `PathMismatch` error out
-    /// of `VPath::to_string()`, and `VPathError`'s message is the entire
-    /// payload of a parse failure — §8.5 requires an error to say what
-    /// failed and why.
+    /// cosmetic: `helm_core::dispatch` renders a tab's `VPath` via
+    /// `display()` onto the wire for `Query::Workspace`'s `TabSnapshot.path`
+    /// (and `Query::ListWindow`'s session-path plumbing before it), and
+    /// `VPathError`'s message is the entire payload of a parse failure —
+    /// §8.5 requires an error to say what failed and why.
     #[test]
     fn display_impls_render_the_same_text_the_accessors_return() {
         for input in ["/", "/foo", "/home/irena/backup.zip/photos"] {

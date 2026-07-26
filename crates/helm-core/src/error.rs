@@ -10,27 +10,17 @@ pub enum CoreError {
     #[error(transparent)]
     Vfs(#[from] VfsError),
     /// A wire-level path (`helm_api::VPathRepr`) failed to parse as a
-    /// [`helm_vfs::VPath`] (Task 5.2's dispatch layer, `Query::ListWindow`).
+    /// [`helm_vfs::VPath`] (`crate::dispatch`'s `Command::Navigate` handler).
     #[error(transparent)]
     Path(#[from] VPathError),
-    /// Task 5.2 dispatch: a [`crate::Query::ListWindow`]'s `path` doesn't
-    /// match the [`crate::ListingSession`] it was dispatched against — a
-    /// session is bound to the one directory it was opened on, so querying
-    /// a different path is a caller bug rather than something the session
-    /// can silently answer.
+    /// Task 7.1 dispatch: a [`crate::Query::ListWindow`]'s `tab` names no
+    /// tab currently open in the [`crate::workspace::Workspace`] it was
+    /// dispatched against — closed since the caller last queried
+    /// `Query::Workspace`, or never valid.
     ///
     /// [`crate::Query::ListWindow`]: helm_api::Query::ListWindow
-    #[error("listing session is bound to `{session}`, but the query targeted `{query}`")]
-    PathMismatch { session: String, query: String },
-    /// Task 5.2 dispatch: a `Command`/`Query` variant not reachable through
-    /// [`crate::handle_command`]/[`crate::handle_query`]
-    /// (currently only `Command::Navigate` — a `ListingSession` is already
-    /// bound to one path, so "navigate" means opening a new session
-    /// elsewhere, not something this dispatch layer does; Phase 0 never
-    /// wired `Navigate` through core either, so this preserves that
-    /// behavior as an explicit typed error instead of a silent no-op).
-    #[error("`{0}` is not supported by ListingSession dispatch")]
-    Unsupported(&'static str),
+    #[error("no tab is open with id `{0}`")]
+    UnknownTab(u64),
     /// Task 3.2: [`crate::Registry::dispatch`] was given an id with no
     /// registered [`crate::CommandMeta`] — no handler runs.
     #[error("no command is registered under id `{0}`")]
@@ -143,3 +133,210 @@ pub enum CoreError {
 
 /// Result alias for core fallible paths.
 pub type Result<T> = std::result::Result<T, CoreError>;
+
+/// Task 7.5: convert a typed core error into the wire-level
+/// [`helm_api::ApiError`] — "errors are representable on the wire": no core
+/// failure reaches a frontend as an opaque string.
+///
+/// `reason` reuses [`CoreError`]'s own `Display` (via `thiserror`) rather
+/// than a second, hand-written message per variant — one source of truth for
+/// the human-readable text. [`classify`] supplies the machine-readable
+/// `kind`/`target`/`action` alongside it.
+///
+/// Legal by the orphan rule even though neither `ApiError` nor `From` is
+/// defined in this crate: `CoreError`, the trait's sole type parameter, is
+/// local to `helm-core`, which is what the coherence check requires — the
+/// standard escape hatch for "a local error type converts into a foreign
+/// one".
+impl From<CoreError> for helm_api::ApiError {
+    fn from(err: CoreError) -> Self {
+        let reason = err.to_string();
+        let (kind, target, action) = classify(&err);
+        helm_api::ApiError {
+            kind,
+            target,
+            reason,
+            action: action.map(str::to_owned),
+        }
+    }
+}
+
+/// Machine-readable classification for [`From<CoreError> for ApiError`] —
+/// every [`CoreError`] variant maps to its own [`helm_api::ApiErrorKind`],
+/// per the group-7 brief's "map them faithfully, do not collapse everything
+/// into one stringly variant".
+fn classify(
+    err: &CoreError,
+) -> (helm_api::ApiErrorKind, Option<String>, Option<&'static str>) {
+    use helm_api::ApiErrorKind as Kind;
+    match err {
+        CoreError::Vfs(inner) => (
+            Kind::Vfs,
+            vfs_target(inner),
+            Some("check the path and permissions, then retry"),
+        ),
+        CoreError::Path(_) => (
+            Kind::InvalidPath,
+            None,
+            Some("check the path syntax and retry"),
+        ),
+        CoreError::UnknownTab(id) => (
+            Kind::UnknownTab,
+            Some(id.to_string()),
+            Some("re-query Query::Workspace for the current tab list"),
+        ),
+        CoreError::UnknownCommand(id) => (
+            Kind::UnknownCommand,
+            Some(id.clone()),
+            Some("check the command id against Query::Commands"),
+        ),
+        CoreError::CommandNotWired(id) => (Kind::CommandNotWired, Some(id.clone()), None),
+        CoreError::InvalidArguments { id, .. } => (
+            Kind::InvalidArguments,
+            Some(id.clone()),
+            Some("check the argument shape against the command's schema"),
+        ),
+        CoreError::DuplicateCommand(id) => (Kind::DuplicateCommand, Some(id.clone()), None),
+        CoreError::InvalidChord { chord, .. } => (
+            Kind::InvalidChord,
+            Some(chord.clone()),
+            Some("fix the chord syntax and retry"),
+        ),
+        CoreError::KeymapSyntax(_) => (
+            Kind::KeymapSyntax,
+            None,
+            Some("fix the keymap TOML and reload"),
+        ),
+        CoreError::KeymapChord { chord, .. } => (
+            Kind::KeymapChord,
+            Some(chord.clone()),
+            Some("fix the chord and reload the keymap"),
+        ),
+        CoreError::KeymapUnknownCommand { command, .. } => (
+            Kind::KeymapUnknownCommand,
+            Some(command.clone()),
+            Some("register the command or fix the binding"),
+        ),
+        CoreError::LastTabInColumn { side } => (
+            Kind::LastTabInColumn,
+            Some((*side).to_owned()),
+            Some("open another tab before closing this one"),
+        ),
+        CoreError::TabIndexOutOfRange { index, .. } => (
+            Kind::TabIndexOutOfRange,
+            Some(index.to_string()),
+            Some("re-query Query::Workspace for valid tab indices"),
+        ),
+        CoreError::UnknownHotlistEntry(name) => (
+            Kind::UnknownHotlistEntry,
+            Some(name.clone()),
+            Some("add the entry with hotlist.add first"),
+        ),
+        CoreError::CursorIndexOutOfRange { index, .. } => (
+            Kind::CursorIndexOutOfRange,
+            Some(index.to_string()),
+            Some("choose an index within the current view"),
+        ),
+    }
+}
+
+/// Best-effort target extraction from a [`VfsError`] — the failing path when
+/// the variant carries one, else `None`.
+fn vfs_target(err: &VfsError) -> Option<String> {
+    match err {
+        VfsError::NotFound { path } | VfsError::NoMount { path } => Some(path.clone()),
+        VfsError::Unsupported { op } => Some((*op).to_owned()),
+        VfsError::Other { .. } | VfsError::Io { .. } => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Task 7.5 scenario: a command failing with a typed core error surfaces
+    /// an `ApiError` carrying the failing target and an actionable reason.
+    #[test]
+    fn cursor_index_out_of_range_converts_to_an_actionable_api_error() {
+        let err = CoreError::CursorIndexOutOfRange {
+            index: 99,
+            total: 3,
+        };
+        let api_err: helm_api::ApiError = err.into();
+        assert_eq!(api_err.kind, helm_api::ApiErrorKind::CursorIndexOutOfRange);
+        assert_eq!(api_err.target.as_deref(), Some("99"));
+        assert!(
+            api_err.reason.contains("99") && api_err.reason.contains('3'),
+            "reason must name both the offending index and the view size, got: {}",
+            api_err.reason
+        );
+        assert!(
+            api_err.action.is_some(),
+            "an out-of-range cursor index has an actionable next step"
+        );
+    }
+
+    #[test]
+    fn unknown_tab_converts_to_an_api_error_naming_the_tab() {
+        let api_err: helm_api::ApiError = CoreError::UnknownTab(7).into();
+        assert_eq!(api_err.kind, helm_api::ApiErrorKind::UnknownTab);
+        assert_eq!(api_err.target.as_deref(), Some("7"));
+    }
+
+    /// Every `CoreError` variant must classify to a DISTINCT `ApiErrorKind`
+    /// — the mutation-testing-relevant guard for "map them faithfully, do
+    /// not collapse everything into one stringly variant": a `classify` body
+    /// that returned the same `Kind` for every arm would still pass a
+    /// single-variant test, but not this one.
+    #[test]
+    fn every_core_error_variant_classifies_to_a_distinct_api_error_kind() {
+        let samples = vec![
+            CoreError::Vfs(VfsError::NotFound {
+                path: "/x".to_owned(),
+            }),
+            CoreError::Path(helm_vfs::VPath::parse("").expect_err("empty path must fail to parse")),
+            CoreError::UnknownTab(1),
+            CoreError::UnknownCommand("x".into()),
+            CoreError::CommandNotWired("x".into()),
+            CoreError::InvalidArguments {
+                id: "x".into(),
+                message: "bad".into(),
+            },
+            CoreError::DuplicateCommand("x".into()),
+            CoreError::InvalidChord {
+                chord: "x".into(),
+                reason: "bad".into(),
+            },
+            CoreError::KeymapSyntax("bad".into()),
+            CoreError::KeymapChord {
+                binding: 1,
+                chord: "x".into(),
+                reason: "bad".into(),
+            },
+            CoreError::KeymapUnknownCommand {
+                binding: 1,
+                chord: "x".into(),
+                command: "y".into(),
+            },
+            CoreError::LastTabInColumn { side: "left" },
+            CoreError::TabIndexOutOfRange {
+                side: "left",
+                index: 1,
+                count: 1,
+            },
+            CoreError::UnknownHotlistEntry("x".into()),
+            CoreError::CursorIndexOutOfRange { index: 1, total: 1 },
+        ];
+
+        let kinds: Vec<helm_api::ApiErrorKind> = samples
+            .into_iter()
+            .map(|err| helm_api::ApiError::from(err).kind)
+            .collect();
+        let distinct: std::collections::HashSet<_> = kinds.iter().collect();
+        assert_eq!(
+            distinct.len(),
+            kinds.len(),
+            "every CoreError variant sampled here must map to a distinct ApiErrorKind, got: {kinds:?}"
+        );
+    }
+}

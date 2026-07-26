@@ -153,7 +153,7 @@ mod tests {
         while !session.is_complete() && Instant::now() < deadline {
             std::thread::yield_now();
         }
-        Tab::new(TabId(id), vp(path), session)
+        Tab::new(TabId::new(id), vp(path), session)
     }
 
     #[test]

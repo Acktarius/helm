@@ -21,7 +21,7 @@ pub use keymap::{
     default_keymap, load_keymap, Binding, Chord, Key, Keymap, Modifiers, Resolution, Resolver,
 };
 pub use listing::{list_window, EntryFlags, EntryId, ListingTable, RowRef, SortDirection, SortKey};
-pub use session::{ListingSession, ListingUpdated};
+pub use session::{DirectorySizeHandle, ListingSession, ListingUpdated};
 pub use workspace::{
     commands::build_registry, EventBus, History, Hotlist, HotlistEntry, PaneColumn, Tab, TabId,
     TaggedEvent, Workspace, WorkspaceEvent,
@@ -72,6 +72,7 @@ mod listing_tests {
             rows,
             total,
             generation: _,
+            cursor_index: _,
         } = table.query_window(0, 100);
         assert_eq!(total, 4);
         let names: Vec<&str> = rows.iter().map(|r| r.name.as_str()).collect();
@@ -139,6 +140,7 @@ mod listing_tests {
                     is_symlink: false,
                     is_hidden: false,
                     mtime: None,
+                    selected: false,
                 }),
                 0..40,
             )

@@ -5,6 +5,7 @@
 
 use std::collections::HashSet;
 
+use helm_api::WindowResult;
 use helm_vfs::VPath;
 
 use crate::listing::EntryId;
@@ -22,8 +23,12 @@ use super::history::{History, HistoryMode};
 /// labeling its trailing events with whatever tab now occupies its OLD
 /// index, misattributing them. Assigned once by
 /// [`super::Workspace`]'s monotonic counter and never reused.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct TabId(pub(super) u64);
+///
+/// Group 7: this type now lives in `helm-api` (`helm_api::TabId`) and is
+/// re-exported here — it crosses the wire as `Query::ListWindow`'s
+/// addressing key, so it belongs with the rest of the public identity types
+/// rather than as a second, parallel definition with a boundary conversion.
+pub use helm_api::TabId;
 
 /// One open directory within a pane column: its live [`ListingSession`], a
 /// cursor (at most one entry, by stable [`EntryId`] — Task 5.7), a
@@ -103,6 +108,34 @@ impl Tab {
     /// pattern/invert/select-all semantics belong to group 6).
     pub fn selection(&self) -> &HashSet<EntryId> {
         &self.selection
+    }
+
+    /// Bounded listing window for this tab (`helm_api::Query::ListWindow`),
+    /// decorated with ITS selection and cursor.
+    ///
+    /// The listing table itself stays selection-unaware (`listing-engine`
+    /// spec's "table emits selection-neutral rows" requirement — every row
+    /// it produces has `selected = false` and the result has no cursor);
+    /// this is the one place that layers a tab's real selection set and
+    /// cursor position on top of those neutral rows before they cross the
+    /// frontend-api boundary. `cursor_index` is the cursor's position in the
+    /// active view (`Self::cursor_view_index`) — NOT an offset within the
+    /// returned window — so it is filled in directly, no `offset` math
+    /// needed.
+    ///
+    /// Fetches rows and their ids together, under ONE table-lock
+    /// acquisition ([`ListingSession::query_window_with_ids`]) — not one
+    /// acquisition for the window plus one more per row to recover each
+    /// row's id. See that method's doc comment for the concurrency hazard
+    /// (a batch landing between separately-locked calls attaching
+    /// `selected` to the wrong row) this avoids by construction.
+    pub fn query_window(&self, offset: u64, len: u32) -> WindowResult {
+        let (mut window, ids) = self.session.query_window_with_ids(offset, len);
+        for (row, id) in window.rows.iter_mut().zip(ids.iter()) {
+            row.selected = self.selection.contains(id);
+        }
+        window.cursor_index = self.cursor_view_index();
+        window
     }
 
     /// Mutable access to the selection set, for group 6's selection
@@ -225,7 +258,7 @@ mod tests {
 
     fn tab_at(id: u64, vfs: FakeVfs, path: &str) -> Tab {
         let session = open_at(vfs, path);
-        Tab::new(TabId(id), vp(path), session)
+        Tab::new(TabId::new(id), vp(path), session)
     }
 
     #[test]
@@ -342,7 +375,7 @@ mod tests {
             "initial enumeration never completed"
         );
 
-        let mut tab = Tab::new(TabId(1), path.clone(), session);
+        let mut tab = Tab::new(TabId::new(1), path.clone(), session);
         let id = tab.session().id_at(0).expect("f.txt at index 0");
         tab.set_cursor(Some(id));
         tab.selection_mut().insert(id);

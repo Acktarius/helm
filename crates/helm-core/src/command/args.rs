@@ -46,30 +46,15 @@ pub struct HotlistTargetArgs {
 /// cursor) to *the same command*, distinguished only by target pane — one
 /// id with a pane argument, rather than two ids, so the two chords in each
 /// pair are genuinely "the same command" per the founding doc.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum PaneSide {
-    /// The left pane.
-    Left,
-    /// The right pane.
-    Right,
-}
-
-impl PaneSide {
-    /// The other side — `Left.other() == Right` and vice versa.
-    ///
-    /// Task 5.4 (`workspace::Workspace::open_in_other_pane`): the pane
-    /// argument on `nav.open_in_other_pane` names the DESTINATION pane, and
-    /// the source is structurally "whichever pane that isn't" rather than
-    /// whatever the workspace's active side happens to be — this is that
-    /// structural complement.
-    pub fn other(self) -> Self {
-        match self {
-            Self::Left => Self::Right,
-            Self::Right => Self::Left,
-        }
-    }
-}
+///
+/// Group 7: this type now lives in `helm-api` (`helm_api::PaneSide`) and is
+/// re-exported here — it already crossed the wire inside command argument
+/// payloads like [`PaneArgs`], so its schema was always part of the public
+/// surface even before `helm-api` had a copy of its own. Re-exporting the
+/// one definition keeps every existing `crate::command::PaneSide`/
+/// `PaneSide::other()` call site in this crate working unchanged, without a
+/// second parallel type and a boundary conversion between them.
+pub use helm_api::PaneSide;
 
 /// A single pane-side argument, shared by `panel.drive_menu` and
 /// `nav.open_in_other_pane` (see [`PaneSide`]).

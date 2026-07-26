@@ -12,13 +12,18 @@
 //! therefore never selected, deselected, or inverted (see the group brief's
 //! design notes and this module's own filter-scoping tests).
 //!
-//! # The directory-size job (Task 6.6/6.7)
+//! # The directory-size job (Task 6.6/6.7, re-founded on queryable state by
+//! the group-7 fix round)
 //! [`Workspace::toggle_selection_and_size`] resolves the target directory's
 //! provider, spawns a background thread running
 //! [`crate::selection::compute_dir_size`], and returns immediately — the
-//! thread reports through [`super::events::WorkspaceEvent::DirectorySize`]
-//! on the SAME tagged bus every other workspace event flows through. The
-//! job's cancel flag is held by a [`SizeJobHandle`] stored in
+//! thread lands its result directly in queryable state
+//! (`crate::session::DirectorySizeHandle::apply`, writing `Row.size`) and
+//! that write emits an ORDINARY tagged `ListingUpdated` on the SAME bus
+//! every other workspace event flows through (no bespoke event — see
+//! [`super::events::WorkspaceEvent`]'s doc comment for why a
+//! `select.toggle_size` result must be reachable by query, not only by
+//! event). The job's cancel flag is held by a [`SizeJobHandle`] stored in
 //! [`Workspace::size_jobs`], keyed by [`TabId`]; [`super::navigation::navigate_tab`]
 //! — the single choke point every navigation (enter/parent/root/refresh/
 //! swap/history/open-in-other-pane) funnels through — drops that tab's
@@ -28,31 +33,29 @@
 //! the first too (`HashMap::insert` drops the old value), which is a free
 //! consequence of the same mechanism, not a separately tested requirement.
 //!
-//! # Rescan and the directory-size job (watch follow-up)
+//! # Rescan and the directory-size job (watch follow-up; id-aliasing hazard
+//! closed by the group-7 fix round)
 //! A watch `Rescan` reassigns every `EntryId` in a tab's session exactly
 //! the way a navigation does, so an outstanding size job's captured id (and
 //! even its target path, if the directory itself was renamed/removed and
-//! recreated) is stale in the same way. Unlike navigation, though, nothing
-//! calls into `Workspace` synchronously when a `Rescan` lands — it happens
-//! on the session's own watch-worker thread, which has no reference back to
-//! `Workspace` at all (by design: `session.rs` knows nothing about panes,
-//! tabs, or size jobs). The only hook available is the SAME lazy
-//! reconciliation the cursor/selection fix uses:
-//! [`super::cursor::Workspace::active_tab_mut`] also drops that tab's
-//! [`SizeJobHandle`] whenever it observes a moved enumeration epoch.
-//!
-//! This bounds the staleness window to "until the next command touches this
-//! tab" rather than closing it entirely — a job that finishes and sends
-//! its [`super::events::WorkspaceEvent::DirectorySize`] in the gap between
-//! the `Rescan` landing and the next such command is NOT caught. Closing
-//! that gap fully would mean threading a callback (or a dedicated
-//! `Workspace`-owned reconciler thread polling every session's
-//! `enumeration_epoch`) from the watch worker back into `Workspace`, which
-//! is a materially bigger change than "wire watch into the session-opening
-//! path" — deliberately not attempted here. The chosen mitigation still
-//! covers the common case (the result is discarded the moment anything else
-//! is done with that tab) without adding new background machinery or
-//! touching `session.rs`'s deliberately pane/tab-unaware watch worker.
+//! recreated) is stale in the same way — worse, on the write-directly-into-
+//! queryable-state path, a stale id can come back OCCUPIED by a completely
+//! unrelated fresh entry (a `Rescan` replaces the whole table, restarting
+//! slot numbering from scratch; see `crate::session::DirectorySizeHandle`'s
+//! doc comment for the exact hazard and how it was demonstrated). This is
+//! now closed AT THE WRITE SITE, not merely bounded by a staleness window:
+//! [`crate::session::DirectorySizeHandle`] captures the session's
+//! `enumeration_epoch` when minted and `apply` compares it — under the same
+//! table lock as the write — against the current epoch, discarding the
+//! result outright if a `Rescan` landed in between. That guard is
+//! unconditional and needs no cooperation from `Workspace` at all, unlike
+//! the SEPARATE (and still-needed) `SizeJobHandle` cancellation this
+//! section used to be about: `super::cursor::Workspace::active_tab_mut`
+//! still drops a tab's `SizeJobHandle` whenever it observes a moved
+//! enumeration epoch, which is what stops a STILL-RUNNING walk promptly
+//! rather than letting it finish and then discarding the result — an
+//! efficiency concern (stop wasted work early), not a correctness one
+//! (correctness holds either way now).
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -63,7 +66,6 @@ use helm_vfs::VfsName;
 use crate::error::Result;
 use crate::selection as sel;
 
-use super::events::{TaggedEvent, WorkspaceEvent};
 use super::Workspace;
 
 /// Handle to a live, cancellable `select.toggle_size` job. Dropping it sets
@@ -145,12 +147,20 @@ impl Workspace {
 
     /// `select.toggle_size` (`Space`): toggle the cursor entry's selection,
     /// and if it names a directory, kick off a cancellable background
-    /// recursive size computation reporting through the event bus. Returns
-    /// as soon as the background thread is spawned — never waits on the
-    /// walk. A no-op beyond the toggle when there is no cursor, the cursor
-    /// no longer resolves, or the entry is a file.
+    /// recursive size computation. Returns as soon as the background thread
+    /// is spawned — never waits on the walk. A no-op beyond the toggle when
+    /// there is no cursor, the cursor no longer resolves, or the entry is a
+    /// file.
+    ///
+    /// On completion, the computed size is written directly into the tab's
+    /// queryable state — [`crate::session::DirectorySizeHandle::apply`]
+    /// lands it in `Row.size` and emits an ordinary tagged `ListingUpdated`
+    /// (no separate wire event; see [`WorkspaceEvent`]'s doc comment) —
+    /// rather than reporting ONLY through an event: `Command::Execute` makes
+    /// this command dispatchable from the wire, and a command whose entire
+    /// result is unobservable to a query-only consumer is not a wired
+    /// capability.
     pub fn toggle_selection_and_size(&mut self) -> Result<()> {
-        let side = self.active_side();
         let tab_id = self.active_tab().id();
 
         let (id, target) = {
@@ -174,15 +184,11 @@ impl Workspace {
         let (provider, relative) = self.mounts.resolve(&target)?;
         let cancel = Arc::new(AtomicBool::new(false));
         let cancel_for_job = Arc::clone(&cancel);
-        let sender = self.bus.sender();
+        let size_handle = self.active_tab().session().directory_size_handle();
         thread::spawn(move || {
             if let Some(size) = sel::compute_dir_size(provider.as_ref(), &relative, &cancel_for_job)
             {
-                let _ = sender.send(TaggedEvent {
-                    side,
-                    tab: tab_id,
-                    event: WorkspaceEvent::DirectorySize { id, size },
-                });
+                size_handle.apply(id, size);
             }
         });
         self.size_jobs.insert(tab_id, SizeJobHandle::new(cancel));
@@ -195,7 +201,7 @@ impl Workspace {
 mod tests {
     use super::*;
     use crate::command::PaneSide;
-    use crate::listing::EntryId;
+    use crate::session::ListingUpdated;
     use helm_testkit::FakeVfs;
     use helm_vfs::{
         Capabilities, ListOptions, ListingStream, MountTable, VPath, VfsProvider, WatchStream,
@@ -203,6 +209,8 @@ mod tests {
     use std::sync::mpsc::{self, Receiver, Sender};
     use std::sync::Mutex;
     use std::time::{Duration, Instant};
+
+    use super::super::events::WorkspaceEvent;
 
     use super::super::TabId;
 
@@ -527,17 +535,21 @@ mod tests {
         let vfs = FakeVfs::builder().dir("/a").file("/a/f.txt", 5).build();
         let mut ws = workspace(vfs, "/a", "/a");
         cursor_to_name(&mut ws, "f.txt");
+        let tab_id = ws.column(PaneSide::Left).active().id();
 
         ws.toggle_selection_and_size().expect("toggle must succeed");
 
         assert_eq!(selected_names(&ws), ["f.txt".to_owned()].into());
-        // `Listing` events from the workspace's own setup (enumeration
-        // completing on each tab) are expected noise on this bus; only a
-        // `DirectorySize` event would indicate a computation started.
-        let events = drain_directory_size_events(&ws, Duration::from_millis(200));
+        // `toggle_selection_and_size` returns BEFORE spawning any thread or
+        // registering a `SizeJobHandle` when the cursor entry is a file —
+        // checked directly rather than by racing a timing window against
+        // events, which (now that a completed job reports through the SAME
+        // `Listing` event ordinary enumeration/navigation also produces —
+        // see `WorkspaceEvent`'s doc comment) no longer gives "no size
+        // computation started" a signal distinct from expected setup noise.
         assert!(
-            events.is_empty(),
-            "no size computation should start for a file toggle, got {events:?}"
+            !ws.size_jobs.contains_key(&tab_id),
+            "no size computation should start for a file toggle"
         );
     }
 
@@ -602,33 +614,46 @@ mod tests {
         (ws, gate_tx)
     }
 
-    /// Drain every `TaggedEvent` currently sitting on the bus (never
-    /// blocks past `within`) and return only the `DirectorySize` ones —
-    /// `Listing` events from ordinary enumeration/navigation are expected
-    /// noise on this bus and must not make a "no size event" assertion
-    /// fail for the wrong reason.
-    fn drain_directory_size_events(ws: &Workspace, within: Duration) -> Vec<(TabId, EntryId, u64)> {
-        let mut found = Vec::new();
+    /// Poll (bounded) for a tagged `Listing` event whose `(side, tab)`
+    /// matches `expected`, ignoring anything else already sitting on the
+    /// bus — ordinary enumeration/navigation noise is expected here too.
+    /// Poll (bounded) for a tagged `Listing` event matching `expected` whose
+    /// `generation` is STRICTLY GREATER than `after` — not merely the first
+    /// matching event, since setup/enumeration noise for the same tab can
+    /// already be queued ahead of the one the size update actually caused.
+    fn wait_for_listing_event(
+        ws: &Workspace,
+        expected: (PaneSide, TabId),
+        after: u64,
+        within: Duration,
+    ) -> Option<ListingUpdated> {
         let deadline = Instant::now() + within;
         loop {
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
-                break;
+                return None;
             }
             match ws.events().recv_timeout(remaining) {
                 Ok(tagged) => {
-                    if let WorkspaceEvent::DirectorySize { id, size } = tagged.event {
-                        found.push((tagged.tab, id, size));
+                    let WorkspaceEvent::Listing(update) = tagged.event;
+                    if (tagged.side, tagged.tab) == expected && update.generation > after {
+                        return Some(update);
                     }
                 }
-                Err(_) => break,
+                Err(_) => return None,
             }
         }
-        found
     }
 
+    /// A completed `select.toggle_size` job must leave its result somewhere
+    /// a query-only consumer (one that dispatches `Command::Execute` over
+    /// the wire and never touches the event stream at all) can still find
+    /// it — the group-7 follow-up this test exists for: `Command::Execute`
+    /// makes `select.toggle_size` dispatchable from the wire, so its result
+    /// landing ONLY in an event would be an invocable command with an
+    /// unobservable result.
     #[test]
-    fn toggle_size_on_a_directory_returns_immediately_and_reports_asynchronously() {
+    fn toggle_size_on_a_directory_lands_the_computed_size_in_queryable_state() {
         let vfs = FakeVfs::builder()
             .dir("/a")
             .dir("/a/big")
@@ -637,6 +662,13 @@ mod tests {
             .build();
         let (mut ws, gate_tx) = gated_workspace("/a", "/a", "/a/big", vfs);
         cursor_to_name(&mut ws, "big");
+        let big_id = ws
+            .column(PaneSide::Left)
+            .active()
+            .cursor()
+            .expect("cursor set on big");
+        let tab_id = ws.column(PaneSide::Left).active().id();
+        let generation_before = ws.column(PaneSide::Left).active().session().generation();
 
         // Dispatch returns here, BEFORE the gate is ever released — the
         // background thread is still blocked inside `provider.list("/a/big")`
@@ -644,26 +676,114 @@ mod tests {
         // the command did not wait on the walk.
         ws.toggle_selection_and_size()
             .expect("dispatch must return without waiting on the walk");
+        assert_eq!(
+            ws.column(PaneSide::Left)
+                .active()
+                .session()
+                .entry(big_id)
+                .map(|r| r.size),
+            Some(0),
+            "the size must not be applied before the walk completes"
+        );
 
         gate_tx.send(()).expect("release the gate");
 
-        let events = drain_directory_size_events(&ws, Duration::from_secs(5));
+        // The invalidation: an ORDINARY tagged `Listing` event, correctly
+        // pane/tab-tagged and with a bumped generation — no new event
+        // variant (see `WorkspaceEvent`'s doc comment).
+        wait_for_listing_event(
+            &ws,
+            (PaneSide::Left, tab_id),
+            generation_before,
+            Duration::from_secs(5),
+        )
+        .expect("a tagged Listing event with a bumped generation must arrive");
+
+        // Recoverability (Task 7.8's discipline, applied here too): the
+        // size is queryable through the tab's ordinary window/`entry`
+        // lookup — nothing about it is reachable only through the event
+        // that was just consumed above.
         assert_eq!(
-            events.iter().map(|&(_, _, size)| size).collect::<Vec<_>>(),
-            vec![7],
-            "the reported size must be the real recursive total (3 + 4)"
+            ws.column(PaneSide::Left)
+                .active()
+                .session()
+                .entry(big_id)
+                .map(|r| r.size),
+            Some(7),
+            "the computed recursive size (3 + 4) must be queryable"
+        );
+        let window = ws.column(PaneSide::Left).active().query_window(0, 10);
+        let big_row = window
+            .rows
+            .iter()
+            .find(|r| r.name == "big")
+            .expect("big must still be in the window");
+        assert_eq!(big_row.size, 7);
+    }
+
+    /// The SAME recoverability guarantee, proved the way Task 7.8's
+    /// dispatch-level test proves it: DROP the completion event entirely
+    /// (never call `ws.events().recv()` for it) and confirm the size is
+    /// still there on a fresh query — missing the event must cost nothing,
+    /// because the size was never reachable only through it.
+    #[test]
+    fn toggle_size_result_survives_a_requery_after_its_event_is_dropped() {
+        let vfs = FakeVfs::builder()
+            .dir("/a")
+            .dir("/a/big")
+            .file("/a/big/x.txt", 3)
+            .file("/a/big/y.txt", 4)
+            .build();
+        let (mut ws, gate_tx) = gated_workspace("/a", "/a", "/a/big", vfs);
+        cursor_to_name(&mut ws, "big");
+        let big_id = ws
+            .column(PaneSide::Left)
+            .active()
+            .cursor()
+            .expect("cursor set on big");
+
+        ws.toggle_selection_and_size()
+            .expect("dispatch must return without waiting on the walk");
+        gate_tx.send(()).expect("release the gate");
+
+        // Deliberately never drain `ws.events()` — the completion event is
+        // dropped, simulating a consumer that missed it entirely.
+        assert!(
+            wait_for(
+                || ws
+                    .column(PaneSide::Left)
+                    .active()
+                    .session()
+                    .entry(big_id)
+                    .map(|r| r.size)
+                    == Some(7),
+                Duration::from_secs(5),
+            ),
+            "the computed size must become queryable even though its event was never consumed"
         );
     }
 
     /// The mutation-testing guard the group brief calls out by name: a
     /// size computation in progress when its tab navigates away must be
-    /// cancelled and must NOT land against the new listing. The gate makes
-    /// this deterministic rather than a race against a synchronous
-    /// `FakeVfs`: cancellation is set (by navigating) strictly before the
-    /// gate is released, so the background thread's very first
-    /// post-`list()` cancel check is guaranteed to already observe it.
+    /// cancelled — split into two DETERMINISTIC halves rather than one
+    /// sleep-based end-to-end test (fix-round finding: `AGENTS.md` requires
+    /// guards to assert work, not wall-clock; a fixed `sleep` proving a
+    /// negative is exactly the flake risk that rule exists to rule out).
+    ///
+    /// This half is synchronous and needs no gate, no background thread,
+    /// and no sleep at all: [`Workspace::navigate`] (via `navigate_tab`)
+    /// drops the tab's [`SizeJobHandle`] as part of the SAME call that
+    /// replaces its session — by the time `navigate` returns, the flag is
+    /// already flipped, checked here directly via `ws.size_jobs` (visible
+    /// from this module tree). The OTHER half — that a background job
+    /// which OBSERVES a flipped cancel flag actually stops and returns
+    /// `None` rather than completing its walk — is
+    /// `crate::selection::tests::compute_dir_size_cancelled_mid_walk_aborts_the_whole_total`,
+    /// which calls `compute_dir_size` directly (no thread, no timing) and
+    /// asserts its return value. Together the two cover exactly what the
+    /// old single sleep-based test did, with neither half timing-dependent.
     #[test]
-    fn toggle_size_is_cancelled_when_its_tab_navigates_away_before_the_gate_releases() {
+    fn navigating_away_drops_the_tabs_size_job_handle_synchronously() {
         let vfs = FakeVfs::builder()
             .dir("/a")
             .dir("/a/big")
@@ -672,24 +792,32 @@ mod tests {
             .build();
         let (mut ws, gate_tx) = gated_workspace("/a", "/a", "/a/big", vfs);
         cursor_to_name(&mut ws, "big");
+        let tab_id = ws.column(PaneSide::Left).active().id();
 
         ws.toggle_selection_and_size()
             .expect("dispatch must return without waiting on the walk");
+        assert!(
+            ws.size_jobs.contains_key(&tab_id),
+            "test fixture assumption: toggling a directory registers a size job"
+        );
 
-        // Navigate the tab away BEFORE releasing the gate: this drops the
-        // job's `SizeJobHandle` (see `navigate_tab`), setting its cancel
-        // flag, strictly before the background thread can ever observe it.
+        // Navigate the tab away WHILE the background thread is still
+        // blocked on the gate — no sleep needed, since this assertion is
+        // about `navigate`'s own synchronous side effect, not about
+        // anything the background thread does.
         ws.navigate(PaneSide::Left, vp("/a/other"))
             .expect("navigate away");
         assert_eq!(ws.column(PaneSide::Left).active().path(), &vp("/a/other"));
-
-        gate_tx.send(()).expect("release the gate");
-
-        let events = drain_directory_size_events(&ws, Duration::from_millis(500));
         assert!(
-            events.is_empty(),
-            "a cancelled job must never report, got {events:?}"
+            !ws.size_jobs.contains_key(&tab_id),
+            "navigating away must drop (and so cancel) the tab's outstanding size job"
         );
+
+        // Release the gate purely so the now-cancelled background thread
+        // can wind down cleanly instead of leaking a blocked thread for
+        // the rest of the test process — its result is asserted by the
+        // low-level `compute_dir_size` test referenced above, not here.
+        gate_tx.send(()).expect("release the gate");
     }
 
     // --- watch follow-up: Rescan reaches a live Workspace tab -----------

@@ -65,8 +65,7 @@ use std::time::{Duration, Instant};
 
 use criterion::{criterion_group, criterion_main, BatchSize, Criterion};
 
-use helm_api::{Command, SortDirection as ApiSortDirection, SortKey as ApiSortKey};
-use helm_core::ListingSession;
+use helm_core::{ListingSession, SortDirection, SortKey};
 use helm_vfs::{MountTable, VPath, VfsProvider};
 
 /// Sample size shared by every `bench_function` in the `listing` group — see
@@ -266,16 +265,16 @@ fn bench_listing(c: &mut Criterion) {
     // Desc}` dispatch on the same live session does the exact same amount
     // of real work on every iteration; there is no stateful shortcut here to
     // reset between iterations, unlike `filter-keystroke` below.
+    // Group 7 moved `helm_core::dispatch::handle_command` onto a
+    // `Workspace` (its `Command::SetSort` arm now needs `tab`/pane context
+    // this bare-session bench has none of); calling `session.set_sort`
+    // directly measures the identical work `handle_command`'s `SetSort` arm
+    // does (it is nothing more than this same call), so the boundary this
+    // bench claims to share with `helm-cli bench` is unchanged — see that
+    // command's `measure_bench_sample` for the same reasoning.
     group.bench_function("re-sort", |b| {
         b.iter(|| {
-            helm_core::handle_command(
-                &session,
-                Command::SetSort {
-                    key: ApiSortKey::Name,
-                    direction: ApiSortDirection::Desc,
-                },
-            )
-            .expect("SetSort dispatch must succeed");
+            session.set_sort(SortKey::Name, SortDirection::Desc);
         });
     });
 
@@ -330,13 +329,7 @@ fn bench_listing(c: &mut Criterion) {
         b.iter_batched(
             || session.clear_filter(),
             |()| {
-                helm_core::handle_command(
-                    &session,
-                    Command::SetFilter {
-                        pattern: FILTER_PATTERN.to_owned(),
-                    },
-                )
-                .expect("SetFilter dispatch must succeed");
+                session.set_filter(FILTER_PATTERN);
             },
             BatchSize::PerIteration,
         );

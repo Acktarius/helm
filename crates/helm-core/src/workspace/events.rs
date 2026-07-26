@@ -30,27 +30,31 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 
 use crate::command::PaneSide;
-use crate::listing::EntryId;
 use crate::session::ListingUpdated;
 
 use super::tab::TabId;
 
-/// One workspace-level event a tab's pane/tab-tagged stream can carry:
-/// either a republished [`ListingUpdated`] from that tab's own session, or
-/// the completion of a `select.toggle_size` (`Space`) directory-size job
-/// (Task 6.6). Both flow through the SAME tagged bus, so a consumer never
-/// needs a second channel to learn "this tab's size finished computing."
+/// One workspace-level event a tab's pane/tab-tagged stream can carry: a
+/// republished [`ListingUpdated`] from that tab's own session.
+///
+/// Group-7 follow-up: `select.toggle_size`'s directory-size job used to
+/// report its completion as a second variant here (`DirectorySize`), sent
+/// out-of-band via [`EventBus::sender`] — data reachable only through the
+/// event stream, with no query counterpart, which is exactly what ADR-0004
+/// rules out (and, once `Command::Execute` made `select.toggle_size`
+/// dispatchable from the wire, an invocable command whose entire result
+/// was unobservable). It now lands its computed size directly into
+/// queryable state (`Row.size`, via
+/// [`crate::session::DirectorySizeHandle::apply`]) and reports completion
+/// by emitting an ordinary [`ListingUpdated`] on the SAME session every
+/// other listing change already flows through — so this bus needs no
+/// second variant, and [`EventBus::sender`] (the out-of-band injection
+/// point `DirectorySize` needed) is gone with it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WorkspaceEvent {
-    /// A tab's session reported a landed batch, a sort/filter change, or
-    /// enumeration completion.
+    /// A tab's session reported a landed batch, a sort/filter change,
+    /// enumeration completion, or a directory-size computation landing.
     Listing(ListingUpdated),
-    /// A recursive directory-size computation finished: `id` names the
-    /// directory entry (in the enumeration that was active when the job
-    /// started), `size` its total recursive byte count. Never sent for a
-    /// job that was cancelled because its tab navigated away — see
-    /// [`crate::selection::compute_dir_size`].
-    DirectorySize { id: EntryId, size: u64 },
 }
 
 /// A [`WorkspaceEvent`] tagged with the pane column and tab it came from.
@@ -105,14 +109,6 @@ impl EventBus {
             // teardown path, not an error.
         });
     }
-
-    /// Clone of the bus's sender half, for a producer that isn't a whole
-    /// tab's pumped session stream — currently only a `select.toggle_size`
-    /// job's single completion send (Task 6.6). Ordinary tab events go
-    /// through [`Self::spawn_pump`] instead.
-    pub(super) fn sender(&self) -> Sender<TaggedEvent> {
-        self.sender.clone()
-    }
 }
 
 #[cfg(test)]
@@ -131,7 +127,7 @@ mod tests {
     fn a_pumped_event_is_tagged_with_its_origin() {
         let bus = EventBus::new();
         let (tx, rx) = mpsc::channel();
-        bus.spawn_pump(PaneSide::Right, TabId(7), rx);
+        bus.spawn_pump(PaneSide::Right, TabId::new(7), rx);
 
         tx.send(update(1)).expect("send");
         let tagged = bus
@@ -139,7 +135,7 @@ mod tests {
             .recv_timeout(Duration::from_secs(5))
             .expect("event must arrive");
         assert_eq!(tagged.side, PaneSide::Right);
-        assert_eq!(tagged.tab, TabId(7));
+        assert_eq!(tagged.tab, TabId::new(7));
         assert_eq!(tagged.event, WorkspaceEvent::Listing(update(1)));
     }
 
@@ -151,8 +147,8 @@ mod tests {
         let bus = EventBus::new();
         let (tx_left, rx_left) = mpsc::channel();
         let (tx_right, rx_right) = mpsc::channel();
-        bus.spawn_pump(PaneSide::Left, TabId(1), rx_left);
-        bus.spawn_pump(PaneSide::Right, TabId(2), rx_right);
+        bus.spawn_pump(PaneSide::Left, TabId::new(1), rx_left);
+        bus.spawn_pump(PaneSide::Right, TabId::new(2), rx_right);
 
         tx_right.send(update(10)).expect("send right");
         tx_left.send(update(20)).expect("send left");
@@ -167,14 +163,13 @@ mod tests {
         }
         seen.sort_by_key(|t| match t.event {
             WorkspaceEvent::Listing(update) => update.generation,
-            WorkspaceEvent::DirectorySize { .. } => u64::MAX,
         });
 
         assert_eq!(seen[0].side, PaneSide::Right);
-        assert_eq!(seen[0].tab, TabId(2));
+        assert_eq!(seen[0].tab, TabId::new(2));
         assert_eq!(seen[0].event, WorkspaceEvent::Listing(update(10)));
         assert_eq!(seen[1].side, PaneSide::Left);
-        assert_eq!(seen[1].tab, TabId(1));
+        assert_eq!(seen[1].tab, TabId::new(1));
         assert_eq!(seen[1].event, WorkspaceEvent::Listing(update(20)));
     }
 
@@ -183,8 +178,8 @@ mod tests {
         let bus = EventBus::new();
         let (tx_a, rx_a) = mpsc::channel();
         let (tx_b, rx_b) = mpsc::channel();
-        bus.spawn_pump(PaneSide::Left, TabId(1), rx_a);
-        bus.spawn_pump(PaneSide::Left, TabId(2), rx_b);
+        bus.spawn_pump(PaneSide::Left, TabId::new(1), rx_a);
+        bus.spawn_pump(PaneSide::Left, TabId::new(2), rx_b);
 
         drop(tx_a); // simulate tab 1's session being replaced/dropped
         tx_b.send(update(1))
@@ -194,45 +189,6 @@ mod tests {
             .events()
             .recv_timeout(Duration::from_secs(5))
             .expect("the live source's event must still arrive");
-        assert_eq!(tagged.tab, TabId(2));
-    }
-
-    /// [`EventBus::sender`] is the same underlying channel `spawn_pump`
-    /// feeds — a one-off send through the clone must arrive on the same
-    /// `events()` stream, tagged the same way.
-    #[test]
-    fn sender_feeds_the_same_stream_spawn_pump_does() {
-        use crate::listing::EntryId;
-
-        let bus = EventBus::new();
-        let sender = bus.sender();
-        // `EntryId` has no public constructor; obtain a real one via a
-        // one-entry table rather than reaching for an internal test-only
-        // hook (see `crate::listing`'s own tests for the same pattern).
-        let table = crate::listing::ListingTable::from_rows(vec![helm_api::Row {
-            name: "only".to_owned(),
-            size: 0,
-            is_dir: false,
-            is_symlink: false,
-            is_hidden: false,
-            mtime: None,
-        }]);
-        let id: EntryId = table.id_at(0).expect("one row");
-
-        sender
-            .send(TaggedEvent {
-                side: PaneSide::Left,
-                tab: TabId(3),
-                event: WorkspaceEvent::DirectorySize { id, size: 42 },
-            })
-            .expect("send");
-
-        let tagged = bus
-            .events()
-            .recv_timeout(Duration::from_secs(5))
-            .expect("event must arrive");
-        assert_eq!(tagged.side, PaneSide::Left);
-        assert_eq!(tagged.tab, TabId(3));
-        assert_eq!(tagged.event, WorkspaceEvent::DirectorySize { id, size: 42 });
+        assert_eq!(tagged.tab, TabId::new(2));
     }
 }

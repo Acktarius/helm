@@ -504,26 +504,59 @@ impl ListingTable {
     /// (outside a session — e.g. [`list_window`], or these unit tests) is the
     /// documented "no session context" case.
     pub fn query_window(&self, offset: u64, len: u32) -> WindowResult {
+        self.query_window_with_ids(offset, len).0
+    }
+
+    /// Like [`Self::query_window`], but also returns the [`EntryId`] behind
+    /// each returned row, aligned by index (`ids[i]` is the id `rows[i]`
+    /// was built from) — both read from the SAME view snapshot, in one
+    /// pass, under whatever single lock acquisition the caller made to
+    /// reach `&self`.
+    ///
+    /// `pub(crate)` for [`crate::session::ListingSession::query_window_with_ids`],
+    /// which `workspace::Tab::query_window` uses to decorate `selected` per
+    /// row without a second (and by then possibly stale) lock acquisition
+    /// per row — see that session-level method's doc comment for the
+    /// concurrency hazard this closes.
+    pub(crate) fn query_window_with_ids(&self, offset: u64, len: u32) -> (WindowResult, Vec<EntryId>) {
         let active = self.active_view();
         let total = active.len() as u64;
         let start = offset as usize;
         if start >= active.len() || len == 0 {
-            return WindowResult {
+            let result = WindowResult {
                 rows: Vec::new(),
                 total,
                 generation: 0,
+                cursor_index: None,
             };
+            return (result, Vec::new());
         }
         let end = start.saturating_add(len as usize).min(active.len());
-        let rows = active
-            .get(start..end)
-            .map(|ids| ids.iter().filter_map(|id| self.row_for(*id)).collect())
-            .unwrap_or_default();
-        WindowResult {
+        let window_ids: &[EntryId] = active.get(start..end).unwrap_or(&[]);
+        // Built together, in lockstep, rather than mapping ids to rows and
+        // ids to a separate `Vec` independently — that would leave `rows`
+        // and `ids` only COINCIDENTALLY aligned by construction; this makes
+        // it true by construction instead, and correct even in the
+        // can't-happen case where `row_for` fails to resolve a live id.
+        let mut rows = Vec::with_capacity(window_ids.len());
+        let mut ids = Vec::with_capacity(window_ids.len());
+        for &id in window_ids {
+            if let Some(row) = self.row_for(id) {
+                rows.push(row);
+                ids.push(id);
+            }
+        }
+        let result = WindowResult {
             rows,
             total,
             generation: 0,
-        }
+            // The table has no notion of cursor position — see the
+            // struct-level doc and the `listing-engine` spec's "session
+            // layer decorates" requirement. `helm_core::workspace::Tab::
+            // query_window` fills this in for a real tab.
+            cursor_index: None,
+        };
+        (result, ids)
     }
 
     /// The view `query_window` reads: `filtered` when a filter is active,
@@ -772,6 +805,52 @@ impl ListingTable {
         self.rebuild_view();
     }
 
+    /// Overwrite the `size` column for `id` in place — e.g. a directory
+    /// whose recursive size has just finished computing off the
+    /// enumeration/watch path entirely (`select.toggle_size`'s background
+    /// job; see `crate::session::DirectorySizeHandle`). Returns `false`, a
+    /// no-op, if `id`'s slot is not currently occupied — i.e. `id` was
+    /// plainly removed (an ordinary watch `Deleted` patch) — rather than
+    /// silently overwriting whatever unrelated entry a later `insert` has
+    /// since recycled that slot for.
+    ///
+    /// # This table has no memory of a `Rescan`
+    /// This alone does NOT protect against a stale id from a `Rescan`ed-away
+    /// enumeration: a `Rescan` (see the free function `rescan` in
+    /// `session.rs`) does not remove-then-reinsert through this table at
+    /// all — it replaces the WHOLE `ListingTable` value (`*table = fresh`),
+    /// starting slot occupancy from scratch. A single `ListingTable` in
+    /// isolation cannot tell "id 0, occupied, in the table I've always
+    /// been" from "id 0, occupied, in a table that replaced an entirely
+    /// different one a moment ago" — that distinction only exists one layer
+    /// up, where [`crate::session::ListingSession::enumeration_epoch`]
+    /// tracks it. [`crate::session::DirectorySizeHandle::apply`] is what
+    /// actually closes that gap (captures the epoch when minted, checks it
+    /// before calling this method) — this method's contract is exactly and
+    /// only "no write to a currently-unoccupied slot", nothing broader.
+    ///
+    /// Rebuilds the view unconditionally on success rather than only when
+    /// `SortKey::Size` is active: this runs at most once per completed
+    /// background job, never on a hot path, so the cost of an
+    /// unconditional [`Self::rebuild_view`] here is not worth a conditional
+    /// branch's complexity — the alternative (a `size` mutation that
+    /// silently leaves a size-sorted view out of order) is the actual
+    /// defect this exists to avoid.
+    ///
+    /// `pub(crate)` for [`crate::session::DirectorySizeHandle::apply`].
+    pub(crate) fn set_size(&mut self, id: EntryId, size: u64) -> bool {
+        let idx = id.index();
+        if !*self.columns.occupied.get(idx).unwrap_or(&false) {
+            return false;
+        }
+        let Some(slot) = self.columns.sizes.get_mut(idx) else {
+            return false;
+        };
+        *slot = size;
+        self.rebuild_view();
+        true
+    }
+
     /// Build the wire [`Row`] for `id` from its live [`RowRef`] — the point
     /// where the columnar table's real `is_symlink`/`is_hidden` flags (stored
     /// since Task 4.1) finally cross into the public API shape (Task 5.1).
@@ -784,6 +863,11 @@ impl ListingTable {
             is_symlink: row_ref.is_symlink(),
             is_hidden: row_ref.is_hidden(),
             mtime: row_ref.mtime(),
+            // The table has no notion of selection — see the
+            // `listing-engine` spec's "table emits selection-neutral rows"
+            // requirement. `helm_core::workspace::Tab::query_window`
+            // decorates a real tab's selection on top of this.
+            selected: false,
         })
     }
 
@@ -2064,6 +2148,89 @@ mod tests {
         assert!(table.get(EntryId(5)).is_none());
     }
 
+    /// `set_size` is how a completed `select.toggle_size` background job
+    /// lands its result — asserted here at the table level, independent of
+    /// the session/workspace wiring: it overwrites `size` in place, reports
+    /// success, and keeps the entry's other fields and its `EntryId`
+    /// unchanged.
+    #[test]
+    fn set_size_overwrites_the_size_column_for_a_live_entry() {
+        let mut table = ListingTable::from_rows(vec![Row {
+            name: "big".into(),
+            size: 0,
+            is_dir: true,
+            is_symlink: false,
+            is_hidden: false,
+            mtime: None,
+            selected: false,
+        }]);
+        let id = table.id_at(0).expect("one row");
+
+        assert!(table.set_size(id, 7), "applying to a live entry must report success");
+
+        let row = table.get(id).expect("entry must still be live");
+        assert_eq!(row.size(), 7);
+        assert!(row.is_dir(), "unrelated fields must be untouched");
+    }
+
+    /// The mutation-testing-relevant guard: applying to a REMOVED (or
+    /// never-assigned) id must be a reported no-op, not a silent write into
+    /// whatever unrelated entry might now occupy that slot.
+    #[test]
+    fn set_size_on_a_removed_entry_is_a_reported_no_op() {
+        let mut table = ListingTable::from_rows(Vec::new());
+        let id = table.insert(dir_entry("big", 0, false, false));
+        assert!(table.remove_by_name(&VfsName::from("big")).is_some());
+
+        assert!(
+            !table.set_size(id, 7),
+            "applying to a removed entry must report failure, not silently succeed"
+        );
+    }
+
+    /// A live entry whose sort key is `Size` must actually MOVE after
+    /// `set_size` — the guard against `set_size` mutating the column
+    /// without re-deriving the view, which would leave a size-sorted view
+    /// silently stale.
+    #[test]
+    fn set_size_re_sorts_the_view_when_size_is_the_active_key() {
+        let mut table = ListingTable::from_rows(vec![
+            Row {
+                name: "aaa".into(),
+                size: 100,
+                is_dir: false,
+                is_symlink: false,
+                is_hidden: false,
+                mtime: None,
+                selected: false,
+            },
+            Row {
+                name: "bbb".into(),
+                size: 1,
+                is_dir: false,
+                is_symlink: false,
+                is_hidden: false,
+                mtime: None,
+                selected: false,
+            },
+        ]);
+        table.set_sort(SortKey::Size, SortDirection::Desc);
+        assert_eq!(
+            table.query_window(0, 10).rows.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(),
+            vec!["aaa", "bbb"],
+            "test fixture assumption: aaa starts ahead of bbb under size-desc"
+        );
+
+        let bbb_id = table.id_at(1).expect("bbb at index 1");
+        assert!(table.set_size(bbb_id, 1000));
+
+        assert_eq!(
+            table.query_window(0, 10).rows.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(),
+            vec!["bbb", "aaa"],
+            "bbb must now sort first under size-desc after its size grew past aaa's"
+        );
+    }
+
     /// Task 5.7 foundation: `position_of`/`id_at` are how a workspace cursor
     /// (stored as a stable [`EntryId`]) reports its position after the view
     /// changes, instead of caching a view index that a re-sort would
@@ -2253,6 +2420,7 @@ mod tests {
                 is_symlink: false,
                 is_hidden: false,
                 mtime: None,
+                selected: false,
             },
             Row {
                 name: "afile".into(),
@@ -2261,6 +2429,7 @@ mod tests {
                 is_symlink: false,
                 is_hidden: false,
                 mtime: Some(123),
+                selected: false,
             },
         ];
         let table = ListingTable::from_rows(rows);
@@ -2283,6 +2452,7 @@ mod tests {
             is_symlink: true,
             is_hidden: true,
             mtime: None,
+            selected: false,
         }];
         let flagged_table = ListingTable::from_rows(flagged);
         let flagged_row_ref = flagged_table
@@ -2841,6 +3011,7 @@ mod tests {
                     is_symlink: false,
                     is_hidden: false,
                     mtime,
+                    selected: false,
                 })
         }
 
@@ -3057,9 +3228,9 @@ mod tests {
             ) {
                 let table = ListingTable::from_rows(vec![
                     Row { name: a.clone(), size: 0, is_dir: false, is_symlink: false,
-                          is_hidden: false, mtime: None },
+                          is_hidden: false, mtime: None, selected: false, },
                     Row { name: b.clone(), size: 0, is_dir: false, is_symlink: false,
-                          is_hidden: false, mtime: None },
+                          is_hidden: false, mtime: None, selected: false, },
                 ]);
                 let columns = &table.columns;
                 let expected = natural_cmp(&a.to_lowercase(), &b.to_lowercase());
@@ -3097,6 +3268,7 @@ mod tests {
                         is_symlink: false,
                         is_hidden: false,
                         mtime: Some((i % 4) as i64),
+                        selected: false,
                     })
                     .collect();
 
@@ -3349,6 +3521,7 @@ mod tests {
                     is_symlink: false,
                     is_hidden,
                     mtime,
+                    selected: false,
                 })
         }
 
@@ -3558,6 +3731,7 @@ mod tests {
                         is_symlink: false,
                         is_hidden: false,
                         mtime: None,
+                        selected: false,
                     }
                 })
                 .collect()
@@ -3635,6 +3809,7 @@ mod tests {
                         is_symlink: false,
                         is_hidden: false,
                         mtime: None,
+                        selected: false,
                     }));
                 }
                 assert_eq!(
@@ -3696,6 +3871,7 @@ mod tests {
                     is_symlink: false,
                     is_hidden: false,
                     mtime,
+                    selected: false,
                 })
         }
 
@@ -3996,6 +4172,7 @@ mod tests {
                 is_symlink: false,
                 is_hidden: false,
                 mtime: None,
+                selected: false,
             },
             Row {
                 name: "reportx".into(),
@@ -4004,6 +4181,7 @@ mod tests {
                 is_symlink: false,
                 is_hidden: false,
                 mtime: None,
+                selected: false,
             },
             Row {
                 name: "unrelated".into(),
@@ -4012,6 +4190,7 @@ mod tests {
                 is_symlink: false,
                 is_hidden: false,
                 mtime: None,
+                selected: false,
             },
         ];
         let mut narrowed = ListingTable::from_rows(rows.clone());
@@ -4053,6 +4232,7 @@ mod tests {
                 is_symlink: false,
                 is_hidden: false,
                 mtime: None,
+                selected: false,
             })
             .collect();
 
@@ -4187,6 +4367,7 @@ mod tests {
                 is_symlink: false,
                 is_hidden: false,
                 mtime: None,
+                selected: false,
             })
         }
 

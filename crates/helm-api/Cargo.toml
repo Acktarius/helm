@@ -11,3 +11,14 @@ schemars = { workspace = true }
 
 [dev-dependencies]
 insta = { workspace = true }
+
+# Group 7: helm-api had no [lints] section before this change. Its
+# production code has never used unwrap/expect/panic (it is plain
+# serializable data plus a handful of infallible constructors), so opting
+# into the same workspace-wide unwrap_used/expect_used/panic denial
+# helm-core already carries costs nothing today and keeps the two crates on
+# the same no-panic-in-production discipline (`docs/ARCHITECTURE.md` §8.5)
+# as this codebase adds real logic here later. `clippy.toml`'s
+# `allow-*-in-tests` still exempts `#[cfg(test)]` code.
+[lints]
+workspace = true

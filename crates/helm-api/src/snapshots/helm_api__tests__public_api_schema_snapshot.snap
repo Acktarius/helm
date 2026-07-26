@@ -5,19 +5,27 @@ expression: rendered
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
   "title": "PublicApiSurface",
-  "description": "Aggregate of the public API surface for JSON Schema snapshotting.",
+  "description": "Aggregate of the public API surface for JSON Schema snapshotting (v2).\n\nOne field per [`QueryResult`] variant (`query_result_window`/ `_workspace`/`_commands`/`_hotlist`), each populated with THAT variant in the round-trip test below — not one generic `query_result` field holding only one variant's value. A single field would still pull every variant's type definitions into the JSON Schema (schemars derives a type's schema from its definition, independent of which variant any test instance happens to hold), but the 7.7 round-trip test needs a REAL populated value of each variant to actually flow through serialize/deserialize/compare — otherwise a `#[serde(skip)]`ped field buried inside, say, `TabSnapshot` (reachable only via `QueryResult::Workspace`) would never be exercised at all if nothing in this struct ever constructed one (independent-review fix-round finding).",
   "type": "object",
   "required": [
     "command",
+    "error",
     "event",
     "path",
     "query",
+    "query_result_commands",
+    "query_result_hotlist",
+    "query_result_window",
+    "query_result_workspace",
     "row",
     "window_result"
   ],
   "properties": {
     "command": {
       "$ref": "#/definitions/Command"
+    },
+    "error": {
+      "$ref": "#/definitions/ApiError"
     },
     "event": {
       "$ref": "#/definitions/Event"
@@ -28,6 +36,18 @@ expression: rendered
     "query": {
       "$ref": "#/definitions/Query"
     },
+    "query_result_commands": {
+      "$ref": "#/definitions/QueryResult"
+    },
+    "query_result_hotlist": {
+      "$ref": "#/definitions/QueryResult"
+    },
+    "query_result_window": {
+      "$ref": "#/definitions/QueryResult"
+    },
+    "query_result_workspace": {
+      "$ref": "#/definitions/QueryResult"
+    },
     "row": {
       "$ref": "#/definitions/Row"
     },
@@ -36,11 +56,166 @@ expression: rendered
     }
   },
   "definitions": {
-    "Command": {
-      "description": "Imperative frontend commands (fire-and-forget or await).",
+    "ApiError": {
+      "description": "A serde- and schema-derived error every core failure converts into before crossing the frontend boundary (`docs/ARCHITECTURE.md` §8.5): what failed (`kind`), on which target (`target`), why (`reason`), and what the caller can do next (`action`). No failure reaches a frontend as an opaque string.",
+      "type": "object",
+      "required": [
+        "kind",
+        "reason"
+      ],
+      "properties": {
+        "action": {
+          "description": "What the caller can do next, when there is something actionable to suggest.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "kind": {
+          "$ref": "#/definitions/ApiErrorKind"
+        },
+        "reason": {
+          "description": "Human-readable explanation of why it failed.",
+          "type": "string"
+        },
+        "target": {
+          "description": "What the error concerned — a path, tab id, command id, chord, … — rendered as a string so every `kind` shares one field shape. `None` when the failure isn't about one specific target (e.g. malformed keymap TOML as a whole).",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "ApiErrorKind": {
+      "description": "Machine-readable classification of an [`ApiError`].\n\nMaps 1:1 onto `helm_core::CoreError`'s variants (see that crate's `impl From<CoreError> for ApiError`) — a frontend can branch on `kind` without parsing `reason`, per this project's rule against collapsing every failure into one stringly-typed variant.",
       "oneOf": [
         {
-          "description": "Navigate a pane to `path`.",
+          "description": "The VFS provider itself failed (I/O, permission, not found, …).",
+          "type": "string",
+          "enum": [
+            "Vfs"
+          ]
+        },
+        {
+          "description": "A wire-level path failed to parse.",
+          "type": "string",
+          "enum": [
+            "InvalidPath"
+          ]
+        },
+        {
+          "description": "A `Query`/`Command`'s `TabId` names no tab currently open.",
+          "type": "string",
+          "enum": [
+            "UnknownTab"
+          ]
+        },
+        {
+          "description": "`Command::Execute` named an id with no registered metadata.",
+          "type": "string",
+          "enum": [
+            "UnknownCommand"
+          ]
+        },
+        {
+          "description": "The id is registered but has no handler attached yet.",
+          "type": "string",
+          "enum": [
+            "CommandNotWired"
+          ]
+        },
+        {
+          "description": "The given `args` didn't fit the command's registered argument type.",
+          "type": "string",
+          "enum": [
+            "InvalidArguments"
+          ]
+        },
+        {
+          "description": "Catalog construction registered the same id twice.",
+          "type": "string",
+          "enum": [
+            "DuplicateCommand"
+          ]
+        },
+        {
+          "description": "A key chord string failed to parse.",
+          "type": "string",
+          "enum": [
+            "InvalidChord"
+          ]
+        },
+        {
+          "description": "A keymap TOML document itself was invalid.",
+          "type": "string",
+          "enum": [
+            "KeymapSyntax"
+          ]
+        },
+        {
+          "description": "A keymap binding's chord failed to parse.",
+          "type": "string",
+          "enum": [
+            "KeymapChord"
+          ]
+        },
+        {
+          "description": "A keymap binding named an unregistered command id.",
+          "type": "string",
+          "enum": [
+            "KeymapUnknownCommand"
+          ]
+        },
+        {
+          "description": "Refused to close the last remaining tab in a pane column.",
+          "type": "string",
+          "enum": [
+            "LastTabInColumn"
+          ]
+        },
+        {
+          "description": "A tab index named no tab currently open in that column.",
+          "type": "string",
+          "enum": [
+            "TabIndexOutOfRange"
+          ]
+        },
+        {
+          "description": "`hotlist.go` named an entry that was never added.",
+          "type": "string",
+          "enum": [
+            "UnknownHotlistEntry"
+          ]
+        },
+        {
+          "description": "`cursor.to` named a row index outside the active view.",
+          "type": "string",
+          "enum": [
+            "CursorIndexOutOfRange"
+          ]
+        }
+      ]
+    },
+    "Category": {
+      "description": "Palette/enumeration grouping for [`CommandInfo`].\n\nWire-level mirror of `helm_core::command::Category` — see [`SortKey`]'s doc comment for why this is a distinct type rather than a shared one.",
+      "type": "string",
+      "enum": [
+        "Panel",
+        "Navigation",
+        "Tabs",
+        "History",
+        "Hotlist",
+        "Cursor",
+        "Selection",
+        "Palette"
+      ]
+    },
+    "Command": {
+      "description": "Imperative frontend commands (fire-and-forget or await).\n\nEvery variant other than [`Command::Execute`] acts on the workspace's currently active pane's active tab — the same \"current context\" a keybinding acts on. A frontend that wants to act on a specific, possibly-inactive tab first switches to it (`Execute` with a tab/pane-switching command id), then dispatches.",
+      "oneOf": [
+        {
+          "description": "Navigate the active pane's active tab to `path`.",
           "type": "object",
           "required": [
             "Navigate"
@@ -61,7 +236,7 @@ expression: rendered
           "additionalProperties": false
         },
         {
-          "description": "Re-sort the active listing view by `key`/`direction`.",
+          "description": "Re-sort the active tab's listing view by `key`/`direction`.",
           "type": "object",
           "required": [
             "SetSort"
@@ -86,7 +261,7 @@ expression: rendered
           "additionalProperties": false
         },
         {
-          "description": "Narrow the active listing view to entries matching `pattern`.\n\nAn empty `pattern` clears the active filter — the same semantic `helm_core::listing::ListingTable::set_filter` documents for the engine; the dispatch layer passes it straight through with no special-casing at the API level.",
+          "description": "Narrow the active tab's listing view to entries matching `pattern`.\n\nAn empty `pattern` clears the active filter — the same semantic `helm_core::listing::ListingTable::set_filter` documents for the engine; the dispatch layer passes it straight through with no special-casing at the API level.",
           "type": "object",
           "required": [
             "SetFilter"
@@ -105,14 +280,69 @@ expression: rendered
             }
           },
           "additionalProperties": false
+        },
+        {
+          "description": "Dispatch a registered command by id (e.g. `\"nav.parent\"`) — the wire entry point onto `helm_core::Registry<Workspace>::dispatch`.\n\n`args` is validated by the registry itself (deserialized into the command's registered argument type); an unregistered `id`, an id with no handler attached, or arguments that don't fit the handler's type all surface as a typed [`ApiError`] rather than running anything. Omitting `args` is equivalent to `null` — the shape every no-argument command (`helm_core::NoArgs`) expects.",
+          "type": "object",
+          "required": [
+            "Execute"
+          ],
+          "properties": {
+            "Execute": {
+              "type": "object",
+              "required": [
+                "id"
+              ],
+              "properties": {
+                "args": {
+                  "default": null
+                },
+                "id": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
         }
       ]
     },
+    "CommandInfo": {
+      "description": "One registered command's wire-facing summary — answers part of [`Query::Commands`].",
+      "type": "object",
+      "required": [
+        "args_schema",
+        "category",
+        "id",
+        "title"
+      ],
+      "properties": {
+        "args_schema": {
+          "description": "JSON Schema for this command's argument type, rendered as plain JSON (a `schemars`-generated document, the same one `helm_core::CommandMeta::args_schema` computes at registration time) — without this, a frontend can learn a command's id and title but not what shape of `args` `Command::Execute` expects it to send, which defeats `Query::Commands`' purpose of driving a generic command palette. A no-argument command's schema describes `null` (see `helm_core::NoArgs`)."
+        },
+        "binding": {
+          "description": "The command's currently configured default key binding, or `None` if unbound.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "category": {
+          "$ref": "#/definitions/Category"
+        },
+        "id": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        }
+      }
+    },
     "Event": {
-      "description": "Subscription events pushed from core to frontends.",
+      "description": "Subscription events pushed from core to frontends.\n\nEvery variant carries the `pane`/`tab` it originated from (Task 7.6) — the same tab addressing [`Query::ListWindow`] uses, so a consumer never has to disambiguate by path. Both variants are strictly invalidation- shaped: neither carries any data a consumer couldn't recover by re-issuing `Query::ListWindow` for the named tab, which is what keeps a missed event recoverable (ADR-0004) — see `helm_core::dispatch`'s event-recovery test.",
       "oneOf": [
         {
-          "description": "The listing for `path` is no longer valid and should be refreshed.",
+          "description": "The listing for `pane`'s `tab` is no longer valid and should be refreshed via `Query::ListWindow`.",
           "type": "object",
           "required": [
             "ListingInvalidated"
@@ -121,11 +351,17 @@ expression: rendered
             "ListingInvalidated": {
               "type": "object",
               "required": [
-                "path"
+                "pane",
+                "tab"
               ],
               "properties": {
-                "path": {
-                  "type": "string"
+                "pane": {
+                  "$ref": "#/definitions/PaneSide"
+                },
+                "tab": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
                 }
               }
             }
@@ -133,7 +369,7 @@ expression: rendered
           "additionalProperties": false
         },
         {
-          "description": "A session's listing view changed: a new enumeration batch landed, a watch-driven patch was applied, or `SetSort`/`SetFilter` was dispatched. Carries only `generation`/`total` — never a re-listing; consumers re-issue `Query::ListWindow` if they want fresh rows.",
+          "description": "`pane`'s `tab` reported a landed batch, a sort/filter change, or enumeration completion. Carries only `generation`/`total` — never a re-listing; consumers re-issue `Query::ListWindow` for that `tab` if they want fresh rows.",
           "type": "object",
           "required": [
             "ListingUpdated"
@@ -143,10 +379,20 @@ expression: rendered
               "type": "object",
               "required": [
                 "generation",
+                "pane",
+                "tab",
                 "total"
               ],
               "properties": {
                 "generation": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                },
+                "pane": {
+                  "$ref": "#/definitions/PaneSide"
+                },
+                "tab": {
                   "type": "integer",
                   "format": "uint64",
                   "minimum": 0.0
@@ -163,11 +409,73 @@ expression: rendered
         }
       ]
     },
+    "HotlistEntry": {
+      "description": "One named hotlist shortcut — answers part of [`Query::Hotlist`].",
+      "type": "object",
+      "required": [
+        "name",
+        "path"
+      ],
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        }
+      }
+    },
+    "PaneSide": {
+      "description": "Which pane a pane-targeted value refers to.\n\nMoved here from `helm-core` (Phase 2, group 7): it already appeared inside command argument payloads that cross the wire as JSON (e.g. `nav.open_in_other_pane`'s pane argument), so its schema was always part of the public surface even before `helm-api` had a copy of its own. `helm-core` re-exports this one definition (`pub use helm_api::PaneSide`) instead of keeping a second, parallel type with a boundary conversion — see the group-7 report for the reasoning.",
+      "oneOf": [
+        {
+          "description": "The left pane.",
+          "type": "string",
+          "enum": [
+            "left"
+          ]
+        },
+        {
+          "description": "The right pane.",
+          "type": "string",
+          "enum": [
+            "right"
+          ]
+        }
+      ]
+    },
+    "PaneSnapshot": {
+      "description": "One pane column's tab strip — answers part of [`Query::Workspace`].",
+      "type": "object",
+      "required": [
+        "active_tab",
+        "side",
+        "tabs"
+      ],
+      "properties": {
+        "active_tab": {
+          "description": "Identity of this column's active tab — always present in `tabs`.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "side": {
+          "$ref": "#/definitions/PaneSide"
+        },
+        "tabs": {
+          "description": "Every open tab in this column, in strip order.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/TabSnapshot"
+          }
+        }
+      }
+    },
     "Query": {
       "description": "Synchronous-feeling reads with bounded payloads.",
       "oneOf": [
         {
-          "description": "Request a bounded window of listing rows.\n\n`len` is required — there is no unbounded list query.",
+          "description": "Request a bounded window of listing rows for `tab`, addressed by its opaque [`TabId`] rather than by path — two tabs open on the same directory are told apart by which `TabId` a caller names, with no path disambiguation required.\n\n`len` is required — there is no unbounded list query.",
           "type": "object",
           "required": [
             "ListWindow"
@@ -178,7 +486,7 @@ expression: rendered
               "required": [
                 "len",
                 "offset",
-                "path"
+                "tab"
               ],
               "properties": {
                 "len": {
@@ -191,9 +499,95 @@ expression: rendered
                   "format": "uint64",
                   "minimum": 0.0
                 },
-                "path": {
-                  "type": "string"
+                "tab": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
                 }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "The workspace's pane/tab structure: each pane's open tabs with their path, sort, filter, and counts. Bounded by tab count, never by directory size (ADR-0002) — see [`WorkspaceSnapshot`].",
+          "type": "string",
+          "enum": [
+            "Workspace"
+          ]
+        },
+        {
+          "description": "The full command registry, enumerated with each command's current binding. Bounded by registry size (ADR-0002) — see [`CommandInfo`].",
+          "type": "string",
+          "enum": [
+            "Commands"
+          ]
+        },
+        {
+          "description": "The in-memory directory hotlist. Bounded by hotlist size (ADR-0002) — see [`HotlistEntry`]. Added alongside `select.toggle_size`'s directory-size fix: `hotlist.add` was already dispatchable from the wire via `Command::Execute` with no query able to observe its result — the same \"invocable, but its effect is unobservable\" defect class, just unnoticed until then.",
+          "type": "string",
+          "enum": [
+            "Hotlist"
+          ]
+        }
+      ]
+    },
+    "QueryResult": {
+      "description": "The answer to a [`Query`] — one variant per `Query` case, so a transport that carries \"the response to whatever was asked\" has a single result type to serialize.",
+      "oneOf": [
+        {
+          "description": "Answers [`Query::ListWindow`].",
+          "type": "object",
+          "required": [
+            "Window"
+          ],
+          "properties": {
+            "Window": {
+              "$ref": "#/definitions/WindowResult"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Answers [`Query::Workspace`].",
+          "type": "object",
+          "required": [
+            "Workspace"
+          ],
+          "properties": {
+            "Workspace": {
+              "$ref": "#/definitions/WorkspaceSnapshot"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Answers [`Query::Commands`].",
+          "type": "object",
+          "required": [
+            "Commands"
+          ],
+          "properties": {
+            "Commands": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/CommandInfo"
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Answers [`Query::Hotlist`].",
+          "type": "object",
+          "required": [
+            "Hotlist"
+          ],
+          "properties": {
+            "Hotlist": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/HotlistEntry"
               }
             }
           },
@@ -209,6 +603,7 @@ expression: rendered
         "is_hidden",
         "is_symlink",
         "name",
+        "selected",
         "size"
       ],
       "properties": {
@@ -234,7 +629,12 @@ expression: rendered
         "name": {
           "type": "string"
         },
+        "selected": {
+          "description": "Whether this entry is in the owning tab's selection set.\n\nThe listing engine (`helm_core::listing::ListingTable`) always emits `false` here — it has no notion of selection (see the `listing-engine` spec). The workspace/session layer decorates a tab's window with its real selection state before it crosses this boundary (`helm_core::workspace::Tab::query_window`).",
+          "type": "boolean"
+        },
         "size": {
+          "description": "For a file: its on-disk byte size, as reported by the provider.\n\nFor a DIRECTORY: `0` until a recursive size has been explicitly computed via the `select.toggle_size` command, and the LAST COMPUTED value after that — there is no third state distinguishing \"never computed\" from \"computed and genuinely empty\"; both read as `0`. A computed value is not permanent: any later change to that directory's contents invalidates it silently — the next watch `Created`/`Modified`/`Rescan` that touches the entry re-stats and re-inserts it with the provider's raw (uncomputed) size, reverting this field to `0` with no signal beyond the ordinary generation bump `Query::ListWindow` callers already watch for. A frontend that wants to show a stale-vs-fresh distinction (e.g. dim a \"computed\" label after a revert) must track that itself; the wire carries only the current value.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0.0
@@ -250,7 +650,7 @@ expression: rendered
       ]
     },
     "SortKey": {
-      "description": "Sort key for [`Command::SetSort`].\n\nWire-level mirror of `helm_core::listing::SortKey` — kept as a distinct enum (not shared) because helm-api and helm-core are separate namespaces: helm-api must not leak the engine's internal type across the frontend boundary, and helm-core must not take on a serde/schemars dependency on the wire format just to be queried. `helm_core::dispatch` (Task 5.2) maps one onto the other at the boundary.",
+      "description": "Sort key for [`Command::SetSort`].\n\nWire-level mirror of `helm_core::listing::SortKey` — kept as a distinct enum (not shared) because helm-api and helm-core are separate namespaces: helm-api must not leak the engine's internal type across the frontend boundary, and helm-core must not take on a serde/schemars dependency on the wire format just to be queried. `helm_core::dispatch` maps one onto the other at the boundary.",
       "oneOf": [
         {
           "type": "string",
@@ -275,6 +675,47 @@ expression: rendered
         }
       ]
     },
+    "TabSnapshot": {
+      "description": "One tab's summary within [`PaneSnapshot`] — answers part of [`Query::Workspace`].",
+      "type": "object",
+      "required": [
+        "path",
+        "sort_direction",
+        "sort_key",
+        "tab",
+        "total"
+      ],
+      "properties": {
+        "filter": {
+          "description": "The active filter pattern, if any.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "path": {
+          "type": "string"
+        },
+        "sort_direction": {
+          "$ref": "#/definitions/SortDirection"
+        },
+        "sort_key": {
+          "$ref": "#/definitions/SortKey"
+        },
+        "tab": {
+          "description": "This tab's stable identity — the value a later `Query::ListWindow` names to read its rows.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "total": {
+          "description": "The tab's active-view entry count (post filter) — the same count `WindowResult.total` reports for this tab.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        }
+      }
+    },
     "WindowResult": {
       "description": "Bounded listing window returned for [`Query::ListWindow`].\n\n`rows.len()` MUST NOT exceed the requested `len` (enforced by core).",
       "type": "object",
@@ -284,6 +725,15 @@ expression: rendered
         "total"
       ],
       "properties": {
+        "cursor_index": {
+          "description": "The cursor's position in the CURRENT VIEW (post sort and filter) — not an `EntryId`, and not an offset within `rows`. `None` when there is no cursor, or its entry is not in the active view right now (e.g. filtered out). Always `None` from the listing engine/session layer alone — a real cursor position is decorated in by `helm_core::workspace::Tab::query_window`, same as [`Row::selected`].",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        },
         "generation": {
           "description": "The listing's current generation counter (see `helm_core::ListingSession::generation`). `0` when the window was produced with no session context (e.g. `ListingTable::query_window` called directly, outside a `ListingSession`) — a real session always overwrites this with its own monotonically increasing counter.",
           "type": "integer",
@@ -300,6 +750,26 @@ expression: rendered
           "type": "integer",
           "format": "uint64",
           "minimum": 0.0
+        }
+      }
+    },
+    "WorkspaceSnapshot": {
+      "description": "The workspace's whole pane/tab structure — answers [`Query::Workspace`].\n\nBounded by tab count, never by directory size (ADR-0002): however large either tab's directory is, this carries exactly two [`PaneSnapshot`]s, each with as many [`TabSnapshot`]s as that column has open tabs.",
+      "type": "object",
+      "required": [
+        "active_side",
+        "left",
+        "right"
+      ],
+      "properties": {
+        "active_side": {
+          "$ref": "#/definitions/PaneSide"
+        },
+        "left": {
+          "$ref": "#/definitions/PaneSnapshot"
+        },
+        "right": {
+          "$ref": "#/definitions/PaneSnapshot"
         }
       }
     }

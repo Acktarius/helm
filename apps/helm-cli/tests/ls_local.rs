@@ -181,11 +181,24 @@ fn ls_parent_dotdot_lists_parent_directory() {
 }
 
 /// Fix-round brief finding 2: a directory whose own NAME is non-UTF-8 must
-/// still list successfully — `query_window_output` renders the session's
-/// path lossily onto the wire, and `helm_core::handle_query` must accept a
-/// query addressed by that same lossy rendering rather than rejecting it
-/// with a self-contradictory `PathMismatch` (see `crates/helm-core/src/
-/// dispatch.rs`'s `handle_query` doc comment for the full reasoning).
+/// still list successfully.
+///
+/// Originally written to pin a since-retired hazard: `query_window_output`
+/// used to build a wire-level `Query::ListWindow` addressed by the
+/// session's LOSSILY-rendered path, and `helm_core::handle_query` had to
+/// accept a query addressed by that same lossy rendering rather than
+/// reject it with a self-contradictory `PathMismatch` (two renderings of
+/// the same non-UTF-8 path can look identical yet compare unequal once
+/// re-parsed). Group 7's fix round moved `ls`/`sort`/`filter` off that wire
+/// path entirely — `query_window_output` now calls
+/// `ListingSession::query_window` directly, with no path constructed,
+/// rendered, or compared at all, so that specific hazard is structurally
+/// unreachable here now (see that function's doc comment). What this test
+/// still guards: `VPath::from_os_path`'s lossy handling of a non-UTF-8 OS
+/// path segment, through `resolve_local_path`/`open_local_session`, to a
+/// real `ListingSession` enumerating and answering a window query — the
+/// end-to-end real-disk path for a directory whose name itself isn't valid
+/// UTF-8.
 #[test]
 #[cfg(unix)]
 fn ls_non_utf8_directory_name_lists_successfully() {

@@ -56,15 +56,15 @@
 
 ## 7. helm-api v2
 
-- [ ] 7.1 Add opaque `PaneId` and `TabId` types and re-address `Query::ListWindow` by tab (**BREAKING**)
-- [ ] 7.2 Add `selected` to `Row` and `cursor_index` to `WindowResult`; make the listing table emit selection-neutral defaults and the session layer decorate windows
-- [ ] 7.3 Add `Command::Execute { id, args }` and implement `Command::Navigate`, replacing its `Unsupported` error and updating the test that pinned it
-- [ ] 7.4 Add `Query::Workspace` (pane/tab structure with per-tab path, sort, filter, counts) and `Query::Commands` (registry with bindings)
-- [ ] 7.5 Add serde/schemars `ApiError` with conversions from `CoreError`; test round-trip equality and that a failing command surfaces an actionable error
-- [ ] 7.6 Tag events with their originating pane and tab
-- [ ] 7.7 Add a test asserting the public API surface is plain serializable data — no handles, pointers, shared memory, or callbacks (risk R8 / ADR-0004)
-- [ ] 7.8 Add a test proving a consumer that misses an event recovers current state by re-querying
-- [ ] 7.9 Update the `helm-api` schema snapshot to v2 in this change and confirm the guard fails on unreviewed drift
+- [x] 7.1 Add opaque `PaneId` and `TabId` types and re-address `Query::ListWindow` by tab (**BREAKING**) — resolved as `helm_api::PaneSide` (moved from `helm-core`) + new `helm_api::TabId`, re-exported by `helm-core`, not a second parallel type
+- [x] 7.2 Add `selected` to `Row` and `cursor_index` to `WindowResult`; make the listing table emit selection-neutral defaults and the session layer decorate windows
+- [x] 7.3 Add `Command::Execute { id, args }` and implement `Command::Navigate`, replacing its `Unsupported` error and updating the test that pinned it
+- [x] 7.4 Add `Query::Workspace` (pane/tab structure with per-tab path, sort, filter, counts) and `Query::Commands` (registry with bindings)
+- [x] 7.5 Add serde/schemars `ApiError` with conversions from `CoreError`; test round-trip equality and that a failing command surfaces an actionable error
+- [x] 7.6 Tag events with their originating pane and tab
+- [x] 7.7 Add a test asserting the public API surface is plain serializable data — no handles, pointers, shared memory, or callbacks (risk R8 / ADR-0004)
+- [x] 7.8 Add a test proving a consumer that misses an event recovers current state by re-querying
+- [x] 7.9 Update the `helm-api` schema snapshot to v2 in this change and confirm the guard fails on unreviewed drift
 
 ## 8. helm-cli wiring
 

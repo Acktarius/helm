@@ -131,6 +131,7 @@ mod tests {
                 is_symlink: false,
                 is_hidden: false,
                 mtime: None,
+                selected: false,
             })
             .collect();
         let table = ListingTable::from_rows(rows);

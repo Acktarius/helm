@@ -182,7 +182,7 @@ impl Workspace {
 
         let mut open_tab = |side: PaneSide, path: VPath| -> Result<Tab> {
             let session = open_session(&mounts, &path, &clock)?;
-            let id = TabId(next_tab_id);
+            let id = TabId::new(next_tab_id);
             next_tab_id += 1;
             bus.spawn_pump(side, id, session.events());
             Ok(Tab::new(id, path, session))
@@ -251,9 +251,26 @@ impl Workspace {
 
     /// Hand out a fresh, never-reused [`TabId`].
     fn alloc_tab_id(&mut self) -> TabId {
-        let id = TabId(self.next_tab_id);
+        let id = TabId::new(self.next_tab_id);
         self.next_tab_id += 1;
         id
+    }
+
+    /// Find the tab with stable identity `id`, searching both pane columns.
+    ///
+    /// `TabId`s are unique workspace-wide (minted from one shared monotonic
+    /// counter — see [`Self::alloc_tab_id`]), so at most one tab ever
+    /// matches. Task 7.1: this is how `crate::dispatch::handle_query`
+    /// answers a `Query::ListWindow` addressed by `TabId` instead of path —
+    /// two tabs open on the same directory are told apart by which `TabId`
+    /// a caller names, not by searching for a matching path.
+    pub fn find_tab(&self, id: TabId) -> Option<&Tab> {
+        for side in [PaneSide::Left, PaneSide::Right] {
+            if let Some(tab) = self.column(side).tabs().iter().find(|tab| tab.id() == id) {
+                return Some(tab);
+            }
+        }
+        None
     }
 }
 
