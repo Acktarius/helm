@@ -224,6 +224,9 @@ impl VfsProvider for LocalProvider {
             delete: false,
             rename: false,
             watch: true,
+            // Write is not implemented here yet (task group 6), so there is
+            // nothing to promise atomic publication for.
+            atomic_publish: false,
         }
     }
 

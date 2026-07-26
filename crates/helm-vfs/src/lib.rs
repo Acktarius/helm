@@ -18,9 +18,10 @@ pub use local::LocalProvider;
 pub use mount::MountTable;
 pub use name::VfsName;
 pub use provider::{
-    unsupported, AsyncReadHandle, AsyncWriteHandle, Capabilities, DeleteMode, DirEntry, FileType,
-    ListOptions, ListingStream, Metadata, TargetKind, TryRecvResult, VfsProvider, WatchEvent,
-    WatchEventKind, WatchGuard, WatchSender, WatchStream, WriteOptions,
+    unsupported, Capabilities, DeleteMode, DirEntry, FileType, ListOptions, ListingStream,
+    Metadata, ReadHandle, ReadSource, RenameOptions, TargetKind, TryRecvResult, VfsProvider,
+    WatchEvent, WatchEventKind, WatchGuard, WatchSender, WatchStream, WriteHandle, WriteOptions,
+    WriteSink,
 };
 pub use vpath::{VPath, VPathError};
 
@@ -37,6 +38,49 @@ mod provider_tests {
         }
     }
 
+    /// Call every optional [`VfsProvider`] method on `provider`, pairing each
+    /// outcome with the [`Capabilities`] flag that claims to govern it.
+    ///
+    /// Shared by the two obligation tests below (and deliberately exhaustive
+    /// over the trait's optional methods) so that adding a method without
+    /// deciding what its flag means fails to compile here first.
+    fn capability_outcomes(
+        provider: &dyn VfsProvider,
+        path: &VPath,
+    ) -> Vec<(&'static str, bool, Result<()>)> {
+        let caps = provider.capabilities();
+        vec![
+            (
+                "list",
+                caps.list,
+                provider.list(path, ListOptions::default()).map(|_| ()),
+            ),
+            (
+                "metadata",
+                caps.metadata,
+                provider.metadata(path).map(|_| ()),
+            ),
+            ("read", caps.read, provider.read(path).map(|_| ())),
+            (
+                "write",
+                caps.write,
+                provider.write(path, WriteOptions::default()).map(|_| ()),
+            ),
+            ("mkdir", caps.mkdir, provider.mkdir(path)),
+            (
+                "delete",
+                caps.delete,
+                provider.delete(path, DeleteMode::Single),
+            ),
+            (
+                "rename",
+                caps.rename,
+                provider.rename(path, path, RenameOptions::default()),
+            ),
+            ("watch", caps.watch, provider.watch(path).map(|_| ())),
+        ]
+    }
+
     /// EVERY optional [`VfsProvider`] method must default to
     /// [`VfsError::Unsupported`] naming itself — never `Ok`, never a panic.
     ///
@@ -50,7 +94,7 @@ mod provider_tests {
         let p = StubProvider;
         let path = VPath::parse("/").expect("root");
 
-        fn expect_unsupported<T>(result: Result<T>, op: &str) {
+        for (op, _flag, result) in capability_outcomes(&p, &path) {
             match result {
                 Err(VfsError::Unsupported { op: reported }) => assert_eq!(
                     reported, op,
@@ -60,15 +104,40 @@ mod provider_tests {
                 Ok(_) => panic!("the default {op:?} impl must not report success"),
             }
         }
+    }
 
-        expect_unsupported(p.list(&path, ListOptions::default()), "list");
-        expect_unsupported(p.metadata(&path), "metadata");
-        expect_unsupported(p.read(&path), "read");
-        expect_unsupported(p.write(&path, WriteOptions::default()), "write");
-        expect_unsupported(p.mkdir(&path), "mkdir");
-        expect_unsupported(p.delete(&path, DeleteMode::Single), "delete");
-        expect_unsupported(p.rename(&path, &path), "rename");
-        expect_unsupported(p.watch(&path), "watch");
+    /// Task 1.3: a `Capabilities` flag is an obligation, not documentation.
+    /// A flag reported `false` must make its operation return
+    /// `Unsupported` — that is what lets a caller tell "this provider cannot"
+    /// from "this attempt failed" without matching on error text.
+    ///
+    /// Checked here against the all-`false` default provider; the mirror
+    /// assertion for flags reported `true` runs against `FakeVfs` in
+    /// `helm-testkit` (and, once it exists, against every provider in the
+    /// shared conformance suite).
+    #[test]
+    fn a_false_capability_flag_obliges_its_operation_to_refuse() {
+        let p = StubProvider;
+        let path = VPath::parse("/").expect("root");
+        let caps = p.capabilities();
+
+        assert_eq!(
+            caps,
+            Capabilities::default(),
+            "this test's subject is the all-false provider"
+        );
+        assert!(
+            !caps.atomic_publish,
+            "a provider that does not write cannot promise atomic publish"
+        );
+
+        for (op, flag, result) in capability_outcomes(&p, &path) {
+            assert!(!flag, "{op}: expected a false flag on the stub provider");
+            assert!(
+                matches!(result, Err(VfsError::Unsupported { .. })),
+                "{op}: a false capability flag must yield Unsupported, got {result:?}"
+            );
+        }
     }
 
     /// The `Debug` impls on the VFS handle types are hand-written

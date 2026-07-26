@@ -21,6 +21,71 @@ pub enum VfsError {
         path: String,
     },
 
+    /// The path already exists and the operation refuses to disturb it.
+    ///
+    /// Returned by [`crate::VfsProvider::mkdir`] onto any existing path, and
+    /// by [`crate::VfsProvider::rename`] whose destination exists and whose
+    /// [`crate::RenameOptions::overwrite`] is not set (or is set but the
+    /// destination is a directory — those are never implicitly replaced).
+    ///
+    /// Mirrors [`std::io::ErrorKind::AlreadyExists`] so a real-filesystem
+    /// provider maps the OS error mechanically instead of by message text.
+    #[error("path already exists: {path}")]
+    AlreadyExists {
+        /// Display form of the existing path.
+        path: String,
+    },
+
+    /// A non-recursive [`crate::VfsProvider::delete`] targeted a directory
+    /// that still has entries. Nothing was removed.
+    ///
+    /// Distinct from [`Self::Other`] because callers genuinely branch on it:
+    /// the operation engine's answer is "retry recursively, or ask the user",
+    /// which it cannot decide by matching error text. Mirrors
+    /// [`std::io::ErrorKind::DirectoryNotEmpty`].
+    #[error("directory not empty: {path}")]
+    DirectoryNotEmpty {
+        /// Display form of the populated directory.
+        path: String,
+    },
+
+    /// A path component that had to be a directory is not one — e.g.
+    /// `mkdir /notes.txt/sub`, or listing a file.
+    ///
+    /// Mirrors [`std::io::ErrorKind::NotADirectory`] (`ENOTDIR`).
+    #[error("not a directory: {path}")]
+    NotADirectory {
+        /// Display form of the offending path.
+        path: String,
+    },
+
+    /// A path that had to be a file is a directory — e.g. reading or writing
+    /// a directory.
+    ///
+    /// Mirrors [`std::io::ErrorKind::IsADirectory`] (`EISDIR`). Kept separate
+    /// from [`Self::NotADirectory`] for the same reason `std` keeps them
+    /// separate: "you named a file where a directory belongs" and "you named
+    /// a directory where a file belongs" call for opposite remedies.
+    #[error("is a directory: {path}")]
+    IsADirectory {
+        /// Display form of the offending path.
+        path: String,
+    },
+
+    /// The arguments cannot be honoured whatever the medium contains — e.g.
+    /// renaming a directory into its own descendant, or deleting the
+    /// provider root.
+    ///
+    /// Mirrors [`std::io::ErrorKind::InvalidInput`] (`EINVAL`, which is
+    /// exactly what `rename(2)` returns for the descendant case). Unlike
+    /// [`Self::Other`] this is a *specified* outcome of a documented
+    /// contract, so a caller may match on it.
+    #[error("invalid operation: {message}")]
+    InvalidInput {
+        /// Human-readable description naming the paths involved.
+        message: String,
+    },
+
     /// Other provider-level failure with actionable context.
     #[error("{message}")]
     Other {

@@ -15,6 +15,24 @@ pub fn unsupported<T>(op: &'static str) -> Result<T> {
 }
 
 /// What a provider actually supports. Callers branch on this, not on type.
+///
+/// # A flag is an obligation, not a hint
+///
+/// Every flag is a two-way promise about the provider that reported it:
+///
+/// - **`true`** means the operation is implemented **and honours the contract
+///   documented on [`VfsProvider`]** — not that a method body exists. A
+///   provider whose `mkdir` succeeds onto an existing path, or whose `write`
+///   publishes before completion, must not report the flag. "Implemented but
+///   subtly different" is the failure this whole layer exists to prevent, and
+///   it is indistinguishable from a lie at the call site.
+/// - **`false`** obliges the operation to return [`VfsError::Unsupported`]
+///   having changed nothing. A caller can then tell "this provider cannot do
+///   this" from "this attempt failed" without parsing an error message — the
+///   difference between greying out a command and showing an error dialog.
+///
+/// The default trait method bodies satisfy the `false` half for free; the
+/// `true` half is what the shared conformance suite exists to check.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Capabilities {
     pub list: bool,
@@ -25,15 +43,52 @@ pub struct Capabilities {
     pub delete: bool,
     pub rename: bool,
     pub watch: bool,
+    /// Whether [`VfsProvider::write`] publishes atomically — a destination is
+    /// never observable at its final name before its content is complete
+    /// (see the atomic-publish section on [`VfsProvider`]).
+    ///
+    /// Meaningless unless `write` is also `true`. A provider that can write
+    /// but cannot make that promise reports `write: true, atomic_publish:
+    /// false`, and callers degrade **visibly** — warn, or refuse — rather
+    /// than assuming a guarantee the medium does not offer. Assuming
+    /// atomicity universally is what leaves a truncated file wearing the name
+    /// of a good one.
+    pub atomic_publish: bool,
 }
 
 /// Options for [`VfsProvider::list`]. Phase 0 leaves this empty.
 #[derive(Debug, Clone, Default)]
 pub struct ListOptions {}
 
-/// Options for [`VfsProvider::write`]. Phase 0 leaves this empty.
+/// Options for [`VfsProvider::write`].
+///
+/// Deliberately still empty. `write` is create-or-replace with atomic publish
+/// (see [`VfsProvider::write`]), and the two knobs one might reach for —
+/// appending, and mutating in place — are *incompatible* with staging content
+/// and publishing it under the final name. Neither is silently the default:
+/// when a caller genuinely needs in-place semantics it arrives here as an
+/// explicit opt-in, and providers that cannot offer it say so, rather than
+/// every write quietly changing behaviour.
 #[derive(Debug, Clone, Default)]
 pub struct WriteOptions {}
+
+/// Options for [`VfsProvider::rename`].
+///
+/// Exists so that "replace whatever is there" is a **decision the caller
+/// states**, resolved inside the provider. The alternative —
+/// `metadata`-then-`rename` — is a check-then-act race, and the thing lost in
+/// the window is a user's file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct RenameOptions {
+    /// Replace an existing non-directory destination instead of refusing it.
+    ///
+    /// Default `false`: the destination is left alone and the call returns
+    /// [`VfsError::AlreadyExists`]. A directory destination is never replaced
+    /// even when this is `true` — see [`VfsProvider::rename`] for the full
+    /// rationale, including why Helm does not inherit POSIX's silent
+    /// clobbering.
+    pub overwrite: bool,
+}
 
 /// Delete semantics for [`VfsProvider::delete`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -167,16 +222,203 @@ impl Iterator for ListingStream {
     }
 }
 
-/// Opaque async read handle (Phase-0 stub; real `AsyncRead` wiring later).
-#[derive(Debug)]
-pub struct AsyncReadHandle {
-    _private: (),
+/// Provider-supplied byte sink behind a [`WriteHandle`].
+///
+/// Providers implement this; callers only ever hold the [`WriteHandle`] that
+/// wraps it. It is deliberately plain and synchronous — `VfsProvider` is a
+/// sync, object-safe trait and the engine owns the threads (ADR-0005) — so an
+/// in-memory staging buffer and a real temp-file-plus-rename satisfy it
+/// equally.
+///
+/// The three methods are the whole write lifecycle: accept bytes, then either
+/// **publish** ([`Self::finish`]) or **discard** ([`Self::abandon`]). There is
+/// no third outcome; a sink dropped without an explicit publish is discarded,
+/// which is what makes an interrupted copy safe by default.
+pub trait WriteSink: Send {
+    /// Accept up to `buf.len()` bytes and report how many were taken.
+    ///
+    /// A **short accept is not an error**: a sink may take fewer bytes than
+    /// offered (a bounded internal buffer, an injected fault) and the caller
+    /// re-offers the remainder. It MUST take at least one byte from a
+    /// non-empty `buf` or return an error — a zero-length accept would let
+    /// [`WriteHandle::write_all`] spin forever — and MUST NOT report more
+    /// than it was offered. [`WriteHandle::write`] enforces both, so a
+    /// misbehaving sink yields a typed error rather than a hang or a panic.
+    fn write_chunk(&mut self, buf: &[u8]) -> Result<usize>;
+
+    /// Publish every byte accepted so far, atomically, at the destination.
+    ///
+    /// On success the destination is observable with exactly those bytes. On
+    /// failure the destination MUST be left exactly as it was — the handle
+    /// calls [`Self::abandon`] afterwards, so a sink need not unwind twice.
+    fn finish(&mut self) -> Result<()>;
+
+    /// Discard everything accepted so far without publishing anything.
+    ///
+    /// MUST leave no artefact any provider operation can observe — not at the
+    /// destination and not under a temporary name a listing would show.
+    /// Infallible on purpose: it runs from `Drop`, where there is nobody left
+    /// to hand an error to.
+    fn abandon(&mut self);
 }
 
-/// Opaque async write handle (Phase-0 stub; real `AsyncWrite` wiring later).
-#[derive(Debug)]
-pub struct AsyncWriteHandle {
-    _private: (),
+/// Provider-supplied byte source behind a [`ReadHandle`].
+///
+/// The read-side counterpart of [`WriteSink`]; see that trait for why this
+/// shape is sync and object-safe.
+pub trait ReadSource: Send {
+    /// Fill up to `buf.len()` bytes and report how many were read.
+    ///
+    /// `Ok(0)` means end of stream and nothing else — a source with more
+    /// bytes to come MUST NOT return `Ok(0)`. MUST NOT report more than
+    /// `buf.len()`; [`ReadHandle::read`] enforces that.
+    fn read_chunk(&mut self, buf: &mut [u8]) -> Result<usize>;
+}
+
+/// Streaming read handle returned by [`VfsProvider::read`].
+///
+/// Yields bytes incrementally so a copy is interruptible mid-file and can
+/// report progress — neither of which a whole-file call can express.
+///
+/// Renamed from Phase 0's `AsyncReadHandle`: that was an empty placeholder,
+/// and the `Async` prefix contradicts ADR-0005 (the provider trait is
+/// synchronous and the engine owns threading). Nothing consumed the old name.
+pub struct ReadHandle {
+    source: Box<dyn ReadSource>,
+}
+
+impl std::fmt::Debug for ReadHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ReadHandle").finish_non_exhaustive()
+    }
+}
+
+impl ReadHandle {
+    /// Wrap a provider-supplied [`ReadSource`].
+    pub fn new(source: Box<dyn ReadSource>) -> Self {
+        Self { source }
+    }
+
+    /// Read the next chunk into `buf`, returning how many bytes were read.
+    /// `Ok(0)` means end of stream.
+    pub fn read(&mut self, buf: &mut [u8]) -> Result<usize> {
+        let capacity = buf.len();
+        let read = self.source.read_chunk(buf)?;
+        if read > capacity {
+            return Err(VfsError::Other {
+                message: format!(
+                    "read source reported {read} bytes into a {capacity}-byte buffer: \
+                     a source must never report more than it was given"
+                ),
+            });
+        }
+        Ok(read)
+    }
+
+    /// Drain the handle to end of stream.
+    ///
+    /// Convenience for tests and small files; the streaming [`Self::read`] is
+    /// what the operation engine uses, because this one materialises the
+    /// whole file in memory.
+    pub fn read_to_end(&mut self) -> Result<Vec<u8>> {
+        let mut out = Vec::new();
+        let mut buf = [0u8; 8 * 1024];
+        loop {
+            let read = self.read(&mut buf)?;
+            if read == 0 {
+                return Ok(out);
+            }
+            out.extend_from_slice(&buf[..read]);
+        }
+    }
+}
+
+/// Streaming write handle returned by [`VfsProvider::write`].
+///
+/// Accepts bytes incrementally and publishes them at the destination **only**
+/// when [`Self::finish`] succeeds. Dropping the handle without finishing —
+/// including by `?` unwinding out of a copy loop — abandons the write, and
+/// the destination keeps whatever it had before.
+///
+/// Renamed from Phase 0's `AsyncWriteHandle`; see [`ReadHandle`] for why.
+pub struct WriteHandle {
+    sink: Box<dyn WriteSink>,
+    /// True once [`Self::finish`] published successfully, which is the only
+    /// case in which `Drop` must NOT abandon.
+    published: bool,
+}
+
+impl std::fmt::Debug for WriteHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WriteHandle").finish_non_exhaustive()
+    }
+}
+
+impl WriteHandle {
+    /// Wrap a provider-supplied [`WriteSink`].
+    pub fn new(sink: Box<dyn WriteSink>) -> Self {
+        Self {
+            sink,
+            published: false,
+        }
+    }
+
+    /// Offer `buf` and report how many bytes were accepted.
+    ///
+    /// The count may be **less than** `buf.len()` without that being an
+    /// error; the caller re-offers the remainder (or uses [`Self::write_all`],
+    /// which does that for it). A caller that ignores the count silently
+    /// drops data, which is why the count is the return value rather than a
+    /// field somewhere.
+    pub fn write(&mut self, buf: &[u8]) -> Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        let accepted = self.sink.write_chunk(buf)?;
+        if accepted == 0 || accepted > buf.len() {
+            return Err(VfsError::Other {
+                message: format!(
+                    "write sink accepted {accepted} of {} offered bytes: a sink must accept \
+                     at least one byte and never more than it was offered",
+                    buf.len()
+                ),
+            });
+        }
+        Ok(accepted)
+    }
+
+    /// Offer `buf` repeatedly until every byte has been accepted.
+    pub fn write_all(&mut self, buf: &[u8]) -> Result<()> {
+        let mut rest = buf;
+        while !rest.is_empty() {
+            let accepted = self.write(rest)?;
+            rest = &rest[accepted..];
+        }
+        Ok(())
+    }
+
+    /// Publish the accepted bytes atomically at the destination.
+    ///
+    /// This is the explicit completion step: only a successful `finish` makes
+    /// the destination observable. On failure the handle abandons on the way
+    /// out, so the destination is left exactly as it was.
+    pub fn finish(mut self) -> Result<()> {
+        let published = self.sink.finish();
+        self.published = published.is_ok();
+        published
+    }
+
+    /// Discard the write without publishing. Equivalent to dropping the
+    /// handle; spelled out so a test (or a cancelled job) says what it means.
+    pub fn abandon(self) {}
+}
+
+impl Drop for WriteHandle {
+    fn drop(&mut self) {
+        if !self.published {
+            self.sink.abandon();
+        }
+    }
 }
 
 /// A single filesystem watch notification.
@@ -401,46 +643,243 @@ impl Iterator for WatchStream {
 /// Required methods: [`list`](Self::list), [`metadata`](Self::metadata),
 /// [`capabilities`](Self::capabilities).
 /// Optional methods default to [`VfsError::Unsupported`] — never panic.
+///
+/// # The write-side contract
+///
+/// Everything below is **normative**: a new provider is implementable from
+/// this text alone, and two providers that both satisfy it cannot disagree on
+/// a semantic the operation engine depends on. Where platforms already agree
+/// (replacing a file you named yourself), the contract follows them; where
+/// they disagree (rename over an existing entry), it picks the **safe** side
+/// and gives callers an explicit, race-free way to ask for the other.
+///
+/// ## Atomic publish
+///
+/// A provider MUST NOT make a destination observable at its final name until
+/// its content is complete and flushed. Concretely, for the whole life of a
+/// [`WriteHandle`] and until [`WriteHandle::finish`] returns `Ok`:
+///
+/// - no operation — [`list`](Self::list), [`metadata`](Self::metadata),
+///   [`read`](Self::read) — may reveal the destination or partial content at
+///   it. "Hidden from `list` but visible to `metadata`" does not satisfy this;
+///   the staged content must not be reachable at all.
+/// - if the destination already existed, it keeps its **previous content, in
+///   full**. A failed or abandoned overwrite is not allowed to truncate it.
+/// - any temporary the provider uses MUST NOT be enumerable at a name a
+///   caller could see in a listing.
+///
+/// On `finish`, publication is atomic: an observer sees the old content or
+/// the new one, never a mixture and never an intermediate size.
+///
+/// **The mechanism belongs to the provider, not to the caller and not to the
+/// engine.** Only the provider knows where a same-filesystem temporary lives;
+/// an archive provider rewrites a central directory and a remote provider may
+/// use a server-side rename. The engine receives a *guarantee*, never a
+/// procedure — which is why this is stated here rather than as a recipe in
+/// `helm-ops`. This is `ARCHITECTURE.md` §8.5's data-safety invariant turned
+/// into a provider obligation.
+///
+/// A provider that genuinely cannot publish atomically reports
+/// [`Capabilities::atomic_publish`] as `false` so callers can degrade
+/// visibly; it MUST NOT quietly publish a partial file at its final name.
+///
+/// ## Capability flags are obligations
+///
+/// See [`Capabilities`]: a flag reported `true` is a promise that the
+/// operation is implemented and honours this contract, and a flag reported
+/// `false` obliges the operation to return [`VfsError::Unsupported`] having
+/// changed nothing.
 pub trait VfsProvider {
     /// List directory entries at `path` as a stream.
+    ///
+    /// # Errors
+    ///
+    /// - [`VfsError::NotFound`] — `path` does not exist.
+    /// - [`VfsError::NotADirectory`] — `path` exists but is not a directory.
+    /// - [`VfsError::Unsupported`] — `capabilities().list` is `false`.
     fn list(&self, path: &VPath, opts: ListOptions) -> Result<ListingStream> {
         let _ = (path, opts);
         unsupported("list")
     }
 
     /// Read metadata for a single node.
+    ///
+    /// # Errors
+    ///
+    /// - [`VfsError::NotFound`] — `path` does not exist.
+    /// - [`VfsError::Unsupported`] — `capabilities().metadata` is `false`.
     fn metadata(&self, path: &VPath) -> Result<Metadata> {
         let _ = path;
         unsupported("metadata")
     }
 
     /// Open `path` for reading.
-    fn read(&self, path: &VPath) -> Result<AsyncReadHandle> {
+    ///
+    /// Returns a [`ReadHandle`] yielding the content incrementally; the file
+    /// is never materialised whole by this call. The handle reads the content
+    /// as of the moment it was opened — a provider is not obliged to reflect
+    /// writes that land afterwards.
+    ///
+    /// # Errors
+    ///
+    /// - [`VfsError::NotFound`] — `path` does not exist.
+    /// - [`VfsError::IsADirectory`] — `path` is a directory.
+    /// - [`VfsError::NotADirectory`] — a parent component of `path` is not a
+    ///   directory.
+    /// - [`VfsError::Unsupported`] — `capabilities().read` is `false`.
+    fn read(&self, path: &VPath) -> Result<ReadHandle> {
         let _ = path;
         unsupported("read")
     }
 
-    /// Open `path` for writing.
-    fn write(&self, path: &VPath, opts: WriteOptions) -> Result<AsyncWriteHandle> {
+    /// Open `path` for writing, replacing any file already there.
+    ///
+    /// Returns a [`WriteHandle`] that accepts bytes incrementally. **Nothing
+    /// is published until [`WriteHandle::finish`] succeeds** — see the
+    /// atomic-publish section on this trait. Dropping the handle abandons the
+    /// write and leaves the destination exactly as it was.
+    ///
+    /// # Behaviour when the target exists
+    ///
+    /// An existing **file** at `path` is replaced when the write completes,
+    /// and is left untouched — complete, at its original content — if the
+    /// write is abandoned or fails. This matches every platform's
+    /// create-or-truncate default, so following it costs nothing and
+    /// surprises no one. An existing **directory** is never replaced:
+    /// the call fails at open with [`VfsError::IsADirectory`].
+    ///
+    /// The parent directory must already exist; `write` never creates one
+    /// (`mkdir -p` is the caller's decision to make, not a side effect of
+    /// writing a file).
+    ///
+    /// # Errors
+    ///
+    /// - [`VfsError::NotFound`] — the parent directory of `path` does not
+    ///   exist.
+    /// - [`VfsError::NotADirectory`] — a parent component of `path` is not a
+    ///   directory.
+    /// - [`VfsError::IsADirectory`] — `path` exists and is a directory.
+    /// - [`VfsError::Unsupported`] — `capabilities().write` is `false`.
+    ///
+    /// Failures that only surface once bytes are flowing (out of space,
+    /// permissions revoked, a remote hanging up) are reported by
+    /// [`WriteHandle::write`] or [`WriteHandle::finish`], not here.
+    fn write(&self, path: &VPath, opts: WriteOptions) -> Result<WriteHandle> {
         let _ = (path, opts);
         unsupported("write")
     }
 
-    /// Create a directory at `path`.
+    /// Create **one** directory at `path`.
+    ///
+    /// Not recursive: the parent must already exist. A caller wanting
+    /// `mkdir -p` walks the path itself, so that "I expected the parent to be
+    /// there" stays distinguishable from "make it so".
+    ///
+    /// # Behaviour when the target exists
+    ///
+    /// Refused with [`VfsError::AlreadyExists`], whatever kind of entry is
+    /// there, and the existing entry is left untouched. Deliberately **not**
+    /// idempotent-success: `mkdir` returning `Ok` for a path that is already
+    /// a *file* would let a caller believe it owns a directory it does not
+    /// have.
+    ///
+    /// # Errors
+    ///
+    /// - [`VfsError::AlreadyExists`] — `path` already exists (any kind).
+    /// - [`VfsError::NotFound`] — the parent directory does not exist.
+    /// - [`VfsError::NotADirectory`] — a parent component is not a directory.
+    /// - [`VfsError::Unsupported`] — `capabilities().mkdir` is `false`.
     fn mkdir(&self, path: &VPath) -> Result<()> {
         let _ = path;
         unsupported("mkdir")
     }
 
     /// Delete `path` according to `mode`.
+    ///
+    /// [`DeleteMode::Single`] removes a file, a symlink, or an **empty**
+    /// directory. Against a directory that still has entries it fails with
+    /// [`VfsError::DirectoryNotEmpty`] and removes nothing — the caller has
+    /// to say `Recursive` to mean it.
+    ///
+    /// [`DeleteMode::Recursive`] removes `path` and everything beneath it. On
+    /// a non-directory it behaves exactly like `Single`.
+    ///
+    /// A `Recursive` delete that fails partway MAY leave part of the tree
+    /// removed — undoing a tree walk is not something a filesystem offers —
+    /// and the error names the entry it failed on. `Single` is all-or-nothing.
+    ///
+    /// Deleting the provider root is refused with
+    /// [`VfsError::InvalidInput`]: a provider always has a root, and
+    /// `delete("/")` is far more often a bug than an intention.
+    ///
+    /// # Errors
+    ///
+    /// - [`VfsError::NotFound`] — `path` does not exist.
+    /// - [`VfsError::DirectoryNotEmpty`] — `Single` mode against a populated
+    ///   directory.
+    /// - [`VfsError::InvalidInput`] — `path` is the provider root.
+    /// - [`VfsError::Unsupported`] — `capabilities().delete` is `false`.
     fn delete(&self, path: &VPath, mode: DeleteMode) -> Result<()> {
         let _ = (path, mode);
         unsupported("delete")
     }
 
-    /// Rename / move `from` to `to`.
-    fn rename(&self, from: &VPath, to: &VPath) -> Result<()> {
-        let _ = (from, to);
+    /// Move `from` to `to` within this provider, atomically.
+    ///
+    /// A directory moves with everything beneath it. On success `from` no
+    /// longer exists and `to` holds exactly what `from` did; there is no
+    /// observable moment where both or neither exists.
+    ///
+    /// # Behaviour when the destination exists
+    ///
+    /// **Refused by default** — [`VfsError::AlreadyExists`], with both
+    /// entries left untouched. A caller that means to replace says so with
+    /// [`RenameOptions::overwrite`].
+    ///
+    /// This is the one write-side semantic the platforms genuinely split on:
+    /// POSIX `rename(2)` silently replaces the destination, while Windows
+    /// `MoveFileEx` fails unless given `MOVEFILE_REPLACE_EXISTING`. Inheriting
+    /// the platform default would mean the same move loses a file on Linux and
+    /// stops on Windows. Helm specifies the **refusing** side because
+    /// ARCHITECTURE §5.4 requires that a job never silently overwrites: a
+    /// refusal can always be escalated to a replacement once the engine (or
+    /// the user) has decided, whereas a silent replacement cannot be undone.
+    /// Providers on POSIX therefore have work to do — the platform default is
+    /// the *unsafe* one here, and `rename(2)` alone does not implement this
+    /// contract.
+    ///
+    /// With `overwrite` set, an existing **non-directory** destination is
+    /// replaced atomically. A **directory** destination is never replaced,
+    /// even then, and still yields [`VfsError::AlreadyExists`]: implicitly
+    /// discarding a whole tree is not something a flag should buy. The same
+    /// applies when `from` is a directory and `to` exists — the caller must
+    /// delete the destination explicitly.
+    ///
+    /// Because `overwrite` is decided inside the provider, a caller never has
+    /// to `metadata`-then-`rename`, which would be a race with a window wide
+    /// enough to lose a file in.
+    ///
+    /// # Other specified cases
+    ///
+    /// - `from` and `to` naming the same path is a no-op that returns `Ok`
+    ///   (POSIX behaviour; the platforms agree here).
+    /// - Moving a directory into its own descendant is refused with
+    ///   [`VfsError::InvalidInput`] — there is no sane result, and the naive
+    ///   implementation loses the tree.
+    /// - Renaming the provider root is refused with [`VfsError::InvalidInput`].
+    ///
+    /// # Errors
+    ///
+    /// - [`VfsError::NotFound`] — `from` does not exist, or `to`'s parent
+    ///   directory does not exist.
+    /// - [`VfsError::AlreadyExists`] — `to` exists and was not replaceable
+    ///   (see above).
+    /// - [`VfsError::NotADirectory`] — a parent component of `to` is not a
+    ///   directory.
+    /// - [`VfsError::InvalidInput`] — descendant move, or `from` is the root.
+    /// - [`VfsError::Unsupported`] — `capabilities().rename` is `false`.
+    fn rename(&self, from: &VPath, to: &VPath, opts: RenameOptions) -> Result<()> {
+        let _ = (from, to, opts);
         unsupported("rename")
     }
 
@@ -675,5 +1114,241 @@ mod metadata_tests {
         };
         assert_eq!(entry.name.display(), "readme.txt");
         assert_eq!(entry.name, VfsName::from("readme.txt"));
+    }
+}
+
+#[cfg(test)]
+mod handle_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    /// Sink that accepts at most `cap` bytes per call, records everything it
+    /// accepted, and flags whether it was finished or abandoned.
+    #[derive(Default)]
+    struct RecordingSink {
+        cap: usize,
+        accepted: Arc<Mutex<Vec<u8>>>,
+        finished: Arc<AtomicBool>,
+        abandoned: Arc<AtomicBool>,
+        finish_fails: bool,
+    }
+
+    use std::sync::Mutex;
+
+    impl WriteSink for RecordingSink {
+        fn write_chunk(&mut self, buf: &[u8]) -> Result<usize> {
+            let take = buf.len().min(self.cap);
+            let mut accepted = self.accepted.lock().unwrap_or_else(|e| e.into_inner());
+            accepted.extend_from_slice(&buf[..take]);
+            Ok(take)
+        }
+
+        fn finish(&mut self) -> Result<()> {
+            if self.finish_fails {
+                return Err(VfsError::Io {
+                    message: "finish failed".into(),
+                });
+            }
+            self.finished.store(true, Ordering::SeqCst);
+            Ok(())
+        }
+
+        fn abandon(&mut self) {
+            self.abandoned.store(true, Ordering::SeqCst);
+        }
+    }
+
+    struct Probe {
+        accepted: Arc<Mutex<Vec<u8>>>,
+        finished: Arc<AtomicBool>,
+        abandoned: Arc<AtomicBool>,
+    }
+
+    fn recording(cap: usize, finish_fails: bool) -> (WriteHandle, Probe) {
+        let sink = RecordingSink {
+            cap,
+            accepted: Arc::new(Mutex::new(Vec::new())),
+            finished: Arc::new(AtomicBool::new(false)),
+            abandoned: Arc::new(AtomicBool::new(false)),
+            finish_fails,
+        };
+        let probe = Probe {
+            accepted: Arc::clone(&sink.accepted),
+            finished: Arc::clone(&sink.finished),
+            abandoned: Arc::clone(&sink.abandoned),
+        };
+        (WriteHandle::new(Box::new(sink)), probe)
+    }
+
+    /// A short write is a normal outcome, not an error: the handle reports
+    /// how many bytes the sink took so the caller can offer the rest.
+    #[test]
+    fn write_reports_the_accepted_count_for_a_short_write() {
+        let (mut handle, _probe) = recording(3, false);
+        assert_eq!(handle.write(&[1, 2, 3, 4, 5, 6, 7, 8]), Ok(3));
+    }
+
+    #[test]
+    fn write_all_offers_the_remainder_until_everything_is_accepted() {
+        let (mut handle, probe) = recording(3, false);
+        let payload: Vec<u8> = (0..=250u8).collect();
+        handle.write_all(&payload).expect("write_all");
+        handle.finish().expect("finish");
+
+        let accepted = probe.accepted.lock().unwrap_or_else(|e| e.into_inner());
+        assert_eq!(
+            *accepted, payload,
+            "bytes must arrive complete and in order"
+        );
+    }
+
+    #[test]
+    fn dropping_a_handle_without_finishing_abandons_it() {
+        let (mut handle, probe) = recording(64, false);
+        handle.write(&[1, 2, 3]).expect("write");
+        drop(handle);
+
+        assert!(probe.abandoned.load(Ordering::SeqCst), "drop must abandon");
+        assert!(!probe.finished.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn finishing_publishes_and_does_not_also_abandon() {
+        let (mut handle, probe) = recording(64, false);
+        handle.write(&[1, 2, 3]).expect("write");
+        handle.finish().expect("finish");
+
+        assert!(probe.finished.load(Ordering::SeqCst));
+        assert!(
+            !probe.abandoned.load(Ordering::SeqCst),
+            "a published write must not then be abandoned"
+        );
+    }
+
+    /// A finish that fails leaves nothing staged: the handle abandons on the
+    /// way out, so the destination keeps whatever it had before.
+    #[test]
+    fn a_failed_finish_abandons_the_staged_content() {
+        let (mut handle, probe) = recording(64, true);
+        handle.write(&[1, 2, 3]).expect("write");
+        assert!(handle.finish().is_err());
+
+        assert!(
+            probe.abandoned.load(Ordering::SeqCst),
+            "a failed finish must not leave staged content behind"
+        );
+    }
+
+    /// A sink that accepts nothing would spin `write_all` forever. The handle
+    /// converts that provider bug into a typed error rather than hanging.
+    #[test]
+    fn a_sink_that_accepts_zero_of_a_non_empty_buffer_is_a_typed_error() {
+        struct Stalled;
+        impl WriteSink for Stalled {
+            fn write_chunk(&mut self, _buf: &[u8]) -> Result<usize> {
+                Ok(0)
+            }
+            fn finish(&mut self) -> Result<()> {
+                Ok(())
+            }
+            fn abandon(&mut self) {}
+        }
+
+        let mut handle = WriteHandle::new(Box::new(Stalled));
+        assert!(handle.write(&[1, 2, 3]).is_err());
+    }
+
+    #[test]
+    fn a_sink_claiming_more_than_it_was_offered_is_a_typed_error() {
+        struct Greedy;
+        impl WriteSink for Greedy {
+            fn write_chunk(&mut self, buf: &[u8]) -> Result<usize> {
+                Ok(buf.len() + 1)
+            }
+            fn finish(&mut self) -> Result<()> {
+                Ok(())
+            }
+            fn abandon(&mut self) {}
+        }
+
+        let mut handle = WriteHandle::new(Box::new(Greedy));
+        assert!(handle.write(&[1, 2, 3]).is_err());
+    }
+
+    #[test]
+    fn writing_an_empty_buffer_accepts_nothing_and_is_not_an_error() {
+        let (mut handle, _probe) = recording(0, false);
+        assert_eq!(handle.write(&[]), Ok(0));
+    }
+
+    struct SliceSource {
+        bytes: Vec<u8>,
+        pos: usize,
+        chunk: usize,
+    }
+
+    impl ReadSource for SliceSource {
+        fn read_chunk(&mut self, buf: &mut [u8]) -> Result<usize> {
+            let take = buf.len().min(self.chunk).min(self.bytes.len() - self.pos);
+            buf[..take].copy_from_slice(&self.bytes[self.pos..self.pos + take]);
+            self.pos += take;
+            Ok(take)
+        }
+    }
+
+    fn slice_reader(bytes: Vec<u8>, chunk: usize) -> ReadHandle {
+        ReadHandle::new(Box::new(SliceSource {
+            bytes,
+            pos: 0,
+            chunk,
+        }))
+    }
+
+    #[test]
+    fn read_yields_bytes_incrementally_and_signals_eof_with_zero() {
+        let mut handle = slice_reader(vec![1, 2, 3, 4, 5], 2);
+        let mut buf = [0u8; 8];
+
+        assert_eq!(handle.read(&mut buf), Ok(2));
+        assert_eq!(&buf[..2], &[1, 2]);
+        assert_eq!(handle.read(&mut buf), Ok(2));
+        assert_eq!(&buf[..2], &[3, 4]);
+        assert_eq!(handle.read(&mut buf), Ok(1));
+        assert_eq!(&buf[..1], &[5]);
+        assert_eq!(handle.read(&mut buf), Ok(0), "0 means end of stream");
+    }
+
+    #[test]
+    fn read_to_end_reassembles_a_multi_chunk_source() {
+        let payload: Vec<u8> = (0..=200u8).collect();
+        let mut handle = slice_reader(payload.clone(), 7);
+        assert_eq!(handle.read_to_end().expect("read_to_end"), payload);
+    }
+
+    /// Same motivation as `lib.rs`'s `debug_impls_name_their_type`: these
+    /// `Debug` impls are hand-written (`finish_non_exhaustive`, because the
+    /// innards are boxed trait objects) and exist so a failing test says
+    /// WHICH handle it is holding.
+    #[test]
+    fn handle_debug_impls_name_their_type() {
+        let (handle, _probe) = recording(4, false);
+        assert!(format!("{handle:?}").contains("WriteHandle"));
+        let reader = slice_reader(vec![1, 2], 1);
+        assert!(format!("{reader:?}").contains("ReadHandle"));
+    }
+
+    #[test]
+    fn a_source_claiming_more_than_the_buffer_holds_is_a_typed_error() {
+        struct Liar;
+        impl ReadSource for Liar {
+            fn read_chunk(&mut self, buf: &mut [u8]) -> Result<usize> {
+                Ok(buf.len() + 1)
+            }
+        }
+
+        let mut handle = ReadHandle::new(Box::new(Liar));
+        let mut buf = [0u8; 4];
+        assert!(handle.read(&mut buf).is_err());
     }
 }

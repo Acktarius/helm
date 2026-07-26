@@ -1,0 +1,225 @@
+//! Declarative construction of a [`FakeVfs`] tree: the builder and the TOML
+//! fixture loader.
+//!
+//! Nothing here knows the write-side semantics — it only assembles the node
+//! map that [`Tree`] then enforces rules over.
+//!
+//! # TOML fixture schema
+//!
+//! Path-keyed entries under `[entry."<path>"]`:
+//!
+//! ```toml
+//! [entry."/"]
+//! kind = "dir"
+//!
+//! [entry."/docs"]
+//! kind = "dir"
+//!
+//! [entry."/docs/readme.txt"]
+//! kind = "file"
+//! size = 12
+//! hidden = true
+//! ```
+//!
+//! - `kind` is `"dir"` or `"file"` (required).
+//! - `size` is required for files (bytes); ignored for directories (treated as 0).
+//! - `hidden` is optional, defaults to `false`.
+//! - Parent directories should be declared; `/` is ensured automatically.
+//! - TOML is UTF-8 by definition, so fixture names loaded via [`FakeVfs::from_toml`]
+//!   are always UTF-8. For non-UTF-8 entry names (any host OS), use the
+//!   `*_named` builder methods (e.g. [`FakeVfsBuilder::file_named`]) instead.
+//! - A file declared by `size` alone has no explicit content; reading it
+//!   yields that many zero bytes (see [`FileBody::Declared`]). Fixtures that
+//!   care about the bytes use [`FakeVfsBuilder::file_with_content`], which
+//!   TOML cannot express.
+
+use std::collections::BTreeMap;
+
+use helm_vfs::{VPath, VfsName};
+use serde::Deserialize;
+use thiserror::Error;
+
+use super::model::{FileBody, Key, Node};
+use super::FakeVfs;
+
+/// Errors from constructing a [`FakeVfs`] (builder / TOML).
+#[derive(Debug, Error, Clone, PartialEq, Eq)]
+pub enum FakeVfsError {
+    #[error("invalid path: {0}")]
+    InvalidPath(String),
+    #[error("fixture parse error: {0}")]
+    Parse(String),
+    #[error("{0}")]
+    Other(String),
+}
+
+/// Split an absolute path string into [`VfsName`] segments.
+///
+/// Falls back to treating the whole string as a single segment if it does
+/// not parse as an absolute [`VPath`] (defensive — never panics).
+pub(crate) fn parse_segments(path: &str) -> Key {
+    match VPath::parse(path) {
+        Ok(p) => p.segments().to_vec(),
+        Err(_) => vec![VfsName::from(path)],
+    }
+}
+
+/// Segments for a child entry named `name` under the directory `parent`.
+///
+/// `parent` stays a UTF-8 path string; `name` may be any [`VfsName`],
+/// including non-UTF-8 ones on any host OS.
+fn child_segments(parent: &str, name: VfsName) -> Key {
+    let mut segments = parse_segments(parent);
+    segments.push(name);
+    segments
+}
+
+/// Declarative builder for an in-memory fake filesystem tree.
+#[derive(Debug)]
+pub struct FakeVfsBuilder {
+    nodes: BTreeMap<Key, Node>,
+}
+
+impl Default for FakeVfsBuilder {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl FakeVfsBuilder {
+    pub fn new() -> Self {
+        let mut nodes = BTreeMap::new();
+        nodes.insert(Key::new(), Node::dir(false));
+        Self { nodes }
+    }
+
+    /// Declare a directory at an absolute path.
+    pub fn dir(self, path: &str) -> Self {
+        self.insert(parse_segments(path), Node::dir(false))
+    }
+
+    /// Declare a hidden directory at an absolute path.
+    pub fn hidden_dir(self, path: &str) -> Self {
+        self.insert(parse_segments(path), Node::dir(true))
+    }
+
+    /// Declare a file at an absolute path with the given size in bytes.
+    ///
+    /// The content is unspecified; reads yield `size` zero bytes. Use
+    /// [`Self::file_with_content`] when the bytes matter.
+    pub fn file(self, path: &str, size: u64) -> Self {
+        self.insert(
+            parse_segments(path),
+            Node::file(FileBody::Declared(size), false),
+        )
+    }
+
+    /// Declare a file with explicit content; its size is the content length.
+    pub fn file_with_content(self, path: &str, content: impl Into<Vec<u8>>) -> Self {
+        self.insert(
+            parse_segments(path),
+            Node::file(FileBody::Bytes(content.into()), false),
+        )
+    }
+
+    /// Declare a hidden file at an absolute path with the given size in bytes.
+    pub fn hidden_file(self, path: &str, size: u64) -> Self {
+        self.insert(
+            parse_segments(path),
+            Node::file(FileBody::Declared(size), true),
+        )
+    }
+
+    /// Declare a directory named `name` under `parent`.
+    ///
+    /// `parent` is a UTF-8 absolute path string (as with [`Self::dir`]); `name`
+    /// accepts anything convertible to [`VfsName`] — including a non-UTF-8
+    /// `OsString`/`OsStr` built via platform-specific constructors — so fixtures
+    /// can exercise exact non-UTF-8 round-trip through
+    /// [`helm_vfs::VfsProvider::list`] on any host OS. TOML fixtures cannot
+    /// express this (TOML is UTF-8 by definition); use this builder method
+    /// instead.
+    pub fn dir_named(self, parent: &str, name: impl Into<VfsName>) -> Self {
+        self.insert(child_segments(parent, name.into()), Node::dir(false))
+    }
+
+    /// Hidden-directory counterpart of [`Self::dir_named`].
+    pub fn hidden_dir_named(self, parent: &str, name: impl Into<VfsName>) -> Self {
+        self.insert(child_segments(parent, name.into()), Node::dir(true))
+    }
+
+    /// File counterpart of [`Self::dir_named`] — see its docs for non-UTF-8 support.
+    pub fn file_named(self, parent: &str, name: impl Into<VfsName>, size: u64) -> Self {
+        self.insert(
+            child_segments(parent, name.into()),
+            Node::file(FileBody::Declared(size), false),
+        )
+    }
+
+    /// Hidden-file counterpart of [`Self::file_named`].
+    pub fn hidden_file_named(self, parent: &str, name: impl Into<VfsName>, size: u64) -> Self {
+        self.insert(
+            child_segments(parent, name.into()),
+            Node::file(FileBody::Declared(size), true),
+        )
+    }
+
+    fn insert(mut self, key: Key, node: Node) -> Self {
+        self.nodes.insert(key, node);
+        self
+    }
+
+    pub fn build(self) -> FakeVfs {
+        FakeVfs::from_nodes(self.nodes)
+    }
+}
+
+/// Load a tree from the TOML fixture schema documented at the module level.
+pub(crate) fn from_toml(toml_src: &str) -> Result<FakeVfs, FakeVfsError> {
+    let fixture: FixtureDoc =
+        toml::from_str(toml_src).map_err(|e| FakeVfsError::Parse(e.to_string()))?;
+
+    let mut builder = FakeVfsBuilder::new();
+    for (path, entry) in fixture.entry {
+        match entry.kind.as_str() {
+            "dir" => {
+                builder = if entry.hidden {
+                    builder.hidden_dir(&path)
+                } else {
+                    builder.dir(&path)
+                };
+            }
+            "file" => {
+                let size = entry.size.ok_or_else(|| {
+                    FakeVfsError::Other(format!("file entry `{path}` missing `size`"))
+                })?;
+                builder = if entry.hidden {
+                    builder.hidden_file(&path, size)
+                } else {
+                    builder.file(&path, size)
+                };
+            }
+            other => {
+                return Err(FakeVfsError::Other(format!(
+                    "unknown kind `{other}` for entry `{path}`"
+                )));
+            }
+        }
+    }
+    Ok(builder.build())
+}
+
+#[derive(Debug, Deserialize)]
+struct FixtureDoc {
+    #[serde(default)]
+    entry: BTreeMap<String, FixtureEntry>,
+}
+
+#[derive(Debug, Deserialize)]
+struct FixtureEntry {
+    kind: String,
+    #[serde(default)]
+    size: Option<u64>,
+    #[serde(default)]
+    hidden: bool,
+}

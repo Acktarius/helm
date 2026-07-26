@@ -197,11 +197,11 @@ The central abstraction. One trait, roughly:
 trait VfsProvider {
     fn list(&self, path: &VPath, opts: ListOptions) -> Result<ListingStream>;
     fn metadata(&self, path: &VPath) -> Result<Metadata>;
-    fn read(&self, path: &VPath) -> Result<Box<dyn AsyncRead>>;
-    fn write(&self, path: &VPath, opts: WriteOptions) -> Result<Box<dyn AsyncWrite>>;
+    fn read(&self, path: &VPath) -> Result<ReadHandle>;
+    fn write(&self, path: &VPath, opts: WriteOptions) -> Result<WriteHandle>;
     fn mkdir(&self, path: &VPath) -> Result<()>;
     fn delete(&self, path: &VPath, mode: DeleteMode) -> Result<()>;
-    fn rename(&self, from: &VPath, to: &VPath) -> Result<()>;
+    fn rename(&self, from: &VPath, to: &VPath, opts: RenameOptions) -> Result<()>;
     fn watch(&self, path: &VPath) -> Result<WatchStream>;      // optional capability
     fn capabilities(&self) -> Capabilities;                     // what this provider supports
 }
@@ -211,7 +211,9 @@ Design commitments:
 
 - **`VPath` is a virtual path** that can cross provider boundaries: `/home/irena/backup.zip/photos/` resolves to the zip provider mounted at that node. Entering an archive is ordinary navigation.
 - **Listings are streams**, not vectors — partial results render immediately on slow providers.
-- **Capabilities, not lowest common denominator.** Providers declare what they support (watch, write, permissions, symlinks); core and UI adapt rather than assume.
+- **Capabilities, not lowest common denominator.** Providers declare what they support (watch, write, permissions, symlinks); core and UI adapt rather than assume. A capability flag is an **obligation**: reported `true` means the operation honours the trait's documented contract, reported `false` means it returns `Unsupported` having changed nothing.
+- **Reads and writes are streaming handles**, sync and object-safe (ADR-0005). A write handle accepts bytes incrementally, reports how many it accepted, and publishes only on an explicit completion step — dropping it abandons the write. **Atomic publish is a provider obligation**: a destination is never observable at its final name until its content is complete (§8.5), and the *mechanism* belongs to the provider, since only it knows where a same-filesystem temporary lives.
+- **`rename` over an existing destination is refused by default** (`VfsError::AlreadyExists`), not silently replaced. Platforms split here — POSIX clobbers, Windows refuses — so Helm specifies the safe side and lets a caller opt into replacement via `RenameOptions::overwrite`, which is race-free in a way check-then-act is not.
 - Providers are the extension point for the future (SFTP, cloud, trash-as-directory). The trait is designed once, carefully, and versioned conservatively — this is P1's "extendibility as a founding stone" made concrete.
 
 ### 5.3 The listing engine

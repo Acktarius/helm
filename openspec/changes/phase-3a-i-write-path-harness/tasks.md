@@ -1,17 +1,17 @@
 ## 1. Write-side contract on the trait
 
-- [ ] 1.1 Document normative write-side semantics on `VfsProvider::{write, read, mkdir, delete, rename}`: atomicity, behaviour when the target exists, and which typed error each failure returns — enough to implement a new provider without reading an existing one
-- [ ] 1.2 State the atomic-publish obligation on the trait (a destination is never observable at its final name until complete and flushed) and record that the mechanism belongs to the provider
-- [ ] 1.3 Make `Capabilities` flags obligations in doc and in test: a flag reported true means the operation is implemented and honours the contract
-- [ ] 1.4 Settle and document `rename`-over-existing behaviour explicitly rather than inheriting differing platform defaults
+- [x] 1.1 Document normative write-side semantics on `VfsProvider::{write, read, mkdir, delete, rename}`: atomicity, behaviour when the target exists, and which typed error each failure returns — enough to implement a new provider without reading an existing one
+- [x] 1.2 State the atomic-publish obligation on the trait (a destination is never observable at its final name until complete and flushed) and record that the mechanism belongs to the provider
+- [x] 1.3 Make `Capabilities` flags obligations in doc and in test: a flag reported true means the operation is implemented and honours the contract
+- [x] 1.4 Settle and document `rename`-over-existing behaviour explicitly rather than inheriting differing platform defaults
 
 ## 2. FakeVfs write side
 
-- [ ] 2.1 Split `fake_vfs.rs` (already 910 lines) so the filesystem model, the fixture loader and the fault machinery are separable before adding to any of them
-- [ ] 2.2 Implement in-memory `mkdir`, `delete` (both `DeleteMode`s) and `rename` with the documented semantics; test each failure mode returns a typed error and never panics
-- [ ] 2.3 Implement in-memory `write`/`read` as streaming handles, accepting bytes incrementally
-- [ ] 2.4 Implement atomic publish in the fake: a destination appears only on completion; test that an abandoned write leaves nothing enumerable
-- [ ] 2.5 Report the implemented set honestly through `Capabilities`
+- [x] 2.1 Split `fake_vfs.rs` (already 910 lines) so the filesystem model, the fixture loader and the fault machinery are separable before adding to any of them
+- [x] 2.2 Implement in-memory `mkdir`, `delete` (both `DeleteMode`s) and `rename` with the documented semantics; test each failure mode returns a typed error and never panics
+- [x] 2.3 Implement in-memory `write`/`read` as streaming handles, accepting bytes incrementally
+- [x] 2.4 Implement atomic publish in the fake: a destination appears only on completion; test that an abandoned write leaves nothing enumerable
+- [x] 2.5 Report the implemented set honestly through `Capabilities`
 
 ## 3. Fault scheduling
 

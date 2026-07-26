@@ -255,9 +255,14 @@ fn classify(err: &CoreError) -> (helm_api::ApiErrorKind, Option<String>, Option<
 /// the variant carries one, else `None`.
 fn vfs_target(err: &VfsError) -> Option<String> {
     match err {
-        VfsError::NotFound { path } | VfsError::NoMount { path } => Some(path.clone()),
+        VfsError::NotFound { path }
+        | VfsError::NoMount { path }
+        | VfsError::AlreadyExists { path }
+        | VfsError::DirectoryNotEmpty { path }
+        | VfsError::NotADirectory { path }
+        | VfsError::IsADirectory { path } => Some(path.clone()),
         VfsError::Unsupported { op } => Some((*op).to_owned()),
-        VfsError::Other { .. } | VfsError::Io { .. } => None,
+        VfsError::InvalidInput { .. } | VfsError::Other { .. } | VfsError::Io { .. } => None,
     }
 }
 
