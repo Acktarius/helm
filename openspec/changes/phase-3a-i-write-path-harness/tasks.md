@@ -64,10 +64,10 @@
 
 ## 9. CI and integrity
 
-- [ ] 9.1 Run the conformance suite against both providers on all three OSes
-- [ ] 9.2 Extend the real-filesystem hostile-name job to cover creation, not only listing
-- [ ] 9.3 Full workspace suite, clippy `-D warnings`, `cargo fmt --check`; confirm coverage floors hold for `helm-vfs` and `helm-testkit`
-- [ ] 9.4 Verify no test writes outside a temporary directory it owns
+- [x] 9.1 Run the conformance suite against both providers on all three OSes
+- [x] 9.2 Extend the real-filesystem hostile-name job to cover creation, not only listing
+- [x] 9.3 Full workspace suite, clippy `-D warnings`, `cargo fmt --check`; confirm coverage floors hold for `helm-vfs` and `helm-testkit`
+- [x] 9.4 Verify no test writes outside a temporary directory it owns
 
 ## 10. Product loop acceptance
 

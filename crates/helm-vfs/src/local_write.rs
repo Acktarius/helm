@@ -157,6 +157,16 @@ impl StagedFile {
 }
 
 impl WriteSink for StagedFile {
+    /// # The spent-handle branches
+    ///
+    /// This method and [`Self::finish`] both answer "the file slot is empty"
+    /// with a typed error, and **neither branch is reachable through
+    /// `WriteHandle`**: `finish` and `abandon` each consume the handle, so a
+    /// caller has nothing left to call afterwards. They are boundary guards
+    /// for a trait that is public, not live paths — which is why no test
+    /// covers them and none should be written to. Answering with a panic or
+    /// an `unwrap` instead would trade an impossible error for a possible
+    /// abort.
     fn write_chunk(&mut self, buf: &[u8]) -> Result<usize> {
         let file = self.file.as_mut().ok_or_else(|| VfsError::Other {
             message: format!(

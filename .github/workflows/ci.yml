@@ -5,7 +5,9 @@
 #   - Gated (≥80%): helm-platform
 #   - Exempt (empty shells — do not pad with assertion-free tests):
 #       apps/helm-desktop, apps/helm-tui
-#   - Not gated here: helm-api, helm-testkit, helm-cli (covered by tests/snapshots;
+#   - Gated (≥90%): helm-testkit — since Phase 3A-i, which gave it the fault
+#       scheduler, the crash substrate and the write conformance suite
+#   - Not gated here: helm-api, helm-cli (covered by tests/snapshots;
 #       coverage floors apply when those crates become reliability-critical)
 #
 # Exemptions are temporary until shells gain real logic; never lower gates to
@@ -67,6 +69,16 @@ jobs:
       - name: Coverage gate (helm-platform ≥ 80%)
         run: cargo llvm-cov -p helm-platform --fail-under-lines 80 --summary-only
 
+      # helm-testkit graduated into a gated crate with Phase 3A-i. It was
+      # exempt while it was fixture scaffolding; it now carries the fault
+      # scheduler, the crash-simulation substrate and the write-side
+      # conformance suite — the machinery every data-safety claim in the
+      # engine will be argued from. A harness with untested corners cannot
+      # be evidence for anything, which is exactly the "becomes
+      # reliability-critical" trigger the header note reserved.
+      - name: Coverage gate (helm-testkit ≥ 90%)
+        run: cargo llvm-cov -p helm-testkit --fail-under-lines 90 --summary-only
+
       # -- Real-filesystem hostile matrix (spec: "WHEN CI runs on all three
       # OSes THEN the real-FS fixture tests execute (with per-OS applicability
       # skips) and pass") -- these tests already run inside the `Test` step
@@ -74,8 +86,53 @@ jobs:
       # under their own name, on all three OSes, purely so a maintainer can
       # see per-OS hostile/symlink coverage in the Actions UI without
       # scrolling the whole workspace test log.
-      - name: Hostile filenames (real FS)
+      - name: Hostile filenames (real FS, listing)
         run: cargo test -p helm-vfs --test hostile_local -- --nocapture
+
+      # Creating a hostile name is a different problem from listing one: it
+      # may be uncreatable, may be silently normalised into a different name,
+      # or may collide with an entry already there. This is the step that
+      # runs those on Windows and macOS, where the answers differ — on Linux
+      # every fixture is creatable, so Linux alone would never exercise the
+      # refusal branch at all.
+      #
+      # `--test <name>` rather than a bare name filter, deliberately: `cargo
+      # test <filter>` exits 0 when the filter matches NOTHING, so a renamed
+      # test would leave this step green over an empty run. Naming the target
+      # makes a rename a hard cargo error instead.
+      - name: Hostile filenames (real FS, creation)
+        run: cargo test -p helm-vfs --test hostile_write_local -- --nocapture
+
+      # -- The write-side conformance suite, against BOTH providers, on all
+      # three OSes. This is the step that earns the suite: a semantic FakeVfs
+      # and LocalProvider implement differently produces an engine that passes
+      # every in-memory test and corrupts real files, and only running the
+      # same cases against both can see it. The per-OS run matters just as
+      # much — case-insensitivity and reserved names are declared per platform
+      # (`Expectations`), and a wrong declaration fails the case rather than
+      # skipping it.
+      #
+      # Both targets already run inside `cargo test --workspace` above; these
+      # exist so per-OS conformance is visible in the Actions UI without
+      # scrolling the whole log, and so a failure names the suite.
+      #
+      # Neither can pass vacuously: `assert_conformant` refuses a skip as well
+      # as a failure, and both callers additionally assert the passing-case
+      # count equals the registered case count. A provider that quietly
+      # covered less would fail, not skip quietly.
+      - name: Write conformance (FakeVfs + divergent providers)
+        run: cargo test -p helm-testkit --test conformance -- --nocapture
+
+      - name: Write conformance (LocalProvider, real FS)
+        run: cargo test -p helm-vfs --test conformance_local -- --nocapture
+
+      # Atomic publish against a real disk, checked by reading the directory
+      # with `std::fs` underneath the VFS. LocalProvider hides its staging
+      # files from `list`, which is what lets it satisfy "no temporary is
+      # enumerable" — and which makes the conformance suite structurally
+      # blind to a leaked one. This is the only vantage point that can see it.
+      - name: Atomic publish (real FS)
+        run: cargo test -p helm-vfs --test local_write_atomicity -- --nocapture
 
       # Real symlinks: crates/helm-vfs/src/local.rs's `#[cfg(unix)]`
       # `symlink_*` tests, its `#[cfg(windows)]`
@@ -161,3 +218,31 @@ jobs:
       - name: Clippy (helm-cli, --no-default-features)
         if: matrix.os == 'ubuntu-latest'
         run: cargo clippy -p helm-cli --no-default-features --all-targets -- -D warnings
+
+      # -- "No test writes outside a temporary directory it owns" (task 9.4),
+      # enforced rather than audited. The suite has just run several times
+      # over in the steps above; if any test created, modified or deleted a
+      # path inside the checkout, git can see it. `target/` is gitignored, so
+      # build artefacts and the e2e scratch tree do not register.
+      #
+      # A grep-based audit of `fs::write`/`File::create` in tests was the
+      # alternative and is strictly worse: it goes stale the moment someone
+      # writes through a helper, and it cannot see a path assembled at
+      # runtime. This asks the filesystem what actually happened.
+      #
+      # It does not catch a test writing to an absolute path outside the
+      # checkout ($HOME, /tmp). Nothing here does that today — every
+      # real-filesystem test takes a `tempfile::TempDir` — and the honest
+      # statement is that this gate covers the repository, which is where a
+      # stray write would do lasting damage to a contributor's tree.
+      - name: No test wrote into the working tree
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          set -euo pipefail
+          dirty="$(git status --porcelain)"
+          if [ -n "$dirty" ]; then
+            echo "::error::a test wrote inside the checkout; every real-filesystem test must own a TempDir"
+            echo "$dirty"
+            exit 1
+          fi
+          echo "working tree clean after the full suite"

@@ -225,6 +225,36 @@ fn a_refused_finish_leaves_no_staging_file_on_the_real_disk() {
     );
 }
 
+/// A destination whose directory is not writable fails at `write`, before a
+/// single byte is offered — the commonest real write failure there is, and
+/// the one place `create_new` can genuinely fail.
+///
+/// Unix-only: Windows enforces this through ACLs rather than mode bits, and
+/// a `chmod` there does not deny the owner.
+#[cfg(unix)]
+#[test]
+fn writing_into_a_directory_that_is_not_writable_fails_before_any_bytes() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (provider, dir) = provider();
+    let locked = dir.path().join("locked");
+    fs::create_dir(&locked).expect("create");
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o555)).expect("chmod");
+
+    let err = provider
+        .write(&vp("/locked/denied.txt"), WriteOptions::default())
+        .expect_err("a read-only directory must refuse the write");
+    assert!(
+        matches!(err, VfsError::Io { .. }),
+        "expected a typed I/O error, got {err:?}"
+    );
+
+    // Restore the mode so the TempDir can remove itself, then confirm the
+    // failed write left nothing at all — not even a staging file.
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).expect("chmod back");
+    assert_eq!(real_names(&locked), Vec::<String>::new());
+}
+
 // -------------------------------------------- the original survives ---
 
 /// Task 6.4: a write that does not complete must leave the previous content
