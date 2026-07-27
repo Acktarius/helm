@@ -43,9 +43,9 @@
 
 ## 7. Write operations stay visibly absent
 
-- [ ] 7.1 Confirm write bindings resolve in core but reach no engine, and that the shell does not present them as having succeeded
-- [ ] 7.2 Test that pressing a write binding modifies nothing on disk
-- [ ] 7.3 State in the shell's own documentation that this slice is a navigator, not yet a file manager, and why
+- [x] 7.1 Confirm write bindings resolve in core but reach no engine, and that the shell does not present them as having succeeded
+- [x] 7.2 Test that pressing a write binding modifies nothing on disk
+- [x] 7.3 State in the shell's own documentation that this slice is a navigator, not yet a file manager, and why
 
 ## 8. Acceptance run
 

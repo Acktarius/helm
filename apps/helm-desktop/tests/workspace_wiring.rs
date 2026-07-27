@@ -16,6 +16,7 @@
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use helm_api::{Command, PaneSide, Query, QueryResult, WorkspaceSnapshot};
 use helm_desktop::ShellState;
@@ -41,6 +42,46 @@ fn snapshot(state: &ShellState) -> WorkspaceSnapshot {
         QueryResult::Workspace(ws) => ws,
         other => panic!("expected a workspace snapshot, got {other:?}"),
     }
+}
+
+/// Block until the active tab has finished enumerating.
+///
+/// Enumeration is asynchronous: `Workspace::new` returns before the listing
+/// has landed, and a cursor command issued against an empty view moves
+/// nothing. Without this, `cursor.down` + `nav.enter` is a race — it passed
+/// eight consecutive runs before failing, which is the worst possible
+/// failure rate because it reads as "solid" until it does not.
+///
+/// Bounded retry-poll on `WindowResult::complete`, not a sleep: a fixed sleep
+/// either flakes on a loaded machine or wastes time on a fast one
+/// (`AGENTS.md` — assert work, not wall-clock). The deadline bounds a
+/// failure; a passing run leaves as soon as the listing is complete.
+fn wait_for_listing(state: &ShellState) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while Instant::now() < deadline {
+        let ws = snapshot(state);
+        let pane = active_pane(&ws);
+        let result = state.with_workspace(|w, reg, km| {
+            helm_core::handle_query(
+                Some(w),
+                reg,
+                km,
+                Query::ListWindow {
+                    tab: pane.active_tab,
+                    offset: 0,
+                    len: 1,
+                },
+            )
+            .expect("list window")
+        });
+        if let QueryResult::Window(window) = result {
+            if window.complete && window.total > 0 {
+                return;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    panic!("the active tab never finished enumerating within 30s");
 }
 
 /// Run a registered command by id — what a keystroke turns into.
@@ -114,6 +155,7 @@ fn a_navigation_command_moves_only_the_active_pane() {
 
     // Move the cursor onto a directory and enter it. `cursor.down` from the
     // top lands on the first entry; dirs sort first, so it is a directory.
+    wait_for_listing(&state);
     execute(&state, "cursor.down");
     execute(&state, "nav.enter");
 
@@ -149,6 +191,7 @@ fn switching_panes_retargets_the_next_command() {
     // wrong one.
     let second_side = switched.active_side;
     let untouched_before = active_path(&switched, first_side);
+    wait_for_listing(&state);
     execute(&state, "cursor.down");
     execute(&state, "nav.enter");
 
@@ -229,6 +272,7 @@ fn navigating_one_tab_leaves_the_others_alone() {
         "there must be a sibling to check"
     );
 
+    wait_for_listing(&state);
     execute(&state, "cursor.down");
     execute(&state, "nav.enter");
 

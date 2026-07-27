@@ -173,3 +173,62 @@ launch, render, query, measure — and is the only gate that can see the half
 of this application the Rust suite cannot. It is worth treating as
 load-bearing rather than as a nice-to-have, and worth extending to cover the
 event path specifically.
+
+---
+
+## NOTE-1 — task 7.1's premise was wrong, in the safe direction
+
+**Status**: noted · **Found in**: task group 7
+
+Task 7.1 says to confirm write bindings "resolve in core but reach no
+engine". They do not resolve at all: there are **no write commands in the
+registry**, so `F5`, `F6`, `F7`, `F8`, `Shift+F4`, `Shift+F6`, `Delete` and
+`Shift+Delete` all return `Unbound`.
+
+That is the better state and worth stating rather than quietly satisfying the
+task as written. An unbound key cannot be mistaken for a working one, and the
+frontend deliberately does not `preventDefault` an unbound chord, so it
+reaches the browser like any other unhandled key instead of vanishing into a
+window that swallows everything.
+
+`tests/no_write_path.rs` asserts the current reality and says, in the failure
+message, what to do when Phase 3A-ii changes it: the assertion becomes
+"bound and guarded" rather than being deleted.
+
+**One thing to carry into 3A-ii**: `Shift+Del` is not a valid chord —
+`helm_core::keymap::chord` names that key `Delete`, and `Shift+Del` is
+rejected as an unrecognised key name. `ARCHITECTURE.md` §7.1 writes the
+permanent-delete binding informally as `Shift+Del`, so whoever registers it
+must spell it `Shift+Delete` in the keymap or the binding will fail to load.
+
+---
+
+## NOTE-2 — a race I shipped in group 4, caught in group 7
+
+**Status**: fixed · **Found in**: task group 7 (running the full suite)
+
+`a_navigation_command_moves_only_the_active_pane` failed once, on a full
+workspace run, having passed every run since it was written in group 4:
+
+```
+assertion `left != right` failed: the active pane must have navigated
+  left: "/tmp/.tmpmxSAT3"   right: "/tmp/.tmpmxSAT3"
+```
+
+**Cause.** Enumeration is asynchronous — `Workspace::new` returns before the
+listing lands. `cursor.down` against a view that has not landed moves
+nothing, so `nav.enter` has no directory to enter and the pane stays put.
+Three tests had the same shape.
+
+**Fix.** A bounded retry-poll on `WindowResult::complete` before any cursor
+command, not a sleep: a fixed sleep either flakes on a loaded machine or
+wastes time on a fast one (`AGENTS.md` — assert work, not wall-clock). The
+deadline bounds a failure; a passing run leaves as soon as the listing is
+complete. Verified with 15 consecutive clean runs.
+
+**Worth recording** because the failure rate is the dangerous part. Eight
+passes then a fail is the worst possible profile: frequent enough to be real,
+rare enough that a green run reads as proof. This repo has removed
+wall-clock-triggered flakes before (Phase 2A removed five), and the lesson
+recurring here is that *asynchronous enumeration* is the specific hazard —
+any new test that moves a cursor or enters a directory needs the same wait.
