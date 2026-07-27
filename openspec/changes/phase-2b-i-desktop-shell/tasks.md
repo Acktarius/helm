@@ -1,10 +1,10 @@
 ## 1. Shell process and the IPC bridge
 
-- [ ] 1.1 Turn `apps/helm-desktop` into a Tauri 2 app: manifest, config, icons, and a window that opens — replacing the two-line stub
-- [ ] 1.2 Hold one `helm_core::Workspace` in Tauri managed state, opened at a root the shell chooses; nothing else in the process owns core state
-- [ ] 1.3 Expose `handle_command` and `handle_query` across the bridge in one clearly named module, forwarding only — no product behaviour, so the R9 escape hatch stays cheap
-- [ ] 1.4 Set `WEBKIT_DISABLE_DMABUF_RENDERER=1` on Linux before the webview is created, unless the environment already sets it; test both branches
-- [ ] 1.5 Test that every exposed IPC entry point forwards to an API command or query, so a future addition cannot quietly grow behaviour in the bridge
+- [x] 1.1 Turn `apps/helm-desktop` into a Tauri 2 app: manifest, config, icons, and a window that opens — replacing the two-line stub
+- [x] 1.2 Hold one `helm_core::Workspace` in Tauri managed state, opened at a root the shell chooses; nothing else in the process owns core state
+- [x] 1.3 Expose `handle_command` and `handle_query` across the bridge in one clearly named module, forwarding only — no product behaviour, so the R9 escape hatch stays cheap
+- [x] 1.4 Set `WEBKIT_DISABLE_DMABUF_RENDERER=1` on Linux before the webview is created, unless the environment already sets it; test both branches
+- [x] 1.5 Test that every exposed IPC entry point forwards to an API command or query, so a future addition cannot quietly grow behaviour in the bridge
 
 ## 2. Frontend skeleton and design tokens
 

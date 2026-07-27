@@ -31,3 +31,13 @@ tarpaulin-report.html
 
 # local model resolver
 models.local.json
+
+# Desktop shell frontend build output (Vite writes it; Tauri consumes it).
+apps/helm-desktop/frontend/dist/
+apps/helm-desktop/frontend/node_modules/
+
+# Tauri build-generated ACL/capability schemas: `tauri-build` rewrites these on
+# every build and their content is platform-specific, so tracking them would
+# dirty the tree on any OS but the one that last committed them — and the
+# "no test wrote into the working tree" CI gate would fail on that alone.
+apps/helm-desktop/gen/

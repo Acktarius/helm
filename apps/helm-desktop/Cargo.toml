@@ -2,10 +2,36 @@
 name = "helm-desktop"
 version = "0.1.0"
 edition = "2021"
-description = "Helm desktop shell (empty scaffold)"
+description = "Helm desktop shell: a Tauri window over the headless core"
 
 [[bin]]
 name = "helm-desktop"
 path = "src/main.rs"
 
+[lib]
+name = "helm_desktop"
+path = "src/lib.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
 [dependencies]
+tauri = { version = "2", features = [] }
+helm-api = { path = "../../crates/helm-api" }
+helm-core = { path = "../../crates/helm-core" }
+helm-vfs = { path = "../../crates/helm-vfs" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+tempfile = "3"
+
+# No `[profile.release]` here: cargo ignores profiles in non-root packages and
+# says so. The acceptance run does need an optimised build — a debug webview
+# host reports a frame time that describes the build rather than the toolkit —
+# so that requirement belongs to how the run is invoked (`--release`), not to a
+# profile block that silently does nothing.
+
+[lints]
+workspace = true
