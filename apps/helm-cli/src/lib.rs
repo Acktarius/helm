@@ -38,9 +38,8 @@
 //! it measures the engine's raw cost, not the CLI's wiring — so it is
 //! deliberately out of Task 8's dispatch-routing scope.
 
-use std::io::{self, BufRead, Write};
+use std::io::{self, BufRead, Read, Write};
 use std::path::{Path, PathBuf};
-#[cfg(feature = "dev-fixtures")]
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -57,9 +56,9 @@ use helm_core::{
     build_registry, default_keymap, handle_command, handle_query, to_api_event, Keymap, Registry,
     Workspace,
 };
-#[cfg(feature = "dev-fixtures")]
-use helm_vfs::VfsProvider;
-use helm_vfs::{MountTable, VPath};
+use helm_vfs::{
+    DeleteMode, MountTable, RenameOptions, VPath, VfsError, VfsName, VfsProvider, WriteOptions,
+};
 use thiserror::Error;
 
 /// Errors from CLI argument handling and the ls stack.
@@ -256,6 +255,50 @@ pub enum Commands {
     },
     /// Enumerate mounted drives/mount roots via `helm-platform`.
     Drives,
+    /// Write stdin to `path`, replacing it atomically if it exists.
+    Write {
+        /// Destination. Its parent directory must already exist.
+        path: PathBuf,
+        /// Stop after `N` bytes have been accepted and abandon the write,
+        /// leaving the destination untouched (requires `dev-fixtures`).
+        ///
+        /// Exists because the atomic-publish invariant cannot otherwise be
+        /// proven from a shell: nothing a script can do makes a real write
+        /// fail partway. See [`run_write`] for what it does and does not
+        /// simulate.
+        #[arg(long)]
+        fail_after_bytes: Option<u64>,
+    },
+    /// Print `path`'s contents to stdout, byte for byte.
+    Read {
+        /// File to read.
+        path: PathBuf,
+    },
+    /// Create one directory. The parent must already exist.
+    Mkdir {
+        /// Directory to create.
+        path: PathBuf,
+    },
+    /// Delete a file, a symlink, or a directory.
+    Delete {
+        /// Path to delete.
+        path: PathBuf,
+        /// Delete a directory and everything beneath it. Without this, a
+        /// populated directory is refused rather than emptied.
+        #[arg(long)]
+        recursive: bool,
+    },
+    /// Move `from` to `to` within the same provider.
+    Rename {
+        /// Source path, which must exist.
+        from: PathBuf,
+        /// Destination path, which must not — unless `--overwrite`.
+        to: PathBuf,
+        /// Replace an existing non-directory destination. A directory
+        /// destination is never replaced, even with this flag.
+        #[arg(long)]
+        overwrite: bool,
+    },
 }
 
 /// `helm-cli keymap` subcommands.
@@ -345,7 +388,261 @@ pub fn run_main() -> Result<(), CliError> {
             print!("{out}");
             Ok(())
         }
+        Commands::Write {
+            path,
+            fail_after_bytes,
+        } => {
+            let stdin = io::stdin();
+            run_write(&path, stdin.lock(), fail_after_bytes)
+        }
+        Commands::Read { path } => {
+            let bytes = run_read(&path)?;
+            io::stdout().write_all(&bytes)?;
+            Ok(())
+        }
+        Commands::Mkdir { path } => run_mkdir(&path),
+        Commands::Delete { path, recursive } => run_delete(&path, recursive),
+        Commands::Rename {
+            from,
+            to,
+            overwrite,
+        } => run_rename(&from, &to, overwrite),
     }
+}
+
+// ------------------------------------------------------- the write side ---
+//
+// These five subcommands reach `helm-vfs` **directly**, which is the one
+// place this frontend steps outside the layering rule in `docs/core-guide.md`
+// ("frontends never touch `helm-vfs`; they send `helm-api` commands and
+// queries"). That is deliberate and temporary: `helm-core` has no write path
+// to dispatch to yet — the operation engine with its queue, progress and
+// conflict policy is Phase 3A-ii — so there is no `Command::Write` to send.
+//
+// The alternative was to invent thin pass-through API commands now and
+// redesign them the moment the engine lands, which would make the wire
+// contract a guess. Driving the provider directly keeps the exception small,
+// visible, and confined to this section; when 3A-ii lands, these bodies get
+// re-pointed at the engine and the rule holds again with no change to the
+// CLI's surface.
+
+/// Resolve an OS path that **may not exist yet** to its provider and
+/// mount-relative [`VPath`].
+///
+/// [`canonicalize_to_vpath`] cannot serve the write side: `canonicalize`
+/// fails on a path that is not there, which is the normal case for `write`,
+/// `mkdir` and a rename destination. So an absent path is resolved through
+/// its parent — which must exist, and whose absence is reported as *the
+/// parent's* problem, because "no such file or directory: /a/b/c.txt" sends
+/// the reader looking for the wrong thing when it is `/a/b` that is missing.
+fn resolve_write_target(
+    os_path: &Path,
+) -> Result<(Arc<dyn VfsProvider + Send + Sync>, VPath), CliError> {
+    let vpath = match std::fs::canonicalize(os_path) {
+        Ok(canonical) => {
+            VPath::from_os_path(&canonical).map_err(|e| CliError::Path(e.to_string()))?
+        }
+        Err(_) => {
+            let name = os_path
+                .file_name()
+                .ok_or_else(|| CliError::Path(format!("{} names no entry", os_path.display())))?;
+            let parent = match os_path.parent() {
+                Some(parent) if !parent.as_os_str().is_empty() => parent,
+                _ => Path::new("."),
+            };
+            let canonical_parent = std::fs::canonicalize(parent).map_err(|e| {
+                CliError::Path(format!(
+                    "{}: {e} (the parent directory of {})",
+                    parent.display(),
+                    os_path.display()
+                ))
+            })?;
+            let mut vpath = VPath::from_os_path(&canonical_parent)
+                .map_err(|e| CliError::Path(e.to_string()))?;
+            vpath.push(VfsName::from(name.to_os_string()));
+            vpath
+        }
+    };
+    MountTable::platform_local()
+        .resolve(&vpath)
+        .map_err(|e| CliError::Path(e.to_string()))
+}
+
+/// Render a failed write-side operation so the message says what failed, on
+/// which path — as the *user spelled it* — and why.
+///
+/// The user's spelling matters: an error naming the canonicalised path (or,
+/// on Windows, a `\\?\`-prefixed one) is about a different string than the
+/// argument they typed, and they have to work out for themselves that the
+/// two are the same place.
+fn write_failure(op: &str, os_path: &Path, err: &VfsError) -> CliError {
+    CliError::Msg(format!("cannot {op} {}: {err}", os_path.display()))
+}
+
+/// How much stdin is offered to the write handle at a time.
+///
+/// Bounded so that piping a file larger than memory works — the whole point
+/// of the handle being streaming — and large enough that the per-chunk
+/// overhead is irrelevant next to the copy itself.
+const WRITE_CHUNK: usize = 64 * 1024;
+
+/// Stream `input` into `path`, publishing atomically on success.
+///
+/// # `--fail-after-bytes`
+///
+/// Stops once `N` bytes have been accepted and returns without finishing, so
+/// the handle is dropped and the write abandoned. It simulates **a process
+/// that gave up partway**, which is exactly what the atomic-publish
+/// invariant has to survive, and it is the only way to produce that state
+/// from a shell: no script can make a real disk fail mid-write.
+///
+/// It does **not** simulate an I/O error from the medium — the bytes that
+/// were offered really did land in the staging file. `FakeVfs`'s fault
+/// scheduler covers that case, in-process, where it can be deterministic.
+pub fn run_write(
+    path: &Path,
+    mut input: impl Read,
+    #[cfg_attr(not(feature = "dev-fixtures"), allow(unused_variables))] fail_after_bytes: Option<
+        u64,
+    >,
+) -> Result<(), CliError> {
+    #[cfg(not(feature = "dev-fixtures"))]
+    if fail_after_bytes.is_some() {
+        return Err(CliError::Msg(
+            "--fail-after-bytes requires the `dev-fixtures` feature".to_owned(),
+        ));
+    }
+
+    let (provider, vpath) = resolve_write_target(path)?;
+    let mut handle = provider
+        .write(&vpath, WriteOptions::default())
+        .map_err(|err| write_failure("write", path, &err))?;
+
+    // Returning without `finish` anywhere below drops the handle, which
+    // abandons the write: the destination keeps whatever it had, and no
+    // staging file survives.
+    #[cfg(feature = "dev-fixtures")]
+    let abandoned = |written: u64, limit: u64| {
+        CliError::Msg(format!(
+            "abandoned the write to {} after {written} bytes (--fail-after-bytes {limit})",
+            path.display()
+        ))
+    };
+    #[cfg(feature = "dev-fixtures")]
+    if fail_after_bytes == Some(0) {
+        return Err(abandoned(0, 0));
+    }
+
+    let mut buf = vec![0u8; WRITE_CHUNK];
+    // Counted only where something reads the count: without `dev-fixtures`
+    // there is no `--fail-after-bytes` to compare it against, and a running
+    // total nothing consults is exactly the kind of dead accounting the
+    // `--no-default-features` clippy pass exists to catch.
+    #[cfg(feature = "dev-fixtures")]
+    let mut written: u64 = 0;
+    loop {
+        // The offer is trimmed to what is left of the budget, so the write is
+        // abandoned after exactly `N` bytes rather than after whichever chunk
+        // happens to cross `N`. Without this, `--fail-after-bytes 3` reads a
+        // whole 64 KiB chunk first and reports abandoning after 65536 — a
+        // flag whose name is not what it does.
+        #[cfg(feature = "dev-fixtures")]
+        let offer = match fail_after_bytes {
+            Some(limit) => {
+                let remaining = limit.saturating_sub(written);
+                buf.len()
+                    .min(usize::try_from(remaining).unwrap_or(usize::MAX))
+            }
+            None => buf.len(),
+        };
+        #[cfg(not(feature = "dev-fixtures"))]
+        let offer = buf.len();
+
+        let read = input.read(&mut buf[..offer])?;
+        if read == 0 {
+            break;
+        }
+        handle
+            .write_all(&buf[..read])
+            .map_err(|err| write_failure("write", path, &err))?;
+
+        #[cfg(feature = "dev-fixtures")]
+        {
+            written += read as u64;
+            if fail_after_bytes.is_some_and(|limit| written >= limit) {
+                return Err(abandoned(written, fail_after_bytes.unwrap_or(written)));
+            }
+        }
+    }
+
+    handle
+        .finish()
+        .map_err(|err| write_failure("publish", path, &err))?;
+    Ok(())
+}
+
+/// Read `path` in full and return its bytes.
+pub fn run_read(path: &Path) -> Result<Vec<u8>, CliError> {
+    let (provider, vpath) = resolve_write_target(path)?;
+    let mut handle = provider
+        .read(&vpath)
+        .map_err(|err| write_failure("read", path, &err))?;
+    handle
+        .read_to_end()
+        .map_err(|err| write_failure("read", path, &err))
+}
+
+/// Create one directory.
+pub fn run_mkdir(path: &Path) -> Result<(), CliError> {
+    let (provider, vpath) = resolve_write_target(path)?;
+    provider
+        .mkdir(&vpath)
+        .map_err(|err| write_failure("create directory", path, &err))
+}
+
+/// Delete a path, in the requested mode.
+pub fn run_delete(path: &Path, recursive: bool) -> Result<(), CliError> {
+    let (provider, vpath) = resolve_write_target(path)?;
+    let mode = if recursive {
+        DeleteMode::Recursive
+    } else {
+        DeleteMode::Single
+    };
+    provider.delete(&vpath, mode).map_err(|err| {
+        // The one refusal a user will hit routinely, and the one where
+        // naming the remedy saves a round trip.
+        if matches!(err, VfsError::DirectoryNotEmpty { .. }) {
+            CliError::Msg(format!(
+                "cannot delete {}: {err} — pass --recursive to delete it and everything beneath it",
+                path.display()
+            ))
+        } else {
+            write_failure("delete", path, &err)
+        }
+    })
+}
+
+/// Move `from` to `to`.
+pub fn run_rename(from: &Path, to: &Path, overwrite: bool) -> Result<(), CliError> {
+    let (provider, vfrom) = resolve_write_target(from)?;
+    let (_, vto) = resolve_write_target(to)?;
+    provider
+        .rename(&vfrom, &vto, RenameOptions { overwrite })
+        .map_err(|err| {
+            if matches!(err, VfsError::AlreadyExists { .. }) {
+                CliError::Msg(format!(
+                    "cannot rename {} to {}: {err} — pass --overwrite to replace it",
+                    from.display(),
+                    to.display()
+                ))
+            } else {
+                CliError::Msg(format!(
+                    "cannot rename {} to {}: {err}",
+                    from.display(),
+                    to.display()
+                ))
+            }
+        })
 }
 
 /// Dispatch `ls` for the given provider (library entry for tests and main).

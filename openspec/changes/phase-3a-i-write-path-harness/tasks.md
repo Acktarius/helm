@@ -55,12 +55,12 @@
 
 ## 8. helm-cli wiring
 
-- [ ] 8.1 Add subcommands to write a file with content, read it back, and create a directory
-- [ ] 8.2 Add delete (both modes) and rename subcommands
-- [ ] 8.3 Assert resulting filesystem state in tests — file exists with exactly the expected bytes, deleted path is gone — not that a string was printed
-- [ ] 8.4 Surface write failures actionably: non-zero exit naming what failed, on which path, why
-- [ ] 8.5 Expose a `--fail-after-bytes` fault hook on the write subcommand, gated behind `dev-fixtures` so it cannot reach a shipped binary — without it the atomic-publish invariant cannot be proven from a shell, since nothing else can make a real write fail partway
-- [ ] 8.6 Confirm the `--no-default-features` clippy pass still succeeds with the hook feature-gated
+- [x] 8.1 Add subcommands to write a file with content, read it back, and create a directory
+- [x] 8.2 Add delete (both modes) and rename subcommands
+- [x] 8.3 Assert resulting filesystem state in tests — file exists with exactly the expected bytes, deleted path is gone — not that a string was printed
+- [x] 8.4 Surface write failures actionably: non-zero exit naming what failed, on which path, why
+- [x] 8.5 Expose a `--fail-after-bytes` fault hook on the write subcommand, gated behind `dev-fixtures` so it cannot reach a shipped binary — without it the atomic-publish invariant cannot be proven from a shell, since nothing else can make a real write fail partway
+- [x] 8.6 Confirm the `--no-default-features` clippy pass still succeeds with the hook feature-gated
 
 ## 9. CI and integrity
 

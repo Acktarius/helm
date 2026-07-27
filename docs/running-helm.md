@@ -47,6 +47,48 @@ Windowing options on `ls`/`sort`/`filter`: `--offset` (default `0`) and `--len` 
 **Nothing ever returns a whole directory** — that is an architectural rule (ADR-0002), not a
 convenience default.
 
+### Writing
+
+| Command | What it does |
+| --- | --- |
+| `helm-cli write <PATH> [--fail-after-bytes N]` | Write stdin to `PATH`, replacing it atomically |
+| `helm-cli read <PATH>` | Print `PATH`'s bytes to stdout |
+| `helm-cli mkdir <PATH>` | Create **one** directory; the parent must exist |
+| `helm-cli delete <PATH> [--recursive]` | Delete a file, symlink, or directory |
+| `helm-cli rename <FROM> <TO> [--overwrite]` | Move an entry within one provider |
+
+```bash
+printf 'hello helm' | helm-cli write /tmp/demo/a.txt
+helm-cli read /tmp/demo/a.txt            # hello helm
+helm-cli rename /tmp/demo/a.txt /tmp/demo/b.txt
+helm-cli delete /tmp/demo --recursive
+```
+
+Semantics worth knowing before you rely on them:
+
+- **`write` is create-or-replace, published atomically.** The destination is never visible
+  half-written: content is staged beside it and renamed into place. A write that is abandoned,
+  or whose `finish` is refused, leaves the destination exactly as it was — a failed overwrite
+  cannot truncate your file.
+- **A failed chunk is terminal.** Once a write errors partway it can no longer publish, even if
+  the caller asks it to. Publishing a prefix over a good file is the data loss the whole write
+  path exists to prevent.
+- **`mkdir` is not `mkdir -p`.** A missing parent is an error, so "I expected that directory to
+  be there" stays distinguishable from "make it so".
+- **`delete` without `--recursive` refuses a populated directory** rather than emptying it, and
+  says so.
+- **`rename` refuses an existing destination** unless `--overwrite`, and never replaces a
+  directory even then. POSIX `rename(2)` would silently clobber; Helm does not, because a
+  refusal can be escalated once the user decides and a silent replacement cannot be undone.
+- **Failures exit non-zero and name the path, the reason, and the remedy** where there is one
+  (`--recursive`, `--overwrite`).
+
+`--fail-after-bytes N` abandons a write after exactly `N` bytes have landed. It exists so the
+atomic-publish guarantee is checkable from a shell — nothing a script can do makes a real disk
+fail mid-write — and is gated behind the `dev-fixtures` feature so it cannot reach a shipped
+binary. It simulates a process that gave up partway, **not** an I/O error from the medium;
+`FakeVfs`'s fault scheduler covers that case in-process, where it can be deterministic.
+
 ### Examples
 
 ```bash
