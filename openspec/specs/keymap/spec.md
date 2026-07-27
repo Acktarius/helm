@@ -21,6 +21,8 @@ Keymaps SHALL be loaded from TOML data binding a chord to a command id with opti
 ### Requirement: Chord resolution happens in core
 Key chord resolution SHALL be performed by `helm-core`, including modifier and named-key parsing and multi-key prefix chords. Frontends forward key events and MUST NOT map keys to behavior themselves.
 
+Until now this was verified only against `helm-cli`, which resolves one chord per invocation and never feels latency. A graphical shell resolves a chord per keystroke, in a render loop, and is therefore the first frontend with a real incentive to cheat — handling arrow keys locally "just for responsiveness" is exactly how a second frontend becomes a rewrite instead of a data file. **If per-keystroke resolution proves too slow, the remedy is a core-side query returning the binding table, never a keymap in the frontend.**
+
 #### Scenario: Modified chord resolves
 - **WHEN** the chord `Ctrl+PgUp` is resolved against the default map
 - **THEN** the parent-directory command id is returned
@@ -36,6 +38,10 @@ Key chord resolution SHALL be performed by `helm-core`, including modifier and n
 #### Scenario: Unbound chord resolves to nothing
 - **WHEN** a chord with no binding is resolved
 - **THEN** no command is returned and no error is raised
+
+#### Scenario: A graphical frontend maps no keys itself
+- **WHEN** the desktop shell's rendering layer is inspected
+- **THEN** it forwards chords to core for resolution and contains no mapping from keys to commands
 
 ### Requirement: Variant layers overlay a base map
 The keymap system SHALL support layering a variant map over a base map, where the variant adds or overrides bindings without redefining the base. This exists so the terminal-safe alternates `helm-tui` needs at Phase 3½ are a data file rather than a code change.
