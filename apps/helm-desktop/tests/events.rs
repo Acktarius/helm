@@ -54,6 +54,32 @@ fn window(state: &ShellState, tab: TabId) -> WindowResult {
     }
 }
 
+/// Block until `tab`'s listing has finished landing.
+///
+/// Enumeration is asynchronous: `Workspace::new` returns before any row
+/// exists, so a window read taken immediately can legitimately be empty. This
+/// is the same hazard `workspace_wiring.rs` documents, and this file had it
+/// too — fixed there first because that is where it happened to fail. Any
+/// test that reads a window before driving anything needs this.
+///
+/// Bounded retry-poll on `complete`, never a sleep (`AGENTS.md` — assert
+/// work, not wall-clock). The deadline bounds a failure; a passing run leaves
+/// as soon as the listing is done.
+fn wait_for_listing(state: &ShellState, tab: TabId) -> WindowResult {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let w = window(state, tab);
+        if w.complete && w.total > 0 {
+            return w;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "tab {tab:?} never finished enumerating within 30s"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 /// Drain until `predicate` is satisfied or the deadline passes.
 ///
 /// Bounded polling rather than a sleep-then-check: a fixed sleep either
@@ -137,7 +163,7 @@ fn a_directory_change_produces_an_event_for_that_tab() {
 fn a_missed_event_is_recoverable_by_re_querying() {
     let (state, dir) = shell();
     let tab = active_tab(&state);
-    let before = window(&state, tab);
+    let before = wait_for_listing(&state, tab);
     assert!(
         before.rows.iter().any(|row| row.name == "original.txt"),
         "the fixture file must be listed to begin with"
