@@ -68,8 +68,9 @@
     },
     {
       "name": "a-failed-overwrite-leaves-the-original-intact",
-      "cmd": "printf 'original' | ./target/release/helm-cli write target/e2e-3ai/keep.txt && ./target/release/helm-cli write target/e2e-3ai/keep.txt --fail-after-bytes 3 < /dev/zero 2>&1; ./target/release/helm-cli read target/e2e-3ai/keep.txt",
-      "expect": "^original$",
+      "comment": "The abandon message goes to stderr and is folded in by 2>&1, so the output is two lines and an anchored ^original$ cannot match it. Compare the content exactly and emit a marker instead, as every other step here does — a looser regex would also match a file that merely STARTS with 'original'.",
+      "cmd": "printf 'original' | ./target/release/helm-cli write target/e2e-3ai/keep.txt && ./target/release/helm-cli write target/e2e-3ai/keep.txt --fail-after-bytes 3 < /dev/zero 2>&1; test \"$(./target/release/helm-cli read target/e2e-3ai/keep.txt)\" = original && echo ORIGINAL_INTACT",
+      "expect": "ORIGINAL_INTACT",
       "timeoutMs": 60000
     },
     {

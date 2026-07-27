@@ -71,5 +71,5 @@
 
 ## 10. Product loop acceptance
 
-- [ ] 10.1 Author `e2e.json` steps driving the write path end-to-end through the release binary: create a directory, write a file, read it back, rename it, refuse a non-recursive delete of a populated directory, then delete recursively and confirm it is gone
-- [ ] 10.2 Run `forge e2e run` and confirm green — the change's product-loop gate
+- [x] 10.1 Author `e2e.json` steps driving the write path end-to-end through the release binary: create a directory, write a file, read it back, rename it, refuse a non-recursive delete of a populated directory, then delete recursively and confirm it is gone
+- [x] 10.2 Run `forge e2e run` and confirm green — the change's product-loop gate
