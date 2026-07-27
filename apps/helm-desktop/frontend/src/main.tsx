@@ -30,11 +30,40 @@ async function loadWorkspace(): Promise<WorkspaceSnapshot> {
   return result.Workspace;
 }
 
+/**
+ * The last path segment, for a tab label.
+ *
+ * Presentation only — the tab is addressed by its opaque id everywhere it
+ * matters (ADR-0010), and two tabs on the same directory therefore share a
+ * label while staying entirely distinct. Splitting on both separators so a
+ * Windows path labels correctly too.
+ */
+function tabLabel(path: string): string {
+  const parts = path.split(/[\\/]/).filter(Boolean);
+  return parts.length > 0 ? parts[parts.length - 1]! : path;
+}
+
 function Pane(props: { pane: PaneSnapshot; active: boolean }) {
   const activeTab = () => props.pane.tabs.find((tab) => tab.tab === props.pane.active_tab);
 
   return (
     <section class="pane" data-active={String(props.active)} data-side={props.pane.side}>
+      {/* The strip renders even for a single tab: a pane that grows a second
+          tab should not change shape under the user. */}
+      <nav class="tabstrip" aria-label={`${props.pane.side} pane tabs`}>
+        <For each={props.pane.tabs}>
+          {(tab) => (
+            <span
+              class="tabstrip__tab"
+              classList={{ "tabstrip__tab--active": tab.tab === props.pane.active_tab }}
+              title={tab.path}
+              data-tab-id={tab.tab}
+            >
+              {tabLabel(tab.path)}
+            </span>
+          )}
+        </For>
+      </nav>
       <header class="pane__path" title={activeTab()?.path ?? ""}>
         {activeTab()?.path ?? "—"}
       </header>

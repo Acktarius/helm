@@ -198,3 +198,29 @@ body {
   color: var(--text-secondary);
   font-size: var(--text-sm);
 }
+
+/* ---- tab strip ---- */
+
+.tabstrip {
+  display: flex;
+  gap: 1px;
+  background: var(--border-subtle);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.tabstrip__tab {
+  padding: var(--space-1) var(--space-3);
+  background: var(--surface-sunken);
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  white-space: nowrap;
+  max-width: 14rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tabstrip__tab--active {
+  background: var(--surface-raised);
+  color: var(--text-primary);
+}

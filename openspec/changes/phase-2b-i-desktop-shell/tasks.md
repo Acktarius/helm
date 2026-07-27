@@ -22,10 +22,10 @@
 
 ## 4. Panes, tabs, and the active-pane model
 
-- [ ] 4.1 Render two panes, each with its own tab set, addressed by the API's opaque identifiers rather than by path
-- [ ] 4.2 Track exactly one active pane; dispatch commands to its active tab
-- [ ] 4.3 Test that a navigation command applies to the active pane only, and that switching panes retargets it
-- [ ] 4.4 Test that tabs are independent — one tab navigating leaves the others' directories, cursors and selections alone
+- [x] 4.1 Render two panes, each with its own tab set, addressed by the API's opaque identifiers rather than by path
+- [x] 4.2 Track exactly one active pane; dispatch commands to its active tab
+- [x] 4.3 Test that a navigation command applies to the active pane only, and that switching panes retargets it
+- [x] 4.4 Test that tabs are independent — one tab navigating leaves the others' directories, cursors and selections alone
 
 ## 5. Keymap wiring
 

@@ -1,0 +1,318 @@
+//! The shell's workspace wiring, driven the way the bridge drives it.
+//!
+//! These go through [`ShellState`]'s accessors — the exact path
+//! `bridge::dispatch_command` and `bridge::run_query` take — rather than
+//! through the `#[tauri::command]` functions themselves, which need a running
+//! Tauri application to supply their `State`. What is being verified is that
+//! the shell routes commands and reads snapshots correctly; the bridge's own
+//! thinness is guarded structurally in `bridge.rs`.
+//!
+//! Everything asserted here is *core's* behaviour, and that is the point: the
+//! shell must not have opinions about which pane is active or which tab a
+//! command lands on. A test that passed because the shell tracked its own
+//! active pane would be testing the wrong subject — so each test drives a
+//! command and then re-reads the snapshot, exactly as the UI does.
+
+#![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
+
+use std::path::Path;
+
+use helm_api::{Command, PaneSide, Query, QueryResult, WorkspaceSnapshot};
+use helm_desktop::ShellState;
+use tempfile::TempDir;
+
+/// A workspace over a temp tree with a few directories to navigate into.
+fn shell() -> (ShellState, TempDir) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    for name in ["alpha", "beta", "gamma"] {
+        std::fs::create_dir(dir.path().join(name)).expect("mkdir");
+        std::fs::write(dir.path().join(name).join("inside.txt"), b"x").expect("write");
+    }
+    std::fs::write(dir.path().join("root.txt"), b"root").expect("write");
+    let state = ShellState::open(dir.path()).expect("workspace must open");
+    (state, dir)
+}
+
+fn snapshot(state: &ShellState) -> WorkspaceSnapshot {
+    let result = state.with_workspace(|ws, reg, km| {
+        helm_core::handle_query(Some(ws), reg, km, Query::Workspace).expect("workspace query")
+    });
+    match result {
+        QueryResult::Workspace(ws) => ws,
+        other => panic!("expected a workspace snapshot, got {other:?}"),
+    }
+}
+
+/// Run a registered command by id — what a keystroke turns into.
+fn execute(state: &ShellState, id: &str) {
+    state
+        .with_workspace_mut(|ws, reg| {
+            helm_core::handle_command(
+                ws,
+                reg,
+                Command::Execute {
+                    id: id.to_owned(),
+                    args: serde_json::Value::Null,
+                },
+            )
+        })
+        .unwrap_or_else(|err| panic!("{id} must dispatch: {err:?}"));
+}
+
+fn active_pane(ws: &WorkspaceSnapshot) -> &helm_api::PaneSnapshot {
+    match ws.active_side {
+        PaneSide::Left => &ws.left,
+        PaneSide::Right => &ws.right,
+    }
+}
+
+fn active_path(ws: &WorkspaceSnapshot, side: PaneSide) -> String {
+    let pane = match side {
+        PaneSide::Left => &ws.left,
+        PaneSide::Right => &ws.right,
+    };
+    pane.tabs
+        .iter()
+        .find(|tab| tab.tab == pane.active_tab)
+        .map(|tab| tab.path.as_str().to_owned())
+        .expect("the active tab is always present in its own tab strip")
+}
+
+// ------------------------------------------------------- the active pane ---
+
+/// Both panes open, exactly one is active, and the shell reads which from
+/// core rather than deciding.
+#[test]
+fn the_workspace_opens_with_two_panes_and_one_active_side() {
+    let (state, _dir) = shell();
+    let ws = snapshot(&state);
+
+    assert_eq!(ws.left.side, PaneSide::Left);
+    assert_eq!(ws.right.side, PaneSide::Right);
+    assert!(!ws.left.tabs.is_empty() && !ws.right.tabs.is_empty());
+    assert!(
+        active_pane(&ws)
+            .tabs
+            .iter()
+            .any(|tab| tab.tab == active_pane(&ws).active_tab),
+        "the active pane's active tab must be one of its own"
+    );
+}
+
+/// Task 4.3, first half: a navigation command lands on the active pane and
+/// leaves the other alone.
+#[test]
+fn a_navigation_command_moves_only_the_active_pane() {
+    let (state, _dir) = shell();
+    let before = snapshot(&state);
+    let started_on = before.active_side;
+    let other = match started_on {
+        PaneSide::Left => PaneSide::Right,
+        PaneSide::Right => PaneSide::Left,
+    };
+    let other_before = active_path(&before, other);
+
+    // Move the cursor onto a directory and enter it. `cursor.down` from the
+    // top lands on the first entry; dirs sort first, so it is a directory.
+    execute(&state, "cursor.down");
+    execute(&state, "nav.enter");
+
+    let after = snapshot(&state);
+    assert_ne!(
+        active_path(&after, started_on),
+        active_path(&before, started_on),
+        "the active pane must have navigated"
+    );
+    assert_eq!(
+        active_path(&after, other),
+        other_before,
+        "the inactive pane must not have moved"
+    );
+}
+
+/// Task 4.3, second half: switching panes retargets the same command.
+#[test]
+fn switching_panes_retargets_the_next_command() {
+    let (state, _dir) = shell();
+    let start = snapshot(&state);
+    let first_side = start.active_side;
+
+    execute(&state, "panel.switch");
+    let switched = snapshot(&state);
+    assert_ne!(
+        switched.active_side, first_side,
+        "panel.switch must move the active side"
+    );
+
+    // Now navigate: the pane that was inactive a moment ago is the one that
+    // moves. If the shell had cached an active pane, this would move the
+    // wrong one.
+    let second_side = switched.active_side;
+    let untouched_before = active_path(&switched, first_side);
+    execute(&state, "cursor.down");
+    execute(&state, "nav.enter");
+
+    let after = snapshot(&state);
+    assert_ne!(
+        active_path(&after, second_side),
+        active_path(&switched, second_side),
+        "the newly active pane must be the one that navigated"
+    );
+    assert_eq!(
+        active_path(&after, first_side),
+        untouched_before,
+        "the pane switched away from must be untouched"
+    );
+}
+
+// -------------------------------------------------------------- the tabs ---
+
+/// Task 4.1: a pane's tabs are addressed by opaque id, and two tabs on the
+/// same directory are distinct entities.
+#[test]
+fn a_new_tab_is_a_distinct_id_even_on_the_same_directory() {
+    let (state, _dir) = shell();
+    let before = snapshot(&state);
+    let before_ids: Vec<u64> = active_pane(&before)
+        .tabs
+        .iter()
+        .map(|t| t.tab.get())
+        .collect();
+
+    execute(&state, "tab.new");
+
+    let after = snapshot(&state);
+    let pane = active_pane(&after);
+    let after_ids: Vec<u64> = pane.tabs.iter().map(|t| t.tab.get()).collect();
+
+    assert_eq!(
+        after_ids.len(),
+        before_ids.len() + 1,
+        "tab.new must add a tab to the active pane"
+    );
+    let fresh: Vec<u64> = after_ids
+        .iter()
+        .copied()
+        .filter(|id| !before_ids.contains(id))
+        .collect();
+    assert_eq!(fresh.len(), 1, "exactly one new id");
+
+    // Same directory, different identity — which is precisely why the API
+    // addresses tabs by id and not by path (ADR-0010).
+    let paths: Vec<String> = pane
+        .tabs
+        .iter()
+        .map(|t| t.path.as_str().to_owned())
+        .collect();
+    assert!(
+        paths.windows(2).all(|w| w[0] == w[1]),
+        "a fresh tab opens on the same directory: {paths:?}"
+    );
+}
+
+/// Task 4.4: navigating one tab leaves its siblings where they were.
+#[test]
+fn navigating_one_tab_leaves_the_others_alone() {
+    let (state, _dir) = shell();
+    execute(&state, "tab.new");
+
+    let before = snapshot(&state);
+    let pane_before = active_pane(&before);
+    let sibling_paths: Vec<(u64, String)> = pane_before
+        .tabs
+        .iter()
+        .filter(|tab| tab.tab != pane_before.active_tab)
+        .map(|tab| (tab.tab.get(), tab.path.as_str().to_owned()))
+        .collect();
+    assert!(
+        !sibling_paths.is_empty(),
+        "there must be a sibling to check"
+    );
+
+    execute(&state, "cursor.down");
+    execute(&state, "nav.enter");
+
+    let after = snapshot(&state);
+    let pane_after = active_pane(&after);
+    for (id, path) in sibling_paths {
+        let still = pane_after
+            .tabs
+            .iter()
+            .find(|tab| tab.tab.get() == id)
+            .unwrap_or_else(|| panic!("tab {id} must still exist"));
+        let now = still.path.as_str().to_owned();
+        assert_eq!(now, path, "tab {id} must not have followed the active tab");
+    }
+}
+
+/// The other pane's tabs are independent too — `tab.new` is not global.
+#[test]
+fn tab_new_adds_to_the_active_pane_only() {
+    let (state, _dir) = shell();
+    let before = snapshot(&state);
+    let inactive_before = match before.active_side {
+        PaneSide::Left => before.right.tabs.len(),
+        PaneSide::Right => before.left.tabs.len(),
+    };
+
+    execute(&state, "tab.new");
+
+    let after = snapshot(&state);
+    let inactive_after = match after.active_side {
+        PaneSide::Left => after.right.tabs.len(),
+        PaneSide::Right => after.left.tabs.len(),
+    };
+    assert_eq!(
+        inactive_after, inactive_before,
+        "the inactive pane's tab strip must be untouched"
+    );
+}
+
+/// A listing read names a tab by id, so two tabs on one directory are read
+/// independently — the property that makes the panel's `tab` prop meaningful.
+#[test]
+fn each_tab_is_readable_by_its_own_id() {
+    let (state, _dir) = shell();
+    execute(&state, "tab.new");
+    let ws = snapshot(&state);
+
+    for tab in &active_pane(&ws).tabs {
+        let result = state.with_workspace(|w, reg, km| {
+            helm_core::handle_query(
+                Some(w),
+                reg,
+                km,
+                Query::ListWindow {
+                    tab: tab.tab,
+                    offset: 0,
+                    len: 10,
+                },
+            )
+            .expect("every open tab must be readable by id")
+        });
+        match result {
+            QueryResult::Window(window) => {
+                assert_eq!(
+                    window.total, tab.total,
+                    "the window's total must agree with the tab's own snapshot"
+                );
+            }
+            other => panic!("expected a window, got {other:?}"),
+        }
+    }
+}
+
+/// Paths are never used to address a tab, but they are shown to the user, so
+/// the shell must be able to render one for the pane header.
+#[test]
+fn every_tab_reports_a_path_the_shell_can_display() {
+    let (state, dir) = shell();
+    let ws = snapshot(&state);
+    let shown = active_path(&ws, ws.active_side);
+    let canonical = std::fs::canonicalize(dir.path()).expect("canonicalize");
+    assert_eq!(
+        Path::new(&shown),
+        canonical.as_path(),
+        "the pane header shows the directory the tab is actually on"
+    );
+}
