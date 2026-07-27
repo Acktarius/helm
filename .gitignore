@@ -41,3 +41,8 @@ apps/helm-desktop/frontend/node_modules/
 # dirty the tree on any OS but the one that last committed them — and the
 # "no test wrote into the working tree" CI gate would fail on that alone.
 apps/helm-desktop/gen/
+
+# Frontend API types are generated from helm-api's schema snapshot on every
+# build (see frontend/scripts/generate-api-types.mjs). A committed copy could
+# be stale, and a stale copy is the exact drift the generator prevents.
+apps/helm-desktop/frontend/src/generated/

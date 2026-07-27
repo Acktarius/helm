@@ -1,0 +1,72 @@
+/**
+ * The frontend's whole view of the core: two calls.
+ *
+ * Everything the UI can ask of Helm goes through `dispatch` or `query`, typed
+ * against {@link ../generated/api}, which is generated from `helm-api`'s own
+ * schema snapshot. There is deliberately no third function — a convenience
+ * wrapper that "just" sorts or filters locally would be product behaviour
+ * living above the API, and the first thing lost when the shell is swapped.
+ */
+import { invoke } from "@tauri-apps/api/core";
+import type { ApiError, Command, Query, QueryResult } from "./generated/api";
+
+/**
+ * A core refusal, as it arrives from the bridge.
+ *
+ * Carries `target`, `reason` and `action` — the last being what the user can
+ * do next. A UI that shows only `reason` is throwing away the half of the
+ * error that helps.
+ */
+export class CoreError extends Error {
+  readonly api: ApiError;
+
+  constructor(api: ApiError) {
+    super(api.action ? `${api.reason} — ${api.action}` : api.reason);
+    this.name = "CoreError";
+    this.api = api;
+  }
+}
+
+/** Tauri rejects with the serialised `ApiError`; give it a real type. */
+function asCoreError(err: unknown): CoreError {
+  if (typeof err === "object" && err !== null && "reason" in err) {
+    return new CoreError(err as ApiError);
+  }
+  // A failure that is not an ApiError is a bridge or transport fault, not a
+  // core refusal — surfaced as such rather than dressed up as one.
+  return new CoreError({
+    kind: "Vfs",
+    reason: `unexpected failure from the shell bridge: ${String(err)}`,
+    target: null,
+    action: null,
+  } as ApiError);
+}
+
+/** Send one command to core. */
+export async function dispatch(command: Command): Promise<void> {
+  try {
+    await invoke<void>("dispatch_command", { command });
+  } catch (err) {
+    throw asCoreError(err);
+  }
+}
+
+/** Ask core one question. */
+export async function query(q: Query): Promise<QueryResult> {
+  try {
+    return await invoke<QueryResult>("run_query", { query: q });
+  } catch (err) {
+    throw asCoreError(err);
+  }
+}
+
+/**
+ * Run a registered command by id — the shape the 33 §7.1 bindings use.
+ *
+ * `Command::Execute` is how core exposes its registry; the frontend never
+ * needs to know what a command *does*, only its id, which is what keeps the
+ * keymap a data file rather than a switch statement.
+ */
+export function execute(id: string, args?: Record<string, unknown>): Promise<void> {
+  return dispatch({ Execute: { id, ...(args ? { args } : {}) } });
+}

@@ -1,0 +1,109 @@
+/**
+ * Design tokens.
+ *
+ * Structure, not polish. `MVP-PLAN.md` warns that retrofitting theming is
+ * misery, so every colour, space and size the UI uses is named here from the
+ * first commit — even though the actual palette is provisional and the
+ * finished light/dark themes are 2B-ii.
+ *
+ * The rule that makes this worth having: **no component may hard-code a
+ * colour, a spacing value, or a font size.** A component that reaches past
+ * these tokens is the thing that makes theming a rewrite later.
+ *
+ * Colours are named by ROLE, never by appearance. `--surface-raised`, not
+ * `--grey-800`: a role survives a theme flip, a shade does not — the token
+ * called "grey" that has to become light in light mode is how theming
+ * systems rot.
+ */
+
+:root {
+  /* ---- spacing: a 4px base, so half-steps stay on the pixel grid ---- */
+  --space-0: 0;
+  --space-1: 0.25rem;
+  --space-2: 0.5rem;
+  --space-3: 0.75rem;
+  --space-4: 1rem;
+  --space-6: 1.5rem;
+  --space-8: 2rem;
+
+  /* ---- type ----
+     A file manager is a dense text grid, so the scale is tight and the
+     stack is system-first: matching the host is what makes a file list feel
+     native, and a webfont would also be one more thing to load before the
+     first frame. */
+  --font-ui: system-ui, -apple-system, "Segoe UI", Roboto, Ubuntu, sans-serif;
+  --font-mono: ui-monospace, "Cascadia Code", "Source Code Pro", Menlo, monospace;
+  --text-sm: 0.8125rem;
+  --text-base: 0.875rem;
+  --text-lg: 1rem;
+  --line-tight: 1.2;
+
+  /* ---- the row grid ----
+     Row height is a token because the virtualized panel computes its window
+     from it (group 3). A component measuring the DOM to discover it would
+     make scrolling depend on layout timing. */
+  --row-height: 22px;
+  --row-padding-x: var(--space-2);
+
+  /* ---- colour roles: dark is the default surface ---- */
+  --surface-base: #1b1d1e;
+  --surface-raised: #232628;
+  --surface-sunken: #151718;
+  --border-subtle: #32373a;
+  --border-strong: #4a5155;
+
+  --text-primary: #e6e9ea;
+  --text-secondary: #9aa4a9;
+  --text-inverse: #14171a;
+
+  /* Semantic entry roles, so the panel never asks "what colour is a
+     directory" — it asks for the directory role and the theme answers. */
+  --entry-dir: #7fb3ff;
+  --entry-file: var(--text-primary);
+  --entry-symlink: #6fd3c7;
+  --entry-hidden: var(--text-secondary);
+
+  /* Cursor and selection are different things and must never collapse into
+     one colour: Total Commander users select many rows and move a cursor
+     independently, and a UI that renders both the same makes the selection
+     unreadable. */
+  --cursor-outline: #ffb454;
+  --selection-bg: #35507a;
+  --selection-text: var(--text-primary);
+
+  --accent: #ffb454;
+  --danger: #ff6b6b;
+
+  /* ---- motion ----
+     Near-zero by default. Scrolling a 100k-row list is the performance
+     budget; an animation on a row is a frame the budget cannot spare. */
+  --motion-fast: 80ms;
+}
+
+/**
+ * Light mode is declared, not implemented.
+ *
+ * Only the roles are overridden, and only enough to prove the indirection
+ * works end to end — if a component hard-coded a colour, this block would
+ * fail to change it and the omission would be visible immediately rather
+ * than in 2B-ii.
+ */
+@media (prefers-color-scheme: light) {
+  :root {
+    --surface-base: #fbfbfa;
+    --surface-raised: #ffffff;
+    --surface-sunken: #efefed;
+    --border-subtle: #dcdcd8;
+    --border-strong: #b4b4ae;
+
+    --text-primary: #1a1c1d;
+    --text-secondary: #5c6469;
+    --text-inverse: #ffffff;
+
+    --entry-dir: #1c5fbe;
+    --entry-symlink: #0f7d73;
+
+    --cursor-outline: #b96a00;
+    --selection-bg: #cddffa;
+  }
+}

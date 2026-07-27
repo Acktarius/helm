@@ -8,9 +8,9 @@
 
 ## 2. Frontend skeleton and design tokens
 
-- [ ] 2.1 Vite + SolidJS app under `apps/helm-desktop/frontend`, built by Tauri's `beforeBuildCommand` so one command builds the app and no bundle is checked in
-- [ ] 2.2 Design-token layer (spacing, type scale, colour roles) as CSS custom properties — structure only; polished light/dark themes are 2B-ii, but retrofitting the structure is what the plan warns against
-- [ ] 2.3 Pin the Node toolchain and commit a lockfile; the build must fail loudly rather than resolve differently on another machine
+- [x] 2.1 Vite + SolidJS app under `apps/helm-desktop/frontend`, built by Tauri's `beforeBuildCommand` so one command builds the app and no bundle is checked in
+- [x] 2.2 Design-token layer (spacing, type scale, colour roles) as CSS custom properties — structure only; polished light/dark themes are 2B-ii, but retrofitting the structure is what the plan warns against
+- [x] 2.3 Pin the Node toolchain and commit a lockfile; the build must fail loudly rather than resolve differently on another machine
 
 ## 3. The virtualized panel
 

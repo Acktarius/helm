@@ -1,3 +1,70 @@
+//! Build script for the desktop shell.
+//!
+//! # Why this writes a placeholder
+//!
+//! `tauri::generate_context!` resolves `frontendDist` at **compile time** and
+//! fails the build if the directory is absent. Left alone, that makes Node a
+//! hard prerequisite for `cargo build`, `cargo test --workspace` and `cargo
+//! clippy` — every Rust command in the repo, for everyone, including someone
+//! touching `helm-vfs` who will never open the shell.
+//!
+//! So when the frontend has not been built, this writes a placeholder into
+//! `frontend/dist` so the Rust side compiles.
+//!
+//! The placeholder is deliberately **not** a stub of the app. It is an error
+//! page naming what was not run and how to run it, because the failure mode
+//! worth engineering against is a half-built shell that looks like the
+//! product. It also cannot reach a release: the acceptance run
+//! (`shell-acceptance`) asserts that real rows rendered, and the placeholder
+//! has none — so a build that forgot the frontend fails the product-loop gate
+//! instead of shipping.
+//!
+//! A real `npm run build` overwrites the directory, so this never masks one.
+
+use std::fs;
+use std::path::Path;
+
+/// Marker naming the placeholder, so the acceptance run and a human can both
+/// recognise one without inferring it from page content.
+const PLACEHOLDER_MARKER: &str = "helm-frontend-not-built";
+
 fn main() {
-    tauri_build::build()
+    let dist = Path::new("frontend/dist");
+    let index = dist.join("index.html");
+
+    if !index.exists() {
+        if let Err(err) = write_placeholder(dist, &index) {
+            // Not fatal here: if the directory cannot be written, the Tauri
+            // context macro produces its own error naming `frontendDist`,
+            // which is the clearer of the two messages.
+            println!("cargo:warning=could not write the frontend placeholder: {err}");
+        }
+    }
+
+    // Rebuild when the real frontend appears or changes, so `cargo build`
+    // after `npm run build` picks up the real assets.
+    println!("cargo:rerun-if-changed=frontend/dist/index.html");
+    println!("cargo:rerun-if-changed=tauri.conf.json");
+
+    tauri_build::build();
+}
+
+fn write_placeholder(dist: &Path, index: &Path) -> std::io::Result<()> {
+    fs::create_dir_all(dist)?;
+    fs::write(
+        index,
+        format!(
+            "<!doctype html>\n\
+             <html lang=\"en\" data-{PLACEHOLDER_MARKER}>\n\
+             <head><meta charset=\"utf-8\"><title>Helm — frontend not built</title></head>\n\
+             <body style=\"font-family:system-ui;padding:2rem;line-height:1.5\">\n\
+             <h1>The Helm frontend was not built</h1>\n\
+             <p>This window is a placeholder written by <code>build.rs</code> so that\n\
+             <code>cargo build</code> works without Node installed. It is not the app.</p>\n\
+             <p>To build the real interface:</p>\n\
+             <pre>cd apps/helm-desktop/frontend\nnpm ci\nnpm run build</pre>\n\
+             <p>Then rebuild the shell.</p>\n\
+             </body></html>\n"
+        ),
+    )
 }

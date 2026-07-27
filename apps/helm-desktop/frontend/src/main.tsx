@@ -1,0 +1,102 @@
+/**
+ * The app skeleton.
+ *
+ * Group 2's job is the frame, not the file list: two panes, the active-pane
+ * marker, a status bar, and one real round trip to core to prove the bridge
+ * carries a typed answer. The virtualized panel that fills `.pane__body`
+ * arrives in group 3.
+ *
+ * What this file must NOT grow: any decision about what a key means, how rows
+ * sort, or what a path looks like. Those live in core, and reaching for them
+ * here is what turns a swappable shell into a rewrite.
+ */
+import { render } from "solid-js/web";
+import { createResource, ErrorBoundary, For, Show } from "solid-js";
+
+import { query } from "./api";
+import type { PaneSnapshot, QueryResult, WorkspaceSnapshot } from "./generated/api";
+import "./styles/tokens.css";
+import "./styles/base.css";
+
+/** Ask core for the pane/tab structure. Bounded by tab count, never by directory size. */
+async function loadWorkspace(): Promise<WorkspaceSnapshot> {
+  const result: QueryResult = await query("Workspace");
+  if (!("Workspace" in result)) {
+    // The bridge answered a different query than the one asked. Better to say
+    // so than to render an empty frame that looks like an empty directory.
+    throw new Error(`expected a Workspace result, got ${Object.keys(result)[0]}`);
+  }
+  return result.Workspace;
+}
+
+function Pane(props: { pane: PaneSnapshot; active: boolean }) {
+  const activeTab = () => props.pane.tabs.find((tab) => tab.tab === props.pane.active_tab);
+
+  return (
+    <section class="pane" data-active={String(props.active)} data-side={props.pane.side}>
+      <header class="pane__path" title={activeTab()?.path ?? ""}>
+        {activeTab()?.path ?? "—"}
+      </header>
+      <div class="pane__body">
+        <Show when={activeTab()} fallback={<p>no active tab</p>}>
+          {(tab) => (
+            <p>
+              {tab().total} {tab().total === 1 ? "entry" : "entries"}
+              {" · "}
+              {props.pane.tabs.length} {props.pane.tabs.length === 1 ? "tab" : "tabs"}
+              {" · sorted by "}
+              {tab().sort_key} {tab().sort_direction}
+            </p>
+          )}
+        </Show>
+      </div>
+    </section>
+  );
+}
+
+function App() {
+  const [workspace] = createResource(loadWorkspace);
+
+  return (
+    <div class="app">
+      <Show
+        when={workspace()}
+        fallback={<div class="pane__body">opening…</div>}
+      >
+        {(ws) => (
+          <div class="panes">
+            <For each={[ws().left, ws().right]}>
+              {(pane) => <Pane pane={pane} active={pane.side === ws().active_side} />}
+            </For>
+          </div>
+        )}
+      </Show>
+      <footer class="statusbar">
+        <span>Helm</span>
+        {/* Stated in the UI, not only in the docs: a user who believes F5
+            copied something has lost data they think they have. */}
+        <span class="statusbar__note">navigator only — file operations arrive in Phase 3A-ii</span>
+      </footer>
+    </div>
+  );
+}
+
+const root = document.getElementById("root");
+if (!root) {
+  throw new Error("#root is missing from index.html");
+}
+
+render(
+  () => (
+    <ErrorBoundary
+      fallback={(err: unknown) => (
+        <pre class="error">
+          {err instanceof Error ? `${err.name}: ${err.message}` : String(err)}
+        </pre>
+      )}
+    >
+      <App />
+    </ErrorBoundary>
+  ),
+  root,
+);
