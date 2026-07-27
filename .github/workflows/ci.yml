@@ -3,8 +3,10 @@
 # Coverage scoping (ARCHITECTURE §8.4 + design.md exemptions):
 #   - Gated (≥90%): helm-core, helm-vfs, helm-ops
 #   - Gated (≥80%): helm-platform
+#   - Gated (≥65%): apps/helm-desktop — a real floor with a stated reason, not
+#       an exemption; see the note on its gate below
 #   - Exempt (empty shells — do not pad with assertion-free tests):
-#       apps/helm-desktop, apps/helm-tui
+#       apps/helm-tui
 #   - Gated (≥90%): helm-testkit — since Phase 3A-i, which gave it the fault
 #       scheduler, the crash substrate and the write conformance suite
 #   - Not gated here: helm-api, helm-cli (covered by tests/snapshots;
@@ -33,6 +35,54 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      # -- Tauri's system dependencies (Linux only).
+      #
+      # This must come BEFORE any cargo command, not just before the desktop
+      # build: `apps/helm-desktop` is a workspace member, so `cargo test
+      # --workspace`, `cargo clippy --workspace` and every coverage gate now
+      # link against WebKitGTK. Without these packages the whole job fails at
+      # the first cargo invocation, on a crate most changes never touch.
+      #
+      # macOS uses WKWebView and Windows uses WebView2; both ship with the OS
+      # (WebView2 is present on GitHub's Windows images), so neither needs a
+      # step of its own.
+      - name: Install Tauri system dependencies (Linux)
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            libxdo-dev \
+            libssl-dev \
+            xvfb
+
+      # The desktop shell's frontend. `cargo build` works without Node — a
+      # build script writes a placeholder page — but that placeholder is an
+      # error page, not the app, so CI must build the real thing or it would
+      # be type-checking nothing and the acceptance run would measure a
+      # placeholder.
+      - name: Install Node
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: apps/helm-desktop/frontend/.nvmrc
+          cache: npm
+          cache-dependency-path: apps/helm-desktop/frontend/package-lock.json
+
+      - name: Build the desktop frontend
+        working-directory: apps/helm-desktop/frontend
+        # `npm ci`, never `npm install`: the lockfile is the pinned toolchain,
+        # and a CI run that quietly resolves different dependencies is testing
+        # a build nobody has.
+        run: |
+          npm ci
+          npm run build
+
+      - name: Frontend tests
+        working-directory: apps/helm-desktop/frontend
+        run: npm test
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -78,6 +128,34 @@ jobs:
       # reliability-critical" trigger the header note reserved.
       - name: Coverage gate (helm-testkit ≥ 90%)
         run: cargo llvm-cov -p helm-testkit --fail-under-lines 90 --summary-only
+
+      # -- helm-desktop: a floor, not an exemption, and a low one on purpose.
+      #
+      # The crate stopped being an empty shell in Phase 2B-i, so the old
+      # "empty shells are exempt" note no longer applies to it. It does not
+      # belong at 90% either, and pretending otherwise would mean writing
+      # assertion-free tests to reach a number — exactly the greenwashing the
+      # header warns against.
+      #
+      # What is NOT unit-testable here, measured rather than guessed:
+      #   - `main.rs` and `lib.rs::run` (0%): construct the Tauri application
+      #     and block. There is no way to call them from a test.
+      #   - the `#[tauri::command]` bodies: need a live `State` from a running
+      #     app.
+      #   - the event pump, watchdog and probe threads: need an `AppHandle`,
+      #     and one of them ends in `process::exit`.
+      #
+      # That is ~30% of the crate and it is Tauri plumbing, not logic. The
+      # logic — judging an acceptance report, the WebKitGTK decision, workspace
+      # state, error mapping — is covered by ordinary tests, and the plumbing
+      # is covered by the acceptance run below, which exercises all of it in a
+      # real window.
+      #
+      # 65% is set just under the measured 68.5%: high enough that adding an
+      # untested module fails, low enough that it never tempts anyone to pad.
+      # If this number is ever raised, raise it against a real measurement.
+      - name: Coverage gate (helm-desktop ≥ 65%, see note)
+        run: cargo llvm-cov -p helm-desktop --fail-under-lines 65 --summary-only
 
       # -- Real-filesystem hostile matrix (spec: "WHEN CI runs on all three
       # OSes THEN the real-FS fixture tests execute (with per-OS applicability
@@ -218,6 +296,68 @@ jobs:
       - name: Clippy (helm-cli, --no-default-features)
         if: matrix.os == 'ubuntu-latest'
         run: cargo clippy -p helm-cli --no-default-features --all-targets -- -D warnings
+
+      # -- The desktop acceptance run: the only gate that can see the half of
+      # this application the Rust suite cannot.
+      #
+      # Two defects in Phase 2B-i were invisible to `cargo test` and visible
+      # only by running the window: a `devUrl` that loaded a dev server that
+      # was not running, and a missing Tauri capability that stopped the
+      # frontend hearing a single event. Both times every test was green. This
+      # run gates that class — it fails if nothing rendered, if the window was
+      # only partly filled, if no invalidation event arrived, or if a windowed
+      # query breaks R2's 5 ms budget.
+      #
+      # Under `xvfb-run` because GitHub runners are headless. Linux-only, for
+      # two reasons that are worth separating:
+      #   1. R9 — the open risk this measures — is specifically about
+      #      WebKitGTK on Linux. macOS and Windows use different webviews and
+      #      would answer a different question.
+      #   2. Neither of those runners offers a reliable GUI session for a
+      #      headless window, so a failure there would more likely be about
+      #      the runner than about Helm — and a gate that flakes gets ignored.
+      # The desktop app is still BUILT and unit-tested on all three by the
+      # steps above; only this behavioural run is Linux-only.
+      #
+      # `HELM_UI_TRUST_TIMING` is deliberately NOT set: no CI runner has
+      # accelerated graphics, so frame times are measured and reported but
+      # never enforced. Asserting 60 fps here would be red on every run, and
+      # an always-red gate is ignored within a week — the same reasoning
+      # HELM_BENCH_MULTIPLIER already encodes. The structural assertions and
+      # R2 are enforced regardless, because neither depends on a GPU.
+      # UNVERIFIED AS WRITTEN: the acceptance run was proven against a real X
+      # display, but `xvfb-run` could not be installed on the development
+      # machine (no passwordless sudo), so this exact invocation has never
+      # executed. WebKitGTK under a virtual framebuffer — no GPU, no
+      # compositor — is precisely the R9 failure mode, so if this step fails
+      # on its first run the likely cause is the webview refusing to map a
+      # window rather than anything in Helm. `LIBGL_ALWAYS_SOFTWARE` below is
+      # the usual next lever, applied pre-emptively; the shell already sets
+      # `WEBKIT_DISABLE_DMABUF_RENDERER` itself. The watchdog will say
+      # "no report after 120s", which is the symptom to expect.
+      - name: Desktop acceptance run (real window, headless)
+        if: matrix.os == 'ubuntu-latest'
+        env:
+          HELM_UI_AUTORUN: "1"
+          # Headless-only hints. Deliberately set HERE and not in the shell:
+          # they are facts about a GPU-less CI box, not settings the product
+          # should carry, and baking them into the binary would make every
+          # user's window render in software.
+          LIBGL_ALWAYS_SOFTWARE: "1"
+          GALLIUM_DRIVER: llvmpipe
+        run: |
+          set -euo pipefail
+          target="$(mktemp -d)"
+          # Enough entries that a virtualized panel is doing real work and a
+          # non-virtualized one would be obvious.
+          python3 - "$target" <<'PY'
+          import os, sys
+          root = sys.argv[1]
+          for i in range(5000):
+              open(os.path.join(root, f"entry_{i:06d}.dat"), "w").write("x" * (i % 97))
+          PY
+          cargo build --release -p helm-desktop
+          xvfb-run -a ./target/release/helm-desktop "$target"
 
       # -- "No test writes outside a temporary directory it owns" (task 9.4),
       # enforced rather than audited. The suite has just run several times

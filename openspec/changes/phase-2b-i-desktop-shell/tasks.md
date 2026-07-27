@@ -57,10 +57,10 @@
 
 ## 9. CI and integrity
 
-- [ ] 9.1 Add the Node toolchain and the frontend build to CI; the desktop app builds on all three OSes
-- [ ] 9.2 Run the acceptance run in CI with structural assertions enforced and timing unenforced, since no runner has trustworthy graphics
-- [ ] 9.3 Settle `apps/helm-desktop`'s coverage policy explicitly — a floor, or a stated exemption with its reason — rather than silently inheriting the "empty shell" exemption it no longer qualifies for
-- [ ] 9.4 Full workspace suite, clippy `-D warnings`, `cargo fmt --check` still green with the new crate wired in
+- [x] 9.1 Add the Node toolchain and the frontend build to CI; the desktop app builds on all three OSes
+- [x] 9.2 Run the acceptance run in CI with structural assertions enforced and timing unenforced, since no runner has trustworthy graphics
+- [x] 9.3 Settle `apps/helm-desktop`'s coverage policy explicitly — a floor, or a stated exemption with its reason — rather than silently inheriting the "empty shell" exemption it no longer qualifies for
+- [x] 9.4 Full workspace suite, clippy `-D warnings`, `cargo fmt --check` still green with the new crate wired in
 
 ## 10. Documentation and risk register
 
