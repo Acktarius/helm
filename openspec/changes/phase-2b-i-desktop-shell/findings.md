@@ -232,3 +232,47 @@ rare enough that a green run reads as proof. This repo has removed
 wall-clock-triggered flakes before (Phase 2A removed five), and the lesson
 recurring here is that *asynchronous enumeration* is the specific hazard —
 any new test that moves a cursor or enters a directory needs the same wait.
+
+---
+
+## RESOLVED-2 — R2 is satisfied: the windowed IPC roundtrip is ~1 ms
+
+**Status**: resolved (with a caveat worth keeping) · **Answered in**: task group 8
+
+**The risk.** R2 asks whether a windowed query can cross the Tauri IPC
+boundary inside `ARCHITECTURE.md` §3's 5 ms budget, with real data.
+
+**Measured**, over 60 idle queries of a 120-row window against a
+20,000-entry directory, in a release build:
+
+| | p50 | p95 |
+| --- | --- | --- |
+| roundtrip, main thread idle | **1 ms** | **1–2 ms** |
+| roundtrip, during a scripted scroll | — | 7–17 ms |
+
+**R2 is satisfied.** The transport itself is comfortably inside budget, and
+the JSON serialisation ADR-0010 chose is not the cost some feared.
+
+**The caveat, and how the first measurement was wrong.** The run initially
+timed roundtrips *while* the scripted scroll was running and reported 27 ms
+p95 — over budget, and the gate duly failed. That number was not IPC cost. It
+was how long a promise waits behind `requestAnimationFrame` callbacks on a
+saturated main thread, and it moved between 15 ms and 27 ms across runs
+because contention is not a constant.
+
+R2 is a budget on the *query*, so the query is now timed with the main thread
+quiet, and the contended figure is reported separately and never gated. The
+gap between them is the honest and interesting number: **while scrolling
+hard, a query's answer can wait ~15 ms to be delivered even though the
+transport took 1 ms.** That is a rendering-loop scheduling property, not a
+transport one, and it is worth remembering when the operation engine starts
+pushing progress updates into the same event loop.
+
+**Caveat on the host.** Measured on a VMware guest with a software adapter.
+Unlike frame timing, IPC roundtrip is not GPU-bound, so this figure travels
+better than the frame numbers do — but it is still one machine, and
+`docs/benchmarks.md` rule 0 applies to it as much as to anything else.
+
+Frame timing on this host: p50 8–9 ms, p95 17 ms. **Not enforced and not
+evidence** — R9 remains open (see `shell-acceptance`), and no measurement
+from this machine can close it.

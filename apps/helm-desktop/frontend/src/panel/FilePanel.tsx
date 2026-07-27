@@ -16,9 +16,10 @@
  *   hazard ADR-0011 records for `EntryId`s.
  * - **sort or filter.** Both are commands; the panel only renders the result.
  */
-import { createEffect, createSignal, For, on, Show } from "solid-js";
+import { createEffect, createSignal, For, on, onMount, Show } from "solid-js";
 
 import { query } from "../api";
+import { recordRoundtrip, registerPanel } from "../instrument";
 import type { QueryResult, Row, WindowResult } from "../generated/api";
 import { needsRefetch, placeRows, windowFor, type WindowRequest } from "./window";
 
@@ -82,6 +83,10 @@ export function FilePanel(props: FilePanelProps) {
 
   let scroller: HTMLDivElement | undefined;
 
+  // The acceptance run needs a scroller to drive and a row count to check.
+  // Registration is a no-op unless the run turned instrumentation on.
+  const publish = () => registerPanel(() => scroller, () => rows().length);
+
   function currentViewport() {
     return {
       heightPx: scroller?.clientHeight ?? 0,
@@ -97,9 +102,11 @@ export function FilePanel(props: FilePanelProps) {
     }
     const request = windowFor(viewport, props.total);
     try {
+      const started = performance.now();
       const result: QueryResult = await query({
         ListWindow: { tab: props.tab, offset: request.offset, len: request.len },
       });
+      recordRoundtrip(performance.now() - started);
       if (!("Window" in result)) {
         throw new Error(`expected a Window result, got ${Object.keys(result)[0]}`);
       }
@@ -123,6 +130,7 @@ export function FilePanel(props: FilePanelProps) {
   );
 
   const rows = () => window_()?.rows ?? [];
+  onMount(publish);
   const placed = () => placeRows(rows(), held()?.offset ?? 0, window_()?.cursor_index);
 
   return (

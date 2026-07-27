@@ -1,0 +1,485 @@
+//! The acceptance run: proving the shell works without a human at the
+//! keyboard.
+//!
+//! # Why this exists at all
+//!
+//! Two defects in this change were invisible to the Rust test suite and
+//! visible only by running the window and looking at it: a `devUrl` that made
+//! the webview load from a dev server that was not running, and a missing
+//! Tauri capability that stopped the frontend hearing a single event. Both
+//! times every test was green.
+//!
+//! That is a whole class — anything between the Rust boundary and the
+//! rendered pixels — and this is the only gate that can see it.
+//!
+//! # What it measures, and what it enforces
+//!
+//! Everything is measured everywhere. What is *enforced* depends on what the
+//! host can honestly answer:
+//!
+//! | Check | Enforced |
+//! | ----- | -------- |
+//! | a window rendered, with a full window of rows | always |
+//! | an invalidation event reached the frontend | always |
+//! | windowed query roundtrip (R2, < 5 ms) | always |
+//! | frame budget (60 fps) | only where the host declares trustworthy graphics |
+//!
+//! The frame budget is gated because this project's development machine is a
+//! virtual guest with a software adapter, and CI runners have no GPU either.
+//! Asserting 60 fps there would be red on every run, and a gate that is
+//! always red is ignored within a week (`docs/benchmarks.md` rule 0, and the
+//! same reasoning `HELM_BENCH_MULTIPLIER` already encodes for the Rust
+//! benchmarks). Asserting nothing about frames would instead let R9 quietly
+//! stop being tracked, so the numbers are always reported and always labelled.
+
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+
+/// Set to `1` to run the acceptance scenario instead of an interactive
+/// window.
+pub(crate) const AUTORUN_VAR: &str = "HELM_UI_AUTORUN";
+
+/// Set to `1` on a host whose graphics can be trusted to time a frame — bare
+/// metal with real acceleration. Absent means "measure and report, do not
+/// enforce".
+pub(crate) const TRUST_TIMING_VAR: &str = "HELM_UI_TRUST_TIMING";
+
+/// How long the shell waits for the frontend's report before giving up.
+///
+/// This is the timeout that catches a shell rendering **nothing**: the
+/// WebKitGTK failure mode where the process is alive, the window never maps,
+/// and no error is emitted. Without a deadline the run would hang forever and
+/// CI would kill it with no diagnosis; with one it fails saying exactly that.
+const REPORT_DEADLINE: Duration = Duration::from_secs(120);
+
+/// R2's budget: a windowed query must round-trip in under 5 ms
+/// (`ARCHITECTURE.md` §3).
+const ROUNDTRIP_BUDGET_MS: f64 = 5.0;
+
+/// One frame at 60 fps.
+const FRAME_BUDGET_MS: f64 = 1000.0 / 60.0;
+
+/// What the frontend measured. Mirrors `acceptance.ts`'s `Report`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct Report {
+    /// Rows the panel actually rendered at its fullest.
+    pub rows_rendered: u64,
+    /// Entries the tab reports having.
+    pub total: u64,
+    /// Invalidation events the frontend received.
+    pub events_received: u64,
+    /// Frame intervals during the scripted scroll, in milliseconds.
+    pub frame_ms: Vec<f64>,
+    /// Windowed-query roundtrips measured with the main thread **idle** —
+    /// this is what R2's budget is about.
+    pub roundtrip_ms: Vec<f64>,
+    /// The same queries measured *during* the scripted scroll.
+    ///
+    /// Reported, never enforced. The gap between this and the idle figure is
+    /// main-thread contention, not IPC cost, and holding a transport budget
+    /// against a saturated event loop would be measuring the wrong thing.
+    #[serde(default)]
+    pub roundtrip_under_scroll_ms: Vec<f64>,
+}
+
+/// A single verdict line, for a human and for a script.
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct Verdict {
+    pub passed: bool,
+    pub timing_enforced: bool,
+    pub rows_rendered: u64,
+    pub total: u64,
+    pub events_received: u64,
+    pub frame_p50_ms: f64,
+    pub frame_p95_ms: f64,
+    pub roundtrip_p50_ms: f64,
+    pub roundtrip_p95_ms: f64,
+    /// Contended roundtrip p95 — informational, never a gate.
+    pub roundtrip_under_scroll_p95_ms: f64,
+    pub failures: Vec<String>,
+}
+
+/// Is this an acceptance run?
+pub(crate) fn is_autorun() -> bool {
+    std::env::var(AUTORUN_VAR).is_ok_and(|v| v == "1")
+}
+
+/// May frame timings fail the run on this host?
+pub(crate) fn timing_is_trusted() -> bool {
+    std::env::var(TRUST_TIMING_VAR).is_ok_and(|v| v == "1")
+}
+
+/// The deadline the watchdog uses. Exposed so the caller need not know it.
+pub(crate) fn report_deadline() -> Duration {
+    REPORT_DEADLINE
+}
+
+/// Percentile of an unsorted sample, or 0 for an empty one.
+fn percentile(samples: &[f64], p: f64) -> f64 {
+    if samples.is_empty() {
+        return 0.0;
+    }
+    let mut sorted = samples.to_vec();
+    sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let index = ((p / 100.0) * sorted.len() as f64).floor() as usize;
+    sorted[index.min(sorted.len() - 1)]
+}
+
+/// Judge a report.
+///
+/// Split from the reporting side so every branch is testable without a
+/// window — including the ones that matter most, which are the failures.
+pub(crate) fn judge(report: &Report, timing_enforced: bool) -> Verdict {
+    let mut failures = Vec::new();
+
+    // --- always enforced: did the thing render at all? ---
+    if report.rows_rendered == 0 {
+        failures.push(
+            "the panel rendered no rows — a shell that renders nothing must fail rather than \
+             report an empty success"
+                .to_owned(),
+        );
+    }
+    if report.total == 0 {
+        failures.push(
+            "the tab reports no entries; point the run at a directory with content or it \
+             proves nothing"
+                .to_owned(),
+        );
+    }
+    // A window must be *full*: rendering three rows of a 20,000-entry
+    // directory is a broken panel, not a small one.
+    if report.total > 0 && report.rows_rendered < report.total.min(20) {
+        failures.push(format!(
+            "the panel rendered {} rows of {} available — the window is not full",
+            report.rows_rendered, report.total
+        ));
+    }
+
+    // --- always enforced: the event path reached the webview ---
+    if report.events_received == 0 {
+        failures.push(
+            "no invalidation event reached the frontend — this is exactly the missing-capability \
+             failure that no Rust test could see"
+                .to_owned(),
+        );
+    }
+
+    // --- always enforced: R2 ---
+    let roundtrip_p95 = percentile(&report.roundtrip_ms, 95.0);
+    if report.roundtrip_ms.is_empty() {
+        failures.push("no windowed queries were measured".to_owned());
+    } else if roundtrip_p95 > ROUNDTRIP_BUDGET_MS {
+        failures.push(format!(
+            "windowed query roundtrip p95 was {roundtrip_p95:.2} ms, over R2's \
+             {ROUNDTRIP_BUDGET_MS} ms budget"
+        ));
+    }
+
+    // --- enforced only where the host can answer honestly: R9 ---
+    let frame_p95 = percentile(&report.frame_ms, 95.0);
+    if report.frame_ms.is_empty() {
+        failures.push("no frames were measured".to_owned());
+    } else if timing_enforced && frame_p95 > FRAME_BUDGET_MS {
+        failures.push(format!(
+            "frame p95 was {frame_p95:.2} ms, over the {FRAME_BUDGET_MS:.2} ms budget at 60 fps"
+        ));
+    }
+
+    Verdict {
+        passed: failures.is_empty(),
+        timing_enforced,
+        rows_rendered: report.rows_rendered,
+        total: report.total,
+        events_received: report.events_received,
+        frame_p50_ms: percentile(&report.frame_ms, 50.0),
+        frame_p95_ms: frame_p95,
+        roundtrip_p50_ms: percentile(&report.roundtrip_ms, 50.0),
+        roundtrip_p95_ms: roundtrip_p95,
+        roundtrip_under_scroll_p95_ms: percentile(&report.roundtrip_under_scroll_ms, 95.0),
+        failures,
+    }
+}
+
+/// Render the verdict for stdout.
+///
+/// One machine-readable line, prefixed so a script can find it, plus a human
+/// summary. The `timing_enforced` flag travels **in the payload**: a frame
+/// number quoted later without its caveat is how "we measured 60 fps" becomes
+/// folklore, and the caveat has to be attached to the number rather than to
+/// the surrounding prose.
+pub(crate) fn render(verdict: &Verdict) -> String {
+    let json =
+        serde_json::to_string(verdict).unwrap_or_else(|err| format!("{{\"error\":\"{err}\"}}"));
+    let mut out = format!("HELM_UI_RESULT {json}\n");
+    out.push_str(&format!(
+        "acceptance: {} — {} rows of {}, {} events, frame p50 {:.2} ms / p95 {:.2} ms ({}), \
+         roundtrip p50 {:.2} ms / p95 {:.2} ms idle, {:.2} ms p95 under scroll\n",
+        if verdict.passed { "PASS" } else { "FAIL" },
+        verdict.rows_rendered,
+        verdict.total,
+        verdict.events_received,
+        verdict.frame_p50_ms,
+        verdict.frame_p95_ms,
+        if verdict.timing_enforced {
+            "enforced"
+        } else {
+            "NOT ENFORCED — this host's graphics are not declared trustworthy"
+        },
+        verdict.roundtrip_p50_ms,
+        verdict.roundtrip_p95_ms,
+        verdict.roundtrip_under_scroll_p95_ms,
+    ));
+    for failure in &verdict.failures {
+        out.push_str(&format!("  ✗ {failure}\n"));
+    }
+    out
+}
+
+/// Is this an acceptance run?
+///
+/// The frontend asks rather than being told, so the same built assets serve
+/// both an interactive window and a measured run — a separate "acceptance
+/// build" would measure something other than what ships.
+///
+/// Deliberately **not** in `bridge`: that module forwards to core dispatch and
+/// nothing else, and its own structural test caught this the moment it was put
+/// there. A shell concern belongs beside the shell concern it serves.
+#[tauri::command]
+pub(crate) fn autorun_requested() -> bool {
+    is_autorun()
+}
+
+/// Receive the frontend's measurements, judge them, print, and exit.
+///
+/// Exits the process directly rather than returning: this *is* the run, and
+/// the exit code is its whole output contract.
+#[tauri::command]
+pub(crate) fn report_acceptance(report: Report) {
+    let verdict = judge(&report, timing_is_trusted());
+    print!("{}", render(&verdict));
+    use std::io::Write;
+    let _ = std::io::stdout().flush();
+    std::process::exit(i32::from(!verdict.passed));
+}
+
+/// Fail the run if the frontend never reports.
+///
+/// The case this catches is the one with no error message: WebKitGTK alive,
+/// window never mapped, nothing rendered, nothing said. Without a deadline
+/// the process would hang until CI killed it and the log would explain
+/// nothing.
+pub(crate) fn spawn_watchdog() {
+    std::thread::Builder::new()
+        .name("helm-acceptance-watchdog".to_owned())
+        .spawn(|| {
+            std::thread::sleep(report_deadline());
+            eprintln!(
+                "acceptance: FAIL — no report after {:?}. The window never rendered, or the \
+                 frontend could not reach the shell. This is the failure mode that produces no \
+                 error of its own.",
+                report_deadline()
+            );
+            std::process::exit(1);
+        })
+        .map(|_| ())
+        .unwrap_or_else(|err| eprintln!("acceptance: could not start the watchdog: {err}"));
+}
+
+/// Touch the directory under test so the event path has something to carry.
+///
+/// Creates and removes one clearly-named file. This is the only thing in the
+/// shell that writes, it happens **only** under `HELM_UI_AUTORUN`, and it
+/// exists because an acceptance run that never changes anything cannot tell a
+/// working event path from a silently broken one — which is precisely how
+/// FINDING-3 survived a green suite.
+pub(crate) fn touch_for_events(root: std::path::PathBuf) {
+    std::thread::Builder::new()
+        .name("helm-acceptance-touch".to_owned())
+        .spawn(move || {
+            // After the initial enumeration has settled, so the event is
+            // unambiguously this change's rather than the opening's.
+            std::thread::sleep(Duration::from_secs(2));
+            let probe = root.join(".helm-acceptance-probe");
+            if let Err(err) = std::fs::write(&probe, b"probe") {
+                eprintln!("acceptance: could not touch {} : {err}", probe.display());
+                return;
+            }
+            std::thread::sleep(Duration::from_secs(1));
+            let _ = std::fs::remove_file(&probe);
+        })
+        .map(|_| ())
+        .unwrap_or_else(|err| eprintln!("acceptance: could not start the touch thread: {err}"));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn good() -> Report {
+        Report {
+            rows_rendered: 60,
+            total: 20_000,
+            events_received: 3,
+            frame_ms: vec![10.0; 100],
+            roundtrip_ms: vec![1.0; 100],
+            roundtrip_under_scroll_ms: vec![30.0; 100],
+        }
+    }
+
+    #[test]
+    fn a_healthy_run_passes() {
+        let verdict = judge(&good(), true);
+        assert!(verdict.passed, "{:?}", verdict.failures);
+    }
+
+    /// Task 8.5, and the WebKitGTK failure this whole module exists for.
+    #[test]
+    fn a_shell_that_rendered_nothing_fails() {
+        let verdict = judge(
+            &Report {
+                rows_rendered: 0,
+                ..good()
+            },
+            false,
+        );
+        assert!(!verdict.passed);
+        assert!(verdict.failures.iter().any(|f| f.contains("no rows")));
+    }
+
+    /// A window that rendered *something* but not a full window is a broken
+    /// panel, not a small directory.
+    #[test]
+    fn a_partially_filled_window_fails() {
+        let verdict = judge(
+            &Report {
+                rows_rendered: 3,
+                total: 20_000,
+                ..good()
+            },
+            false,
+        );
+        assert!(!verdict.passed);
+        assert!(verdict.failures.iter().any(|f| f.contains("not full")));
+    }
+
+    /// A genuinely small directory must not be judged as a broken panel.
+    #[test]
+    fn a_small_directory_rendered_whole_passes() {
+        let verdict = judge(
+            &Report {
+                rows_rendered: 4,
+                total: 4,
+                ..good()
+            },
+            false,
+        );
+        assert!(verdict.passed, "{:?}", verdict.failures);
+    }
+
+    /// FINDING-3's class, made into a gate.
+    #[test]
+    fn a_frontend_that_heard_no_events_fails() {
+        let verdict = judge(
+            &Report {
+                events_received: 0,
+                ..good()
+            },
+            false,
+        );
+        assert!(!verdict.passed);
+        assert!(verdict.failures.iter().any(|f| f.contains("capability")));
+    }
+
+    /// R2 is enforced on every host: it is IPC cost, not graphics, so a
+    /// software renderer has no excuse for it.
+    #[test]
+    fn a_slow_roundtrip_fails_even_on_an_untrusted_host() {
+        let verdict = judge(
+            &Report {
+                roundtrip_ms: vec![50.0; 100],
+                ..good()
+            },
+            false,
+        );
+        assert!(!verdict.passed);
+        assert!(verdict.failures.iter().any(|f| f.contains("R2")));
+    }
+
+    /// Tasks 8.3 and 8.4: the same slow frames pass untrusted and fail
+    /// trusted, and the verdict says which it was.
+    #[test]
+    fn slow_frames_are_enforced_only_where_timing_is_trusted() {
+        let slow = Report {
+            frame_ms: vec![100.0; 100],
+            ..good()
+        };
+
+        let untrusted = judge(&slow, false);
+        assert!(
+            untrusted.passed,
+            "a software renderer must not redden the build: {:?}",
+            untrusted.failures
+        );
+        assert!(!untrusted.timing_enforced);
+        assert!(untrusted.frame_p95_ms > 16.0, "…but it is still measured");
+
+        let trusted = judge(&slow, true);
+        assert!(!trusted.passed);
+        assert!(trusted.failures.iter().any(|f| f.contains("60 fps")));
+    }
+
+    /// Task 8.4: the caveat travels with the number, not beside it.
+    #[test]
+    fn the_rendered_output_labels_unenforced_timings() {
+        let text = render(&judge(&good(), false));
+        assert!(text.contains("HELM_UI_RESULT"), "must be machine-readable");
+        assert!(
+            text.contains("NOT ENFORCED"),
+            "an untrusted host must say so where the number is printed: {text}"
+        );
+        assert!(
+            text.contains("\"timing_enforced\":false"),
+            "and in the machine-readable payload too: {text}"
+        );
+    }
+
+    #[test]
+    fn a_run_with_no_measurements_fails_rather_than_reporting_zeros() {
+        let verdict = judge(
+            &Report {
+                frame_ms: Vec::new(),
+                roundtrip_ms: Vec::new(),
+                ..good()
+            },
+            false,
+        );
+        assert!(!verdict.passed);
+        assert!(verdict.failures.iter().any(|f| f.contains("no frames")));
+        assert!(verdict
+            .failures
+            .iter()
+            .any(|f| f.contains("no windowed queries")));
+    }
+
+    /// Contention is reported, never enforced: a 30 ms contended roundtrip
+    /// sits in `good()` and must not fail anything.
+    #[test]
+    fn a_slow_contended_roundtrip_is_reported_but_never_gates() {
+        let verdict = judge(&good(), true);
+        assert!(verdict.passed, "{:?}", verdict.failures);
+        assert!(
+            verdict.roundtrip_under_scroll_p95_ms > 16.0,
+            "the contended figure must still be reported: {verdict:?}"
+        );
+        assert!(render(&verdict).contains("under scroll"));
+    }
+
+    #[test]
+    fn percentiles_are_ordered_and_survive_an_empty_sample() {
+        assert_eq!(percentile(&[], 95.0), 0.0);
+        let samples = vec![1.0, 2.0, 3.0, 4.0, 100.0];
+        assert!(percentile(&samples, 50.0) <= percentile(&samples, 95.0));
+    }
+}

@@ -25,6 +25,7 @@
 //! | [`webkit`] | the Linux blank-window workaround R9 found |
 //! | [`error`] | what a failure looks like on the wire |
 
+mod acceptance;
 mod bridge;
 mod error;
 mod events;
@@ -61,16 +62,26 @@ pub fn run(root: Option<PathBuf>) -> Result<(), ShellError> {
             .map_err(|err| ShellError::Startup(format!("no working directory: {err}")))?,
     };
     let state = ShellState::open(&root)?;
+    let autorun = acceptance::is_autorun();
 
     tauri::Builder::default()
         .manage(state)
-        .setup(|app| {
+        .setup(move |app| {
             events::spawn_pump(app.handle().clone());
+            if autorun {
+                // The watchdog is what turns "rendered nothing" into a
+                // failure rather than a hang; the touch is what gives the
+                // event path something to carry.
+                acceptance::spawn_watchdog();
+                acceptance::touch_for_events(root.clone());
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             bridge::dispatch_command,
-            bridge::run_query
+            bridge::run_query,
+            acceptance::autorun_requested,
+            acceptance::report_acceptance
         ])
         .run(tauri::generate_context!())
         .map_err(|err| ShellError::Startup(err.to_string()))

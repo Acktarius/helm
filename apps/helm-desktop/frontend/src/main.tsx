@@ -11,7 +11,16 @@ import { createStore } from "solid-js/store";
 import { createResource, createSignal, ErrorBoundary, For, onMount, Show } from "solid-js";
 
 import { query } from "./api";
+import { autorunRequested, runAcceptance } from "./acceptance";
 import { onListingInvalidated } from "./events";
+import {
+  enableInstrumentation,
+  eventCount,
+  panelUnderTest,
+  recordEvent,
+  renderedRowCount,
+  roundtripSamples,
+} from "./instrument";
 import { ChordResolver } from "./keys/resolver";
 import { FilePanel } from "./panel/FilePanel";
 import type { PaneSnapshot, QueryResult, WorkspaceSnapshot } from "./generated/api";
@@ -134,10 +143,40 @@ function App() {
       setPending([]);
     });
 
+    // An acceptance run drives this same window: same assets, same code path,
+    // measured. A separate build would measure something other than what
+    // ships.
+    void autorunRequested().then((wanted) => {
+      if (!wanted) return;
+      enableInstrumentation();
+      void runAcceptance({
+        scroller: panelUnderTest,
+        renderedRows: renderedRowCount,
+        total: () => {
+          const ws = workspace();
+          if (!ws) return 0;
+          const pane = ws.active_side === "left" ? ws.left : ws.right;
+          return pane.tabs.find((t) => t.tab === pane.active_tab)?.total ?? 0;
+        },
+        eventsReceived: eventCount,
+        roundtrips: roundtripSamples,
+        timeOneQuery: async (offset: number) => {
+          const ws = workspace();
+          if (!ws) return 0;
+          const pane = ws.active_side === "left" ? ws.left : ws.right;
+          const tab = pane.active_tab;
+          const started = performance.now();
+          await query({ ListWindow: { tab, offset, len: 120 } });
+          return performance.now() - started;
+        },
+      });
+    });
+
     // Core says which tab went stale; the panel re-queries it. The tab id is
     // an address, not data — nothing rendered comes from the event itself,
     // which is what lets the shell's pump coalesce and drop them.
     void onListingInvalidated((tab) => {
+      recordEvent();
       setStale(tab, (n) => n + 1);
       // The pane/tab structure can change too (a tab's `total` moves as a
       // directory grows), so the snapshot is re-read alongside.

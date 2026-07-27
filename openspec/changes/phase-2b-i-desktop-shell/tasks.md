@@ -49,11 +49,11 @@
 
 ## 8. Acceptance run
 
-- [ ] 8.1 Autorun mode: open, drive a **scripted** interaction, measure, print a machine-readable line, exit — no human at the keyboard, so results compare across machines
-- [ ] 8.2 Always-on structural assertions: a window rendered, a full window of rows populated, windowed queries inside the R2 roundtrip budget
-- [ ] 8.3 Enforce the 60 fps frame budget only where the environment declares the hardware trustworthy, following the `HELM_BENCH_MULTIPLIER` precedent; measure and report everywhere regardless
-- [ ] 8.4 Mark timing figures as unenforced in the output when the host is not declared trustworthy, so a number cannot later be quoted without its caveat
-- [ ] 8.5 Test that a shell which renders nothing **fails** the run rather than reporting an empty success — the exact WebKitGTK failure mode R9 found
+- [x] 8.1 Autorun mode: open, drive a **scripted** interaction, measure, print a machine-readable line, exit — no human at the keyboard, so results compare across machines
+- [x] 8.2 Always-on structural assertions: a window rendered, a full window of rows populated, windowed queries inside the R2 roundtrip budget
+- [x] 8.3 Enforce the 60 fps frame budget only where the environment declares the hardware trustworthy, following the `HELM_BENCH_MULTIPLIER` precedent; measure and report everywhere regardless
+- [x] 8.4 Mark timing figures as unenforced in the output when the host is not declared trustworthy, so a number cannot later be quoted without its caveat
+- [x] 8.5 Test that a shell which renders nothing **fails** the run rather than reporting an empty success — the exact WebKitGTK failure mode R9 found
 
 ## 9. CI and integrity
 
