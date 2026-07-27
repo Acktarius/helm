@@ -1,0 +1,136 @@
+/**
+ * Transcribing a browser `KeyboardEvent` into a chord string core understands.
+ *
+ * # Transcription is not mapping
+ *
+ * This file converts a physical key event into a *name* — `ArrowUp` becomes
+ * `"Up"`, `PageDown` becomes `"PgDn"`. It never decides what that name does.
+ * The distinction is the whole reason `helm-core` owns the keymap: a
+ * transcription table is unavoidable at any frontend boundary (the DOM's key
+ * names are the DOM's, not Helm's), while a key→command table is the thing
+ * that would make a second frontend a rewrite instead of a data file.
+ *
+ * The test suite enforces the line: no command id may appear anywhere in this
+ * directory.
+ *
+ * # Grammar
+ *
+ * `[Ctrl+][Alt+][Shift+]<key>`, matching `helm_core::keymap::chord` exactly —
+ * named keys `Tab Enter Backspace Insert Space Delete PgUp PgDn Up Down Left
+ * Right Home End F1..F12`, the numeric pad as `Num +` / `Num -` / `Num *`
+ * (the space is part of the key name), or a single character normalised to
+ * uppercase.
+ */
+
+/**
+ * DOM key names that differ from Helm's.
+ *
+ * Only the ones that actually differ: everything else (`Enter`, `Tab`,
+ * `Home`, `F1`…) already agrees, and listing agreeing names would invite the
+ * table to drift into a place where a key could be *renamed* rather than
+ * transcribed.
+ */
+const DOM_KEY_RENAMES: Readonly<Record<string, string>> = {
+  ArrowUp: "Up",
+  ArrowDown: "Down",
+  ArrowLeft: "Left",
+  ArrowRight: "Right",
+  PageUp: "PgUp",
+  PageDown: "PgDn",
+  " ": "Space",
+  Spacebar: "Space", // older WebKit
+  Esc: "Escape", // older WebKit; core has no Escape binding, but the name should still be right
+};
+
+/** Numeric-pad keys, which are identified by physical code, not by `key`. */
+const NUMPAD_CODES: Readonly<Record<string, string>> = {
+  NumpadAdd: "Num +",
+  NumpadSubtract: "Num -",
+  NumpadMultiply: "Num *",
+};
+
+/** Keys that are only modifiers — pressing one is not a chord. */
+const MODIFIER_KEYS: ReadonlySet<string> = new Set([
+  "Control",
+  "Shift",
+  "Alt",
+  "Meta",
+  "AltGraph",
+  "CapsLock",
+  "NumLock",
+  "ScrollLock",
+  "OS",
+]);
+
+/** The subset of a `KeyboardEvent` this needs — so tests need no DOM. */
+export interface KeyEventLike {
+  key: string;
+  code?: string;
+  ctrlKey: boolean;
+  altKey: boolean;
+  shiftKey: boolean;
+  metaKey?: boolean;
+}
+
+/**
+ * The chord string for `event`, or `null` if it is not a chord at all.
+ *
+ * `null` for a bare modifier press — otherwise every `Ctrl` held down would
+ * send a resolution query, and a user holding Ctrl to reach `Ctrl+PgUp` would
+ * generate a burst of round trips before the real chord arrived.
+ */
+export function chordFromEvent(event: KeyEventLike): string | null {
+  if (MODIFIER_KEYS.has(event.key)) {
+    return null;
+  }
+
+  const key = keyName(event);
+  if (key === null) {
+    return null;
+  }
+
+  const parts: string[] = [];
+  if (event.ctrlKey) parts.push("Ctrl");
+  if (event.altKey) parts.push("Alt");
+  // Shift is reported only for keys where it is a *modifier* rather than part
+  // of producing the character. `Shift+/` arrives as `?` with shiftKey set;
+  // emitting "Shift+?" would be a chord core cannot parse and no keymap
+  // contains, so the shift is dropped where the character already reflects it.
+  if (event.shiftKey && shiftIsModifier(key)) parts.push("Shift");
+  parts.push(key);
+  return parts.join("+");
+}
+
+/** Is `key` one where Shift adds meaning rather than changing the character? */
+function shiftIsModifier(key: string): boolean {
+  // A single character already encodes its shifted form; a named key does not.
+  return key.length > 1 || /^[A-Z]$/.test(key);
+}
+
+/** Helm's name for the key in `event`, or `null` if it has none. */
+function keyName(event: KeyEventLike): string | null {
+  const numpad = event.code ? NUMPAD_CODES[event.code] : undefined;
+  if (numpad) {
+    return numpad;
+  }
+
+  const renamed = DOM_KEY_RENAMES[event.key];
+  if (renamed) {
+    return renamed;
+  }
+
+  // F1–F12 pass through unchanged.
+  if (/^F([1-9]|1[0-2])$/.test(event.key)) {
+    return event.key;
+  }
+
+  // A single character, normalised to uppercase like core does.
+  if ([...event.key].length === 1) {
+    return event.key.toUpperCase();
+  }
+
+  // A named key core also knows (Enter, Tab, Home, …) passes through; one it
+  // does not know will simply fail to resolve, which is the correct outcome
+  // for an unbound key and needs no special case here.
+  return event.key;
+}

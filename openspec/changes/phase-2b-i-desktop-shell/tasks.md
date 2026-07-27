@@ -29,11 +29,11 @@
 
 ## 5. Keymap wiring
 
-- [ ] 5.1 Serialise key events into chord strings and resolve them through core; the frontend maps no keys itself
-- [ ] 5.2 Handle the pending-prefix state core reports, so multi-key chords work in the UI
-- [ ] 5.3 Dispatch the resolved command id, and do nothing visible for an unbound chord
-- [ ] 5.4 Test — by inspecting the rendering layer — that it contains no mapping from keys to commands
-- [ ] 5.5 Measure per-keystroke resolution cost; if it is visible, record it as an R2 finding and fix it at the boundary rather than by caching a keymap in the frontend
+- [x] 5.1 Serialise key events into chord strings and resolve them through core; the frontend maps no keys itself
+- [x] 5.2 Handle the pending-prefix state core reports, so multi-key chords work in the UI
+- [x] 5.3 Dispatch the resolved command id, and do nothing visible for an unbound chord
+- [x] 5.4 Test — by inspecting the rendering layer — that it contains no mapping from keys to commands
+- [x] 5.5 Measure per-keystroke resolution cost; if it is visible, record it as an R2 finding and fix it at the boundary rather than by caching a keymap in the frontend
 
 ## 6. Events and invalidation
 

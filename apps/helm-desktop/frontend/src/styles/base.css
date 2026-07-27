@@ -224,3 +224,12 @@ body {
   background: var(--surface-raised);
   color: var(--text-primary);
 }
+
+.statusbar__pending {
+  color: var(--accent);
+  font-family: var(--font-mono);
+}
+
+.statusbar__error {
+  color: var(--danger);
+}

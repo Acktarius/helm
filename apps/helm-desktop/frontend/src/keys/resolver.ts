@@ -1,0 +1,91 @@
+/**
+ * Feeding chords to core and acting on what comes back.
+ *
+ * Core owns resolution, including the multi-key prefix state — a sequence
+ * like `Ctrl+K, Ctrl+S` resolves only once its second chord arrives. What the
+ * frontend owns is the *accumulating sequence*: which chords have been fed
+ * and not yet resolved. That is not a keymap, it is a cursor into one, and
+ * core tells it on every feed whether to keep going.
+ */
+import { execute, query } from "../api";
+import type { ChordResolution, QueryResult } from "../generated/api";
+import { chordFromEvent, type KeyEventLike } from "./chord";
+
+/** What happened to a key press, for a caller that wants to show something. */
+export type FeedOutcome =
+  | { kind: "ignored" }
+  | { kind: "pending"; sequence: readonly string[] }
+  | { kind: "executed"; id: string }
+  | { kind: "unbound"; sequence: readonly string[] }
+  | { kind: "failed"; message: string };
+
+/**
+ * Accumulates chords until core resolves them.
+ *
+ * Deliberately a tiny class rather than free functions: the pending sequence
+ * is state, and making it explicit is what stops it being smuggled into a
+ * module-level variable that two panes would then share.
+ */
+export class ChordResolver {
+  #sequence: string[] = [];
+
+  /** Chords fed so far and not yet resolved — for a "pending" indicator. */
+  get sequence(): readonly string[] {
+    return this.#sequence;
+  }
+
+  /** Abandon a partial sequence (a click elsewhere, a lost focus). */
+  reset(): void {
+    this.#sequence = [];
+  }
+
+  /**
+   * Feed one key event.
+   *
+   * Every outcome clears or extends the sequence explicitly. An `Unbound`
+   * result clears it rather than holding on: a user who typed a prefix and
+   * then something unrelated has abandoned the sequence, and keeping it would
+   * make the *next* unrelated key resolve strangely.
+   */
+  async feed(event: KeyEventLike): Promise<FeedOutcome> {
+    const chord = chordFromEvent(event);
+    if (chord === null) {
+      return { kind: "ignored" };
+    }
+
+    const candidate = [...this.#sequence, chord];
+    let resolution: ChordResolution;
+    try {
+      const result: QueryResult = await query({ ResolveChord: { sequence: candidate } });
+      if (!("ChordResolution" in result)) {
+        throw new Error(`expected a ChordResolution, got ${Object.keys(result)[0]}`);
+      }
+      resolution = result.ChordResolution;
+    } catch (err) {
+      this.#sequence = [];
+      return { kind: "failed", message: err instanceof Error ? err.message : String(err) };
+    }
+
+    if (resolution === "Pending") {
+      this.#sequence = candidate;
+      return { kind: "pending", sequence: candidate };
+    }
+    if (resolution === "Unbound") {
+      this.#sequence = [];
+      return { kind: "unbound", sequence: candidate };
+    }
+
+    this.#sequence = [];
+    const { id, args } = resolution.Command;
+    try {
+      await execute(id, isRecord(args) ? args : undefined);
+      return { kind: "executed", id };
+    } catch (err) {
+      return { kind: "failed", message: err instanceof Error ? err.message : String(err) };
+    }
+  }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}

@@ -11,9 +11,10 @@
  * here is what turns a swappable shell into a rewrite.
  */
 import { render } from "solid-js/web";
-import { createResource, ErrorBoundary, For, Show } from "solid-js";
+import { createResource, createSignal, ErrorBoundary, For, onMount, Show } from "solid-js";
 
 import { query } from "./api";
+import { ChordResolver } from "./keys/resolver";
 import { FilePanel } from "./panel/FilePanel";
 import type { PaneSnapshot, QueryResult, WorkspaceSnapshot } from "./generated/api";
 import "./styles/tokens.css";
@@ -75,7 +76,51 @@ function Pane(props: { pane: PaneSnapshot; active: boolean }) {
 }
 
 function App() {
-  const [workspace] = createResource(loadWorkspace);
+  const [workspace, { refetch }] = createResource(loadWorkspace);
+  const [pending, setPending] = createSignal<readonly string[]>([]);
+  const [message, setMessage] = createSignal<string | null>(null);
+  const resolver = new ChordResolver();
+
+  async function onKeyDown(event: KeyboardEvent) {
+    const outcome = await resolver.feed(event);
+    if (outcome.kind === "ignored") {
+      return;
+    }
+    // Only once core has claimed the key: a chord that resolved to nothing
+    // must still reach the browser, or a user loses Ctrl+C and every
+    // accessibility shortcut to a window that swallows everything.
+    if (outcome.kind !== "unbound") {
+      event.preventDefault();
+    }
+
+    setPending(outcome.kind === "pending" ? outcome.sequence : []);
+    switch (outcome.kind) {
+      case "executed":
+        setMessage(null);
+        // Core's state moved; re-read it. Group 6 replaces this with
+        // event-driven invalidation.
+        void refetch();
+        break;
+      case "failed":
+        setMessage(outcome.message);
+        break;
+      case "unbound":
+        setMessage(null);
+        break;
+      default:
+        break;
+    }
+  }
+
+  onMount(() => {
+    window.addEventListener("keydown", (event) => void onKeyDown(event));
+    // A partial chord should not survive the window losing focus: the user
+    // has gone elsewhere and the next key belongs to whatever they do next.
+    window.addEventListener("blur", () => {
+      resolver.reset();
+      setPending([]);
+    });
+  });
 
   return (
     <div class="app">
@@ -93,6 +138,12 @@ function App() {
       </Show>
       <footer class="statusbar">
         <span>Helm</span>
+        <Show when={pending().length > 0}>
+          {/* A prefix chord is waiting for its second key — shown, because a
+              silently-armed keymap looks like a frozen window. */}
+          <span class="statusbar__pending">{pending().join(", ")}, …</span>
+        </Show>
+        <Show when={message()}>{(text) => <span class="statusbar__error">{text()}</span>}</Show>
         {/* Stated in the UI, not only in the docs: a user who believes F5
             copied something has lost data they think they have. */}
         <span class="statusbar__note">navigator only — file operations arrive in Phase 3A-ii</span>

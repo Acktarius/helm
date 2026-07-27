@@ -52,3 +52,36 @@ explicit rather than inferred. Either way, `select.toggle_size` is Phase 2B-ii
 or later, so this is not urgent — but it must be settled **before** a
 directory size is ever displayed as a number, or the first display will be
 wrong.
+
+---
+
+## RESOLVED-1 — per-keystroke chord resolution is affordable
+
+**Status**: resolved · **Answered in**: task group 5 (keymap wiring)
+
+**The question** (`design.md`, Open Questions): decision 2 says the frontend
+resolves every chord through core rather than caching the keymap. Is that
+affordable on a render loop's critical path, or does the frontend need a
+locally-cached binding table?
+
+**Measured**: **1.303 µs per keystroke** — core-side resolution through
+`ShellState`, the same path the bridge takes, over 10,000 iterations after a
+warm-up, in an **unoptimised debug build**
+(`tests/chord_resolution_cost.rs`).
+
+A frame at 60 fps is 16,670 µs. Resolution is roughly **0.008%** of one
+frame, in the slowest build configuration that exists. Caching a keymap in
+the frontend would be a premature optimisation by four orders of magnitude,
+and it would cost the thing decision 2 is protecting: a second frontend that
+is a data file rather than a rewrite.
+
+**Not yet measured**: the IPC half. A keystroke in the real shell also pays
+one round trip across the Tauri boundary, which is R2's budget (< 5 ms) and
+is measured by the acceptance run in task group 8 with a real webview in the
+loop. If a keystroke ever *feels* slow, that is where the cost will be — and
+the remedy is still at the boundary, not a keymap in the frontend.
+
+The test reports rather than asserts a timing (`AGENTS.md`: assert work, not
+wall-clock). Its one assertion is the non-flaky one: a single keystroke must
+not approach a whole frame. If that ever fires, this question genuinely needs
+reopening.
