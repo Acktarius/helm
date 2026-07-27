@@ -1,0 +1,73 @@
+{
+  "change": "phase-2b-i-desktop-shell",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "build-the-frontend",
+      "comment": "npm ci rather than install: the lockfile is the pinned toolchain, and a run that quietly resolves different dependencies is exercising a build nobody has.",
+      "cmd": "cd apps/helm-desktop/frontend && npm ci && npm run build && test -f dist/index.html && echo FRONTEND_BUILT",
+      "expect": "FRONTEND_BUILT",
+      "timeoutMs": 900000
+    },
+    {
+      "name": "the-built-frontend-is-the-app-not-the-placeholder",
+      "comment": "build.rs writes a placeholder error page when the frontend is missing, so that cargo works without Node. This proves the real app was built — otherwise every step below would measure the placeholder.",
+      "cmd": "grep -c 'helm-frontend-not-built' apps/helm-desktop/frontend/dist/index.html || echo PLACEHOLDER_ABSENT",
+      "expect": "PLACEHOLDER_ABSENT",
+      "timeoutMs": 60000
+    },
+    {
+      "name": "build-release-shell",
+      "cmd": "cargo build --release -p helm-desktop",
+      "timeoutMs": 1800000
+    },
+    {
+      "name": "clean-slate",
+      "cmd": "rm -rf target/e2e-2bi && mkdir -p target/e2e-2bi && ls -a target/e2e-2bi | tr '\\n' ' '",
+      "expect": "^\\. \\.\\. $",
+      "timeoutMs": 60000
+    },
+    {
+      "name": "generate-a-directory-worth-virtualizing",
+      "comment": "5000 entries: enough that a panel fetching the whole directory would be obvious against the bounded window it is supposed to request.",
+      "cmd": "python3 -c \"import os;[open(os.path.join('target/e2e-2bi', f'entry_{i:06d}.dat'),'w').write('x'*(i%97)) for i in range(5000)]\" && ls target/e2e-2bi | wc -l",
+      "expect": "5000",
+      "timeoutMs": 300000
+    },
+    {
+      "name": "the-shell-opens-a-window-renders-and-passes-its-own-gate",
+      "comment": "The acceptance run is the product loop for a GUI: it opens a real window, waits for rows, times 60 idle windowed queries, scrolls 600 frames, and exits non-zero if anything structural failed. A non-zero exit here means the window never rendered, rendered partially, heard no invalidation event, or broke R2's budget.",
+      "cmd": "HELM_UI_AUTORUN=1 ./target/release/helm-desktop target/e2e-2bi 2>&1; echo \"EXIT=$?\"",
+      "expect": "acceptance: PASS[\\s\\S]*EXIT=0",
+      "timeoutMs": 600000
+    },
+    {
+      "name": "it-rendered-real-rows-from-the-real-directory",
+      "comment": "Asserted against the machine-readable line rather than the prose, and against the number the fixture actually created — a panel that rendered a stale or synthetic list would not report 5000.",
+      "cmd": "HELM_UI_AUTORUN=1 ./target/release/helm-desktop target/e2e-2bi 2>&1 | grep -o 'HELM_UI_RESULT .*'",
+      "expect": "\"total\":5000",
+      "timeoutMs": 600000
+    },
+    {
+      "name": "the-event-path-reached-the-webview",
+      "comment": "The shell touches the watched directory during the run. A zero here is FINDING-3's failure — the shell emitting into a void because the webview was never permitted to listen — which no Rust test could see.",
+      "cmd": "HELM_UI_AUTORUN=1 ./target/release/helm-desktop target/e2e-2bi 2>&1 | grep -o '\"events_received\":[0-9]*'",
+      "expect": "\"events_received\":[1-9]",
+      "timeoutMs": 600000
+    },
+    {
+      "name": "timing-figures-are-labelled-unenforced-on-an-untrusted-host",
+      "comment": "This machine is a VMware guest with a software adapter, so its frame numbers are not evidence. The caveat must travel with the number, in the payload as well as the prose, or 'we measured 60 fps' becomes folklore.",
+      "cmd": "HELM_UI_AUTORUN=1 ./target/release/helm-desktop target/e2e-2bi 2>&1 | grep -o '\"timing_enforced\":[a-z]*'",
+      "expect": "\"timing_enforced\":false",
+      "timeoutMs": 600000
+    },
+    {
+      "name": "the-shell-wrote-nothing-into-the-directory-it-showed",
+      "comment": "This slice is a navigator. The only file the shell may create is the acceptance probe, and it removes it — so the fixture must be exactly as generated.",
+      "cmd": "ls target/e2e-2bi | wc -l && ls -a target/e2e-2bi | grep -c 'helm-acceptance-probe' || echo NO_PROBE_LEFT",
+      "expect": "5000[\\s\\S]*NO_PROBE_LEFT",
+      "timeoutMs": 60000
+    }
+  ]
+}

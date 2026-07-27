@@ -64,12 +64,12 @@
 
 ## 10. Documentation and risk register
 
-- [ ] 10.1 Update `docs/running-helm.md`: how to build and run the desktop shell, what works, and what does not yet
-- [ ] 10.2 Record the WebKitGTK blank-window failure and its workaround in troubleshooting, where a user who sees nothing will look
-- [ ] 10.3 Update R9 in `docs/MVP-PLAN.md`: still **open**, with the reason no development-machine measurement can close it, and what would
-- [ ] 10.4 Record any API gap found while building the shell as a finding — the most valuable possible output of this change, and the thing least likely to survive if left unwritten
+- [x] 10.1 Update `docs/running-helm.md`: how to build and run the desktop shell, what works, and what does not yet
+- [x] 10.2 Record the WebKitGTK blank-window failure and its workaround in troubleshooting, where a user who sees nothing will look
+- [x] 10.3 Update R9 in `docs/MVP-PLAN.md`: still **open**, with the reason no development-machine measurement can close it, and what would
+- [x] 10.4 Record any API gap found while building the shell as a finding — the most valuable possible output of this change, and the thing least likely to survive if left unwritten
 
 ## 11. Product loop acceptance
 
-- [ ] 11.1 Author `e2e.json` steps driving the shell end to end: build it, run the acceptance mode, confirm it rendered a full window and reported roundtrips inside budget
-- [ ] 11.2 Run `forge e2e run` and confirm green — the change's product-loop gate
+- [x] 11.1 Author `e2e.json` steps driving the shell end to end: build it, run the acceptance mode, confirm it rendered a full window and reported roundtrips inside budget
+- [x] 11.2 Run `forge e2e run` and confirm green — the change's product-loop gate

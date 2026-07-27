@@ -1,0 +1,101 @@
+<!-- forge-brief-specs-hash:f2ba4e3a59f4a296 -->
+<style>
+  body {
+    max-width: 48rem;
+    margin: 2.5rem auto;
+    padding: 0 1.25rem;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    line-height: 1.6;
+    color: #1c1c1e;
+    background: #fff;
+  }
+  h1 { font-size: 1.6rem; margin-bottom: 0.2rem; }
+  h2 { font-size: 1.15rem; margin-top: 2.2rem; border-bottom: 1px solid #e3e3e6; padding-bottom: 0.3rem; }
+  .sub { color: #6b6b70; margin-top: 0; font-size: 0.95rem; }
+  code { background: #f3f3f5; padding: 0.1rem 0.32rem; border-radius: 3px; font-size: 0.9em; }
+  ul { padding-left: 1.3rem; }
+  li { margin: 0.4rem 0; }
+  .callout { background: #f7f7f9; border-left: 3px solid #9a9aa0; padding: 0.8rem 1rem; margin: 1.2rem 0; }
+  .warn { border-left-color: #c08a2e; background: #fdf8ef; }
+  table { border-collapse: collapse; width: 100%; margin: 1rem 0; font-size: 0.94rem; }
+  th, td { text-align: left; padding: 0.45rem 0.6rem; border-bottom: 1px solid #e3e3e6; vertical-align: top; }
+  th { font-weight: 600; }
+</style>
+
+<h1>Phase 2B-i — Helm gets a window</h1>
+<p class="sub">Change <code>phase-2b-i-desktop-shell</code> · planned 2026-07-27 · 43 tasks</p>
+
+<h2>TL;DR</h2>
+<p>
+  Helm has had a complete engine and no face. This change gives it one: a real desktop window with
+  two panes, tabs, a file list you can scroll through 100,000 entries at a time, and the Total
+  Commander keys. It is deliberately a <strong>navigator, not yet a file manager</strong> — nothing
+  in it can copy, move or delete, because the machinery for doing that safely arrives next.
+</p>
+
+<h2>What you'll get</h2>
+<ul>
+  <li>A window that opens on a directory, shows two panes side by side, and lists files — folders first, in their own colour.</li>
+  <li>Scrolling that stays smooth on a huge directory, because the window only ever asks the engine for the rows it can actually show.</li>
+  <li>The keyboard you expect: arrows, Enter, Backspace, Tab to switch panes, Ctrl+T for a tab. Every key is interpreted by the engine, never by the window.</li>
+  <li>Live updates — change a folder outside Helm and the panel refreshes on its own.</li>
+  <li>A single command that opens the window, drives it, measures it, and reports whether it is healthy — so the interface is tested automatically like everything else.</li>
+</ul>
+
+<div class="callout warn">
+  <strong>What it deliberately cannot do.</strong> There is no copy, move, delete or rename.
+  <code>F5</code>, <code>F6</code>, <code>F8</code> and <code>Delete</code> are not connected to
+  anything and do nothing at all. That is enforced by tests, not just intended: shipping buttons
+  that look live but aren't is how someone loses a file they believe they copied. The window says
+  so in its status bar.
+</div>
+
+<h2>Why now, before the file operations</h2>
+<p>
+  The next phase builds copying and deleting — and its interface is unavoidably interactive:
+  progress, pause and resume, and asking what to do when a file already exists. Designing that
+  against a command line, with no real window to consume it, is exactly how an interface gets
+  shaped wrong and then has to be reworked. Building the window first means the next phase is
+  designed against something real.
+</p>
+<p>
+  It also settles a question the project had been carrying: whether the engine's design actually
+  supports a graphical front end, or only looked like it did.
+</p>
+
+<h2>What we learned by building it</h2>
+<table>
+  <tr><th>Finding</th><th>Why it matters</th></tr>
+  <tr>
+    <td>A folder's size is ambiguous</td>
+    <td>The engine reports a number the window cannot interpret — it might be a real computed size or a meaningless 4 KB. The window shows a dash rather than guess, and the engine needs to say which it means before any folder size is ever displayed.</td>
+  </tr>
+  <tr>
+    <td>Live updates were hard to subscribe to</td>
+    <td>The engine only offers its change notifications to a caller that owns it exclusively — fine for a command-line tool, awkward for a window that must also respond to clicks. Worked around for now, and the same problem will appear again when Helm runs over a network.</td>
+  </tr>
+  <tr>
+    <td>Our tests were blind to half the application</td>
+    <td>Twice, everything passed while the window was visibly broken. Both were found by running it and looking. The automated window-driving check now covers that gap.</td>
+  </tr>
+</table>
+
+<h2>Performance</h2>
+<p>
+  The round trip between window and engine measures about <strong>1 ms</strong> against a 5 ms
+  budget, so the boundary is not the bottleneck some feared.
+</p>
+<div class="callout warn">
+  <strong>Smoothness is still an open question.</strong> Whether the window can hold 60 frames per
+  second on Linux cannot be answered on the development machine — it is a virtual machine with no
+  graphics acceleration, so any number it produces describes the emulation, not Helm. The
+  measurement runs automatically and reports its numbers, but it only <em>enforces</em> them on
+  hardware declared trustworthy. Answering it needs one command run on a real machine.
+</div>
+
+<h2>What is deferred</h2>
+<ul>
+  <li>Command palette, folder bookmarks, per-pane history UI, and finished light/dark themes — a follow-up slice. The colour and spacing system is already in place so those are additions, not a retrofit.</li>
+  <li>Remembering your panes and tabs between restarts.</li>
+  <li>All file operations — the next phase.</li>
+</ul>

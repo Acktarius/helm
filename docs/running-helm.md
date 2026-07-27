@@ -235,28 +235,69 @@ want re-verifying on an idle host.
 
 ---
 
-## 6. Why there is no GUI yet
+## 6. The desktop shell
 
-Phase 2 was deliberately split. **2A** — this — built the entire UI *state* layer in `helm-core`:
-panes, tabs, cursor, selection, navigation, history, commands, keymaps. **2B** builds the Tauri +
-SolidJS shell on top of it.
+There is a window now. It is a **navigator, not yet a file manager**.
 
-The reason is founding principle **P2**: if a behaviour can be described without pixels, it
-belongs in core, and `helm-cli` must be able to drive it. Building the state layer first means
-the desktop shell is a renderer over a proven API rather than the place that logic gets invented —
-and if the shell turns out *not* to be thin, that is a core defect caught before it calcifies.
+```bash
+# once, and whenever the frontend changes
+cd apps/helm-desktop/frontend && npm ci && npm run build
 
-That paid off immediately. When `helm-cli` became a real frontend it exposed five gaps in the API
-that no unit test could see, all of which would have been fatal to a remote or second frontend —
-for instance, nothing on the wire reported whether a listing was still streaming, and there was
-no way to ask core to resolve a key chord even though the spec forbids frontends from mapping
-keys themselves. Those are fixed. Finding them in 2A cost a few rounds; finding them in 2B would
-have meant reworking a shipped contract.
+# then, from the repo root
+cargo run --release -p helm-desktop -- /some/directory   # defaults to the working directory
+```
 
-**Before 2B starts**, one open question needs answering: whether WebKitGTK on Linux can hold
-60 fps scrolling a 100 000-row virtualized list. It is the weakest of the three platform
-webviews, and the desktop shell's viability rests on it — recorded as risk **R9** in
-[MVP-PLAN.md](MVP-PLAN.md).
+### What works
+
+- Two panes, each with its own tab strip, over real directories
+- A virtualized file list: a 100k-entry directory costs the frontend the same as a 10-entry one
+- Directories first, in their own colour; cursor and selection rendered from core
+- The §7.1 navigation and selection keys — every chord is resolved by `helm-core`, not by the
+  frontend
+- Live refresh: change a directory underneath and the panel updates without being asked
+
+### What does not
+
+- **Nothing writes.** No copy, move, delete, rename or mkdir. `F5`, `F6`, `F7`, `F8`,
+  `Shift+F4`, `Shift+F6` and `Delete` are not bound to anything and do nothing at all. The
+  operation engine is Phase 3A-ii; the status bar in the window says so, and tests enforce it.
+- Command palette, directory hotlist, per-pane history UI and finished light/dark themes are
+  deferred to a 2B-ii. The design-token layer is in place so those are additions rather than a
+  retrofit.
+
+### Building without Node
+
+`cargo build` works without a JavaScript toolchain: a build script writes a placeholder page when
+`frontend/dist` is missing, so someone working on `helm-vfs` never has to install npm. The
+placeholder is an **error page** naming what to run — if the window shows it, the frontend was not
+built.
+
+### Measuring it
+
+```bash
+HELM_UI_AUTORUN=1 cargo run --release -p helm-desktop -- /some/large/directory
+```
+
+Opens the window, times 60 windowed queries with the main thread idle, scrolls 600 frames at a
+fixed rate, prints one machine-readable `HELM_UI_RESULT` line, and exits non-zero if anything
+structural failed. Frame times are **only** enforced where `HELM_UI_TRUST_TIMING=1` says the host
+has trustworthy graphics — see [MVP-PLAN.md](MVP-PLAN.md) risk R9, which remains open.
+
+Measured so far (release build, VMware guest, software renderer): windowed query roundtrip **p50
+1 ms / p95 1–2 ms** against R2's 5 ms budget. Frame times from this host are not evidence.
+
+### Why 2B was split from 2A
+
+Phase 2A built the entire UI *state* layer in `helm-core` — panes, tabs, cursor, selection,
+navigation, history, commands, keymaps — before any pixels existed. Founding principle **P2**: if
+a behaviour can be described without pixels it belongs in core, and `helm-cli` must be able to
+drive it.
+
+That paid off twice. In 2A, `helm-cli` exposed five API gaps no unit test could see. In 2B-i the
+shell found more — recorded in the change's `findings.md` — including that a directory's `size` is
+undecidable on the wire, and that core's event stream cannot be subscribed to without owning the
+`Workspace` exclusively. Finding those against a renderer cost days; finding them after a shipped
+contract would have cost a rework.
 
 The TUI (`apps/helm-tui`) is scheduled for Phase 3½, once the operation queue exists for it to
 exercise.
@@ -275,6 +316,16 @@ whose `total` differs. Without `--take` it runs until killed.
 
 **`filter` demands a path** — unlike `ls`/`sort`/`watch` it has no default, because clap cannot
 place an optional positional before a required one. Pass `.` explicitly.
+
+**The Helm window opens but is completely blank (Linux)** — WebKitGTK can come up with the
+process alive, no error, and the window never mapped. The shell sets
+`WEBKIT_DISABLE_DMABUF_RENDERER=1` at startup to avoid this and prints a line saying so. If you
+have set that variable yourself, the shell leaves your value alone — try `=1`. This is a toolkit
+fragility, not a Helm bug, and it is the reason risk R9 is still open.
+
+**The window says "The Helm frontend was not built"** — that page is written by `build.rs` so
+that `cargo build` works without Node. Run `npm ci && npm run build` in
+`apps/helm-desktop/frontend` and rebuild.
 
 **A `workspace` directive exits non-zero** — that is usually correct. Unknown ids, unwired
 commands, malformed JSON arguments and out-of-range cursor indices all fail loudly by design.
