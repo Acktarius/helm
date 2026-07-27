@@ -85,3 +85,91 @@ The test reports rather than asserts a timing (`AGENTS.md`: assert work, not
 wall-clock). Its one assertion is the non-flaky one: a single keystroke must
 not approach a whole frame. If that ever fires, this question genuinely needs
 reopening.
+
+---
+
+## FINDING-2 — events are unreachable without owning the `Workspace` exclusively
+
+**Status**: open · **Found in**: task group 6 (events and invalidation) · **Severity**: medium
+
+**What the API offers.** `Workspace::events()` returns
+`&std::sync::mpsc::Receiver<TaggedEvent>`. `Receiver` is `Send` but **not
+`Sync`** and not cloneable, and the reference borrows the workspace.
+
+**Why that is a problem for a graphical frontend.** A GUI needs two things at
+once: the workspace **shared** (commands and queries arrive from the UI on
+demand) and the event stream **pumped continuously** (so a directory changing
+underneath refreshes the panel). The current API can supply either alone but
+not both:
+
+- to block on `recv()` you must hold a borrow of the workspace for the
+  lifetime of the wait, which means no command or query can run meanwhile;
+- to share the workspace behind a lock you can never obtain a receiver that
+  outlives one lock acquisition.
+
+`helm-cli watch` does not hit this because it *owns* the workspace on one
+thread and does nothing else while watching — the shape a CLI can afford and
+a UI cannot.
+
+**What the shell did.** A pump thread that wakes on a short interval, takes
+the lock, drains with `try_recv()`, releases, and emits. Confined to
+`ShellState::drain_events` and marked. It works, and it is **polling** — the
+one shape `ARCHITECTURE.md` avoids elsewhere, where events are pushed and
+queries never block.
+
+**Why it matters beyond this shell.** The remote-core topology (ADR-0004) has
+the same requirement in a sharper form: a serve loop must pump events to a
+socket while concurrently answering queries on the same workspace. Whatever
+fixes this for the desktop shell is the same thing that topology will need,
+so it is worth fixing once rather than working around twice.
+
+**What would fix it.** Any of:
+
+- have `EventBus` hand out a cloneable, `Sync` subscription (a crossbeam
+  channel, or an `Arc<Mutex<Receiver>>` owned by the bus rather than borrowed
+  from the workspace);
+- expose `Workspace::subscribe() -> EventSubscription` that owns its own
+  receiver half and can be moved to another thread;
+- or a callback registration, though that is the least transport-neutral of
+  the three and would sit awkwardly with ADR-0004.
+
+The second reads best against the existing design: it keeps the bus's
+ownership where it is and gives a frontend something it can move.
+
+---
+
+## FINDING-3 — the Rust test suite cannot see the webview half
+
+**Status**: mitigated · **Found in**: task group 6 (events) · **Severity**: high (process, not code)
+
+**What happened.** Live invalidation did not work: a file created under a
+running window never appeared in the panel. Meanwhile **every test passed** —
+the pump drained core's events correctly, `to_api_event` mapped them
+correctly, and four integration tests asserted exactly that.
+
+The cause was a missing Tauri **capability**. Tauri 2 gates `event.listen`
+behind its ACL, `apps/helm-desktop/capabilities/` did not exist, so nothing
+was granted: the shell emitted, and the webview was never permitted to hear.
+Instrumenting the pump showed it emitting
+`ListingUpdated { tab: 0, generation: 3, total: 3 }` into a void.
+
+**Why it matters more than the bug.** The bug was one file. What it revealed
+is a **class of defect the Rust suite is structurally blind to**: anything
+that goes wrong *between* the Rust boundary and the rendered pixels —
+capabilities, IPC permissions, asset loading, a frontend listener that never
+registered. This is the second one this change has hit; the first was the
+`devUrl` misconfiguration in group 2, where the window rendered "Could not
+connect to localhost" while every test was green.
+
+Both were found the same way: by running the app and **looking at it**.
+
+**Mitigation applied.** A structural test asserts the capability file exists,
+grants a `core:event` permission, and targets the `main` window — the nearest
+a fast test can get to the defect. It would have caught this exact
+regression; it would not catch the next member of the class.
+
+**The real fix is task group 8.** The acceptance run drives the whole chain —
+launch, render, query, measure — and is the only gate that can see the half
+of this application the Rust suite cannot. It is worth treating as
+load-bearing rather than as a nice-to-have, and worth extending to cover the
+event path specifically.

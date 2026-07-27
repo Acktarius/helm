@@ -13,7 +13,8 @@
         "title": "Helm",
         "width": 1280,
         "height": 800,
-        "resizable": true
+        "resizable": true,
+        "label": "main"
       }
     ],
     "security": {

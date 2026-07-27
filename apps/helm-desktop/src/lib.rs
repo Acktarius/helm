@@ -21,11 +21,13 @@
 //! | ------ | ---- |
 //! | [`state`] | the one `Workspace`, and the lock around it |
 //! | [`bridge`] | the only place the renderer meets `helm-api` — forwards, never decides |
+//! | [`events`] | forwarding core's invalidation events to the webview |
 //! | [`webkit`] | the Linux blank-window workaround R9 found |
 //! | [`error`] | what a failure looks like on the wire |
 
 mod bridge;
 mod error;
+mod events;
 mod state;
 mod webkit;
 
@@ -62,6 +64,10 @@ pub fn run(root: Option<PathBuf>) -> Result<(), ShellError> {
 
     tauri::Builder::default()
         .manage(state)
+        .setup(|app| {
+            events::spawn_pump(app.handle().clone());
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             bridge::dispatch_command,
             bridge::run_query

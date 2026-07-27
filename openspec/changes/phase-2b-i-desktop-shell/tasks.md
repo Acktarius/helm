@@ -37,9 +37,9 @@
 
 ## 6. Events and invalidation
 
-- [ ] 6.1 Subscribe to `ListingUpdated` and re-query the affected tab; never accept row content over the event channel
-- [ ] 6.2 Test that a directory changing under a displayed pane refreshes it
-- [ ] 6.3 Test that a missed event is recoverable — re-querying yields current state with nothing reachable only through the event stream
+- [x] 6.1 Subscribe to `ListingUpdated` and re-query the affected tab; never accept row content over the event channel
+- [x] 6.2 Test that a directory changing under a displayed pane refreshes it
+- [x] 6.3 Test that a missed event is recoverable — re-querying yields current state with nothing reachable only through the event stream
 
 ## 7. Write operations stay visibly absent
 

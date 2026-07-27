@@ -1,19 +1,17 @@
 /**
- * The app skeleton.
+ * The app: two panes, their tab strips, the keyboard, and invalidation.
  *
- * Group 2's job is the frame, not the file list: two panes, the active-pane
- * marker, a status bar, and one real round trip to core to prove the bridge
- * carries a typed answer. The virtualized panel that fills `.pane__body`
- * arrives in group 3.
- *
- * What this file must NOT grow: any decision about what a key means, how rows
- * sort, or what a path looks like. Those live in core, and reaching for them
- * here is what turns a swappable shell into a rewrite.
+ * Everything here is arrangement. What it must NOT grow is any decision about
+ * what a key means, how rows sort, or what a path looks like — those live in
+ * core, and reaching for them here is what turns a swappable shell into a
+ * rewrite.
  */
 import { render } from "solid-js/web";
+import { createStore } from "solid-js/store";
 import { createResource, createSignal, ErrorBoundary, For, onMount, Show } from "solid-js";
 
 import { query } from "./api";
+import { onListingInvalidated } from "./events";
 import { ChordResolver } from "./keys/resolver";
 import { FilePanel } from "./panel/FilePanel";
 import type { PaneSnapshot, QueryResult, WorkspaceSnapshot } from "./generated/api";
@@ -44,7 +42,11 @@ function tabLabel(path: string): string {
   return parts.length > 0 ? parts[parts.length - 1]! : path;
 }
 
-function Pane(props: { pane: PaneSnapshot; active: boolean }) {
+function Pane(props: {
+  pane: PaneSnapshot;
+  active: boolean;
+  revisionOf: (tab: number) => number;
+}) {
   const activeTab = () => props.pane.tabs.find((tab) => tab.tab === props.pane.active_tab);
 
   return (
@@ -69,7 +71,9 @@ function Pane(props: { pane: PaneSnapshot; active: boolean }) {
         {activeTab()?.path ?? "—"}
       </header>
       <Show when={activeTab()} fallback={<div class="pane__body">no active tab</div>}>
-        {(tab) => <FilePanel tab={tab().tab} total={tab().total} />}
+        {(tab) => (
+          <FilePanel tab={tab().tab} total={tab().total} revision={props.revisionOf(tab().tab)} />
+        )}
       </Show>
     </section>
   );
@@ -79,7 +83,14 @@ function App() {
   const [workspace, { refetch }] = createResource(loadWorkspace);
   const [pending, setPending] = createSignal<readonly string[]>([]);
   const [message, setMessage] = createSignal<string | null>(null);
+  // Per-tab revision counter. Keyed by tab so an event for the left pane does
+  // not make the right pane re-read a directory nothing touched — which on a
+  // slow network share would be a real cost, not a theoretical one.
+  const [revisions, setRevisions] = createStore<Record<number, number>>({});
   const resolver = new ChordResolver();
+
+  const setStale = (tab: number, next: (n: number) => number) =>
+    setRevisions(tab, (current) => next(current ?? 0));
 
   async function onKeyDown(event: KeyboardEvent) {
     const outcome = await resolver.feed(event);
@@ -97,8 +108,10 @@ function App() {
     switch (outcome.kind) {
       case "executed":
         setMessage(null);
-        // Core's state moved; re-read it. Group 6 replaces this with
-        // event-driven invalidation.
+        // A command that changed a listing also emits an invalidation, but a
+        // command that only moved the cursor or switched panes does not — so
+        // the snapshot is re-read here rather than waiting for an event that
+        // may never come.
         void refetch();
         break;
       case "failed":
@@ -120,6 +133,16 @@ function App() {
       resolver.reset();
       setPending([]);
     });
+
+    // Core says which tab went stale; the panel re-queries it. The tab id is
+    // an address, not data — nothing rendered comes from the event itself,
+    // which is what lets the shell's pump coalesce and drop them.
+    void onListingInvalidated((tab) => {
+      setStale(tab, (n) => n + 1);
+      // The pane/tab structure can change too (a tab's `total` moves as a
+      // directory grows), so the snapshot is re-read alongside.
+      void refetch();
+    });
   });
 
   return (
@@ -131,7 +154,13 @@ function App() {
         {(ws) => (
           <div class="panes">
             <For each={[ws().left, ws().right]}>
-              {(pane) => <Pane pane={pane} active={pane.side === ws().active_side} />}
+              {(pane) => (
+                <Pane
+                  pane={pane}
+                  active={pane.side === ws().active_side}
+                  revisionOf={(tab) => revisions[tab] ?? 0}
+                />
+              )}
             </For>
           </div>
         )}
