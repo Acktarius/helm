@@ -453,5 +453,10 @@ Phases gate on the founding principles, not on dates:
 | 13 | Commands are string-identified in a core registry with typed argument schemas; the registry snapshot makes the P3 keymap contract a CI gate ([ADR-0009](adr/0009-string-command-ids-with-snapshotted-registry.md)) | Adopted |
 | 14 | The frontend API is addressed by opaque tab ids and held to transport neutrality — plain data only, events invalidation-shaped ([ADR-0010](adr/0010-tab-addressed-transport-neutral-api.md)) | Adopted |
 | 15 | `EntryId` stability is scoped to one enumeration; every holder reconciles by epoch ([ADR-0011](adr/0011-entryid-stability-scoped-to-one-enumeration.md)) | Adopted |
+| 16 | Atomic publish is a provider obligation, never an engine recipe; a provider that cannot promise it declares so ([ADR-0012](adr/0012-atomic-publish-is-a-provider-obligation.md)) | Adopted |
+| 17 | A failed write chunk is terminal for publication, enforced once in `WriteHandle` so every provider inherits it ([ADR-0013](adr/0013-a-failed-chunk-is-terminal-for-publication.md)) | Adopted |
+| 18 | `LocalProvider` stages beside the destination and refuses to surface staging names through any operation ([ADR-0014](adr/0014-staging-is-hidden-behind-the-provider-surface.md)) | Adopted |
+| 19 | One write-side conformance suite runs against every provider; platform differences are declared expectations, never omitted cases ([ADR-0015](adr/0015-one-conformance-suite-over-every-provider.md)) | Adopted |
+| 20 | Faults are scheduled — effect × target × trigger — deterministic and composable across a sequence; crash simulation is abandon-and-inspect ([ADR-0016](adr/0016-faults-are-scheduled-and-deterministic.md)) | Adopted |
 
 Future significant decisions get an entry here or a linked ADR under `docs/adr/`.

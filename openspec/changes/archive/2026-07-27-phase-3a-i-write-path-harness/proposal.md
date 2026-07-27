@@ -76,3 +76,18 @@ are 3A-ii, built against this harness. The queue UI is 3B.
   existing real-FS matrix.
 - **This change writes to real filesystems for the first time.** Every real-disk test must
   confine itself to a temp directory and clean up, and no test may depend on a path outside one.
+
+## Decision record
+
+This change is recorded as five ADRs:
+
+- ADR-0012 (`docs/adr/0012-atomic-publish-is-a-provider-obligation.md`) — atomic publish is a
+  provider obligation, never an engine recipe.
+- ADR-0013 (`docs/adr/0013-a-failed-chunk-is-terminal-for-publication.md`) — a failed chunk is
+  terminal for publication, enforced at the handle.
+- ADR-0014 (`docs/adr/0014-staging-is-hidden-behind-the-provider-surface.md`) — `LocalProvider`
+  stages beside the destination and hides staging from its own surface.
+- ADR-0015 (`docs/adr/0015-one-conformance-suite-over-every-provider.md`) — one conformance suite
+  over every provider; platform differences are declared, not omitted.
+- ADR-0016 (`docs/adr/0016-faults-are-scheduled-and-deterministic.md`) — faults are scheduled and
+  deterministic; crash simulation is abandon-and-inspect.

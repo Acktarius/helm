@@ -15,3 +15,8 @@ Canonical index of ADRs for this project. See [decisions.md](../decisions.md) fo
 | 0009 | Commands are string-identified; the registry snapshot makes P3 a CI gate | Accepted | 2026-07-26 |
 | 0010 | The frontend API is tab-addressed and transport-neutral | Accepted | 2026-07-26 |
 | 0011 | `EntryId` stability is scoped to one enumeration; holders reconcile by epoch | Accepted | 2026-07-26 |
+| 0012 | Atomic publish is a provider obligation, never an engine recipe | Accepted | 2026-07-27 |
+| 0013 | A failed chunk is terminal for publication, enforced at the handle | Accepted | 2026-07-27 |
+| 0014 | `LocalProvider` stages beside the destination and hides staging from its own surface | Accepted | 2026-07-27 |
+| 0015 | One conformance suite over every provider; platform differences are declared, not omitted | Accepted | 2026-07-27 |
+| 0016 | Faults are scheduled and deterministic; crash simulation is abandon-and-inspect | Accepted | 2026-07-27 |
