@@ -20,3 +20,6 @@ Canonical index of ADRs for this project. See [decisions.md](../decisions.md) fo
 | 0014 | `LocalProvider` stages beside the destination and hides staging from its own surface | Accepted | 2026-07-27 |
 | 0015 | One conformance suite over every provider; platform differences are declared, not omitted | Accepted | 2026-07-27 |
 | 0016 | Faults are scheduled and deterministic; crash simulation is abandon-and-inspect | Accepted | 2026-07-27 |
+| 0017 | The shell renders; core decides. The bridge forwards and nothing more | Accepted | 2026-07-27 |
+| 0018 | Frontend types are generated from the API's schema snapshot, never hand-written | Accepted | 2026-07-27 |
+| 0019 | A GUI is gated by driving it; timing is enforced only where the host can answer | Accepted | 2026-07-27 |

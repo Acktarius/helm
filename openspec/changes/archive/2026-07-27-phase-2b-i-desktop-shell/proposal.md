@@ -77,3 +77,18 @@ rather than implying otherwise.
   window never mapped, no error — until `WEBKIT_DISABLE_DMABUF_RENDERER=1` was set. A toolkit that
   silently renders nothing reads to a user as "Helm doesn't start", so this belongs in the shell's
   startup path and its troubleshooting docs, not in a spike README.
+
+## Decision record
+
+This change is recorded as three ADRs:
+
+- ADR-0017 (`docs/adr/0017-the-shell-renders-core-decides.md`) — the shell renders, core decides,
+  and the bridge forwards and nothing more.
+- ADR-0018 (`docs/adr/0018-frontend-types-are-generated-from-the-api-snapshot.md`) — frontend types
+  are generated from the API's schema snapshot, never hand-written.
+- ADR-0019 (`docs/adr/0019-a-gui-is-gated-by-driving-it.md`) — a GUI is gated by driving it, with
+  timing enforced only where the host can answer.
+
+Findings that did not become ADRs are recorded in `findings.md` alongside this proposal — notably
+two open API gaps (a directory's `size` is undecidable on the wire; core's event stream cannot be
+subscribed to without owning the `Workspace` exclusively).

@@ -458,5 +458,8 @@ Phases gate on the founding principles, not on dates:
 | 18 | `LocalProvider` stages beside the destination and refuses to surface staging names through any operation ([ADR-0014](adr/0014-staging-is-hidden-behind-the-provider-surface.md)) | Adopted |
 | 19 | One write-side conformance suite runs against every provider; platform differences are declared expectations, never omitted cases ([ADR-0015](adr/0015-one-conformance-suite-over-every-provider.md)) | Adopted |
 | 20 | Faults are scheduled — effect × target × trigger — deterministic and composable across a sequence; crash simulation is abandon-and-inspect ([ADR-0016](adr/0016-faults-are-scheduled-and-deterministic.md)) | Adopted |
+| 21 | The desktop shell renders and core decides; the IPC bridge forwards to core dispatch and implements nothing ([ADR-0017](adr/0017-the-shell-renders-core-decides.md)) | Adopted |
+| 22 | Frontend wire types are generated from `helm-api`'s schema snapshot on every build, never hand-written or committed ([ADR-0018](adr/0018-frontend-types-are-generated-from-the-api-snapshot.md)) | Adopted |
+| 23 | A graphical frontend is gated by an automated run that drives the real window; frame budgets are measured everywhere and enforced only on hardware declared trustworthy ([ADR-0019](adr/0019-a-gui-is-gated-by-driving-it.md)) | Adopted |
 
 Future significant decisions get an entry here or a linked ADR under `docs/adr/`.
