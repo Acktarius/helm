@@ -1,0 +1,130 @@
+/**
+ * The windowing arithmetic behind the file panel.
+ *
+ * Pulled out as pure functions on purpose. The property that matters —
+ * **what crosses the IPC boundary is a function of viewport size, never of
+ * directory size** (ADR-0002) — is arithmetic, and arithmetic can be tested
+ * without a DOM, a webview, or a real directory. Buried inside a component it
+ * would only be testable by rendering, and a rendering test that happens to
+ * pass on a 10-row fixture proves nothing about 100,000.
+ */
+
+/** Everything about the scroller that decides which rows are needed. */
+export interface Viewport {
+  /** Visible height of the scrolling element, in CSS pixels. */
+  heightPx: number;
+  /** Current scroll position, in CSS pixels. */
+  scrollTopPx: number;
+  /** Height of one row, in CSS pixels — the `--row-height` token. */
+  rowHeightPx: number;
+}
+
+/** A bounded read, in the shape `Query::ListWindow` takes. */
+export interface WindowRequest {
+  offset: number;
+  len: number;
+}
+
+/**
+ * Rows fetched above and below the viewport.
+ *
+ * Enough that a flick does not outrun the fetch, small enough that the
+ * request stays bounded. Fixed rather than proportional to the directory:
+ * proportional would make a large directory cost more per query, which is
+ * precisely the coupling ADR-0002 forbids.
+ */
+export const OVERSCAN_ROWS = 40;
+
+/**
+ * How many rows a viewport of this height needs to be covered.
+ *
+ * `ceil` plus one: a viewport whose height is not an exact multiple of the
+ * row height shows a partial row at each end, and both must be filled or the
+ * user sees blank slivers while scrolling.
+ */
+export function visibleRowCount(viewport: Viewport): number {
+  if (viewport.rowHeightPx <= 0) {
+    return 0;
+  }
+  return Math.ceil(viewport.heightPx / viewport.rowHeightPx) + 1;
+}
+
+/**
+ * The window to request for the current scroll position.
+ *
+ * `len` depends only on the viewport and the overscan. `offset` depends on
+ * where we are and how many entries exist, and is clamped so the last screen
+ * of a directory still asks for a full window rather than a truncated one.
+ */
+export function windowFor(viewport: Viewport, total: number): WindowRequest {
+  const visible = visibleRowCount(viewport);
+  const len = visible + OVERSCAN_ROWS * 2;
+
+  if (viewport.rowHeightPx <= 0 || total <= 0) {
+    return { offset: 0, len };
+  }
+
+  const firstVisible = Math.floor(viewport.scrollTopPx / viewport.rowHeightPx);
+  const desired = firstVisible - OVERSCAN_ROWS;
+  // Never past the point where a full window still fits, and never negative.
+  const maxOffset = Math.max(0, total - len);
+  const offset = Math.min(Math.max(0, desired), maxOffset);
+  return { offset, len };
+}
+
+/**
+ * Is a re-fetch needed to render `viewport`, given what we already hold?
+ *
+ * Scrolling within the overscan needs no round trip — that is what the
+ * overscan is for. Without this the panel would issue a query per scroll
+ * event, which on a trackpad is dozens per second and would put the R2
+ * roundtrip budget on the critical path of every frame.
+ */
+export function needsRefetch(
+  viewport: Viewport,
+  total: number,
+  held: WindowRequest | null,
+): boolean {
+  if (held === null) {
+    return true;
+  }
+  const wanted = windowFor(viewport, total);
+  if (wanted.len > held.len) {
+    return true;
+  }
+  const firstVisible =
+    viewport.rowHeightPx > 0 ? Math.floor(viewport.scrollTopPx / viewport.rowHeightPx) : 0;
+  const lastVisible = firstVisible + visibleRowCount(viewport);
+  // Everything the user can see must already be inside the held window; the
+  // moment either edge escapes it, the held rows cannot cover the screen.
+  return firstVisible < held.offset || lastVisible > held.offset + held.len;
+}
+
+/** One row, positioned in the full listing rather than within the window. */
+export interface PlacedRow<T> {
+  row: T;
+  /** Index in the current view — what `cursor_index` is measured against. */
+  index: number;
+  isCursor: boolean;
+}
+
+/**
+ * Pair each fetched row with its absolute index and whether the cursor is on
+ * it.
+ *
+ * The cursor comes from `WindowResult.cursor_index`, which core measures
+ * against the **current view** (post sort and filter). The panel never tracks
+ * a cursor of its own: a locally-held index is right until a sort reorders
+ * the view underneath it, and then it silently points at a different file —
+ * the same aliasing hazard ADR-0011 records for `EntryId`s.
+ */
+export function placeRows<T>(
+  rows: readonly T[],
+  offset: number,
+  cursorIndex: number | null | undefined,
+): PlacedRow<T>[] {
+  return rows.map((row, i) => {
+    const index = offset + i;
+    return { row, index, isCursor: cursorIndex != null && cursorIndex === index };
+  });
+}

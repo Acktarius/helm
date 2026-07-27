@@ -109,3 +109,92 @@ body {
   font-size: var(--text-sm);
   white-space: pre-wrap;
 }
+
+/* ---- the virtualized file panel ---- */
+
+.panel {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+
+.panel__scroller {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  /* The spacer is positioned; the scroller is its containing block. */
+  position: relative;
+}
+
+.panel__spacer {
+  position: relative;
+}
+
+/* Rows are translated into place rather than absolutely positioned per row:
+   one transform per window instead of one `top` per row, which keeps the
+   compositor doing a single layer move while scrolling. */
+.panel__rows {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  will-change: transform;
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: 0 var(--row-padding-x);
+  font-size: var(--text-sm);
+  white-space: nowrap;
+  /* Contain layout/paint so one row can never invalidate its neighbours. */
+  contain: layout paint;
+}
+
+.row__name {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.row__size {
+  flex: 0 0 auto;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.row--dir .row__name { color: var(--entry-dir); font-weight: 500; }
+.row--file .row__name { color: var(--entry-file); }
+.row--symlink .row__name { color: var(--entry-symlink); font-style: italic; }
+.row--hidden { opacity: 0.6; }
+
+/* Selection is a fill, the cursor is an outline. Deliberately different
+   channels: a TC user moves the cursor through a multi-row selection, and a
+   UI that renders both as a fill makes the selection unreadable. */
+.row--selected {
+  background: var(--selection-bg);
+  color: var(--selection-text);
+}
+
+.row--cursor {
+  outline: 1px solid var(--cursor-outline);
+  outline-offset: -1px;
+}
+
+.panel__error {
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  background: var(--surface-sunken);
+  color: var(--danger);
+  font-size: var(--text-sm);
+}
+
+.panel__streaming {
+  margin: 0;
+  padding: var(--space-1) var(--space-3);
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+}

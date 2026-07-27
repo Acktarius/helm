@@ -14,6 +14,7 @@ import { render } from "solid-js/web";
 import { createResource, ErrorBoundary, For, Show } from "solid-js";
 
 import { query } from "./api";
+import { FilePanel } from "./panel/FilePanel";
 import type { PaneSnapshot, QueryResult, WorkspaceSnapshot } from "./generated/api";
 import "./styles/tokens.css";
 import "./styles/base.css";
@@ -37,19 +38,9 @@ function Pane(props: { pane: PaneSnapshot; active: boolean }) {
       <header class="pane__path" title={activeTab()?.path ?? ""}>
         {activeTab()?.path ?? "—"}
       </header>
-      <div class="pane__body">
-        <Show when={activeTab()} fallback={<p>no active tab</p>}>
-          {(tab) => (
-            <p>
-              {tab().total} {tab().total === 1 ? "entry" : "entries"}
-              {" · "}
-              {props.pane.tabs.length} {props.pane.tabs.length === 1 ? "tab" : "tabs"}
-              {" · sorted by "}
-              {tab().sort_key} {tab().sort_direction}
-            </p>
-          )}
-        </Show>
-      </div>
+      <Show when={activeTab()} fallback={<div class="pane__body">no active tab</div>}>
+        {(tab) => <FilePanel tab={tab().tab} total={tab().total} />}
+      </Show>
     </section>
   );
 }

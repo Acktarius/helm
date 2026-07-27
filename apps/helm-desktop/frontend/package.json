@@ -12,7 +12,9 @@
     "predev": "npm run generate:api",
     "build": "tsc --noEmit && vite build",
     "dev": "vite",
-    "typecheck": "npm run generate:api && tsc --noEmit"
+    "typecheck": "npm run generate:api && tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest"
   },
   "dependencies": {
     "@tauri-apps/api": "^2",
@@ -22,6 +24,7 @@
     "json-schema-to-typescript": "^15",
     "typescript": "^5.7",
     "vite": "^6",
-    "vite-plugin-solid": "^2.11"
+    "vite-plugin-solid": "^2.11",
+    "vitest": "^4.1.10"
   }
 }

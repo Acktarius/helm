@@ -14,11 +14,11 @@
 
 ## 3. The virtualized panel
 
-- [ ] 3.1 Port the virtualized list from `spikes/r9-webview-fps`, replacing its synthetic fixture with `Query::ListWindow` against the real workspace
-- [ ] 3.2 Request only viewport + bounded overscan, and re-request on scroll; assert the rows-per-query count is a function of viewport size, not directory size
-- [ ] 3.3 Test that a 100k-entry directory and a 10-entry one transfer the same number of rows per query at equal viewport size
-- [ ] 3.4 Render cursor and per-entry selection from what core reports, computing neither locally
-- [ ] 3.5 Test that the cursor still marks the same entry after a sort changes the order
+- [x] 3.1 Port the virtualized list from `spikes/r9-webview-fps`, replacing its synthetic fixture with `Query::ListWindow` against the real workspace
+- [x] 3.2 Request only viewport + bounded overscan, and re-request on scroll; assert the rows-per-query count is a function of viewport size, not directory size
+- [x] 3.3 Test that a 100k-entry directory and a 10-entry one transfer the same number of rows per query at equal viewport size
+- [x] 3.4 Render cursor and per-entry selection from what core reports, computing neither locally
+- [x] 3.5 Test that the cursor still marks the same entry after a sort changes the order
 
 ## 4. Panes, tabs, and the active-pane model
 
