@@ -48,10 +48,10 @@
 
 ## 7. Hostile names and long paths on write
 
-- [ ] 7.1 Exercise every write operation against the hostile-filename library, honouring per-OS applicability flags
-- [ ] 7.2 Test that a hostile name round-trips exactly through write → list → read, or is refused in a way the fixture predicts — never silently altered
-- [ ] 7.3 Test case-collision behaviour on case-insensitive filesystems matches the documented contract rather than silently overwriting
-- [ ] 7.4 Test Windows long-path writes, consistent with the existing read-side handling
+- [x] 7.1 Exercise every write operation against the hostile-filename library, honouring per-OS applicability flags
+- [x] 7.2 Test that a hostile name round-trips exactly through write → list → read, or is refused in a way the fixture predicts — never silently altered
+- [x] 7.3 Test case-collision behaviour on case-insensitive filesystems matches the documented contract rather than silently overwriting
+- [x] 7.4 Test Windows long-path writes, consistent with the existing read-side handling
 
 ## 8. helm-cli wiring
 
