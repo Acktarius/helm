@@ -8,6 +8,7 @@
 mod error;
 mod list_pool;
 mod local;
+mod local_write;
 mod mount;
 mod name;
 mod provider;

@@ -1,63 +1,99 @@
 //! `LocalProvider` against the shared write-side conformance suite.
 //!
-//! The write side does not exist yet (task group 6), so `LocalProvider`
-//! reports every write-side capability as `false` and every case that needs one
-//! reports a **named skip**. That is not a placeholder: it is the `false` half
-//! of "capability flags are obligations" checked against a real filesystem —
-//! each unimplemented operation must refuse with
-//! [`VfsError::Unsupported`](helm_vfs::VfsError::Unsupported) having changed
-//! nothing on disk — and it pins the registration shape so group 6 flips flags
-//! and shortens the skip list rather than inventing a harness.
+//! This is the test the suite exists for. `FakeVfs` passing it proves the
+//! cases are self-consistent; `LocalProvider` passing the **same** cases is
+//! what makes them a contract, because a semantic the two implement
+//! differently is precisely the defect that ships green unit tests and
+//! corrupts real files.
 //!
-//! Group 6 also has to revisit the [`Expectations`] below. They are the
-//! contract's defaults today, which is honest while nothing that branches on
-//! them runs; the moment `write` is implemented, the case-collision case starts
-//! running and a case-insensitive host will fail it until the declaration says
-//! so. That failure is the suite doing its job.
+//! Every case gets its own `TempDir`, handed to the instance rather than
+//! dropped here, so "a fresh provider per case" and "no test writes outside a
+//! directory it owns" are one mechanism instead of two conventions that can
+//! drift apart. The assertions at the bottom hold the harness to both.
+
+#![allow(clippy::expect_used, clippy::unwrap_used)]
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use helm_testkit::conformance::{self, Expectations, ProviderInstance, ProviderUnderTest};
-use helm_vfs::LocalProvider;
+use helm_testkit::conformance::{
+    self, CaseSensitivity, Expectations, ProviderInstance, ProviderUnderTest,
+};
+use helm_vfs::{LocalProvider, VfsName};
+
+/// What this OS's default filesystem actually does, declared rather than
+/// discovered.
+///
+/// A declaration the suite then holds us to from both sides: it asserts the
+/// declared behaviour *and* fails a provider whose behaviour contradicts what
+/// it declared. Guessing wrong therefore surfaces as a failure naming the
+/// case, not as a silently skipped one.
+fn local_expectations() -> Expectations {
+    Expectations {
+        // ext4 and friends are case-sensitive; default APFS and NTFS fold.
+        // This is the one axis where the same code genuinely means different
+        // things on different machines, which is why the descriptor exists.
+        case_sensitivity: if cfg!(any(target_os = "macos", target_os = "windows")) {
+            CaseSensitivity::Insensitive
+        } else {
+            CaseSensitivity::Sensitive
+        },
+        // Not a platform choice: the contract settles on refusing, and
+        // `LocalProvider::rename` implements it on top of a `rename(2)` that
+        // would otherwise clobber.
+        rename_over_existing: conformance::RenameOverExisting::Refuse,
+        reserved_names: reserved_names(),
+        // `LocalProvider::resolve` prefixes every Windows path with `\\?\`
+        // unconditionally, so the legacy MAX_PATH limit does not apply and
+        // there is no limit worth modelling on any supported platform.
+        max_path_len: None,
+    }
+}
+
+#[cfg(windows)]
+fn reserved_names() -> Vec<VfsName> {
+    // The DOS device names, which Win32 resolves as devices at any path.
+    ["con", "prn", "aux", "nul", "com1", "lpt1"]
+        .into_iter()
+        .map(|name| VfsName::from(std::ffi::OsString::from(name)))
+        .collect()
+}
+
+#[cfg(not(windows))]
+fn reserved_names() -> Vec<VfsName> {
+    Vec::new()
+}
 
 #[test]
-fn local_provider_refuses_every_unimplemented_write_operation_and_names_every_skip() {
+fn local_provider_passes_the_write_side_conformance_suite() {
     // Each case's temporary directory, recorded as the factory hands it out,
     // so the assertions below can prove both halves of "a fresh provider per
     // case, over a directory it owns and removes".
     let roots: Arc<Mutex<Vec<PathBuf>>> = Arc::new(Mutex::new(Vec::new()));
     let recorder = Arc::clone(&roots);
 
-    let under_test = ProviderUnderTest::new("LocalProvider", Expectations::default(), move || {
+    let under_test = ProviderUnderTest::new("LocalProvider", local_expectations(), move || {
         let dir = tempfile::tempdir().expect("temporary directory for one conformance case");
         recorder
             .lock()
             .expect("root recorder")
             .push(dir.path().to_path_buf());
-        // `dir` is handed to the instance, not dropped here: its `Drop`
-        // removes the tree once the case is over, which is what makes "no test
-        // writes outside a directory it owns" a property of the harness rather
-        // than a convention each test has to remember.
         ProviderInstance::owning(Box::new(LocalProvider::new(dir.path().to_path_buf())), dir)
     });
 
     let report = conformance::run(&under_test);
 
+    // No skip list: every capability is implemented, so every case must
+    // actually run. `assert_conformant` refuses a skip as well as a failure,
+    // which is what stops this from passing by quietly covering less than
+    // `FakeVfs` does.
+    report.assert_conformant();
     assert_eq!(
-        report.passed_case_names(),
-        vec!["capability_flags_are_obligations"],
-        "until the write side lands, the capability obligations are the only thing \
-         `LocalProvider` can be held to\n{}",
+        report.passed_case_names().len(),
+        conformance::cases().len(),
+        "every case must run against a provider that implements everything\n{}",
         report.render()
     );
-
-    let expected_skips: Vec<&str> = conformance::cases()
-        .iter()
-        .map(|case| case.name())
-        .filter(|name| *name != "capability_flags_are_obligations")
-        .collect();
-    report.assert_conformant_with_skips(&expected_skips);
 
     let roots = roots.lock().expect("root recorder");
     assert_eq!(

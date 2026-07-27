@@ -39,12 +39,12 @@
 
 ## 6. LocalProvider write side
 
-- [ ] 6.1 Implement `mkdir`, `delete` (both modes) and `rename` against a real filesystem
-- [ ] 6.2 Implement `write`/`read` as streaming handles
-- [ ] 6.3 Implement atomic publish via a same-filesystem temporary plus rename; test an abandoned write leaves no destination and no enumerable temporary
-- [ ] 6.4 Test that a failed overwrite leaves the original content fully intact
-- [ ] 6.5 Report capabilities honestly and register `LocalProvider` with the conformance suite; make it pass
-- [ ] 6.6 Confirm every real-filesystem test is confined to a temporary directory it owns and removes
+- [x] 6.1 Implement `mkdir`, `delete` (both modes) and `rename` against a real filesystem
+- [x] 6.2 Implement `write`/`read` as streaming handles
+- [x] 6.3 Implement atomic publish via a same-filesystem temporary plus rename; test an abandoned write leaves no destination and no enumerable temporary
+- [x] 6.4 Test that a failed overwrite leaves the original content fully intact
+- [x] 6.5 Report capabilities honestly and register `LocalProvider` with the conformance suite; make it pass
+- [x] 6.6 Confirm every real-filesystem test is confined to a temporary directory it owns and removes
 
 ## 7. Hostile names and long paths on write
 

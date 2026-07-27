@@ -13,10 +13,12 @@ use notify::{EventKind, RecursiveMode, Watcher};
 
 use crate::error::{Result, VfsError};
 use crate::list_pool::{parallel_map, PoolConfig};
+use crate::local_write::{is_staging_name, LocalReadSource, StagedFile};
 use crate::name::VfsName;
 use crate::provider::{
-    Capabilities, DirEntry, FileType, ListOptions, ListingStream, Metadata, TargetKind,
-    VfsProvider, WatchEvent, WatchEventKind, WatchSender, WatchStream,
+    Capabilities, DeleteMode, DirEntry, FileType, ListOptions, ListingStream, Metadata, ReadHandle,
+    RenameOptions, TargetKind, VfsProvider, WatchEvent, WatchEventKind, WatchSender, WatchStream,
+    WriteHandle, WriteOptions,
 };
 use crate::vpath::VPath;
 
@@ -136,12 +138,19 @@ impl LocalProvider {
         // rather than surfacing as an empty stream later. Opening the
         // directory reads none of its entries.
         let read_dir = fs::read_dir(&dir).map_err(|err| map_io_error(&err, path))?;
-        Ok(ListingStream::from_iter(parallel_map(
-            read_dir,
-            entry_result_from_fs,
-            self.stat_pool,
-            liveness,
-        )))
+        // Staging files are dropped *after* the stat fan-out rather than
+        // before it, so the filter reads the `VfsName` the mapper already
+        // built. Filtering the `read_dir` items instead would mean an
+        // `OsString` allocation per entry to ask for the name a second time,
+        // on the path where 100k of them measurably cost ~44 ms (see
+        // `classify_file_type`). Staging entries are normally absent, so
+        // stat-ing the occasional one is the cheaper trade by far.
+        let entries = parallel_map(read_dir, entry_result_from_fs, self.stat_pool, liveness)
+            .filter(|item| {
+                item.as_ref()
+                    .map_or(true, |entry| !is_staging_name(entry.name.as_os_str()))
+            });
+        Ok(ListingStream::from_iter(entries))
     }
 
     /// Resolve a [`VPath`] to a real filesystem path under `root`, in a form
@@ -152,6 +161,17 @@ impl LocalProvider {
             if segment.as_os_str() == OsStr::new("..") {
                 return Err(VfsError::Other {
                     message: format!("path traversal segment '..' rejected in {}", path.display()),
+                });
+            }
+            if is_staging_name(segment.as_os_str()) {
+                // Staging files are not on this VFS's surface: `list` omits
+                // them, so letting `metadata`, `read` or `delete` reach one
+                // would be the "hidden from `list` but visible to everything
+                // else" half-measure the atomic-publish contract rules out.
+                // `NotFound` rather than a distinct error because, as far as
+                // any caller of this provider can tell, there is nothing here.
+                return Err(VfsError::NotFound {
+                    path: path.display(),
                 });
             }
             real.push(segment.as_os_str());
@@ -218,15 +238,16 @@ impl VfsProvider for LocalProvider {
         Capabilities {
             list: true,
             metadata: true,
-            read: false,
-            write: false,
-            mkdir: false,
-            delete: false,
-            rename: false,
+            read: true,
+            write: true,
+            mkdir: true,
+            delete: true,
+            rename: true,
             watch: true,
-            // Write is not implemented here yet (task group 6), so there is
-            // nothing to promise atomic publication for.
-            atomic_publish: false,
+            // Earned by staging beside the destination and renaming into
+            // place, and held to it by the conformance suite rather than
+            // asserted here — see `local_write`.
+            atomic_publish: true,
         }
     }
 
@@ -266,6 +287,156 @@ impl VfsProvider for LocalProvider {
             size: meta.len(),
             mtime: mtime_secs(&meta),
         })
+    }
+
+    fn read(&self, path: &VPath) -> Result<ReadHandle> {
+        let real = self.resolve(path)?;
+        // Checked before opening: on Unix `File::open` on a directory
+        // succeeds and only the first `read` fails, which would surface the
+        // error at an arbitrary later point instead of from `read` itself.
+        let meta = fs::symlink_metadata(&real).map_err(|err| map_io_error(&err, path))?;
+        if meta.is_dir() {
+            return Err(VfsError::IsADirectory {
+                path: path.display(),
+            });
+        }
+        let file = fs::File::open(&real).map_err(|err| map_io_error(&err, path))?;
+        Ok(ReadHandle::new(Box::new(LocalReadSource::new(
+            file,
+            path.clone(),
+        ))))
+    }
+
+    fn write(&self, path: &VPath, _opts: WriteOptions) -> Result<WriteHandle> {
+        let real = self.resolve(path)?;
+        if path.segments().is_empty() {
+            return Err(VfsError::InvalidInput {
+                message: "cannot write over the provider root".to_owned(),
+            });
+        }
+        // The parent is validated up front so "there is no such directory"
+        // and "that is a file, not a directory" are answered by `write`
+        // rather than by whichever chunk happens to hit the disk first.
+        let parent = real.parent().ok_or_else(|| VfsError::InvalidInput {
+            message: format!("{} has no parent directory", path.display()),
+        })?;
+        match fs::symlink_metadata(parent) {
+            Ok(meta) if meta.is_dir() => {}
+            Ok(_) => {
+                return Err(VfsError::NotADirectory {
+                    path: parent_display(path),
+                })
+            }
+            Err(err) => {
+                return Err(match err.kind() {
+                    io::ErrorKind::NotFound => VfsError::NotFound {
+                        path: parent_display(path),
+                    },
+                    _ => map_io_error(&err, path),
+                })
+            }
+        }
+        // Refused here as well as in `finish`: a caller that streams a
+        // gigabyte before being told the destination was a directory all
+        // along has been let down.
+        if fs::symlink_metadata(&real).is_ok_and(|meta| meta.is_dir()) {
+            return Err(VfsError::IsADirectory {
+                path: path.display(),
+            });
+        }
+        Ok(WriteHandle::new(Box::new(StagedFile::create(
+            real,
+            path.clone(),
+        )?)))
+    }
+
+    fn mkdir(&self, path: &VPath) -> Result<()> {
+        let real = self.resolve(path)?;
+        if path.segments().is_empty() {
+            return Err(VfsError::AlreadyExists {
+                path: path.display(),
+            });
+        }
+        // `create_dir`, never `create_dir_all`: the trait makes "I expected
+        // the parent to be there" a distinct answer from "make it so", and
+        // `create_dir_all` also returns `Ok` for an existing directory, which
+        // would silently satisfy a caller that wanted to own a fresh one.
+        fs::create_dir(&real).map_err(|err| map_io_error(&err, path))
+    }
+
+    fn delete(&self, path: &VPath, mode: DeleteMode) -> Result<()> {
+        let real = self.resolve(path)?;
+        if path.segments().is_empty() {
+            return Err(VfsError::InvalidInput {
+                message: "cannot delete the provider root".to_owned(),
+            });
+        }
+        let meta = fs::symlink_metadata(&real).map_err(|err| map_io_error(&err, path))?;
+        // A symlink is removed as a link, never followed — deleting a link to
+        // a directory must not delete the directory.
+        if meta.is_dir() {
+            match mode {
+                DeleteMode::Single => fs::remove_dir(&real),
+                DeleteMode::Recursive => fs::remove_dir_all(&real),
+            }
+        } else {
+            fs::remove_file(&real)
+        }
+        .map_err(|err| map_io_error(&err, path))
+    }
+
+    /// Move `from` to `to`, refusing an existing destination unless told.
+    ///
+    /// # The check-then-rename window
+    ///
+    /// POSIX `rename(2)` silently replaces the destination and `MoveFileEx`
+    /// does too once `std` asks it to, so refusing has to be implemented on
+    /// top: this stats `to` and then renames. That is a check-then-act with a
+    /// window, and it is the *narrowest portable* one — Linux's
+    /// `RENAME_NOREPLACE` would close it but exists nowhere else, and adding
+    /// a `libc` dependency to close it on one platform while leaving it open
+    /// on the other two buys asymmetry rather than safety.
+    ///
+    /// The window is stated rather than papered over because the contract's
+    /// point stands regardless: the decision is made *inside* the provider, so
+    /// a caller never widens it further by doing its own `metadata`-then-
+    /// `rename` across an IPC boundary.
+    fn rename(&self, from: &VPath, to: &VPath, opts: RenameOptions) -> Result<()> {
+        let real_from = self.resolve(from)?;
+        let real_to = self.resolve(to)?;
+        if from.segments().is_empty() || to.segments().is_empty() {
+            return Err(VfsError::InvalidInput {
+                message: "cannot rename the provider root".to_owned(),
+            });
+        }
+        // Same path: a no-op that succeeds, per the trait (POSIX agrees, and
+        // the platforms do not split here).
+        if real_from == real_to {
+            return fs::symlink_metadata(&real_from)
+                .map(|_| ())
+                .map_err(|err| map_io_error(&err, from));
+        }
+        if is_descendant(from, to) {
+            return Err(VfsError::InvalidInput {
+                message: format!(
+                    "cannot move {} into its own descendant {}",
+                    from.display(),
+                    to.display()
+                ),
+            });
+        }
+        // `from` must exist, and the error must say so about `from`.
+        fs::symlink_metadata(&real_from).map_err(|err| map_io_error(&err, from))?;
+
+        if let Ok(existing) = fs::symlink_metadata(&real_to) {
+            // A directory destination is never replaced, even with
+            // `overwrite`: discarding a whole tree is not something a flag
+            // should buy.
+            if existing.is_dir() || !opts.overwrite {
+                return Err(VfsError::AlreadyExists { path: to.display() });
+            }
+        }
+        fs::rename(&real_from, &real_to).map_err(|err| map_io_error(&err, to))
     }
 
     /// Watch `path` (a directory) non-recursively via the `notify` crate.
@@ -459,12 +630,56 @@ fn child_vpath(resolved_dir: &Path, base: &VPath, event_path: &Path) -> Option<V
     Some(child)
 }
 
-/// Map an [`io::Error`] to a typed [`VfsError`], keeping `NotFound` distinct
-/// from other I/O failures.
+/// How a path's *parent* should be spelled in an error about it.
+///
+/// `write("/missing/b.txt")` fails because `/missing` is absent, so naming
+/// `/missing/b.txt` in the error would send the reader looking for the wrong
+/// thing.
+fn parent_display(path: &VPath) -> String {
+    let segments = path.segments();
+    let parent = VPath::from_segments(segments[..segments.len().saturating_sub(1)].to_vec());
+    parent.display()
+}
+
+/// Is `to` strictly beneath `from`?
+///
+/// Segment-wise rather than on the rendered strings: `/a` must not be judged
+/// a prefix of `/ab`, and comparing display forms would say it is.
+fn is_descendant(from: &VPath, to: &VPath) -> bool {
+    let (from, to) = (from.segments(), to.segments());
+    to.len() > from.len() && to[..from.len()] == *from
+}
+
+/// Map an [`io::Error`] to the typed [`VfsError`] the trait names for it.
+///
+/// Every arm here exists because the conformance suite asserts that *variant*
+/// for that situation, and a provider that answered `Io` for all of them would
+/// be indistinguishable from one that had no idea what went wrong — the caller
+/// could not tell "already there" from "the disk is on fire", which is the
+/// difference between offering to overwrite and giving up.
+///
+/// The `io_error_more` kinds (`NotADirectory`, `IsADirectory`,
+/// `DirectoryNotEmpty`) are stable since Rust 1.83; the toolchain is pinned
+/// well past that.
 fn map_io_error(err: &io::Error, path: &VPath) -> VfsError {
     match err.kind() {
         io::ErrorKind::NotFound => VfsError::NotFound {
             path: path.display(),
+        },
+        io::ErrorKind::AlreadyExists => VfsError::AlreadyExists {
+            path: path.display(),
+        },
+        io::ErrorKind::DirectoryNotEmpty => VfsError::DirectoryNotEmpty {
+            path: path.display(),
+        },
+        io::ErrorKind::NotADirectory => VfsError::NotADirectory {
+            path: path.display(),
+        },
+        io::ErrorKind::IsADirectory => VfsError::IsADirectory {
+            path: path.display(),
+        },
+        io::ErrorKind::InvalidInput | io::ErrorKind::InvalidFilename => VfsError::InvalidInput {
+            message: format!("{}: {err}", path.display()),
         },
         _ => VfsError::Io {
             message: format!("{}: {err}", path.display()),
@@ -1558,11 +1773,18 @@ mod tests {
         assert!(caps.metadata);
         // Task 3.5: a real `notify`-backed watcher now backs this.
         assert!(caps.watch);
-        assert!(!caps.read);
-        assert!(!caps.write);
-        assert!(!caps.mkdir);
-        assert!(!caps.delete);
-        assert!(!caps.rename);
+        // Task group 6: the write side is implemented against a real
+        // filesystem. Each flag being `true` is an obligation, discharged by
+        // `tests/conformance_local.rs` running the shared suite — this
+        // assertion only pins that we still *claim* them, so that turning one
+        // off silently is a test failure rather than a quiet capability
+        // regression.
+        assert!(caps.read);
+        assert!(caps.write);
+        assert!(caps.mkdir);
+        assert!(caps.delete);
+        assert!(caps.rename);
+        assert!(caps.atomic_publish);
     }
 
     /// Mutation-testing finding (docs/mutation-testing.md, task 8.4):
