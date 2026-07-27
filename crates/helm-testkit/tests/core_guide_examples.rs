@@ -18,7 +18,7 @@
 use std::time::Duration;
 
 use helm_core::Clock;
-use helm_testkit::{FakeVfs, FaultRule, OpKind};
+use helm_testkit::{FakeVfs, FaultRule, OpKind, StagedWrite};
 use helm_vfs::{VPath, VfsError, VfsProvider, WriteOptions};
 
 fn vp(path: &str) -> VPath {
@@ -77,10 +77,17 @@ fn the_guides_fault_schedule_examples_compile_and_fire() {
     assert_eq!(handle.write(b"0123456789").expect("short accept"), 3);
     assert_eq!(handle.write(b"3456789").expect("short accept"), 1);
     assert!(handle.write(b"456789").is_err());
-    handle
-        .finish()
-        .expect("a failure still publishes what landed");
-    assert_eq!(vfs.metadata(&dest).expect("metadata").size, 4);
+    // Four bytes landed, and they are inspectable — but a failed chunk is
+    // terminal for publication, so nothing reaches the destination.
+    assert_eq!(
+        vfs.inspect(&vp("/")).expect("inspect").staged,
+        vec![StagedWrite {
+            dest: dest.clone(),
+            bytes: 4,
+        }]
+    );
+    assert!(handle.finish().is_err());
+    assert!(vfs.metadata(&dest).is_err());
 
     // The delay is charged to the injected clock; nothing waits on wall time.
     let clock = vfs.clock();

@@ -1,6 +1,7 @@
 //! Helm test harness utilities.
 
 mod clock;
+pub mod conformance;
 mod fake_vfs;
 mod hostile;
 mod stress;

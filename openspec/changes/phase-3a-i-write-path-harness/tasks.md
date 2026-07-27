@@ -32,10 +32,10 @@
 
 ## 5. Conformance suite
 
-- [ ] 5.1 Build the suite parameterised over a provider factory, covering every write-side semantic from the `vfs-write` capability
-- [ ] 5.2 Register `FakeVfs` and make it pass
-- [ ] 5.3 Encode platform-conditional expectations (case-insensitivity, rename-over-existing, reserved names, path length) as expected differences rather than omitted cases
-- [ ] 5.4 Prove the suite discriminates: change one covered semantic in one provider and confirm the suite fails for that provider only
+- [x] 5.1 Build the suite parameterised over a provider factory, covering every write-side semantic from the `vfs-write` capability
+- [x] 5.2 Register `FakeVfs` and make it pass
+- [x] 5.3 Encode the platform-conditional expectations (case-insensitivity, reserved names, path length) as expected differences rather than omitted cases. Rename-over-existing is **not** one of them — group 1 settled it as a uniform refusal for every provider (`VfsProvider::rename`: "Providers on POSIX therefore have work to do"), so the suite declares it *and* separately fails any provider that declares the platform default, rather than letting a declaration excuse the behaviour
+- [x] 5.4 Prove the suite discriminates: change one covered semantic in one provider and confirm the suite fails for that provider only
 
 ## 6. LocalProvider write side
 

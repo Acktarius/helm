@@ -15,7 +15,7 @@ use helm_vfs::{
 };
 use proptest::prelude::*;
 
-use super::{FakeVfs, FaultReport, FaultRule, OpKind};
+use super::{FakeVfs, FaultReport, FaultRule, OpKind, StagedWrite};
 
 fn vp(path: &str) -> VPath {
     VPath::parse(path).expect("valid test path")
@@ -167,7 +167,15 @@ fn a_schedule_that_never_matched_is_reported_as_unfired() {
 // ------------------------------------------------------- fail after bytes ---
 
 /// `ENOSPC` at byte N: the write must accept **exactly** N bytes and only
-/// then fail. The medium is the witness — `finish` publishes what landed.
+/// then fail.
+///
+/// The bytes are counted through [`FakeVfs::inspect`](super::FakeVfs::inspect)
+/// while the handle is still open, because `finish` is no longer available as
+/// a witness: a failed chunk poisons the handle and publication is refused
+/// (see [`WriteHandle::finish`](helm_vfs::WriteHandle::finish)). That is the
+/// point of inspecting the staging area rather than the published tree — the
+/// bytes that landed are observable without anyone being allowed to publish
+/// them.
 #[test]
 fn a_byte_budget_accepts_exactly_n_bytes_and_then_fails() {
     let vfs = FakeVfs::builder().dir("/").build();
@@ -189,9 +197,27 @@ fn a_byte_budget_accepts_exactly_n_bytes_and_then_fails() {
         Err(VfsError::Other { .. })
     ));
 
-    handle.finish().expect("publish what actually landed");
-    assert_eq!(read_all(&vfs, "/big.bin"), b"0123");
-    assert_eq!(vfs.metadata(&dest).expect("metadata").size, 4);
+    assert_eq!(
+        vfs.inspect(&vp("/")).expect("inspect").staged,
+        vec![StagedWrite {
+            dest: dest.clone(),
+            bytes: 4,
+        }],
+        "exactly the budgeted bytes must have reached the staging slot"
+    );
+    assert!(
+        handle.finish().is_err(),
+        "a failed chunk must leave the handle unable to publish"
+    );
+    assert!(matches!(
+        vfs.metadata(&dest),
+        Err(VfsError::NotFound { .. })
+    ));
+    assert_eq!(
+        vfs.inspect(&vp("/")).expect("inspect").staged,
+        Vec::new(),
+        "the refused publish must still release the staging slot"
+    );
 
     let report = vfs.fault_reports();
     assert_eq!(report[0].bytes_seen, 4);
@@ -230,13 +256,23 @@ fn a_byte_budget_is_spent_across_chunks_not_per_chunk() {
     assert!(matches!(outcome, VfsError::Other { .. }));
     assert_eq!(accepted, 5);
 
-    handle.finish().expect("publish");
-    assert_eq!(read_all(&vfs, "/big.bin"), b"abcde");
+    assert_eq!(
+        vfs.inspect(&vp("/")).expect("inspect").staged,
+        vec![StagedWrite {
+            dest: dest.clone(),
+            bytes: 5,
+        }],
+        "the budget is spent by bytes, however the caller chunked them"
+    );
     assert_all_fired(&vfs);
 }
 
 /// A zero-byte budget fails before anything is accepted at all — the
 /// degenerate case the old always-on hook was the *only* case of.
+///
+/// Even here nothing may be published: an empty file at the destination is
+/// still a file the caller never completed, and over an existing entry it
+/// would be a truncation.
 #[test]
 fn a_zero_byte_budget_fails_the_very_first_chunk() {
     let vfs = FakeVfs::builder().dir("/").build();
@@ -247,9 +283,72 @@ fn a_zero_byte_budget_fails_the_very_first_chunk() {
         .write(&dest, WriteOptions::default())
         .expect("write must open");
     assert!(matches!(handle.write(b"x"), Err(VfsError::Other { .. })));
-    handle.finish().expect("publish nothing");
+    assert_eq!(
+        vfs.inspect(&vp("/")).expect("inspect").staged,
+        vec![StagedWrite {
+            dest: dest.clone(),
+            bytes: 0,
+        }],
+        "the slot exists and holds nothing — the budget fired before the first byte"
+    );
+    assert!(handle.finish().is_err(), "a failed chunk is terminal");
 
-    assert_eq!(read_all(&vfs, "/empty.bin"), b"");
+    assert_eq!(listing(&vfs, "/"), Vec::<String>::new());
+    assert_all_fired(&vfs);
+}
+
+/// The `vfs-write` scenario "A failed write leaves the previous content
+/// intact", against a destination that **already had content**.
+///
+/// Every other byte-budget test here writes to a fresh path, where "nothing
+/// was published" is the whole story. The dangerous case is the overwrite: a
+/// caller that survived an `ENOSPC` five bytes into replacing a 61-byte file
+/// must not be able to leave the user holding five bytes. The original is read
+/// back in full, byte for byte, and its size checked separately so a
+/// same-length corruption could not pass either.
+#[test]
+fn a_failed_overwrite_leaves_the_original_content_intact_and_complete() {
+    let vfs = FakeVfs::builder().dir("/").build();
+    let original = b"the original content, comfortably longer than the replacement";
+    write_all(&vfs, "/a.txt", original);
+    let dest = vp("/a.txt");
+    vfs.schedule(
+        FaultRule::fail(OpKind::WriteChunk, denied())
+            .on_path(&dest)
+            .after_bytes(5),
+    );
+
+    let mut handle = vfs
+        .write(&dest, WriteOptions::default())
+        .expect("write must open");
+    assert!(
+        handle.write_all(b"REPLACEMENT").is_err(),
+        "the overwrite must fail partway"
+    );
+    assert_eq!(
+        vfs.inspect(&vp("/")).expect("inspect").staged,
+        vec![StagedWrite {
+            dest: dest.clone(),
+            bytes: 5,
+        }],
+        "five bytes of the replacement landed — in the staging slot, not at the destination"
+    );
+    assert!(
+        handle.finish().is_err(),
+        "the caller must not be able to publish a five-byte prefix over the original"
+    );
+
+    assert_eq!(
+        read_all(&vfs, "/a.txt"),
+        original,
+        "a failed overwrite must not disturb a byte of the original"
+    );
+    assert_eq!(
+        vfs.metadata(&dest).expect("metadata").size,
+        original.len() as u64,
+        "not a truncated result either"
+    );
+    assert_eq!(vfs.inspect(&vp("/")).expect("inspect").staged, Vec::new());
     assert_all_fired(&vfs);
 }
 

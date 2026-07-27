@@ -119,15 +119,25 @@ fn abandoning_mid_write_leaves_nothing_at_the_destination() {
 /// The distinction that makes "crash" a different word from "failure", tested
 /// at the identical firing point so nothing else can explain the difference.
 ///
-/// A scheduled failure leaves the handle **live**: a caller that survived an
-/// `ENOSPC` can still publish the bytes that landed, and group 3's
-/// `a_byte_budget_accepts_exactly_n_bytes_and_then_fails` does exactly that.
-/// A crash must not offer that. A test asserting only "the destination is
-/// absent" would pass for both, which is why this one asserts the *published
-/// content* on each side.
+/// Neither one can publish — that is settled by the contract, in
+/// [`WriteHandle::finish`](helm_vfs::WriteHandle::finish), and it is settled
+/// for both. What still differs is *when the staged content goes*:
+///
+/// - a **crash** discards it on the spot, at the failing chunk, because the
+///   process that owned it is gone;
+/// - a **failure** leaves it staged and inspectable until the caller drops or
+///   finishes the handle, and hands that caller the provider's typed error to
+///   act on.
+///
+/// That difference is the reason `Abandon` exists as an effect of its own
+/// rather than as a synonym for `Fail`, so it is asserted here through
+/// [`FakeVfs::inspect`](super::FakeVfs::inspect) at the moment it is
+/// observable. A test asserting only "the destination is absent" would pass
+/// for both.
 #[test]
-fn a_failure_leaves_the_handle_publishable_and_a_crash_does_not() {
-    // Failure: four bytes land, and `finish` publishes them.
+fn a_failure_leaves_its_staged_bytes_inspectable_and_a_crash_discards_them() {
+    // Failure: four bytes land and stay staged, and the caller gets the
+    // provider's own error rather than a "your handle is dead" one.
     let survived = FakeVfs::builder().dir("/").build();
     let dest = vp("/survived.bin");
     survived.schedule(
@@ -139,14 +149,35 @@ fn a_failure_leaves_the_handle_publishable_and_a_crash_does_not() {
         .write(&dest, WriteOptions::default())
         .expect("write must open");
     assert_eq!(handle.write(b"0123456789").expect("accept"), 4);
-    assert!(handle.write(b"456789").is_err());
-    handle
-        .finish()
-        .expect("a failure leaves the handle able to publish what landed");
-    assert_eq!(read_all(&survived, "/survived.bin"), b"0123");
+    match handle.write(b"456789") {
+        Err(VfsError::Other { message }) => assert_eq!(
+            message, "injected denial",
+            "a failure reports the provider's own error, not a crash"
+        ),
+        other => panic!("expected the injected denial, got {other:?}"),
+    }
+    assert_eq!(
+        survived.inspect(&vp("/")).expect("inspect").staged,
+        vec![StagedWrite {
+            dest: dest.clone(),
+            bytes: 4,
+        }],
+        "a failure leaves what landed staged and inspectable"
+    );
+    assert!(
+        handle.finish().is_err(),
+        "...and still cannot publish it: the file would be a four-byte prefix"
+    );
+    assert_eq!(listing(&survived, "/"), Vec::<String>::new());
+    assert_eq!(
+        survived.inspect(&vp("/")).expect("inspect").staged,
+        Vec::new(),
+        "the slot is released once the caller lets go of the handle"
+    );
     assert_all_fired(&survived);
 
-    // Crash: the same four bytes land, and then nothing can publish them.
+    // Crash: the same four bytes land and are gone at the failing chunk,
+    // before the caller can look.
     let crashed = FakeVfs::builder().dir("/").build();
     let dest = vp("/crashed.bin");
     crashed.schedule(FaultRule::abandon().on_path(&dest).after_bytes(4));
@@ -154,11 +185,19 @@ fn a_failure_leaves_the_handle_publishable_and_a_crash_does_not() {
         .write(&dest, WriteOptions::default())
         .expect("write must open");
     assert_eq!(handle.write(b"0123456789").expect("accept"), 4);
-    assert!(handle.write(b"456789").is_err());
-    assert!(
-        handle.finish().is_err(),
-        "the four bytes that landed must not be publishable after a crash"
+    match handle.write(b"456789") {
+        Err(VfsError::Other { message }) => assert!(
+            message.contains("simulated crash"),
+            "a crash says the handle died, got {message:?}"
+        ),
+        other => panic!("expected the crash error, got {other:?}"),
+    }
+    assert_eq!(
+        crashed.inspect(&vp("/")).expect("inspect").staged,
+        Vec::new(),
+        "a crash takes the staging slot with it, at the failing chunk"
     );
+    assert!(handle.finish().is_err());
     assert!(matches!(
         crashed.metadata(&vp("/crashed.bin")),
         Err(VfsError::NotFound { .. })
@@ -200,11 +239,15 @@ fn a_crash_kills_one_handle_and_not_the_destination_itself() {
 /// an undecided winner here would make 3A-ii's mixed matrix fire differently
 /// between runs. `unfired_faults` is deliberately not asserted empty: the
 /// loser genuinely never applies, and each report is checked instead.
+///
+/// The winner is identified by the two things that still differ once neither
+/// outcome can publish: the error the caller is handed, and whether the
+/// staging slot is still there afterwards.
 #[test]
 fn between_a_crash_and_a_failure_on_one_chunk_the_first_scheduled_wins() {
     let dest = vp("/contested.bin");
 
-    // Crash scheduled first: the handle dies, so nothing can publish.
+    // Crash scheduled first: the handle dies and takes its staging slot.
     let crash_first = FakeVfs::builder().dir("/").build();
     crash_first.schedule(FaultRule::abandon().on_path(&dest));
     crash_first.schedule(
@@ -215,8 +258,18 @@ fn between_a_crash_and_a_failure_on_one_chunk_the_first_scheduled_wins() {
     let mut handle = crash_first
         .write(&dest, WriteOptions::default())
         .expect("write must open");
-    assert!(handle.write(b"x").is_err());
-    assert!(handle.finish().is_err(), "the crash won");
+    match handle.write(b"x") {
+        Err(VfsError::Other { message }) => assert!(
+            message.contains("simulated crash"),
+            "the crash won, so its error is the one the caller sees: {message:?}"
+        ),
+        other => panic!("expected the crash error, got {other:?}"),
+    }
+    assert_eq!(
+        crash_first.inspect(&vp("/")).expect("inspect").staged,
+        Vec::new(),
+        "the crash won, so the slot is already gone"
+    );
     assert!(matches!(
         crash_first.metadata(&dest),
         Err(VfsError::NotFound { .. })
@@ -224,7 +277,8 @@ fn between_a_crash_and_a_failure_on_one_chunk_the_first_scheduled_wins() {
     let reports = crash_first.fault_reports();
     assert_eq!((reports[0].fired, reports[1].fired), (1, 0));
 
-    // Failure scheduled first: the handle survives, so it still publishes.
+    // Failure scheduled first: the caller gets the provider's error and the
+    // slot survives for it to inspect.
     let fail_first = FakeVfs::builder().dir("/").build();
     fail_first.schedule(
         FaultRule::fail(super::OpKind::WriteChunk, denied())
@@ -235,11 +289,22 @@ fn between_a_crash_and_a_failure_on_one_chunk_the_first_scheduled_wins() {
     let mut handle = fail_first
         .write(&dest, WriteOptions::default())
         .expect("write must open");
-    assert!(handle.write(b"x").is_err());
-    handle
-        .finish()
-        .expect("the failure won, so the handle lives");
-    assert_eq!(read_all(&fail_first, "/contested.bin"), b"");
+    match handle.write(b"x") {
+        Err(VfsError::Other { message }) => assert_eq!(
+            message, "injected denial",
+            "the failure won, so its error is the one the caller sees"
+        ),
+        other => panic!("expected the injected denial, got {other:?}"),
+    }
+    assert_eq!(
+        fail_first.inspect(&vp("/")).expect("inspect").staged,
+        vec![StagedWrite {
+            dest: dest.clone(),
+            bytes: 0,
+        }],
+        "the failure won, so the slot is still there"
+    );
+    assert!(handle.finish().is_err(), "neither outcome may publish");
     let reports = fail_first.fault_reports();
     assert_eq!((reports[0].fired, reports[1].fired), (1, 0));
 }

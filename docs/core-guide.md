@@ -365,16 +365,24 @@ unreadable entry still lists the rest.
 `FaultRule::abandon()` simulates a process that died mid-write. It is
 addressed exactly like a failure — `.after_bytes(n)` for "died at byte n",
 `.after_calls(n)` for "died on the n+1th chunk" — and differs in what it does
-to the handle:
+to the staged content:
 
 | | the chunk that fires | afterwards |
 |---|---|---|
-| `fail(WriteChunk, err)` | returns `err` | the handle is **live**; `finish()` still publishes what landed |
-| `abandon()` | returns a "simulated crash" error | the handle is **dead**; every later call, `finish()` included, fails and nothing is ever published |
+| `fail(WriteChunk, err)` | returns `err` | what landed stays **staged and inspectable** until the caller drops or finishes the handle |
+| `abandon()` | returns a "simulated crash" error | the staging slot is **already gone**, discarded at the failing chunk |
 
-That difference is the whole point. A caller that survived an `ENOSPC` may
-legitimately publish the bytes it got; a caller that was killed may not, and a
-test asserting only "the destination is absent" would pass for both.
+**Neither can publish.** A failed chunk poisons the handle: `finish()` refuses
+and abandons, so the destination keeps its previous content in full. That is
+`WriteHandle`'s rule, not `FakeVfs`'s — a caller that "handles" a mid-file
+`ENOSPC` by finishing anyway would otherwise replace a good file with a prefix
+of a new one.
+
+What still differs is what the caller can *see*, and it is the reason
+`abandon()` is an effect of its own: a survivor gets the provider's typed
+error and can inspect exactly what landed before deciding; a caller that was
+killed gets neither. A test asserting only "the destination is absent" would
+pass for both.
 
 ```rust
 let dest = VPath::parse("/big.bin")?;
@@ -418,6 +426,68 @@ remains the cheap global count.
    directory entry. The assertion that earns that claim is `LocalProvider`'s,
    against a real temporary directory; `inspect` exists so the in-memory half
    is at least checked rather than assumed.
+
+### The write-side conformance suite
+
+Every provider's write side is verified by **one** suite, parameterised over a
+provider factory — `helm_testkit::conformance`. Per-provider test sets are how
+you end up with an engine that passes every in-memory test and corrupts real
+files: the semantic that differs is exactly the one nobody wrote the same
+assertion for twice.
+
+```rust
+use helm_testkit::conformance::{self, Expectations, ProviderInstance, ProviderUnderTest};
+
+let under_test = ProviderUnderTest::new("FakeVfs", Expectations::default(), || {
+    ProviderInstance::new(Box::new(FakeVfs::empty()))
+});
+conformance::run(&under_test).assert_conformant();
+```
+
+Four things about it are load-bearing:
+
+- **A factory, not an instance.** Every case builds a fresh provider, so no
+  case can pass on an earlier one's leftovers. A real-filesystem provider hands
+  its `TempDir` to `ProviderInstance::owning`, whose `Drop` removes the root —
+  "fresh per case" and "writes only inside a directory it owns" become the same
+  mechanism instead of two conventions that drift apart.
+- **Expected differences, never omitted cases.** Where a platform forces a
+  provider's hand — case sensitivity, rename-over-existing, reserved names,
+  path length — the registration *declares* it through `Expectations` and the
+  case asserts **that** outcome. A field never makes a case disappear; it
+  selects which assertion the case makes.
+- **No silent skips.** A case with nothing to assert reports a skip carrying
+  its reason, and `assert_conformant` refuses a report containing *any* skip.
+  A caller that expects skips names them with `assert_conformant_with_skips`.
+- **Failures are collected, not fatal.** Every one names the provider, the
+  case, and the `vfs-write` requirement it discharges.
+
+Capability flags are checked in both directions: a flag reported `true` must
+have its operation succeed on a valid input, and a flag reported `false` must
+have it return `Unsupported` naming *that* operation, **having changed
+nothing**. The second half is checked by fingerprinting the medium before and
+after — a recursive walk recording each entry's kind, size, hidden flag and a
+content digest — so it proves as much as that walk can see, and no more:
+
+- a provider that cannot `list` yields a constant fingerprint, and the check
+  asserts nothing at all;
+- a provider that can list but cannot `read` has every digest degrade to
+  `<unreadable: …>`, so a corruption that keeps a file's length is invisible
+  (a length *change* is still caught, by the size on the entry line).
+
+Neither hole is closable from inside the suite, which is why they are written
+down rather than implied.
+
+The suite is only worth anything if it discriminates, so that is a committed
+test rather than a claim: `crates/helm-testkit/tests/conformance.rs` registers
+thin wrappers that each delegate to `FakeVfs` and break exactly one covered
+semantic (mkdir onto an existing path, a clobbering rename, a write that
+publishes early, a publish that replaces a directory, a non-recursive delete
+that recurses, a write that drops bytes, one that keeps the length and loses
+the content, a refusal with the wrong typed error, a refusal naming the wrong
+operation, and refusals that corrupted or truncated a file on the way out),
+and asserts the suite fails **those cases, for those reasons, and no others**
+while `FakeVfs` still passes everything in the same run.
 
 ### Hostile filenames on a real filesystem
 

@@ -244,6 +244,11 @@ pub trait WriteSink: Send {
     /// [`WriteHandle::write_all`] spin forever — and MUST NOT report more
     /// than it was offered. [`WriteHandle::write`] enforces both, so a
     /// misbehaving sink yields a typed error rather than a hang or a panic.
+    ///
+    /// Returning an error is **terminal for publication**: the handle poisons
+    /// itself and will refuse to `finish`, then abandon. A sink therefore does
+    /// not have to defend its own staging area against a caller that failed
+    /// mid-file and asked to publish anyway.
     fn write_chunk(&mut self, buf: &[u8]) -> Result<usize>;
 
     /// Publish every byte accepted so far, atomically, at the destination.
@@ -338,7 +343,9 @@ impl ReadHandle {
 /// Accepts bytes incrementally and publishes them at the destination **only**
 /// when [`Self::finish`] succeeds. Dropping the handle without finishing —
 /// including by `?` unwinding out of a copy loop — abandons the write, and
-/// the destination keeps whatever it had before.
+/// the destination keeps whatever it had before. So does a handle whose
+/// [`Self::write`] failed: that one can never publish again (see
+/// [`Self::finish`]).
 ///
 /// Renamed from Phase 0's `AsyncWriteHandle`; see [`ReadHandle`] for why.
 pub struct WriteHandle {
@@ -346,6 +353,14 @@ pub struct WriteHandle {
     /// True once [`Self::finish`] published successfully, which is the only
     /// case in which `Drop` must NOT abandon.
     published: bool,
+    /// True once any [`Self::write`] returned an error. Such a handle can no
+    /// longer publish — see [`Self::finish`].
+    ///
+    /// Enforced here rather than in each [`WriteSink`] so that a new provider
+    /// inherits the guarantee instead of having to remember it: every caller
+    /// goes through this wrapper, so there is no way for a sink to publish a
+    /// half-written file behind its back.
+    poisoned: bool,
 }
 
 impl std::fmt::Debug for WriteHandle {
@@ -360,6 +375,21 @@ impl WriteHandle {
         Self {
             sink,
             published: false,
+            poisoned: false,
+        }
+    }
+
+    /// The error a poisoned handle answers [`Self::finish`] with.
+    ///
+    /// Deliberately distinct text from any "this handle is spent" message a
+    /// provider produces for a handle already completed or abandoned: those
+    /// say the caller used a corpse, this one says the caller tried to publish
+    /// a file it knows is incomplete.
+    fn poisoned_error() -> VfsError {
+        VfsError::Other {
+            message: "write handle cannot publish after a failed chunk: the content it staged \
+                      is incomplete, so the destination keeps what it had"
+                .to_owned(),
         }
     }
 
@@ -370,12 +400,27 @@ impl WriteHandle {
     /// which does that for it). A caller that ignores the count silently
     /// drops data, which is why the count is the return value rather than a
     /// field somewhere.
+    ///
+    /// **Any error returned here poisons the handle**: [`Self::finish`] will
+    /// refuse afterwards, whether the error came from the sink or from the
+    /// protocol check below. A short accept is not an error and does not
+    /// poison anything.
     pub fn write(&mut self, buf: &[u8]) -> Result<usize> {
         if buf.is_empty() {
             return Ok(0);
         }
-        let accepted = self.sink.write_chunk(buf)?;
+        let accepted = match self.sink.write_chunk(buf) {
+            Ok(accepted) => accepted,
+            Err(err) => {
+                self.poisoned = true;
+                return Err(err);
+            }
+        };
         if accepted == 0 || accepted > buf.len() {
+            // A sink that miscounts has told us nothing usable about how much
+            // of `buf` actually landed, so what it staged is no more
+            // publishable than after an outright failure.
+            self.poisoned = true;
             return Err(VfsError::Other {
                 message: format!(
                     "write sink accepted {accepted} of {} offered bytes: a sink must accept \
@@ -402,7 +447,23 @@ impl WriteHandle {
     /// This is the explicit completion step: only a successful `finish` makes
     /// the destination observable. On failure the handle abandons on the way
     /// out, so the destination is left exactly as it was.
+    ///
+    /// # After a failed chunk
+    ///
+    /// Refused, without consulting the sink at all, and the write is abandoned
+    /// on the way out. Once [`Self::write`] has returned an error the handle
+    /// holds an arbitrary prefix of what the caller meant to write, and
+    /// publishing a prefix over an existing file is precisely the truncation
+    /// the atomic-publish contract forbids — "a failed write leaves the
+    /// previous content intact" is not a promise a caller can waive by calling
+    /// `finish` anyway. A caller that genuinely wants the bytes that landed
+    /// writes them to a path it names itself.
     pub fn finish(mut self) -> Result<()> {
+        if self.poisoned {
+            // Returning here drops `self` with `published` still false, so
+            // `Drop` abandons the sink: no staging slot is left behind.
+            return Err(Self::poisoned_error());
+        }
         let published = self.sink.finish();
         self.published = published.is_ok();
         published
@@ -670,6 +731,14 @@ impl Iterator for WatchStream {
 ///
 /// On `finish`, publication is atomic: an observer sees the old content or
 /// the new one, never a mixture and never an intermediate size.
+///
+/// A chunk that fails is terminal for publication. Once
+/// [`WriteHandle::write`] has returned an error the handle can no longer
+/// publish: `finish` refuses and the write is abandoned, so the destination
+/// keeps its previous content in full. This is enforced by [`WriteHandle`]
+/// itself rather than left to each provider — the alternative is a caller
+/// that "handles" a mid-file `ENOSPC` by finishing anyway and replacing a
+/// good file with a prefix of a new one.
 ///
 /// **The mechanism belongs to the provider, not to the caller and not to the
 /// engine.** Only the provider knows where a same-filesystem temporary lives;
@@ -1241,7 +1310,9 @@ mod handle_tests {
     }
 
     /// A sink that accepts nothing would spin `write_all` forever. The handle
-    /// converts that provider bug into a typed error rather than hanging.
+    /// converts that provider bug into a typed error rather than hanging —
+    /// and treats it as a failed chunk, because a sink that miscounted has
+    /// told us nothing usable about how much of the buffer landed.
     #[test]
     fn a_sink_that_accepts_zero_of_a_non_empty_buffer_is_a_typed_error() {
         struct Stalled;
@@ -1257,6 +1328,95 @@ mod handle_tests {
 
         let mut handle = WriteHandle::new(Box::new(Stalled));
         assert!(handle.write(&[1, 2, 3]).is_err());
+        assert!(
+            handle.finish().is_err(),
+            "the sink's own finish returns Ok; the handle must still refuse"
+        );
+    }
+
+    /// A sink whose `write_chunk` fails once `budget` bytes have been taken.
+    ///
+    /// Deliberately a *willing* sink otherwise: its `finish` publishes
+    /// whatever it holds, so if the poison rule lived in the provider instead
+    /// of here this sink would happily publish four bytes over a whole file.
+    struct FailsAfterBudget {
+        budget: usize,
+        accepted: Arc<Mutex<Vec<u8>>>,
+        finished: Arc<AtomicBool>,
+        abandoned: Arc<AtomicBool>,
+    }
+
+    impl WriteSink for FailsAfterBudget {
+        fn write_chunk(&mut self, buf: &[u8]) -> Result<usize> {
+            if self.budget == 0 {
+                return Err(VfsError::Io {
+                    message: "no space left on device".into(),
+                });
+            }
+            let take = buf.len().min(self.budget);
+            self.budget -= take;
+            let mut accepted = self.accepted.lock().unwrap_or_else(|e| e.into_inner());
+            accepted.extend_from_slice(&buf[..take]);
+            Ok(take)
+        }
+
+        fn finish(&mut self) -> Result<()> {
+            self.finished.store(true, Ordering::SeqCst);
+            Ok(())
+        }
+
+        fn abandon(&mut self) {
+            self.abandoned.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// The contract, pinned at the level every provider inherits it from: a
+    /// chunk that failed makes the handle unpublishable, for any sink at all.
+    ///
+    /// `FakeVfs` has its own version of this against a real medium; this one
+    /// is what makes it a *contract* rather than one provider's behaviour —
+    /// the sink here is as cooperative as a sink can be and still cannot get
+    /// its partial content published.
+    #[test]
+    fn a_handle_whose_chunk_failed_can_never_publish_again() {
+        let probe = Probe {
+            accepted: Arc::new(Mutex::new(Vec::new())),
+            finished: Arc::new(AtomicBool::new(false)),
+            abandoned: Arc::new(AtomicBool::new(false)),
+        };
+        let mut handle = WriteHandle::new(Box::new(FailsAfterBudget {
+            budget: 4,
+            accepted: Arc::clone(&probe.accepted),
+            finished: Arc::clone(&probe.finished),
+            abandoned: Arc::clone(&probe.abandoned),
+        }));
+
+        assert_eq!(handle.write(b"0123456789"), Ok(4));
+        assert!(handle.write(b"456789").is_err(), "the budget is spent");
+
+        let err = handle
+            .finish()
+            .expect_err("a failed chunk must poison the handle");
+        match err {
+            VfsError::Other { message } => assert!(
+                message.contains("failed chunk"),
+                "the refusal must name why it refused, got {message:?}"
+            ),
+            other => panic!("expected Other, got {other:?}"),
+        }
+        assert!(
+            !probe.finished.load(Ordering::SeqCst),
+            "the sink must never even be asked to publish"
+        );
+        assert!(
+            probe.abandoned.load(Ordering::SeqCst),
+            "a refused finish must still release the staging slot"
+        );
+        assert_eq!(
+            *probe.accepted.lock().unwrap_or_else(|e| e.into_inner()),
+            b"0123".to_vec(),
+            "the bytes that landed are not in dispute — only whether they may be published"
+        );
     }
 
     #[test]

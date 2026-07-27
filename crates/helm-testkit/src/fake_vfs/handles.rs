@@ -128,9 +128,11 @@ impl WriteSink for StagedWriteSink {
         match outcome {
             ChunkOutcome::Fail(err) => Err(err),
             ChunkOutcome::Abandon => {
-                // The whole crash: the staging slot goes, and `live` goes with
-                // it, so `finish` can no longer publish. A scheduled *failure*
-                // deliberately does neither.
+                // The whole crash: the staging slot goes *here*, at the failing
+                // chunk, because the process that owned it is gone. A scheduled
+                // failure deliberately leaves the slot alone, so a survivor can
+                // still inspect what landed — neither can publish, and that
+                // half is enforced once, by `WriteHandle`.
                 self.abandon();
                 Err(Self::crashed(&self.dest))
             }

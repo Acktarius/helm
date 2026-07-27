@@ -32,7 +32,7 @@ struct Mount {
 /// segment-wise with exact [`crate::VfsName`] equality — `/mnt/zi` does not
 /// match a mount at `/mnt/zip`. A mount at root (`/`) matches every path.
 ///
-/// `Clone` (see [`Mount`]) is what lets [`Self::platform_local`] cache one
+/// `Clone` is what lets [`Self::platform_local`] cache one
 /// assembled table process-wide and hand every caller a cheap copy that
 /// still shares the same underlying providers.
 #[derive(Default, Clone)]
@@ -88,7 +88,8 @@ impl MountTable {
     /// is cached process-wide: [`DriveCache::native`] is probed and mapped
     /// through [`Self::from_drive_snapshot`] at most once, on whichever call
     /// reaches the `OnceLock` first; every call after that clones the
-    /// cached table. That clone is cheap (see [`Mount`]'s doc comment), so
+    /// cached table. That clone is cheap — a mount holds an `Arc` to its
+    /// provider, so cloning shares rather than rebuilds — and therefore
     /// every caller's resolved provider for the same mount is the exact
     /// same `Arc` allocation as every other caller's — proven directly by
     /// `platform_local_shares_one_process_wide_provider_across_calls` below
