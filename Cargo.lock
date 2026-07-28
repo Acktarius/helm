@@ -1508,6 +1508,8 @@ dependencies = [
  "helm-api",
  "helm-testkit",
  "helm-vfs",
+ "serde",
+ "serde_json",
  "tempfile",
  "thiserror 2.0.19",
 ]

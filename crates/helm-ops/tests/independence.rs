@@ -92,12 +92,19 @@ fn the_engine_depends_on_the_wire_types_and_the_filesystem_trait_and_nothing_els
 
     assert_eq!(
         deps,
-        vec!["helm-api", "helm-vfs", "thiserror"],
+        vec!["helm-api", "helm-vfs", "serde", "serde_json", "thiserror"],
         "the engine's reach is part of its design: `helm-api` for the opaque \
-         ids the wire carries, `helm-vfs` for the filesystem trait, and \
-         nothing that knows what a pane is"
+         ids the wire carries, `helm-vfs` for the filesystem trait, serde for \
+         the queue journal, and nothing that knows what a pane is"
     );
 }
+
+/// The one module allowed to touch a real filesystem.
+///
+/// The journal is the engine's own state, not an operation path, and it needs
+/// two things the VFS contract deliberately withholds: appending to an
+/// existing file, and forcing bytes to the medium. See `journal.rs`.
+const JOURNAL: &str = "journal.rs";
 
 /// The rule a missing dependency does *not* enforce.
 ///
@@ -109,6 +116,9 @@ fn the_engine_depends_on_the_wire_types_and_the_filesystem_trait_and_nothing_els
 fn no_operation_path_touches_a_real_filesystem_directly() {
     let mut offenders = Vec::new();
     for path in source_files() {
+        if path.file_name().is_some_and(|name| name == JOURNAL) {
+            continue;
+        }
         let code = code_only(&path);
         for forbidden in ["std::fs", "std::os::", "PathBuf", "std::path"] {
             if code.contains(forbidden) {
@@ -123,6 +133,31 @@ fn no_operation_path_touches_a_real_filesystem_directly() {
          disk-to-disk:\n  {}",
         offenders.join("\n  ")
     );
+}
+
+/// The other half of the journal's exception, and the half that keeps it an
+/// exception rather than a hole.
+///
+/// The journal may use `std::fs`; in exchange it must never reach the user's
+/// files. If it ever named `VfsProvider` the two concerns would have merged,
+/// and "the engine only touches a real disk for its own bookkeeping" would
+/// stop being checkable.
+#[test]
+fn the_journal_is_the_only_module_on_a_real_disk_and_it_touches_no_user_file() {
+    let journal = crate_root().join("src").join(JOURNAL);
+    assert!(
+        journal.exists(),
+        "the exception names a file that does not exist; delete the exception \
+         or fix the name"
+    );
+    let code = code_only(&journal);
+    for forbidden in ["VfsProvider", "ReadHandle", "WriteHandle", "ListOptions"] {
+        assert!(
+            !code.contains(forbidden),
+            "journal.rs names {forbidden}: its licence to use std::fs is for \
+             the engine's own bookkeeping, never for a user's files"
+        );
+    }
 }
 
 /// Workspace vocabulary, checked in the source as well as in the manifest.

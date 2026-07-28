@@ -36,6 +36,7 @@ use helm_vfs::{StagingTag, VfsError, VfsProvider};
 
 use crate::error::{OpsError, Result};
 use crate::job::{Collision, ConflictDecision, ConflictPolicy, JobSpec, JobState, PlanItem};
+use crate::journal::{ItemOutcome, Journal};
 use crate::runner::{execute, Control, ControlState, Executed, ItemContext};
 
 /// Lock a mutex, recovering the inner value even if a prior panic poisoned it.
@@ -142,6 +143,57 @@ struct JobRecord {
 }
 
 impl JobRecord {
+    /// Rebuild a record from what the journal remembered.
+    fn recovered(job: crate::journal::RecoveredJob) -> Self {
+        let items_total = job.items.len() as u64;
+        let bytes_total = job
+            .items
+            .iter()
+            .fold(0u64, |sum, item| sum.saturating_add(item.bytes()));
+        let mut failures = Vec::new();
+        for _ in 0..job.failures {
+            failures.push(ItemFailure {
+                path: String::new(),
+                error: VfsError::Other {
+                    message: "recorded before the restart".to_owned(),
+                },
+            });
+        }
+        // A job whose paths could not be written down faithfully is not
+        // resumed. Acting on a *nearly* right path is worse than not acting.
+        let state = if job.state.is_terminal() {
+            job.state
+        } else if job.exact {
+            JobState::Queued
+        } else {
+            JobState::Failed
+        };
+        Self {
+            spec: JobSpec {
+                request: job.request,
+                conflict_policy: job.conflict,
+                error_policy: job.error,
+            },
+            items: job.items,
+            cursor: job.cursor,
+            state,
+            control: Control::default(),
+            progress: Progress {
+                items_done: job.items_done,
+                items_total,
+                bytes_done: job.bytes_done,
+                bytes_total,
+            },
+            failures,
+            skipped: job.skipped,
+            parked_on: None,
+            once: None,
+            for_the_rest: job.for_the_rest,
+            generation: 1,
+            running: false,
+        }
+    }
+
     fn summary(&self, id: JobId) -> JobSummary {
         JobSummary {
             id,
@@ -174,6 +226,28 @@ struct Shared {
     next_id: AtomicU64,
     sink: Box<dyn Fn(JobEvent) + Send + Sync>,
     max_concurrent: usize,
+    /// The durable record, if this queue has one.
+    ///
+    /// Behind its own mutex rather than inside the jobs lock: an fsync takes
+    /// milliseconds, and holding the queue lock across one would make every
+    /// query wait on a disk.
+    journal: Mutex<Option<Journal>>,
+}
+
+/// Write a record, and treat failure as fatal to the job it describes.
+///
+/// An item executed without a durable record is an item recovery cannot clean
+/// up, which turns a full disk into exactly the orphan the journal exists to
+/// prevent. So the engine stops rather than proceeding un-journaled.
+fn journal_write(
+    shared: &Arc<Shared>,
+    write: impl FnOnce(&mut Journal) -> Result<()>,
+) -> Result<()> {
+    let mut slot = lock(&shared.journal);
+    match slot.as_mut() {
+        Some(journal) => write(journal),
+        None => Ok(()),
+    }
 }
 
 impl Shared {
@@ -216,8 +290,69 @@ impl Engine {
                 next_id: AtomicU64::new(1),
                 sink: Box::new(sink),
                 max_concurrent: 1,
+                journal: Mutex::new(None),
             }),
         }
+    }
+
+    /// Build an engine over an already-opened [`Journal`], recovering whatever
+    /// a previous run left in it.
+    ///
+    /// The journal arrives constructed rather than as a path: `journal.rs` is
+    /// the only module licensed to touch a real filesystem, and a constructor
+    /// here taking `AsRef<Path>` would spread that licence to the engine.
+    ///
+    /// Recovery happens here, before any worker starts: staging artefacts left
+    /// by a killed process are discarded, jobs that were mid-flight are put
+    /// back where they stopped, and a job whose paths could not be recorded
+    /// faithfully is failed rather than resumed against a name that might not
+    /// be the one it meant.
+    ///
+    /// # Errors
+    ///
+    /// [`OpsError::Journal`] if the journal cannot be read or is not one.
+    pub fn open(
+        provider: Arc<dyn VfsProvider + Send + Sync>,
+        mut journal: Journal,
+        sink: impl Fn(JobEvent) + Send + Sync + 'static,
+    ) -> Result<Self> {
+        let recovered = journal.take_recovered();
+
+        let mut jobs = BTreeMap::new();
+        for job in recovered.jobs {
+            // Whatever the kill left is removed before anything runs. The
+            // provider knows how it stages; the engine supplies the one fact
+            // it cannot have — that this write is no longer in flight.
+            for (dest, tag) in &job.in_flight {
+                if let Ok(tag) = StagingTag::new(tag.clone()) {
+                    let _ = provider.discard_incomplete(dest, &tag);
+                }
+            }
+            jobs.insert(job.id.get(), JobRecord::recovered(job));
+        }
+
+        let engine = Self {
+            shared: Arc::new(Shared {
+                provider,
+                jobs: Mutex::new(jobs),
+                changed: Condvar::new(),
+                next_id: AtomicU64::new(recovered.last_id + 1),
+                sink: Box::new(sink),
+                max_concurrent: 1,
+                journal: Mutex::new(Some(journal)),
+            }),
+        };
+        Ok(engine)
+    }
+
+    /// Start whatever recovery put back in the queue.
+    ///
+    /// Separate from [`Self::open`] so a caller can inspect the recovered
+    /// queue — or decide not to resume it at all — before work begins. A
+    /// restart that started copying before anyone could look would be a
+    /// surprising thing for a file manager to do.
+    pub fn resume_recovered(&self) {
+        self.start_ready();
     }
 
     /// How many jobs may run at once. Default 1 — see the module docs.
@@ -269,6 +404,16 @@ impl Engine {
             generation: 1,
             running: false,
         };
+
+        journal_write(&self.shared, |journal| {
+            journal.submitted(
+                JobId::new(id),
+                &record.spec.request,
+                record.spec.conflict_policy,
+                record.spec.error_policy,
+                &record.items,
+            )
+        })?;
 
         let mut jobs = lock(&self.shared.jobs);
         jobs.insert(id, record);
@@ -342,6 +487,9 @@ impl Engine {
             record.parked_on = None;
             record.state = JobState::Queued;
         }
+        journal_write(&self.shared, |journal| {
+            journal.resolved(id, decision, apply_to_all)
+        })?;
         self.start_ready();
         Ok(())
     }
@@ -552,6 +700,21 @@ fn run_job(shared: Arc<Shared>, id: u64) {
                     None => return,
                 }
             };
+            // The ordering the whole recovery story rests on: the tag is
+            // durable *before* the handle that creates the staging artefact
+            // exists. Recorded afterwards, there would be a window in which
+            // the artefact is on disk and nothing names it — and that window
+            // is exactly where a crash lands.
+            let tag = staging_tag_for(id, cursor);
+            if let Some(tag) = tag.as_ref() {
+                let journaled = journal_write(&shared, |journal| {
+                    journal.starting(JobId::new(id), cursor, tag.as_str(), item.target())
+                });
+                if let Err(err) = journaled {
+                    fail_job(&shared, id, &err);
+                    return;
+                }
+            }
             let announced = Arc::new(Mutex::new(0u64));
             let sink = {
                 let shared = Arc::clone(&shared);
@@ -583,7 +746,7 @@ fn run_job(shared: Arc<Shared>, id: u64) {
                     policy,
                     control,
                     progress: Some(&sink),
-                    staging_tag: staging_tag_for(id, cursor),
+                    staging_tag: tag,
                 },
             )
         };
@@ -591,6 +754,8 @@ fn run_job(shared: Arc<Shared>, id: u64) {
         // Fold the outcome back into the record. This is the checkpoint: the
         // item boundary, which is where the provider's atomic publish already
         // makes "done" a durable fact (ADR-0012).
+        let mut checkpoint: Option<(ItemOutcome, u64)> = None;
+        let mut expanded: Option<Vec<PlanItem>> = None;
         let (event, stop) = {
             let mut jobs = lock(&shared.jobs);
             let Some(record) = jobs.get_mut(&id) else {
@@ -604,6 +769,7 @@ fn run_job(shared: Arc<Shared>, id: u64) {
             record.once = None;
             match outcome {
                 Executed::Done { bytes } => {
+                    checkpoint = Some((ItemOutcome::Done, bytes));
                     record.cursor += 1;
                     record.progress.items_done += 1;
                     // The within-item sink already counted this item's bytes.
@@ -616,11 +782,13 @@ fn run_job(shared: Arc<Shared>, id: u64) {
                         .saturating_add(unannounced_remainder(bytes));
                 }
                 Executed::Skipped => {
+                    checkpoint = Some((ItemOutcome::Skipped, 0));
                     record.cursor += 1;
                     record.skipped += 1;
                     record.progress.items_done += 1;
                 }
                 Executed::Failed(error) => {
+                    checkpoint = Some((ItemOutcome::Failed, 0));
                     record.cursor += 1;
                     record.progress.items_done += 1;
                     record.failures.push(ItemFailure {
@@ -638,6 +806,7 @@ fn run_job(shared: Arc<Shared>, id: u64) {
                     stop = true;
                 }
                 Executed::Expanded(items) => {
+                    expanded = Some(items.clone());
                     let at = record.cursor;
                     let added = items.len();
                     record.items.splice(at..=at, items);
@@ -660,6 +829,23 @@ fn run_job(shared: Arc<Shared>, id: u64) {
             (event, stop)
         };
 
+        if let Some((outcome, bytes)) = checkpoint {
+            if let Err(err) = journal_write(&shared, |journal| {
+                journal.finished(JobId::new(id), cursor, outcome, bytes)
+            }) {
+                fail_job(&shared, id, &err);
+                return;
+            }
+        }
+        if let Some(items) = expanded {
+            if let Err(err) = journal_write(&shared, |journal| {
+                journal.expanded(JobId::new(id), cursor, &items)
+            }) {
+                fail_job(&shared, id, &err);
+                return;
+            }
+        }
+
         if let Some(event) = event {
             (shared.sink)(event);
         }
@@ -669,6 +855,29 @@ fn run_job(shared: Arc<Shared>, id: u64) {
             return;
         }
     }
+}
+
+/// The journal refused a record, so the job it describes stops.
+fn fail_job(shared: &Arc<Shared>, id: u64, err: &OpsError) {
+    let event = {
+        let mut jobs = lock(&shared.jobs);
+        if let Some(record) = jobs.get_mut(&id) {
+            record.running = false;
+            record.state = JobState::Failed;
+            record.failures.push(ItemFailure {
+                path: String::new(),
+                error: VfsError::Other {
+                    message: err.to_string(),
+                },
+            });
+        }
+        shared.touch(&mut jobs, id)
+    };
+    if let Some(event) = event {
+        (shared.sink)(event);
+    }
+    shared.changed.notify_all();
+    start_next(shared);
 }
 
 /// The policy this job's next item runs under.
@@ -697,17 +906,32 @@ fn unannounced_remainder(bytes: u64) -> u64 {
 
 /// The job ran out of items, or control told it to stop.
 fn finish(shared: &Arc<Shared>, id: u64) {
+    // Decide the outcome, make it durable, *then* let anyone see it. The other
+    // order leaves a window in which `wait` has returned a terminal state that
+    // the journal does not yet know about — harmless for recovery, which would
+    // simply find every item done, but it makes "the journal says what
+    // happened" a claim with a race in it.
+    let settled = {
+        let jobs = lock(&shared.jobs);
+        let Some(record) = jobs.get(&id) else {
+            return;
+        };
+        match record.control.state() {
+            ControlState::Cancelled => JobState::Cancelled,
+            ControlState::Paused => JobState::Paused,
+            ControlState::Run => record.settle(),
+        }
+    };
+    if settled.is_terminal() {
+        let _ = journal_write(shared, |journal| journal.terminal(JobId::new(id), settled));
+    }
     let event = {
         let mut jobs = lock(&shared.jobs);
         let Some(record) = jobs.get_mut(&id) else {
             return;
         };
         record.running = false;
-        record.state = match record.control.state() {
-            ControlState::Cancelled => JobState::Cancelled,
-            ControlState::Paused => JobState::Paused,
-            ControlState::Run => record.settle(),
-        };
+        record.state = settled;
         shared.touch(&mut jobs, id)
     };
     if let Some(event) = event {

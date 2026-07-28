@@ -15,6 +15,15 @@ pub enum OpsError {
     #[error("invalid request: {message}")]
     InvalidRequest { message: String },
 
+    /// The queue's own durable record could not be read or written.
+    ///
+    /// Separate from [`Self::Vfs`] because it is not about the user's files at
+    /// all: it means the engine cannot remember what it is doing, which is
+    /// fatal to the job it describes rather than to one item. An item executed
+    /// without a durable record is an item recovery cannot clean up.
+    #[error("queue journal: {message}")]
+    Journal { message: String },
+
     /// The filesystem refused something the engine needed in order to plan.
     #[error(transparent)]
     Vfs(#[from] helm_vfs::VfsError),

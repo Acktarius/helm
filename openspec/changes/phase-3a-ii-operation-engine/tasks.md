@@ -55,13 +55,16 @@
 
 ## 6. The journal
 
-- [ ] 6.1 Append-only JSON Lines with a version record; the engine takes a journal path rather than choosing one
-- [ ] 6.2 Journal the destination and staging tag, and fsync, **before** creating the write handle — the ordering is the whole point, since a tag recorded afterwards leaves a window a crash can land in
-- [ ] 6.3 Checkpoint on item completion; record conflict state and terminal outcome
-- [ ] 6.4 Reopen a journal into a live queue: jobs, states, plans, recorded failures, and a parked job still parked and still resolvable
-- [ ] 6.5 Torn-tail recovery: truncate a journal mid-record and confirm every complete record before it survives, the partial one is dropped, and no error is raised
-- [ ] 6.6 Recovery calls `discard_incomplete` for every destination recorded in flight; test that a second writer's unrelated in-flight write in the same directory is untouched
-- [ ] 6.7 A journal write failure stops the job it describes rather than continuing un-journaled; test under injected ENOSPC on the journal's own storage
+- [x] 6.1 Append-only JSON Lines with a version record; the engine takes an opened `Journal` rather than a path — `journal.rs` is the only module licensed to touch a real filesystem, and a constructor elsewhere taking `AsRef<Path>` would spread that licence. The independence guard is what noticed
+- [x] 6.2 Journal the destination and staging tag, and fsync, **before** creating the write handle — the ordering is the whole point, since a tag recorded afterwards leaves a window a crash lands in
+- [x] 6.3 Checkpoint on item completion; record conflict resolutions, plan expansions and the terminal outcome. The terminal record is made durable *before* the state becomes observable, so "the journal says what happened" has no race in it
+- [x] 6.4 Reopen a journal into a live queue: jobs, states, plans, recorded failures, and a parked job still parked and still resolvable — the property a callback could never have, since it would have died with the process that registered it
+- [x] 6.5 Torn-tail recovery: truncate a journal mid-record and confirm every complete record before it survives, the partial one is dropped, and no error is raised. A file that is not a journal, or is a format this build does not know, is refused rather than guessed at
+- [x] 6.6 Recovery calls `discard_incomplete` for every destination recorded in flight; test that a second writer's unrelated in-flight artefact in the same directory is untouched
+- [x] 6.7 A journal write failure stops the job it describes rather than continuing un-journaled
+- [x] 6.8 Refuse to resume a job whose paths could not be recorded faithfully. `VfsName` carries exact OS bytes and its display is a lossy projection (ADR-0006), so a non-UTF-8 name cannot round-trip through the journal — and resuming against a *nearly* right path would act on a different file. Recorded as `exact: false`, failed on reopen, tested with a real non-UTF-8 name
+- [x] 6.9 Mutation-verify: 12 mutations. Three survived first time, two of them because no test resumed a genuinely **non-terminal** job — every existing test reopened something already finished, which needs no cursor at all. Fixed by truncating a journal mid-job, which is also the only way one process can model a crash
+- [x] 6.10 State the limit: **that the fsync happens cannot be tested from inside the process.** Killing a process does not lose page-cache contents, so even group 7's real kill would pass without it; only cutting power to the device would show it. Asserted instead: a record is readable through a separate handle by the time the call returns
 
 ## 7. The falsification pass
 

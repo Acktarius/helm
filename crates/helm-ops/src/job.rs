@@ -7,6 +7,7 @@
 
 use helm_api::JobId;
 use helm_vfs::{FileType, VPath};
+use serde::{Deserialize, Serialize};
 
 /// What the user asked for, before anything looked at the filesystem.
 ///
@@ -64,7 +65,7 @@ impl JobRequest {
 /// that quietly does more (overwrite) or less (skip) than the caller meant.
 /// Every submitter states this, and a submitter that has no opinion has not
 /// thought about it yet.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ConflictPolicy {
     /// Park the job and wait for a decision. Correct for an interactive
     /// frontend; a caller that cannot answer will park forever, which is
@@ -89,7 +90,7 @@ pub enum ConflictPolicy {
 /// Plain data by construction. The engine cannot ask — there may be a socket
 /// between it and whoever could answer (ADR-0004) — so a decision arrives the
 /// same way any other command does, naming the job it settles.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ConflictDecision {
     /// Replace the existing destination.
     Overwrite,
@@ -120,7 +121,7 @@ impl ConflictDecision {
 /// done — one unreadable file out of three hundred should not abandon the
 /// other two hundred and ninety-nine — and the outcome stays visible because
 /// the job ends in a terminal state that says errors occurred.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum ErrorPolicy {
     /// Record the failure and carry on with the remaining items.
     #[default]
@@ -160,7 +161,7 @@ impl JobSpec {
 /// tell "finished" from "finished, having skipped four files it could not
 /// read" will report success for both, and the second is the one a user needs
 /// to hear about.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum JobState {
     /// Accepted, scanned, not yet started.
     Queued,
@@ -201,7 +202,7 @@ impl JobState {
 }
 
 /// What one item of a plan does.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ItemAction {
     /// Create a directory at the target, which must not already exist.
     ///

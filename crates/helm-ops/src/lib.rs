@@ -33,6 +33,7 @@
 mod engine;
 mod error;
 mod job;
+mod journal;
 mod plan;
 mod runner;
 
@@ -42,6 +43,7 @@ pub use job::{
     Collision, ConflictDecision, ConflictPolicy, ErrorPolicy, ItemAction, Job, JobRequest, JobSpec,
     JobState, Plan, PlanItem, ScanError,
 };
+pub use journal::{replay, Journal, Recovered, RecoveredJob};
 pub use plan::scan;
 pub use runner::{
     execute, run_plan, Control, ControlState, Executed, ItemContext, RunReport, PROGRESS_STEP,

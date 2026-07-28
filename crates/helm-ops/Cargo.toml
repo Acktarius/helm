@@ -8,6 +8,8 @@ description = "Helm operation engine (queue, progress, conflicts)"
 thiserror = { workspace = true }
 helm-api = { path = "../helm-api" }
 helm-vfs = { path = "../helm-vfs" }
+serde = { workspace = true }
+serde_json = { workspace = true }
 
 [dev-dependencies]
 helm-testkit = { path = "../helm-testkit" }
