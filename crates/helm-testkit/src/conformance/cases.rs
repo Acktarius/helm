@@ -213,6 +213,7 @@ fn err_variant(err: &VfsError) -> &'static str {
         VfsError::DirectoryNotEmpty { .. } => "DirectoryNotEmpty",
         VfsError::NotADirectory { .. } => "NotADirectory",
         VfsError::IsADirectory { .. } => "IsADirectory",
+        VfsError::CrossDevice { .. } => "CrossDevice",
         VfsError::InvalidInput { .. } => "InvalidInput",
         VfsError::Other { .. } => "Other",
         VfsError::Io { .. } => "Io",

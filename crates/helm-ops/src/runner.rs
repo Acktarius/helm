@@ -1,0 +1,419 @@
+//! Executing one item.
+//!
+//! Everything here is synchronous and single-item: no queue, no threads, no
+//! journal. That is deliberate — the unit of work is also the unit of
+//! checkpointing (ADR-0012 makes each publish atomic, so "item N is complete"
+//! is a fact the provider already guarantees), and keeping the execution of
+//! one item free of the machinery around it is what lets the fault matrix aim
+//! at exactly one thing at a time.
+//!
+//! # The collision check happens *here*, not in the plan
+//!
+//! The pre-scan records what it saw, and by the time an item runs that may be
+//! stale in either direction. So every item that could destroy something looks
+//! again, immediately before acting. The plan's record is an optimisation that
+//! lets a frontend answer most questions up front; it is never the authority.
+
+use helm_vfs::{
+    DeleteMode, FileType, RenameOptions, StagingTag, VPath, VfsError, VfsProvider, WriteOptions,
+};
+
+use crate::job::{Collision, ConflictPolicy, ItemAction, PlanItem};
+
+/// Bytes moved per read/write turn.
+///
+/// 64 KiB: large enough that syscall overhead disappears against real I/O,
+/// small enough that pause and cancel — which take effect at a chunk boundary
+/// — stay imperceptible, and small enough that a copy of a file larger than
+/// memory is still just a loop.
+const CHUNK: usize = 64 * 1024;
+
+/// What happened to one item.
+#[derive(Debug)]
+pub enum Executed {
+    /// The work was done. Carries the bytes actually moved, which for a copy
+    /// is what the source turned out to hold rather than what the scan
+    /// predicted.
+    Done { bytes: u64 },
+    /// Nothing was done, deliberately, because the policy said to leave the
+    /// destination alone.
+    Skipped,
+    /// The work could not be done.
+    Failed(VfsError),
+    /// A collision the policy did not settle. The caller parks the job and
+    /// waits for a decision — the engine cannot ask, because there may be a
+    /// socket between it and whoever could answer (ADR-0004).
+    Parked(Collision),
+    /// A move that could not be a rename. These items do the same job, and
+    /// the caller splices them in where this one stood.
+    ///
+    /// Returned rather than performed inline so that a cross-device move of a
+    /// large tree keeps per-item progress and stays cancellable — executing it
+    /// here would make one item take minutes and answer nothing while it did.
+    Expanded(Vec<PlanItem>),
+}
+
+/// Everything executing an item needs beyond the item itself.
+pub struct ItemContext<'a> {
+    pub provider: &'a dyn VfsProvider,
+    pub policy: ConflictPolicy,
+    /// The tag this item's write is staged under, so a process killed mid-item
+    /// leaves something recovery can find (see `vfs-write`). `None` for a
+    /// caller that will survive to run its own cleanup.
+    pub staging_tag: Option<StagingTag>,
+}
+
+/// Do one item's work.
+pub fn execute(item: &PlanItem, ctx: &ItemContext<'_>) -> Executed {
+    match item.action() {
+        ItemAction::CreateDir => execute_create_dir(item, ctx),
+        ItemAction::EnsureDir => execute_ensure_dir(item, ctx),
+        ItemAction::CopyFile => execute_copy(item, ctx),
+        ItemAction::MoveEntry => execute_move(item, ctx),
+        ItemAction::Remove => match ctx.provider.delete(item.target(), DeleteMode::Single) {
+            Ok(()) => Executed::Done {
+                bytes: item.bytes(),
+            },
+            Err(err) => Executed::Failed(err),
+        },
+    }
+}
+
+/// What is at `path` right now, looked at again rather than remembered.
+fn occupant(provider: &dyn VfsProvider, path: &VPath) -> Option<Collision> {
+    let meta = provider.metadata(path).ok()?;
+    Some(Collision {
+        existing: meta.file_type,
+        size: meta.size,
+    })
+}
+
+/// How a collision resolves under the job's policy.
+enum Resolution {
+    /// Go ahead, replacing whatever is there.
+    Proceed,
+    /// Leave it alone.
+    Skip,
+    /// Go ahead at this different target instead.
+    Beside(VPath),
+    /// Stop and ask.
+    Park(Collision),
+    /// Refuse. Carries no payload: the caller answers it with
+    /// `AlreadyExists` naming the target, which says everything a refusal has
+    /// to and keeps one shape for "this item failed".
+    Refuse,
+}
+
+fn resolve(ctx: &ItemContext<'_>, target: &VPath, found: Collision) -> Resolution {
+    match ctx.policy {
+        ConflictPolicy::Overwrite => Resolution::Proceed,
+        ConflictPolicy::Skip => Resolution::Skip,
+        ConflictPolicy::Ask => Resolution::Park(found),
+        ConflictPolicy::Fail => {
+            let _ = found;
+            Resolution::Refuse
+        }
+        ConflictPolicy::Rename => match free_name_beside(ctx.provider, target) {
+            Some(alternative) => Resolution::Beside(alternative),
+            None => Resolution::Refuse,
+        },
+    }
+}
+
+/// `report.txt` → `report (2).txt` → `report (3).txt`, and so on.
+///
+/// Deterministic by construction: the same collision always yields the same
+/// name, so a scripted run is reproducible and a user can predict where their
+/// file went. Bounded rather than unbounded — a directory holding a thousand
+/// alternatives is a situation to report, not to keep grinding at.
+fn free_name_beside(provider: &dyn VfsProvider, target: &VPath) -> Option<VPath> {
+    let segments = target.segments();
+    let (name, parent) = segments.split_last()?;
+    let name = name.display();
+    let (stem, extension) = match name.rfind('.') {
+        // A leading dot is the whole name of a hidden file, not an extension:
+        // `.gitignore` must become `.gitignore (2)`, never ` (2).gitignore`.
+        Some(at) if at > 0 => (&name[..at], &name[at..]),
+        _ => (name.as_str(), ""),
+    };
+
+    for n in 2..=MAX_RENAME_ATTEMPTS {
+        let mut candidate = VPath::from_segments(parent.to_vec());
+        candidate.push(format!("{stem} ({n}){extension}").into());
+        if provider.metadata(&candidate).is_err() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+/// How far the rename policy counts before giving up and reporting instead.
+const MAX_RENAME_ATTEMPTS: u32 = 1000;
+
+fn execute_create_dir(item: &PlanItem, ctx: &ItemContext<'_>) -> Executed {
+    // An explicit new-directory job: anything already at the name is a
+    // collision, including another directory. The user asked for a *new* one.
+    if let Some(found) = occupant(ctx.provider, item.target()) {
+        return match resolve(ctx, item.target(), found) {
+            Resolution::Skip => Executed::Skipped,
+            Resolution::Park(found) => Executed::Parked(found),
+            Resolution::Refuse => Executed::Failed(VfsError::AlreadyExists {
+                path: item.target().display(),
+            }),
+            Resolution::Beside(alternative) => match ctx.provider.mkdir(&alternative) {
+                Ok(()) => Executed::Done { bytes: 0 },
+                Err(err) => Executed::Failed(err),
+            },
+            // Overwriting a directory would mean discarding whatever is inside
+            // it, which is not something a policy flag may buy — the same
+            // position `VfsProvider::rename` takes. The caller deletes it
+            // explicitly or does not.
+            Resolution::Proceed => Executed::Failed(VfsError::AlreadyExists {
+                path: item.target().display(),
+            }),
+        };
+    }
+    match ctx.provider.mkdir(item.target()) {
+        Ok(()) => Executed::Done { bytes: 0 },
+        Err(err) => Executed::Failed(err),
+    }
+}
+
+fn execute_ensure_dir(item: &PlanItem, ctx: &ItemContext<'_>) -> Executed {
+    match occupant(ctx.provider, item.target()) {
+        // Already a directory: the goal state holds, and nothing was
+        // destroyed to reach it. Copying a tree into a destination that
+        // already has that tree merges — every file inside still gets its own
+        // collision check, so this tolerance costs no data.
+        Some(found) if matches!(found.existing, FileType::Dir) => Executed::Done { bytes: 0 },
+        // A *file* in the way cannot be satisfied without destroying it, so it
+        // goes through the policy like any other collision.
+        Some(found) => match resolve(ctx, item.target(), found) {
+            Resolution::Skip => Executed::Skipped,
+            Resolution::Park(found) => Executed::Parked(found),
+            Resolution::Refuse => Executed::Failed(VfsError::AlreadyExists {
+                path: item.target().display(),
+            }),
+            Resolution::Beside(alternative) => match ctx.provider.mkdir(&alternative) {
+                Ok(()) => Executed::Done { bytes: 0 },
+                Err(err) => Executed::Failed(err),
+            },
+            Resolution::Proceed => match ctx
+                .provider
+                .delete(item.target(), DeleteMode::Single)
+                .and_then(|()| ctx.provider.mkdir(item.target()))
+            {
+                Ok(()) => Executed::Done { bytes: 0 },
+                Err(err) => Executed::Failed(err),
+            },
+        },
+        None => match ctx.provider.mkdir(item.target()) {
+            Ok(()) => Executed::Done { bytes: 0 },
+            Err(err) => Executed::Failed(err),
+        },
+    }
+}
+
+fn execute_copy(item: &PlanItem, ctx: &ItemContext<'_>) -> Executed {
+    let Some(source) = item.source() else {
+        return Executed::Failed(VfsError::InvalidInput {
+            message: format!("a copy of {} has no source", item.target().display()),
+        });
+    };
+    let mut target = item.target().clone();
+
+    if let Some(found) = occupant(ctx.provider, &target) {
+        match resolve(ctx, &target, found) {
+            Resolution::Proceed => {}
+            Resolution::Skip => return Executed::Skipped,
+            Resolution::Park(found) => return Executed::Parked(found),
+            Resolution::Refuse => {
+                return Executed::Failed(VfsError::AlreadyExists {
+                    path: target.display(),
+                })
+            }
+            Resolution::Beside(alternative) => target = alternative,
+        }
+    }
+
+    match copy_bytes(ctx, source, &target) {
+        Ok(bytes) => Executed::Done { bytes },
+        Err(err) => Executed::Failed(err),
+    }
+}
+
+/// Stream `source` into `target`, publishing only on success.
+///
+/// Never materialises the file: a file manager copies things larger than
+/// memory, and `read_to_end` would make that a crash rather than a copy.
+/// `WriteHandle::write_all` already drives the retry when a provider accepts
+/// fewer bytes than it was offered, so a short accept is not this loop's
+/// problem — which is exactly what the harness's short-write fault exists to
+/// prove.
+fn copy_bytes(ctx: &ItemContext<'_>, source: &VPath, target: &VPath) -> Result<u64, VfsError> {
+    let mut reader = ctx.provider.read(source)?;
+    let mut writer = ctx.provider.write(
+        target,
+        WriteOptions {
+            staging_tag: ctx.staging_tag.clone(),
+        },
+    )?;
+
+    let mut buf = vec![0u8; CHUNK];
+    let mut moved: u64 = 0;
+    loop {
+        let read = reader.read(&mut buf)?;
+        if read == 0 {
+            break;
+        }
+        writer.write_all(&buf[..read])?;
+        moved = moved.saturating_add(read as u64);
+    }
+    // Dropping `writer` on any `?` above abandons the staged content, leaving
+    // the destination exactly as it was — the guarantee `WriteHandle` enforces
+    // rather than something this loop has to remember.
+    writer.finish()?;
+    Ok(moved)
+}
+
+fn execute_move(item: &PlanItem, ctx: &ItemContext<'_>) -> Executed {
+    let Some(source) = item.source() else {
+        return Executed::Failed(VfsError::InvalidInput {
+            message: format!("a move to {} has no source", item.target().display()),
+        });
+    };
+    let mut target = item.target().clone();
+    let mut overwrite = false;
+
+    if let Some(found) = occupant(ctx.provider, &target) {
+        // Directory onto directory is a **merge**, not a conflict, and it is
+        // not optional: `rename` never replaces a directory (see
+        // `VfsProvider::rename`), so this move has to become a copy-and-delete
+        // whatever the policy says. Resolving it as a collision would skip or
+        // fail a whole tree over its top-level name, where copy in the same
+        // situation merges — and the entries inside still meet the policy
+        // individually, one at a time, which is where the decision belongs.
+        let source_is_dir = ctx
+            .provider
+            .metadata(source)
+            .is_ok_and(|meta| meta.is_dir());
+        if source_is_dir && matches!(found.existing, FileType::Dir) {
+            return match crate::plan::expand_move(ctx.provider, source, &target) {
+                Ok(items) => Executed::Expanded(items),
+                Err(crate::OpsError::Vfs(err)) => Executed::Failed(err),
+                Err(other) => Executed::Failed(VfsError::Other {
+                    message: other.to_string(),
+                }),
+            };
+        }
+        match resolve(ctx, &target, found) {
+            Resolution::Proceed => overwrite = true,
+            Resolution::Skip => return Executed::Skipped,
+            Resolution::Park(found) => return Executed::Parked(found),
+            Resolution::Refuse => {
+                return Executed::Failed(VfsError::AlreadyExists {
+                    path: target.display(),
+                })
+            }
+            Resolution::Beside(alternative) => target = alternative,
+        }
+    }
+
+    match ctx
+        .provider
+        .rename(source, &target, RenameOptions { overwrite })
+    {
+        Ok(()) => Executed::Done {
+            bytes: item.bytes(),
+        },
+        // The one rename failure that is not a failure. Expanded into a copy
+        // and a delete, which is what a move across a boundary has always
+        // been; the source is only removed once the copy has published, so an
+        // interruption leaves the original intact.
+        Err(VfsError::CrossDevice { .. }) => {
+            match crate::plan::expand_move(ctx.provider, source, &target) {
+                Ok(items) => Executed::Expanded(items),
+                // `expand_move`'s only failure is a path it could not read, so
+                // unwrapping the VFS cause loses nothing and keeps every
+                // `Executed::Failed` carrying the same kind of thing.
+                Err(crate::OpsError::Vfs(err)) => Executed::Failed(err),
+                Err(other) => Executed::Failed(VfsError::Other {
+                    message: other.to_string(),
+                }),
+            }
+        }
+        Err(err) => Executed::Failed(err),
+    }
+}
+
+/// What running a whole plan produced.
+#[derive(Debug, Default)]
+pub struct RunReport {
+    /// Items that did their work.
+    pub done: u64,
+    /// Items the policy deliberately left alone.
+    pub skipped: u64,
+    /// Bytes actually moved.
+    pub bytes: u64,
+    /// What failed, and where.
+    pub failures: Vec<(VPath, VfsError)>,
+    /// The collision that parked the run, if one did.
+    pub parked: Option<(VPath, Collision)>,
+}
+
+impl RunReport {
+    /// True when every item did its work.
+    pub fn is_clean(&self) -> bool {
+        self.failures.is_empty() && self.skipped == 0 && self.parked.is_none()
+    }
+}
+
+/// Run every item in order, sequentially, on this thread.
+///
+/// The simplest thing that can execute a plan, and the shape group 4 grows
+/// threading, pause and cancel around. Kept as its own function afterwards
+/// because a great many tests want a plan run to completion with nothing in
+/// the way, and reaching for the queue to get that would make every one of
+/// them a concurrency test by accident.
+pub fn run_plan(items: &[PlanItem], ctx: &ItemContext<'_>) -> RunReport {
+    let mut report = RunReport::default();
+    let mut queue: Vec<PlanItem> = items.to_vec();
+    let mut index = 0;
+
+    while index < queue.len() {
+        // A guarded item is the removal half of a cross-device move. It runs
+        // only if nothing has failed *or been skipped* — a skip means the
+        // destination kept content of its own, so removing the source would
+        // lose the version the user actually had.
+        if queue[index].is_guarded() && !(report.failures.is_empty() && report.skipped == 0) {
+            report.skipped += 1;
+            index += 1;
+            continue;
+        }
+        match execute(&queue[index], ctx) {
+            Executed::Done { bytes } => {
+                report.done += 1;
+                report.bytes = report.bytes.saturating_add(bytes);
+                index += 1;
+            }
+            Executed::Skipped => {
+                report.skipped += 1;
+                index += 1;
+            }
+            Executed::Failed(err) => {
+                report.failures.push((queue[index].target().clone(), err));
+                index += 1;
+            }
+            Executed::Parked(collision) => {
+                report.parked = Some((queue[index].target().clone(), collision));
+                return report;
+            }
+            // Splice the expansion in where the move stood, so the items that
+            // replace it run next and in order.
+            Executed::Expanded(items) => {
+                queue.splice(index..=index, items);
+            }
+        }
+    }
+    report
+}

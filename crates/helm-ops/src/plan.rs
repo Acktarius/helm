@@ -162,6 +162,22 @@ fn scan_copy(
         });
         return;
     };
+    scan_copy_to(provider, source, &target, items, errors);
+}
+
+/// Reproduce `source` at exactly `target`.
+///
+/// Split from [`scan_copy`] because a cross-device move needs the same walk
+/// against a destination it already knows, rather than one derived from a
+/// containing directory.
+fn scan_copy_to(
+    provider: &dyn VfsProvider,
+    source: &VPath,
+    target: &VPath,
+    items: &mut Vec<PlanItem>,
+    errors: &mut Vec<ScanError>,
+) {
+    let target = target.clone();
     let meta = match provider.metadata(source) {
         Ok(meta) => meta,
         Err(error) => {
@@ -187,7 +203,7 @@ fn scan_copy(
     // the only one a provider can actually execute.
     items.push(with_collision(
         provider,
-        PlanItem::create_dir(target.clone()),
+        PlanItem::ensure_dir(target.clone()),
         &target,
     ));
     // Source paired with where its contents are going. A delete walk carries
@@ -207,7 +223,7 @@ fn scan_copy(
                 FileType::Dir => {
                     items.push(with_collision(
                         provider,
-                        PlanItem::create_dir(child_target.clone()),
+                        PlanItem::ensure_dir(child_target.clone()),
                         &child_target,
                     ));
                     pending.push((child_source, child_target));
@@ -378,4 +394,43 @@ fn with_collision(provider: &dyn VfsProvider, item: PlanItem, target: &VPath) ->
         Some(collision) => item.with_collision(collision),
         None => item,
     }
+}
+
+/// Everything a cross-device move has to do instead of renaming.
+///
+/// The copy items come first and the removes after, so the source is only
+/// unlinked once its replacement has published. An interruption anywhere in
+/// between therefore leaves the source intact — the safe direction, and the
+/// only guarantee a move across a boundary can offer, since no filesystem
+/// makes the pair atomic.
+///
+/// # Errors
+///
+/// Any path the walk could not read fails the whole expansion. That is
+/// stricter than the scan is elsewhere, and deliberately so: a partial
+/// expansion would copy what it could and then remove only what it copied,
+/// which reads as a successful move of a tree that quietly lost a
+/// subdirectory. Refusing leaves the source untouched and says why.
+pub(crate) fn expand_move(
+    provider: &dyn VfsProvider,
+    source: &VPath,
+    target: &VPath,
+) -> Result<Vec<PlanItem>> {
+    let mut items = Vec::new();
+    let mut errors = Vec::new();
+    scan_copy_to(provider, source, target, &mut items, &mut errors);
+
+    // The removals are **guarded**: they run only if the copy phase was
+    // clean. Without that, the default continue-past-errors policy deletes the
+    // source of a file whose copy failed — which the test named
+    // `a_failed_fallback_copy_leaves_the_source_intact` found, and which is
+    // the worst outcome available to this whole change.
+    let mut removals = Vec::new();
+    scan_delete(provider, source, true, &mut removals, &mut errors);
+    items.extend(removals.into_iter().map(PlanItem::guarded));
+
+    if let Some(first) = errors.into_iter().next() {
+        return Err(OpsError::Vfs(first.error));
+    }
+    Ok(items)
 }

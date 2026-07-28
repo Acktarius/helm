@@ -451,7 +451,19 @@ impl VfsProvider for LocalProvider {
                 return Err(VfsError::AlreadyExists { path: to.display() });
             }
         }
-        fs::rename(&real_from, &real_to).map_err(|err| map_io_error(&err, to))
+        fs::rename(&real_from, &real_to).map_err(|err| {
+            // `EXDEV` is the one rename failure that is not a failure: the
+            // engine answers it by copying instead. Mapped here rather than
+            // left as `Io` so that a caller can tell it apart from a
+            // permission denial without matching on message text.
+            if err.kind() == io::ErrorKind::CrossesDevices {
+                return VfsError::CrossDevice {
+                    from: from.display(),
+                    to: to.display(),
+                };
+            }
+            map_io_error(&err, to)
+        })
     }
 
     /// Watch `path` (a directory) non-recursively via the `notify` crate.

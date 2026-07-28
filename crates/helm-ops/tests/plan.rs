@@ -41,7 +41,7 @@ fn is_under(parent: &VPath, child: &VPath) -> bool {
 fn assert_parents_precede_children(plan: &Plan) {
     let items = plan.items();
     for (i, dir) in items.iter().enumerate() {
-        if dir.action() != ItemAction::CreateDir {
+        if !dir.action().makes_directory() {
             continue;
         }
         for (j, other) in items.iter().enumerate() {
@@ -339,7 +339,11 @@ fn mkdir_plans_one_create_and_notices_an_occupied_path() {
         },
     );
     assert_eq!(free.item_count(), 1);
-    assert_eq!(free.items()[0].action(), ItemAction::CreateDir);
+    assert_eq!(
+        free.items()[0].action(),
+        ItemAction::CreateDir,
+        "an explicit new-directory job must refuse a name already taken, so it          is a create rather than an ensure"
+    );
     assert_eq!(free.collisions().count(), 0);
 
     let taken = plan_for(&tree(), JobRequest::Mkdir { path: vp("/src") });

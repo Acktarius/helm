@@ -262,6 +262,9 @@ fn vfs_target(err: &VfsError) -> Option<String> {
         | VfsError::NotADirectory { path }
         | VfsError::IsADirectory { path } => Some(path.clone()),
         VfsError::Unsupported { op } => Some((*op).to_owned()),
+        // The destination is the useful half: a caller told "cannot rename
+        // across a boundary" wants to know where it was trying to land.
+        VfsError::CrossDevice { to, .. } => Some(to.clone()),
         VfsError::InvalidInput { .. } | VfsError::Other { .. } | VfsError::Io { .. } => None,
     }
 }

@@ -170,9 +170,25 @@ impl JobState {
 /// What one item of a plan does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ItemAction {
-    /// Create a directory at the target. Emitted before anything that lands
-    /// inside it.
+    /// Create a directory at the target, which must not already exist.
+    ///
+    /// What an explicit "new directory" means: a user who types a name that is
+    /// already taken wants to be told, not quietly handed the existing one.
     CreateDir,
+    /// Make sure the target *is* a directory, creating it if it is not there.
+    ///
+    /// What reproducing a tree means. Copying `src/` into a destination that
+    /// already holds `src/` merges into it — no data is lost by a directory
+    /// that already exists, and every file landing inside still gets its own
+    /// collision check. An existing **file** at the target is still a
+    /// conflict, because that one cannot be satisfied without destroying
+    /// something.
+    ///
+    /// Split from [`Self::CreateDir`] rather than decided by a flag: the two
+    /// make different promises about what the target may already be, and a
+    /// boolean would have to be read back to the caller's intent at every
+    /// site that consumed it.
+    EnsureDir,
     /// Copy the source's bytes to the target.
     CopyFile,
     /// Move the source to the target — by rename where the provider can, by
@@ -187,6 +203,11 @@ impl ItemAction {
     /// Whether this action reads from a source entry.
     pub fn has_source(self) -> bool {
         matches!(self, Self::CopyFile | Self::MoveEntry)
+    }
+
+    /// Whether this action puts a directory at its target.
+    pub fn makes_directory(self) -> bool {
+        matches!(self, Self::CreateDir | Self::EnsureDir)
     }
 }
 
@@ -213,10 +234,11 @@ pub struct PlanItem {
     target: VPath,
     bytes: u64,
     collision: Option<Collision>,
+    guarded: bool,
 }
 
 impl PlanItem {
-    /// Create a directory at `target`.
+    /// Create a directory at `target`, which must not already exist.
     pub fn create_dir(target: VPath) -> Self {
         Self {
             action: ItemAction::CreateDir,
@@ -224,6 +246,19 @@ impl PlanItem {
             target,
             bytes: 0,
             collision: None,
+            guarded: false,
+        }
+    }
+
+    /// Make sure `target` is a directory, tolerating one that already is.
+    pub fn ensure_dir(target: VPath) -> Self {
+        Self {
+            action: ItemAction::EnsureDir,
+            source: None,
+            target,
+            bytes: 0,
+            collision: None,
+            guarded: false,
         }
     }
 
@@ -235,6 +270,7 @@ impl PlanItem {
             target,
             bytes,
             collision: None,
+            guarded: false,
         }
     }
 
@@ -253,6 +289,7 @@ impl PlanItem {
             target,
             bytes,
             collision: None,
+            guarded: false,
         }
     }
 
@@ -264,7 +301,30 @@ impl PlanItem {
             target,
             bytes,
             collision: None,
+            guarded: false,
         }
+    }
+
+    /// Do this only if nothing in the job has failed or been skipped yet.
+    ///
+    /// Exists for one case, and that case is a data-loss bug caught by the
+    /// test written to catch it: a cross-device move expands into copies
+    /// followed by removals, and under the default continue-past-errors policy
+    /// the removals ran even when their copies had not. The source of a file
+    /// that failed to copy was deleted anyway.
+    ///
+    /// Deliberately coarse — it asks about the *job*, not about this item's
+    /// own counterpart. A finer dependency would be more precise and would
+    /// have to be right; this errs toward keeping a source that did not need
+    /// keeping, which is the direction a file manager should err in.
+    pub fn guarded(mut self) -> Self {
+        self.guarded = true;
+        self
+    }
+
+    /// Whether this item is conditional on a clean run so far.
+    pub fn is_guarded(&self) -> bool {
+        self.guarded
     }
 
     /// Record that something already exists where this item would land.
@@ -465,6 +525,7 @@ mod tests {
     #[test]
     fn only_source_bearing_actions_report_a_source() {
         assert!(!ItemAction::CreateDir.has_source());
+        assert!(!ItemAction::EnsureDir.has_source());
         assert!(ItemAction::CopyFile.has_source());
         assert!(ItemAction::MoveEntry.has_source());
         assert!(!ItemAction::Remove.has_source());
@@ -477,6 +538,7 @@ mod tests {
     fn a_constructed_item_agrees_with_its_own_action_about_having_a_source() {
         let items = [
             PlanItem::create_dir(vp("/d")),
+            PlanItem::ensure_dir(vp("/d")),
             PlanItem::copy_file(vp("/a"), vp("/b"), 10),
             PlanItem::move_entry(vp("/a"), vp("/b"), 10),
             PlanItem::remove(vp("/a"), 10),

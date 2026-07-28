@@ -72,6 +72,25 @@ pub enum VfsError {
         path: String,
     },
 
+    /// A rename cannot cross the boundary between the two paths, so the move
+    /// has to be performed as a copy followed by a delete.
+    ///
+    /// Distinct from [`Self::Io`] because it is the one rename failure that is
+    /// **not** a failure: the operation engine answers it by falling back
+    /// rather than by reporting anything. Folded into `Io` it would be
+    /// indistinguishable from a permission denial, and the engine would either
+    /// retry every refused rename as a copy or none of them.
+    ///
+    /// Mirrors [`std::io::ErrorKind::CrossesDevices`] (`EXDEV`). A provider
+    /// with no notion of devices never produces it.
+    #[error("cannot rename across a boundary: {from} -> {to}")]
+    CrossDevice {
+        /// Display form of the source.
+        from: String,
+        /// Display form of the destination.
+        to: String,
+    },
+
     /// The arguments cannot be honoured whatever the medium contains — e.g.
     /// renaming a directory into its own descendant, or deleting the
     /// provider root.

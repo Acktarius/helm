@@ -21,13 +21,14 @@
 
 ## 3. Executing an item
 
-- [ ] 3.1 Copy one file through `read`/`write` handles, honouring the accepted-byte count that 3A-i's short-write fault exists to catch
-- [ ] 3.2 Recursive copy: create each destination directory before writing into it; test a several-level tree matches the source in structure and content
-- [ ] 3.3 Delete, post-order, both `DeleteMode`s; test no step attempts to remove a directory that still holds entries
-- [ ] 3.4 `mkdir` and in-place `rename` as single-item jobs
-- [ ] 3.5 Move: attempt `rename`, fall back to copy-then-delete on the cross-boundary error shape; delete the source only after the copy is published
-- [ ] 3.6 Test the fallback's safe direction directly — a copy that fails partway leaves the source intact and unmodified
-- [ ] 3.7 Verify the write-time collision check is genuinely separate from the scan: create a destination between scan and execution and confirm it is caught, since a design that trusted the scan would be a TOCTOU hole
+- [x] 3.1 Copy one file through `read`/`write` handles, honouring the accepted-byte count that 3A-i's short-write fault exists to catch
+- [x] 3.2 Recursive copy: create each destination directory before writing into it; test a several-level tree matches the source in structure and content. A destination directory of the same name is **merged into**, not refused — no data is lost by a directory that already exists, and every file inside still meets the policy on its own
+- [x] 3.3 Delete, post-order, both `DeleteMode`s; test no step attempts to remove a directory that still holds entries
+- [x] 3.4 `mkdir` and in-place `rename` as single-item jobs. `CreateDir` and `EnsureDir` are separate actions: an explicit new-directory job refuses a name already taken, a copy walk tolerates one, and the two make different promises rather than sharing a flag
+- [x] 3.5 Move: attempt `rename`, fall back to copy-then-delete on `VfsError::CrossDevice` (added to the VFS error surface — it is the one rename failure that is not a failure, and folded into `Io` it would be indistinguishable from a permission denial). Directory-onto-directory merges, because `rename` never replaces a directory
+- [x] 3.6 Test the fallback's safe direction directly — **and it was not safe**. Under the default continue-past-errors policy the removal half ran even when its copy had not, deleting the source of a file that failed to copy. `PlanItem::guarded()` now makes the removals conditional on a clean copy phase, skips included: a skip means the destination kept content of its own, so removing the source would lose the user's version
+- [x] 3.7 Verify the write-time collision check is genuinely separate from the scan: create a destination between scan and execution and confirm it is caught, since a design that trusted the scan would be a TOCTOU hole
+- [x] 3.8 Mutation-verify: 10 mutations. One survived on a **non-discriminating fixture** — the skip guard could not be reached because a move onto an existing directory was being skipped wholesale at its top-level name. Fixing the fixture exposed the merge semantics above, which was a real gap
 
 ## 4. Control and progress
 

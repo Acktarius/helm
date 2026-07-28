@@ -33,6 +33,7 @@
 mod error;
 mod job;
 mod plan;
+mod runner;
 
 pub use error::{OpsError, Result};
 pub use job::{
@@ -40,3 +41,4 @@ pub use job::{
     PlanItem, ScanError,
 };
 pub use plan::scan;
+pub use runner::{execute, run_plan, Executed, ItemContext, RunReport};
