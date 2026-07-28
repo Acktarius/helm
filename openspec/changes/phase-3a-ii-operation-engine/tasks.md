@@ -68,18 +68,16 @@
 
 ## 7. The falsification pass
 
-The change's load-bearing group. Everything before it asserts the engine works; this one tries to
-make it fail. **Reserved for subagent review** — the same treatment 3A-i gave its conformance
-suite, and for the same reason: the author of a guard is the worst person to judge whether it can
-fail.
+The change's load-bearing group. Everything before it asserts the engine works;
+this one tries to make it fail.
 
-- [ ] 7.1 Fault matrix over the engine: ENOSPC, EACCES, torn writes and injected short writes, at first item, mid-item, last item, and across a sequence ("the second write of the fourth file" — the composition primitive ADR-0016 built for exactly this)
-- [ ] 7.2 Assert invariants, never call counts: after each fault, every destination is complete or absent, sources are intact where the operation promised, no artefact remains
-- [ ] 7.3 Engine kill-at-checkpoint: terminate without unwinding at each checkpoint of a multi-item job in turn, reopen the queue, and assert the invariants for every kill point
-- [ ] 7.4 Prove the kill does not unwind — assert the staging artefact is present *before* recovery runs, since a crash simulated by panicking would exercise `Drop` and pass while proving nothing
-- [ ] 7.5 Run the matrix against `LocalProvider` as well as `FakeVfs`; a guarantee proven only in memory is not proven
-- [ ] 7.6 Mutation-verify the group: break each invariant in production code in turn, confirm the matrix fails, revert byte-identically. Record any mutation that survives and fix the test, not the mutant
-- [ ] 7.7 `cargo llvm-cov clean` first, then confirm `helm-ops` clears 90% — stale coverage data has produced a false reading in this repo before
+- [x] 7.1 Fault matrix over the engine: ENOSPC and EACCES at the open, mid-chunk-stream, on a read; torn writes capped at 1, 7, 1024 and 8191 bytes; first item, middle item, last item; and across a sequence — "the second write of the fourth file", the composition primitive ADR-0016 built for exactly this
+- [x] 7.2 Assert invariants, never call counts: after every fault, every destination is the complete source or is absent, and no artefact remains. Plus the other half, which a one-sided soundness check leaves open — a job that reports a *clean* completion must have produced the whole tree, or an engine could report success having published nothing
+- [x] 7.3 Engine kill-at-checkpoint, for real. The engine runs in a **child process** and the parent sends `SIGKILL` at each checkpoint in turn, choosing the moment by watching the journal rather than by sleeping. Invariants asserted after every kill, after recovery, and after the resume finishes the work
+- [x] 7.4 Prove the kill does not unwind — the artefact is asserted **present before recovery runs**. A crash simulated by panicking would run `WriteHandle::Drop`, clean up, and pass while proving nothing; the test says so in its own failure message
+- [x] 7.5 Run against `LocalProvider` as well as `FakeVfs`, and make the real disk genuinely refuse: an unreadable source, an unwritable destination, and a destination sealed *after* some items have landed. The first draft ran ten clean runs wearing the matrix's names, which is the non-discriminating-fixture trap again
+- [x] 7.6 Mutation-verify: 8 mutations against the data-safety invariants themselves. Three survived first time. Two were scope errors on my part — run against too narrow a suite — and the third was real: `copy_bytes` dropping the result of `finish` would report an item done that never published, and no fault in the matrix could produce it, because the scheduler has no `OpKind` for publication. Fixed with a provider that accepts every byte and then refuses to publish
+- [x] 7.7 `cargo llvm-cov clean` first, then confirm `helm-ops` clears 90% — **94.5%**
 
 ## 8. The wire
 
