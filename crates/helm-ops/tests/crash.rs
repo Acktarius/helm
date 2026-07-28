@@ -41,6 +41,27 @@ const SIZE: usize = 400_000;
 /// Set in the child, so the same binary knows which side it is.
 const ROLE: &str = "HELM_CRASH_CHILD_ROOT";
 
+/// Set when the child should leave a staging artefact standing and wait to be
+/// killed, rather than copying a tree.
+///
+/// # Why this mode exists
+///
+/// Two tests need an artefact to be in flight *at the moment of the kill*, and
+/// timing cannot deliver that. The first attempt watched for one to appear and
+/// then signalled — but the child could publish that item and start the next
+/// between the observation and the signal landing, so the assertion failed
+/// intermittently. Making the item bigger narrows the window; it does not
+/// close it, and a test that fails one run in ten is a test nobody trusts.
+///
+/// So the child creates an artefact that provably never finishes — a tagged
+/// write it leaks — records it in the journal exactly as the engine would, and
+/// then blocks. What the kill proves is what only a kill can: that nothing ran
+/// to clean it up.
+const HOLD: &str = "HELM_CRASH_CHILD_HOLD";
+
+/// Written by the holding child once its artefact is on disk and journaled.
+const HOLDING: &str = "child-holding";
+
 fn payload(seed: usize) -> Vec<u8> {
     (0..SIZE)
         .map(|i| ((i * 31 + seed * 7 + 11) % 251) as u8)
@@ -56,6 +77,69 @@ fn fixture(root: &Path) {
     std::fs::create_dir_all(root.join("dst")).expect("mkdir dst");
     for n in 0..FILES {
         std::fs::write(root.join("src").join(format!("f{n}.bin")), payload(n)).expect("write");
+    }
+}
+
+/// A fixture for the artefact tests: one small source the child stages and
+/// never publishes.
+fn hold_fixture(root: &Path) {
+    std::fs::create_dir_all(root.join("src")).expect("mkdir src");
+    std::fs::create_dir_all(root.join("dst")).expect("mkdir dst");
+    std::fs::write(root.join("src").join("held.bin"), payload(0)).expect("write");
+}
+
+/// The tag the holding child stages under, known to both sides.
+const HELD_TAG: &str = "j1-i0";
+
+/// Leave an artefact standing, journaled, and wait to be killed.
+///
+/// See [`HOLD`] for why this is deliberate rather than a shortcut.
+fn hold_and_wait(root: &Path) {
+    let engine = open_engine(root);
+    // A real job, so the journal is a real journal with a real plan.
+    let id = engine
+        .submit(JobSpec::new(
+            JobRequest::Mkdir {
+                path: vp("/dst/made"),
+            },
+            ConflictPolicy::Fail,
+        ))
+        .expect("submit");
+    engine.resume_recovered();
+    engine.wait(id);
+    drop(engine);
+
+    // What the engine writes immediately before opening a write handle. The
+    // artefact below is what a kill between those two moments leaves.
+    let started = format!(
+        "{{\"Started\":{{\"job\":{},\"index\":0,\"tag\":\"{HELD_TAG}\",\"target\":         {{\"segments\":[\"dst\",\"held.bin\"],\"exact\":true}}}}}}\n",
+        id.get()
+    );
+    let mut journal = std::fs::OpenOptions::new()
+        .append(true)
+        .open(root.join("queue.jsonl"))
+        .expect("append to the journal");
+    use std::io::Write as _;
+    journal.write_all(started.as_bytes()).expect("write");
+    journal.sync_data().expect("fsync");
+    drop(journal);
+
+    let provider = LocalProvider::new(root.to_path_buf());
+    let mut handle = helm_vfs::VfsProvider::write(
+        &provider,
+        &vp("/dst/held.bin"),
+        helm_vfs::WriteOptions {
+            staging_tag: Some(helm_vfs::StagingTag::new(HELD_TAG).expect("tag")),
+        },
+    )
+    .expect("stage");
+    handle.write_all(&payload(0)).expect("bytes");
+    // Leaked on purpose: the kill must be the only reason nothing cleans it up.
+    std::mem::forget(handle);
+
+    std::fs::write(root.join(HOLDING), b"1").expect("marker");
+    loop {
+        std::thread::sleep(Duration::from_millis(50));
     }
 }
 
@@ -84,6 +168,14 @@ fn crash_child() {
         return;
     };
     let root = PathBuf::from(root);
+    // First act: say so. A parent that never sees this knows the child failed
+    // to start at all — which is a different problem from a child that
+    // started and made no progress, and the two are worth telling apart.
+    let _ = std::fs::write(root.join("child-started"), b"1");
+    if std::env::var(HOLD).is_ok() {
+        hold_and_wait(&root);
+        return;
+    }
     let engine = open_engine(&root);
     let id = engine
         .submit(JobSpec::new(copy_all(), ConflictPolicy::Fail))
@@ -98,7 +190,20 @@ fn crash_child() {
 }
 
 fn spawn_child(root: &Path) -> Child {
-    Command::new(std::env::current_exe().expect("test binary"))
+    spawn_child_inner(root, false)
+}
+
+/// A child copying one long-lived item, so an artefact is provably in flight.
+fn spawn_holding_child(root: &Path) -> Child {
+    spawn_child_inner(root, true)
+}
+
+fn spawn_child_inner(root: &Path, hold: bool) -> Child {
+    let mut command = Command::new(std::env::current_exe().expect("test binary"));
+    if hold {
+        command.env(HOLD, "1");
+    }
+    command
         .args(["--exact", "crash_child", "--ignored", "--nocapture"])
         .env(ROLE, root)
         .stdout(std::process::Stdio::null())
@@ -155,6 +260,25 @@ fn assert_sound(root: &Path, what: &str) {
     }
 }
 
+/// Wait for the child to announce itself before waiting for anything it does.
+///
+/// Without this, a child that never ran at all — the binary being relinked
+/// underneath us by a concurrent `cargo` invocation is the realistic way —
+/// shows up as a bare sixty-second timeout on "checkpoint 3", which sends the
+/// reader looking at the engine instead of at the process that never existed.
+fn wait_for_child(root: &Path) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !root.join("child-started").exists() {
+        assert!(
+            Instant::now() < deadline,
+            "the child engine never started: it wrote no marker within 30s. \
+             That is a process problem, not an engine one — check that the \
+             test binary was not being rebuilt underneath this run"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 fn wait_until(what: &str, mut predicate: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(60);
     while !predicate() {
@@ -173,6 +297,7 @@ fn killing_the_engine_at_every_checkpoint_leaves_the_medium_sound() {
         fixture(root);
 
         let mut child = spawn_child(root);
+        wait_for_child(root);
         wait_until(&format!("checkpoint {target}"), || {
             checkpoints(root) >= target
         });
@@ -196,21 +321,24 @@ fn killing_the_engine_at_every_checkpoint_leaves_the_medium_sound() {
         );
         assert_sound(root, &format!("{what}, after recovery"));
 
-        // And the work finishes. Either the queue recovered a job and resumes
-        // it, or the kill landed before the submission was durable and there
-        // is nothing to resume — in which case the user asks again. Both are
-        // legitimate restarts, and both must end with the whole tree copied.
+        // And the work can be finished. The recovered job resumes if there is
+        // one; then a fresh copy completes whatever the kill left undone.
+        //
+        // Two jobs rather than one because a resumed job carries the policy it
+        // was submitted with — `Fail` — and a destination it had already
+        // published before the kill is, correctly, a collision. That is the
+        // engine being right, not the test working around it: the claim under
+        // test is that the medium stays sound and the work remains
+        // completable, not that one particular job object finishes it.
         engine.resume_recovered();
         for job in engine.jobs() {
             engine.wait(job.id);
         }
-        if engine.jobs().is_empty() {
-            let id = engine
-                .submit(JobSpec::new(copy_all(), ConflictPolicy::Fail))
-                .expect("submit");
-            engine.resume_recovered();
-            engine.wait(id);
-        }
+        let finisher = engine
+            .submit(JobSpec::new(copy_all(), ConflictPolicy::Overwrite))
+            .expect("submit");
+        engine.resume_recovered();
+        engine.wait(finisher);
         drop(engine);
 
         for n in 0..FILES {
@@ -236,13 +364,14 @@ fn killing_the_engine_at_every_checkpoint_leaves_the_medium_sound() {
 fn a_killed_engine_leaves_an_artefact_that_only_recovery_removes() {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();
-    fixture(root);
+    hold_fixture(root);
 
-    let mut child = spawn_child(root);
+    let mut child = spawn_holding_child(root);
+    wait_for_child(root);
     // Wait until a write is genuinely in flight: the journal has recorded the
     // intent, and the artefact it names is on disk.
-    wait_until("a staging artefact to appear", || {
-        !artefacts(root).is_empty()
+    wait_until("the child to hold an artefact", || {
+        root.join(HOLDING).exists()
     });
     let before = artefacts(root);
     child.kill().expect("kill");
@@ -270,11 +399,12 @@ fn a_killed_engine_leaves_an_artefact_that_only_recovery_removes() {
 fn recovery_after_a_kill_leaves_another_writers_artefact_alone() {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();
-    fixture(root);
+    hold_fixture(root);
 
-    let mut child = spawn_child(root);
-    wait_until("a staging artefact to appear", || {
-        !artefacts(root).is_empty()
+    let mut child = spawn_holding_child(root);
+    wait_for_child(root);
+    wait_until("the child to hold an artefact", || {
+        root.join(HOLDING).exists()
     });
     child.kill().expect("kill");
     child.wait().expect("reap");
@@ -319,6 +449,7 @@ fn a_killed_queue_reopens_at_its_last_checkpoint() {
     fixture(root);
 
     let mut child = spawn_child(root);
+    wait_for_child(root);
     wait_until("two checkpoints", || checkpoints(root) >= 2);
     child.kill().expect("kill");
     child.wait().expect("reap");

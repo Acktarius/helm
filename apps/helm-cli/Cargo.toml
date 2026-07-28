@@ -18,6 +18,7 @@ helm-api = { path = "../../crates/helm-api" }
 helm-core = { path = "../../crates/helm-core" }
 helm-platform = { path = "../../crates/helm-platform" }
 helm-vfs = { path = "../../crates/helm-vfs" }
+helm-ops = { path = "../../crates/helm-ops" }
 helm-testkit = { path = "../../crates/helm-testkit", optional = true }
 serde_json = { workspace = true }
 tempfile = { version = "3", optional = true }

@@ -56,9 +56,8 @@ use helm_core::{
     build_registry, default_keymap, handle_command, handle_query, to_api_event, Keymap, Registry,
     Workspace,
 };
-use helm_vfs::{
-    DeleteMode, MountTable, RenameOptions, VPath, VfsError, VfsName, VfsProvider, WriteOptions,
-};
+use helm_ops::{ConflictPolicy, JobRequest};
+use helm_vfs::{MountTable, VPath, VfsError, VfsName, VfsProvider, WriteOptions};
 use thiserror::Error;
 
 /// Errors from CLI argument handling and the ls stack.
@@ -594,55 +593,58 @@ pub fn run_read(path: &Path) -> Result<Vec<u8>, CliError> {
 
 /// Create one directory.
 pub fn run_mkdir(path: &Path) -> Result<(), CliError> {
-    let (provider, vpath) = resolve_write_target(path)?;
-    provider
-        .mkdir(&vpath)
-        .map_err(|err| write_failure("create directory", path, &err))
+    let (_, vpath) = resolve_write_target(path)?;
+    run_job_here(JobRequest::Mkdir { path: vpath }, ConflictPolicy::Fail)
 }
 
 /// Delete a path, in the requested mode.
 pub fn run_delete(path: &Path, recursive: bool) -> Result<(), CliError> {
-    let (provider, vpath) = resolve_write_target(path)?;
-    let mode = if recursive {
-        DeleteMode::Recursive
-    } else {
-        DeleteMode::Single
-    };
-    provider.delete(&vpath, mode).map_err(|err| {
-        // The one refusal a user will hit routinely, and the one where
-        // naming the remedy saves a round trip.
-        if matches!(err, VfsError::DirectoryNotEmpty { .. }) {
+    let (_, vpath) = resolve_write_target(path)?;
+    run_job_here(
+        JobRequest::Delete {
+            targets: vec![vpath],
+            recursive,
+        },
+        ConflictPolicy::Fail,
+    )
+    .map_err(|err| {
+        // The one refusal a user hits routinely, and the one where naming the
+        // remedy saves a round trip.
+        let text = err.to_string();
+        if text.contains("not empty") {
             CliError::Msg(format!(
-                "cannot delete {}: {err} — pass --recursive to delete it and everything beneath it",
-                path.display()
+                "{text} — pass --recursive to delete it and everything beneath it"
             ))
         } else {
-            write_failure("delete", path, &err)
+            err
         }
     })
 }
 
 /// Move `from` to `to`.
 pub fn run_rename(from: &Path, to: &Path, overwrite: bool) -> Result<(), CliError> {
-    let (provider, vfrom) = resolve_write_target(from)?;
+    let (_, vfrom) = resolve_write_target(from)?;
     let (_, vto) = resolve_write_target(to)?;
-    provider
-        .rename(&vfrom, &vto, RenameOptions { overwrite })
-        .map_err(|err| {
-            if matches!(err, VfsError::AlreadyExists { .. }) {
-                CliError::Msg(format!(
-                    "cannot rename {} to {}: {err} — pass --overwrite to replace it",
-                    from.display(),
-                    to.display()
-                ))
-            } else {
-                CliError::Msg(format!(
-                    "cannot rename {} to {}: {err}",
-                    from.display(),
-                    to.display()
-                ))
-            }
-        })
+    let policy = if overwrite {
+        ConflictPolicy::Overwrite
+    } else {
+        ConflictPolicy::Fail
+    };
+    run_job_here(
+        JobRequest::Rename {
+            from: vfrom,
+            to: vto,
+        },
+        policy,
+    )
+    .map_err(|err| {
+        let text = err.to_string();
+        if text.contains("already exists") {
+            CliError::Msg(format!("{text} — pass --overwrite to replace it"))
+        } else {
+            err
+        }
+    })
 }
 
 /// Dispatch `ls` for the given provider (library entry for tests and main).
@@ -1744,4 +1746,103 @@ fn format_window(window: &WindowResult) -> String {
         out.push('\n');
     }
     out
+}
+
+// ------------------------------------------------------- the operation queue ---
+//
+// The layering exception this section replaces was scoped as temporary and
+// said so: five subcommands reached `helm-vfs` directly because `helm-core`
+// had no write path to dispatch to. Three of them — mkdir, delete, rename —
+// are file-manager operations and now go through the engine.
+//
+// **`write` and `read` do not, and that is not a shortfall.** The engine's
+// vocabulary is copy, move, delete, rename and mkdir; "take bytes from stdin
+// and put them in a file" is none of those. They exist to exercise the
+// *provider's* streaming write contract from a shell — which is what
+// `--fail-after-bytes` is for — and inventing a `JobRequest::WriteBytes` to
+// satisfy a comment would put a test affordance into the operation vocabulary
+// permanently. The exception is therefore narrowed rather than closed, and
+// `the_cli_reaches_the_provider_only_where_it_says_it_does` pins exactly which
+// functions are allowed to.
+
+/// Where a queue lives when the caller did not say.
+///
+/// There is deliberately no user-level default location yet. The frontend
+/// that first needs one is the desktop shell in Phase 3B, which is also when
+/// a platform data-directory dependency becomes worth adding; choosing one
+/// here would be guessing at a consumer that does not exist. Until then a
+/// one-shot command gets a queue beside nothing at all — see
+/// [`run_job_here`].
+fn ephemeral_queue_dir() -> Result<tempfile::TempDir, CliError> {
+    tempfile::tempdir().map_err(|err| CliError::Msg(format!("cannot make a queue: {err}")))
+}
+
+/// Build an engine over the local mount table with a journal at `dir`.
+fn open_engine(dir: &Path) -> Result<helm_ops::Engine, CliError> {
+    let journal = helm_ops::Journal::open(dir.join("queue.jsonl"))
+        .map_err(|err| CliError::Msg(err.to_string()))?;
+    let provider = local_provider_for_cwd()?;
+    helm_ops::Engine::open(provider, journal, |_| {}).map_err(|err| CliError::Msg(err.to_string()))
+}
+
+/// Run one job to completion, with a queue that lives only for this command.
+///
+/// The one-shot subcommands (`mkdir`, `delete`, `rename`) are synchronous from
+/// the caller's point of view: a shell that returns before the directory
+/// exists would be useless. They still go through the queue, so they meet the
+/// same conflict policy, the same journal and the same recovery as anything
+/// else — the difference is only that nobody keeps the queue afterwards.
+fn run_job_here(request: JobRequest, policy: ConflictPolicy) -> Result<(), CliError> {
+    let dir = ephemeral_queue_dir()?;
+    let engine = open_engine(dir.path())?;
+    let id = engine
+        .submit(helm_ops::JobSpec::new(request, policy))
+        .map_err(|err| CliError::Msg(err.to_string()))?;
+    engine.resume_recovered();
+    settle(&engine, id)
+}
+
+/// Wait for `id` and turn its outcome into an exit status.
+///
+/// Anything but a clean completion is an error, so a script can depend on the
+/// result: a job that skipped four files did less than it was asked to, and a
+/// caller that could not tell would report a full copy.
+fn settle(engine: &helm_ops::Engine, id: helm_api::JobId) -> Result<(), CliError> {
+    let state = engine
+        .wait(id)
+        .ok_or_else(|| CliError::Msg(format!("{id} vanished from the queue")))?;
+    if state.is_clean_success() {
+        return Ok(());
+    }
+    let window = engine.failures(id, 0, 20);
+    let mut detail = format!("{id} ended {state:?}");
+    if let Some(window) = window {
+        for failure in &window.failures {
+            detail.push_str(&format!("\n  {}: {}", failure.path, failure.error));
+        }
+        if window.total > window.failures.len() as u64 {
+            detail.push_str(&format!(
+                "\n  … and {} more",
+                window.total - window.failures.len() as u64
+            ));
+        }
+    }
+    if state == helm_api::JobState::AwaitingDecision {
+        detail.push_str(
+            "\n  the job is waiting for a conflict decision — resolve it with \
+             `helm-cli queue resolve`, or submit with --on-conflict",
+        );
+    }
+    Err(CliError::Msg(detail))
+}
+
+/// A `LocalProvider` rooted where `MountTable::platform_local` puts it.
+fn local_provider_for_cwd() -> Result<Arc<dyn VfsProvider + Send + Sync>, CliError> {
+    let cwd = std::env::current_dir()
+        .map_err(|err| CliError::Msg(format!("cannot read the working directory: {err}")))?;
+    let vpath = VPath::from_os_path(&cwd).map_err(|err| CliError::Path(err.to_string()))?;
+    MountTable::platform_local()
+        .resolve(&vpath)
+        .map(|(provider, _)| provider)
+        .map_err(|err| CliError::Path(err.to_string()))
 }
