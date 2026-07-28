@@ -14,11 +14,76 @@
 //! again, immediately before acting. The plan's record is an optimisation that
 //! lets a frontend answer most questions up front; it is never the authority.
 
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::Arc;
+
 use helm_vfs::{
     DeleteMode, FileType, RenameOptions, StagingTag, VPath, VfsError, VfsProvider, WriteOptions,
 };
 
 use crate::job::{Collision, ConflictPolicy, ItemAction, PlanItem};
+
+/// What a caller has asked a running job to do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ControlState {
+    /// Keep going.
+    Run,
+    /// Stop at the next boundary; the job is resumable.
+    Paused,
+    /// Stop at the next boundary; the job is over.
+    Cancelled,
+}
+
+/// A pause/cancel switch shared between a caller and the worker running a job.
+///
+/// Deliberately an atomic rather than a channel or a lock: it is read once per
+/// 64 KiB chunk on the hot copy path, so it must cost nothing, and it must
+/// never be able to block the thread that is holding a write handle open.
+#[derive(Debug, Clone, Default)]
+pub struct Control(Arc<AtomicU8>);
+
+const CONTROL_RUN: u8 = 0;
+const CONTROL_PAUSED: u8 = 1;
+const CONTROL_CANCELLED: u8 = 2;
+
+impl Control {
+    pub fn state(&self) -> ControlState {
+        match self.0.load(Ordering::Relaxed) {
+            CONTROL_PAUSED => ControlState::Paused,
+            CONTROL_CANCELLED => ControlState::Cancelled,
+            _ => ControlState::Run,
+        }
+    }
+
+    pub fn pause(&self) {
+        // Never un-cancels: cancellation is terminal, and a pause arriving
+        // after it must not resurrect a job the caller has already given up
+        // on.
+        let _ = self.0.compare_exchange(
+            CONTROL_RUN,
+            CONTROL_PAUSED,
+            Ordering::Relaxed,
+            Ordering::Relaxed,
+        );
+    }
+
+    pub fn resume(&self) {
+        let _ = self.0.compare_exchange(
+            CONTROL_PAUSED,
+            CONTROL_RUN,
+            Ordering::Relaxed,
+            Ordering::Relaxed,
+        );
+    }
+
+    pub fn cancel(&self) {
+        self.0.store(CONTROL_CANCELLED, Ordering::Relaxed);
+    }
+
+    fn interrupted(&self) -> bool {
+        !matches!(self.state(), ControlState::Run)
+    }
+}
 
 /// Bytes moved per read/write turn.
 ///
@@ -51,12 +116,31 @@ pub enum Executed {
     /// large tree keeps per-item progress and stays cancellable — executing it
     /// here would make one item take minutes and answer nothing while it did.
     Expanded(Vec<PlanItem>),
+    /// A pause or a cancel took effect partway through, so nothing was
+    /// published and the item was not done.
+    ///
+    /// The item is not consumed: a resumed job redoes it from the start. That
+    /// follows from the checkpoint being the item boundary — there is no
+    /// partial file to resume into (ADR-0013), so there is no finer place to
+    /// stop and no finer place to continue from.
+    Interrupted,
 }
 
 /// Everything executing an item needs beyond the item itself.
 pub struct ItemContext<'a> {
     pub provider: &'a dyn VfsProvider,
     pub policy: ConflictPolicy,
+    /// Checked between chunks, so a pause or cancel takes effect within one
+    /// 64 KiB write rather than at the end of a four-gigabyte file.
+    pub control: Control,
+    /// Called as bytes accumulate within one item, every
+    /// [`PROGRESS_STEP`] bytes.
+    ///
+    /// Byte-driven rather than time-driven on purpose. A timer would make the
+    /// emission sequence depend on how fast the machine is, which is the
+    /// property that turns a progress test into a flaky one and an assertion
+    /// into a decoration.
+    pub progress: Option<&'a (dyn Fn(u64) + Sync)>,
     /// The tag this item's write is staged under, so a process killed mid-item
     /// leaves something recovery can find (see `vfs-write`). `None` for a
     /// caller that will survive to run its own cleanup.
@@ -238,6 +322,7 @@ fn execute_copy(item: &PlanItem, ctx: &ItemContext<'_>) -> Executed {
 
     match copy_bytes(ctx, source, &target) {
         Ok(bytes) => Executed::Done { bytes },
+        Err(err) if is_interrupt(&err) => Executed::Interrupted,
         Err(err) => Executed::Failed(err),
     }
 }
@@ -261,13 +346,28 @@ fn copy_bytes(ctx: &ItemContext<'_>, source: &VPath, target: &VPath) -> Result<u
 
     let mut buf = vec![0u8; CHUNK];
     let mut moved: u64 = 0;
+    let mut announced: u64 = 0;
     loop {
+        // Between chunks, never inside a write: interrupting a write
+        // mid-syscall is how orphans are made. Dropping `writer` here
+        // abandons the staged content, so an interrupted copy publishes
+        // nothing.
+        if ctx.control.interrupted() {
+            return Err(INTERRUPTED);
+        }
         let read = reader.read(&mut buf)?;
         if read == 0 {
             break;
         }
         writer.write_all(&buf[..read])?;
         moved = moved.saturating_add(read as u64);
+
+        if let Some(sink) = ctx.progress {
+            if moved - announced >= PROGRESS_STEP {
+                announced = moved;
+                sink(moved);
+            }
+        }
     }
     // Dropping `writer` on any `?` above abandons the staged content, leaving
     // the destination exactly as it was — the guarantee `WriteHandle` enforces
@@ -413,7 +513,34 @@ pub fn run_plan(items: &[PlanItem], ctx: &ItemContext<'_>) -> RunReport {
             Executed::Expanded(items) => {
                 queue.splice(index..=index, items);
             }
+            // `run_plan` has no control switch of its own, so this is only
+            // reachable through a context the caller wired one into. Stopping
+            // where it stopped is the honest answer; the engine, which owns
+            // the switch, decides whether that is a pause or a cancel.
+            Executed::Interrupted => return report,
         }
     }
     report
+}
+
+/// Bytes between within-item progress announcements.
+///
+/// One mebibyte: fine enough that a large copy visibly advances, coarse enough
+/// that a 4 GB file produces four thousand announcements rather than sixty-five
+/// thousand. Byte-driven, so the sequence is identical on a fast machine and a
+/// slow one.
+pub const PROGRESS_STEP: u64 = 1024 * 1024;
+
+/// The sentinel `copy_bytes` returns when control asked it to stop.
+///
+/// A private marker rather than a public variant: nothing outside this module
+/// should be able to construct "the user pressed pause" as a filesystem error,
+/// and `execute_copy` turns it back into [`Executed::Interrupted`] before it
+/// reaches anyone.
+const INTERRUPTED: VfsError = VfsError::Other {
+    message: String::new(),
+};
+
+fn is_interrupt(err: &VfsError) -> bool {
+    matches!(err, VfsError::Other { message } if message.is_empty())
 }

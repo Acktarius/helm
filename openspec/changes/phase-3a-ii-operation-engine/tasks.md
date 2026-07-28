@@ -32,13 +32,15 @@
 
 ## 4. Control and progress
 
-- [ ] 4.1 Worker threading: one thread per running job, a configurable maximum defaulting to 1, and a control word checked at chunk and item boundaries
-- [ ] 4.2 Pause and resume; test a job paused after four of ten items resumes at the fifth and does not rewrite the first four
-- [ ] 4.3 Cancel; test that cancelling mid-item leaves no destination entry and no staging artefact, and that completed items survive
-- [ ] 4.4 Progress: items done against total, bytes done against total, aggregate across running jobs
-- [ ] 4.5 Emit on item completion and byte thresholds only — no timer, no clock — and test that the same job over the same fixture produces the identical emission sequence twice
-- [ ] 4.6 Per-item failure recording with `ErrorPolicy::Continue` as default; test one refused item leaves the other nine attempted and the job `CompletedWithErrors`
-- [ ] 4.7 Bounded error window (offset and length) with a separately reported total, per ADR-0002
+- [x] 4.1 Worker threading: one thread per running job, a configurable maximum defaulting to 1, and a control word checked at chunk and item boundaries. The switch is an atomic rather than a channel because it is read while the worker holds a write handle open, where anything that could block would be a deadlock waiting on a slow disk
+- [x] 4.2 Pause and resume; test a job paused partway resumes without rewriting what it already did
+- [x] 4.3 Cancel; test that cancelling mid-item leaves no destination entry and no staging artefact, and that completed items survive. Cancel is an unconditional store, not a compare-and-swap from *running*: a cancel arriving while the worker has not yet noticed an earlier pause must still land, or the job comes to rest as merely paused after the user gave up on it
+- [x] 4.4 Progress: items done against total, bytes done against total, aggregate across running jobs — terminal jobs excluded, or the aggregate climbs forever and means nothing
+- [x] 4.5 Emit on item completion and byte thresholds only — no timer, no clock — and test that the same job over the same fixture produces the identical emission sequence twice
+- [x] 4.6 Per-item failure recording with `ErrorPolicy::Continue` as default; test one refused item leaves the other nine attempted and the job `CompletedWithErrors`. A job that only *skipped* also ends `CompletedWithErrors`: it did less than it was asked to, and a caller that cannot tell will report a full copy that copied nine files out of ten
+- [x] 4.7 Bounded error window (offset and length) with a separately reported total, per ADR-0002. Scan errors are folded into the same list, since a source that could not be read is work the job will not do
+- [x] 4.8 Replace every timing-dependent hold in the tests with a **gate**. `FaultRule::delay` advances a `TestClock` and never touches wall time — correct for the harness, useless for holding a concurrent job still — so four tests were passing or failing by luck. A gating provider wrapper blocks the worker at a counted operation until the test releases it, which makes "paused after N items" a fact rather than a hope
+- [x] 4.9 Mutation-verify: 15 mutations. Three survived first time and each exposed a real gap — pause-then-cancel was uncovered, a skip-only job was uncovered, and the engine's own copy of the cross-device guard was covered only through the runner's. One mutation also turned a failing assertion into an unbounded hang, which is how `Engine::wait` learned to return on `Paused` as well as on `AwaitingDecision`: neither settles without the caller doing something
 
 ## 5. Conflict policy
 

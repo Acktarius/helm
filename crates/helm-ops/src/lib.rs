@@ -30,15 +30,19 @@
 //! in the phase that adds those providers rather than in a rewrite of this
 //! one.
 
+mod engine;
 mod error;
 mod job;
 mod plan;
 mod runner;
 
+pub use engine::{Engine, FailureWindow, ItemFailure, JobEvent, JobSummary, Progress};
 pub use error::{OpsError, Result};
 pub use job::{
     Collision, ConflictPolicy, ErrorPolicy, ItemAction, Job, JobRequest, JobSpec, JobState, Plan,
     PlanItem, ScanError,
 };
 pub use plan::scan;
-pub use runner::{execute, run_plan, Executed, ItemContext, RunReport};
+pub use runner::{
+    execute, run_plan, Control, ControlState, Executed, ItemContext, RunReport, PROGRESS_STEP,
+};

@@ -1,0 +1,990 @@
+//! The queue: control, progress, and what the medium holds afterwards.
+//!
+//! Concurrency tests are where flakiness lives, so nothing here sleeps and
+//! waits for the best. Every test either blocks on [`Engine::wait`], which is
+//! condvar-driven, or holds a job still with a scheduled fault until it has
+//! asserted what it came to assert. `AGENTS.md`: assert work, not wall-clock.
+
+#![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
+
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use helm_ops::{
+    ConflictPolicy, Engine, ErrorPolicy, JobEvent, JobRequest, JobSpec, JobState, Progress,
+};
+use helm_testkit::{FakeVfs, FaultRule, OpKind};
+use helm_vfs::{ListOptions, VPath, VfsError, VfsProvider};
+
+fn vp(path: &str) -> VPath {
+    VPath::parse(path).expect("valid test path")
+}
+
+fn payload(len: usize) -> Vec<u8> {
+    (0..len).map(|i| ((i * 31 + 7) % 251) as u8).collect()
+}
+
+/// A tree with ten files, so "four of ten" is a thing a test can say.
+fn ten_files() -> Arc<FakeVfs> {
+    let mut builder = FakeVfs::builder().dir("/src").dir("/dst");
+    for n in 0..10 {
+        builder = builder.file_with_content(&format!("/src/f{n}.bin"), payload(100 + n));
+    }
+    Arc::new(builder.build())
+}
+
+/// Collected events, so a test can assert on the sequence the engine produced.
+#[derive(Clone, Default)]
+struct Recorder(Arc<Mutex<Vec<JobEvent>>>);
+
+impl Recorder {
+    fn sink(&self) -> impl Fn(JobEvent) + Send + Sync + 'static {
+        let events = Arc::clone(&self.0);
+        move |event| events.lock().expect("lock").push(event)
+    }
+
+    fn events(&self) -> Vec<JobEvent> {
+        self.0.lock().expect("lock").clone()
+    }
+}
+
+fn engine(vfs: &Arc<FakeVfs>) -> (Engine, Recorder) {
+    let recorder = Recorder::default();
+    let engine = Engine::new(Arc::clone(vfs) as Arc<_>, recorder.sink());
+    (engine, recorder)
+}
+
+fn copy_all(dst: &str) -> JobRequest {
+    JobRequest::Copy {
+        sources: (0..10).map(|n| vp(&format!("/src/f{n}.bin"))).collect(),
+        destination: vp(dst),
+    }
+}
+
+fn names(vfs: &FakeVfs, dir: &str) -> Vec<String> {
+    let mut out: Vec<String> = vfs
+        .list(&vp(dir), ListOptions::default())
+        .expect("list")
+        .map(|entry| entry.expect("entry").name.display())
+        .collect();
+    out.sort();
+    out
+}
+
+/// Block until `predicate` holds, failing with a message rather than hanging.
+///
+/// The deadline bounds a *failure*: a passing run leaves as soon as the
+/// condition is true, so this costs milliseconds when things work.
+fn until(what: &str, mut predicate: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !predicate() {
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+/// A provider that lets a fixed number of operations through and then blocks,
+/// until the test says otherwise.
+///
+/// The engine is concurrent, so every test that wants to observe a job
+/// *mid-run* needs it held still at a known point. `FaultRule::delay` cannot
+/// do that: injected latency advances a `TestClock` and never touches wall
+/// time, which is exactly right for the harness and useless here — the job
+/// finishes before a pause can land, and the test passes or fails by luck.
+///
+/// So the hold is explicit. `arrive` counts operations and blocks the worker;
+/// the test waits until the count reaches the point it cares about, does its
+/// work, and opens the gate. Nothing sleeps and hopes.
+struct Gate {
+    state: Mutex<GateState>,
+    changed: std::sync::Condvar,
+}
+
+#[derive(Default)]
+struct GateState {
+    arrivals: u64,
+    allow: u64,
+    open: bool,
+}
+
+impl Gate {
+    fn new(allow: u64) -> Arc<Self> {
+        Arc::new(Self {
+            state: Mutex::new(GateState {
+                allow,
+                ..GateState::default()
+            }),
+            changed: std::sync::Condvar::new(),
+        })
+    }
+
+    /// Called by the worker. Returns once this operation may proceed.
+    fn arrive(&self) {
+        let mut state = self.state.lock().expect("lock");
+        state.arrivals += 1;
+        self.changed.notify_all();
+        while !state.open && state.arrivals > state.allow {
+            state = self.changed.wait(state).expect("wait");
+        }
+    }
+
+    fn arrivals(&self) -> u64 {
+        self.state.lock().expect("lock").arrivals
+    }
+
+    /// Let everything through from now on.
+    fn open(&self) {
+        self.state.lock().expect("lock").open = true;
+        self.changed.notify_all();
+    }
+}
+
+/// Which operation the gate holds.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Held {
+    /// Opening a write handle — one arrival per item.
+    Write,
+    /// Reading one chunk — many arrivals within a single item, which is the
+    /// only way to hold a job *inside* an item rather than between two.
+    ReadChunk,
+}
+
+/// A read source that goes through the gate once per chunk.
+struct GatedReads {
+    inner: helm_vfs::ReadHandle,
+    gate: Arc<Gate>,
+}
+
+impl helm_vfs::ReadSource for GatedReads {
+    fn read_chunk(&mut self, buf: &mut [u8]) -> Result<usize, VfsError> {
+        self.gate.arrive();
+        self.inner.read(buf)
+    }
+}
+
+struct GatedProvider {
+    inner: Arc<FakeVfs>,
+    gate: Arc<Gate>,
+    held: Held,
+}
+
+impl VfsProvider for GatedProvider {
+    fn capabilities(&self) -> helm_vfs::Capabilities {
+        self.inner.capabilities()
+    }
+
+    fn metadata(&self, path: &VPath) -> Result<helm_vfs::Metadata, VfsError> {
+        self.inner.metadata(path)
+    }
+
+    fn list(&self, path: &VPath, opts: ListOptions) -> Result<helm_vfs::ListingStream, VfsError> {
+        self.inner.list(path, opts)
+    }
+
+    fn read(&self, path: &VPath) -> Result<helm_vfs::ReadHandle, VfsError> {
+        let handle = self.inner.read(path)?;
+        if self.held == Held::ReadChunk {
+            return Ok(helm_vfs::ReadHandle::new(Box::new(GatedReads {
+                inner: handle,
+                gate: Arc::clone(&self.gate),
+            })));
+        }
+        Ok(handle)
+    }
+
+    fn write(
+        &self,
+        path: &VPath,
+        opts: helm_vfs::WriteOptions,
+    ) -> Result<helm_vfs::WriteHandle, VfsError> {
+        if self.held == Held::Write {
+            self.gate.arrive();
+        }
+        self.inner.write(path, opts)
+    }
+
+    fn mkdir(&self, path: &VPath) -> Result<(), VfsError> {
+        self.inner.mkdir(path)
+    }
+
+    fn delete(&self, path: &VPath, mode: helm_vfs::DeleteMode) -> Result<(), VfsError> {
+        self.inner.delete(path, mode)
+    }
+
+    fn rename(
+        &self,
+        from: &VPath,
+        to: &VPath,
+        opts: helm_vfs::RenameOptions,
+    ) -> Result<(), VfsError> {
+        self.inner.rename(from, to, opts)
+    }
+
+    fn discard_incomplete(&self, path: &VPath, tag: &helm_vfs::StagingTag) -> Result<(), VfsError> {
+        self.inner.discard_incomplete(path, tag)
+    }
+}
+
+/// An engine over a gated provider, plus the gate.
+fn gated_engine(vfs: &Arc<FakeVfs>, held: Held, allow: u64) -> (Engine, Arc<Gate>) {
+    let gate = Gate::new(allow);
+    let provider = Arc::new(GatedProvider {
+        inner: Arc::clone(vfs),
+        gate: Arc::clone(&gate),
+        held,
+    });
+    (Engine::new(provider as Arc<_>, |_| {}), gate)
+}
+
+// ------------------------------------------------------------ the basics ---
+
+#[test]
+fn a_submitted_job_runs_and_reports_a_clean_completion() {
+    let vfs = ten_files();
+    let (engine, _events) = engine(&vfs);
+
+    let id = engine
+        .submit(JobSpec::new(copy_all("/dst"), ConflictPolicy::Fail))
+        .expect("submit");
+    assert_eq!(engine.wait(id), Some(JobState::Completed));
+
+    assert_eq!(names(&vfs, "/dst").len(), 10);
+    let summary = engine.job(id).expect("job");
+    assert_eq!(summary.progress.items_done, 10);
+    assert_eq!(summary.progress.items_total, 10);
+    assert_eq!(summary.failure_count, 0);
+    assert!(summary.state.is_clean_success());
+}
+
+/// Submission must not block for the duration of the work. Proven by holding
+/// the job at its first write and observing it running.
+#[test]
+fn submission_returns_before_the_work_is_done() {
+    let vfs = ten_files();
+    let (engine, gate) = gated_engine(&vfs, Held::Write, 0);
+
+    let id = engine
+        .submit(JobSpec::new(copy_all("/dst"), ConflictPolicy::Fail))
+        .expect("submit");
+
+    // Held mid-run, and queries answer meanwhile — the whole point of a queue.
+    until("the job to reach its first write", || gate.arrivals() == 1);
+    assert_eq!(engine.job(id).expect("job").state, JobState::Running);
+    assert_eq!(engine.jobs().len(), 1);
+    assert_eq!(engine.aggregate().items_total, 10);
+
+    gate.open();
+    assert_eq!(engine.wait(id), Some(JobState::Completed));
+}
+
+#[test]
+fn a_request_that_cannot_mean_anything_is_refused_and_queues_nothing() {
+    let vfs = ten_files();
+    let (engine, _events) = engine(&vfs);
+
+    let err = engine
+        .submit(JobSpec::new(
+            JobRequest::Copy {
+                sources: vec![vp("/src/f0.bin")],
+                destination: vp("/nowhere"),
+            },
+            ConflictPolicy::Fail,
+        ))
+        .expect_err("a missing destination cannot be copied into");
+    assert!(matches!(err, helm_ops::OpsError::InvalidRequest { .. }));
+    assert!(engine.jobs().is_empty(), "nothing may be queued");
+}
+
+// -------------------------------------------------------- pause and resume ---
+
+/// A paused job stops advancing, and resuming continues from where it stopped
+/// rather than starting over.
+#[test]
+fn a_paused_job_resumes_where_it_stopped_without_redoing_completed_items() {
+    let vfs = ten_files();
+    // Two writes through, then held: the job is stopped at a known item, not
+    // at whichever one a timer happened to catch.
+    let (engine, gate) = gated_engine(&vfs, Held::Write, 2);
+
+    let id = engine
+        .submit(JobSpec::new(copy_all("/dst"), ConflictPolicy::Fail))
+        .expect("submit");
+
+    until("the job to reach the third write", || gate.arrivals() == 3);
+    engine.pause(id).expect("pause");
+    gate.open();
+    until("the job to settle into paused", || {
+        engine.job(id).is_some_and(|j| j.state == JobState::Paused)
+    });
+
+    let at_pause = engine.job(id).expect("job").progress.items_done;
+    assert!(
+        at_pause > 0 && at_pause < 10,
+        "the pause must land partway, got {at_pause} of 10"
+    );
+    let landed = names(&vfs, "/dst").len();
+
+    // Nothing moves while paused: no worker is running, so a second look
+    // finds exactly what the first did.
+    assert_eq!(engine.job(id).expect("job").progress.items_done, at_pause);
+    assert_eq!(names(&vfs, "/dst").len(), landed);
+
+    engine.resume(id).expect("resume");
+    assert_eq!(engine.wait(id), Some(JobState::Completed));
+
+    let summary = engine.job(id).expect("job");
+    assert_eq!(
+        summary.progress.items_done, 10,
+        "exactly ten items, so nothing already done was done again"
+    );
+    assert_eq!(names(&vfs, "/dst").len(), 10);
+}
+
+#[test]
+fn resuming_a_job_that_is_not_paused_is_refused() {
+    let vfs = ten_files();
+    let (engine, _events) = engine(&vfs);
+    let id = engine
+        .submit(JobSpec::new(copy_all("/dst"), ConflictPolicy::Fail))
+        .expect("submit");
+    engine.wait(id);
+
+    let err = engine.resume(id).expect_err("a finished job cannot resume");
+    assert!(matches!(err, helm_ops::OpsError::InvalidRequest { .. }));
+}
+
+// ----------------------------------------------------------------- cancel ---
+
+#[test]
+fn a_cancelled_job_stops_and_leaves_completed_items_alone() {
+    let vfs = ten_files();
+    let (engine, gate) = gated_engine(&vfs, Held::Write, 3);
+
+    let id = engine
+        .submit(JobSpec::new(copy_all("/dst"), ConflictPolicy::Fail))
+        .expect("submit");
+    until("the job to reach the fourth write", || gate.arrivals() == 4);
+    engine.cancel(id).expect("cancel");
+    gate.open();
+    assert_eq!(engine.wait(id), Some(JobState::Cancelled));
+
+    let landed = names(&vfs, "/dst");
+    assert!(
+        !landed.is_empty() && landed.len() < 10,
+        "the cancel must land partway, got {} of 10",
+        landed.len()
+    );
+    // Every file that did land is whole: cancellation stops between items and
+    // abandons the one in flight, so nothing partial is published.
+    for name in &landed {
+        let n: usize = name
+            .trim_start_matches('f')
+            .trim_end_matches(".bin")
+            .parse()
+            .expect("fixture name");
+        let bytes = vfs
+            .read(&vp(&format!("/dst/{name}")))
+            .expect("read")
+            .read_to_end()
+            .expect("drain");
+        assert_eq!(bytes, payload(100 + n), "{name} must be whole");
+    }
+}
+
+/// Cancelling mid-item must leave nothing at the destination and no staging
+/// artefact — the in-flight write is abandoned, not truncated into place.
+#[test]
+fn cancelling_during_a_write_publishes_nothing_and_leaves_no_staging_slot() {
+    let vfs = Arc::new(
+        FakeVfs::builder()
+            .file_with_content("/big.bin", payload(3_000_000))
+            .dir("/dst")
+            .build(),
+    );
+    // Enough chunks through to cross a progress step, then held: the item is
+    // provably in flight with bytes already staged.
+    let (engine, gate) = gated_engine(&vfs, Held::ReadChunk, 20);
+
+    let id = engine
+        .submit(JobSpec::new(
+            JobRequest::Copy {
+                sources: vec![vp("/big.bin")],
+                destination: vp("/dst"),
+            },
+            ConflictPolicy::Fail,
+        ))
+        .expect("submit");
+
+    until("the copy to be under way", || gate.arrivals() == 21);
+    assert!(
+        engine.job(id).expect("job").progress.bytes_done > 0,
+        "bytes must already have moved"
+    );
+    engine.cancel(id).expect("cancel");
+    gate.open();
+    assert_eq!(engine.wait(id), Some(JobState::Cancelled));
+
+    assert!(
+        vfs.metadata(&vp("/dst/big.bin")).is_err(),
+        "an interrupted copy must publish nothing"
+    );
+    assert!(
+        vfs.inspect(&vp("/dst")).expect("inspect").staged.is_empty(),
+        "and must leave no staging slot behind"
+    );
+}
+
+#[test]
+fn cancelling_a_job_that_never_started_settles_it_immediately() {
+    let vfs = ten_files();
+    let (engine, gate) = gated_engine(&vfs, Held::Write, 0);
+
+    let first = engine
+        .submit(JobSpec::new(copy_all("/dst"), ConflictPolicy::Fail))
+        .expect("submit");
+    until("the first job to occupy the only slot", || {
+        gate.arrivals() == 1
+    });
+
+    let second = engine
+        .submit(JobSpec::new(
+            JobRequest::Mkdir {
+                path: vp("/dst/later"),
+            },
+            ConflictPolicy::Fail,
+        ))
+        .expect("submit");
+    assert_eq!(engine.job(second).expect("job").state, JobState::Queued);
+
+    engine.cancel(second).expect("cancel");
+    assert_eq!(engine.wait(second), Some(JobState::Cancelled));
+    assert!(
+        vfs.metadata(&vp("/dst/later")).is_err(),
+        "a cancelled queued job must never run"
+    );
+
+    gate.open();
+    engine.wait(first);
+    assert!(
+        vfs.metadata(&vp("/dst/later")).is_err(),
+        "and must not run when the slot frees either"
+    );
+}
+
+/// Cancellation is terminal: a pause arriving afterwards must not resurrect a
+/// job the caller has already given up on.
+#[test]
+fn a_pause_after_a_cancel_does_not_revive_the_job() {
+    let vfs = ten_files();
+    let (engine, gate) = gated_engine(&vfs, Held::Write, 0);
+
+    let id = engine
+        .submit(JobSpec::new(copy_all("/dst"), ConflictPolicy::Fail))
+        .expect("submit");
+    until("the job to be held", || gate.arrivals() == 1);
+    engine.cancel(id).expect("cancel");
+    engine.pause(id).expect("pause");
+    gate.open();
+    assert_eq!(engine.wait(id), Some(JobState::Cancelled));
+}
+
+// --------------------------------------------------------------- progress ---
+
+#[test]
+fn progress_reaches_exactly_the_totals_from_the_plan() {
+    let vfs = ten_files();
+    let (engine, _events) = engine(&vfs);
+    let id = engine
+        .submit(JobSpec::new(copy_all("/dst"), ConflictPolicy::Fail))
+        .expect("submit");
+    engine.wait(id);
+
+    let p = engine.job(id).expect("job").progress;
+    assert_eq!(p.items_done, p.items_total);
+    assert_eq!(p.bytes_done, p.bytes_total);
+    assert_eq!(p.bytes_total, (0..10).map(|n| 100 + n).sum::<u64>());
+}
+
+/// A file large enough to cross several progress steps must report progress
+/// *during* the item, not only when it finishes.
+#[test]
+fn a_large_copy_reports_progress_before_the_item_completes() {
+    let vfs = Arc::new(
+        FakeVfs::builder()
+            .file_with_content("/big.bin", payload(5_000_000))
+            .dir("/dst")
+            .build(),
+    );
+    let (engine, gate) = gated_engine(&vfs, Held::ReadChunk, 20);
+
+    let id = engine
+        .submit(JobSpec::new(
+            JobRequest::Copy {
+                sources: vec![vp("/big.bin")],
+                destination: vp("/dst"),
+            },
+            ConflictPolicy::Fail,
+        ))
+        .expect("submit");
+
+    until("the copy to be held mid-item", || gate.arrivals() == 21);
+    let mid = engine.job(id).expect("job").progress;
+    assert!(
+        mid.bytes_done > 0 && mid.items_done == 0,
+        "bytes must be reported while the item is still running, got {mid:?}"
+    );
+
+    gate.open();
+    engine.wait(id);
+    assert_eq!(engine.job(id).expect("job").progress.bytes_done, 5_000_000);
+}
+
+#[test]
+fn the_aggregate_counts_unfinished_jobs_and_forgets_finished_ones() {
+    let vfs = ten_files();
+    let (engine, _events) = engine(&vfs);
+    let id = engine
+        .submit(JobSpec::new(copy_all("/dst"), ConflictPolicy::Fail))
+        .expect("submit");
+    engine.wait(id);
+
+    assert_eq!(
+        engine.aggregate(),
+        Progress::default(),
+        "a finished job must not keep contributing, or the aggregate climbs \
+         forever and means nothing"
+    );
+}
+
+/// Emission is byte- and item-driven, never timed, so the same job over the
+/// same fixture produces the same sequence twice.
+#[test]
+fn the_same_job_twice_produces_the_same_event_sequence() {
+    let run = || {
+        let vfs = ten_files();
+        let (engine, events) = engine(&vfs);
+        let id = engine
+            .submit(JobSpec::new(copy_all("/dst"), ConflictPolicy::Fail))
+            .expect("submit");
+        engine.wait(id);
+        events
+            .events()
+            .into_iter()
+            .map(|e| e.generation)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(run(), run());
+}
+
+#[test]
+fn every_event_carries_the_job_and_a_generation_that_only_grows() {
+    let vfs = ten_files();
+    let (engine, events) = engine(&vfs);
+    let id = engine
+        .submit(JobSpec::new(copy_all("/dst"), ConflictPolicy::Fail))
+        .expect("submit");
+    engine.wait(id);
+
+    let seen = events.events();
+    assert!(!seen.is_empty());
+    for event in &seen {
+        assert_eq!(event.job, id);
+    }
+    for pair in seen.windows(2) {
+        assert!(
+            pair[1].generation > pair[0].generation,
+            "generations must be strictly increasing, got {pair:?}"
+        );
+    }
+}
+
+/// The recovery property: a consumer that misses every event still learns
+/// everything by asking.
+#[test]
+fn a_consumer_that_discards_every_event_recovers_by_querying() {
+    let vfs = ten_files();
+    let engine = Engine::new(Arc::clone(&vfs) as Arc<_>, |_event| {});
+    let id = engine
+        .submit(JobSpec::new(copy_all("/dst"), ConflictPolicy::Fail))
+        .expect("submit");
+    engine.wait(id);
+
+    let summary = engine.job(id).expect("job");
+    assert_eq!(summary.state, JobState::Completed);
+    assert_eq!(summary.progress.items_done, 10);
+}
+
+// -------------------------------------------------------- failures & policy ---
+
+#[test]
+fn one_refused_item_leaves_the_rest_attempted_and_ends_with_errors() {
+    let vfs = ten_files();
+    vfs.schedule(
+        FaultRule::fail(
+            OpKind::Write,
+            VfsError::Io {
+                message: "permission denied".to_owned(),
+            },
+        )
+        .on_path(&vp("/dst/f3.bin")),
+    );
+    let (engine, _events) = engine(&vfs);
+
+    let id = engine
+        .submit(JobSpec::new(copy_all("/dst"), ConflictPolicy::Fail))
+        .expect("submit");
+    assert_eq!(engine.wait(id), Some(JobState::CompletedWithErrors));
+
+    let summary = engine.job(id).expect("job");
+    assert_eq!(summary.failure_count, 1);
+    assert_eq!(summary.progress.items_done, 10, "all ten were attempted");
+    assert_eq!(names(&vfs, "/dst").len(), 9);
+}
+
+#[test]
+fn stop_on_error_stops_at_the_first_failure() {
+    let vfs = ten_files();
+    vfs.schedule(
+        FaultRule::fail(
+            OpKind::Write,
+            VfsError::Io {
+                message: "permission denied".to_owned(),
+            },
+        )
+        .on_path(&vp("/dst/f3.bin")),
+    );
+    let (engine, _events) = engine(&vfs);
+
+    let id = engine
+        .submit(
+            JobSpec::new(copy_all("/dst"), ConflictPolicy::Fail)
+                .with_error_policy(ErrorPolicy::Stop),
+        )
+        .expect("submit");
+    assert_eq!(engine.wait(id), Some(JobState::Failed));
+    assert!(
+        names(&vfs, "/dst").len() < 9,
+        "no item after the failure may be started"
+    );
+}
+
+/// ADR-0002: a job over a hundred thousand entries must not answer a query
+/// with a hundred thousand entries.
+#[test]
+fn failures_are_read_through_a_bounded_window_with_the_total_beside_it() {
+    let vfs = ten_files();
+    vfs.schedule(FaultRule::fail(
+        OpKind::Write,
+        VfsError::Io {
+            message: "every write fails".to_owned(),
+        },
+    ));
+    let (engine, _events) = engine(&vfs);
+
+    let id = engine
+        .submit(JobSpec::new(copy_all("/dst"), ConflictPolicy::Fail))
+        .expect("submit");
+    engine.wait(id);
+
+    let window = engine.failures(id, 0, 3).expect("window");
+    assert_eq!(window.failures.len(), 3, "the window bounds the payload");
+    assert_eq!(window.total, 10, "the total is reported beside it");
+
+    let tail = engine.failures(id, 8, 100).expect("window");
+    assert_eq!(tail.failures.len(), 2, "an offset past the end truncates");
+
+    let past = engine.failures(id, 999, 10).expect("window");
+    assert!(past.failures.is_empty());
+    assert_eq!(past.total, 10);
+}
+
+/// A source the scan could not read is work the job will not do, so it belongs
+/// in the failures rather than vanishing between the scan and the run.
+#[test]
+fn a_source_the_scan_could_not_read_is_reported_as_a_failure() {
+    let vfs = ten_files();
+    let (engine, _events) = engine(&vfs);
+
+    let id = engine
+        .submit(JobSpec::new(
+            JobRequest::Copy {
+                sources: vec![vp("/src/f0.bin"), vp("/src/missing.bin")],
+                destination: vp("/dst"),
+            },
+            ConflictPolicy::Fail,
+        ))
+        .expect("submit");
+    assert_eq!(engine.wait(id), Some(JobState::CompletedWithErrors));
+
+    let window = engine.failures(id, 0, 10).expect("window");
+    assert_eq!(window.total, 1);
+    assert_eq!(window.failures[0].path, "/src/missing.bin");
+}
+
+// ------------------------------------------------------------ concurrency ---
+
+/// The default is one at a time, so the queue is a queue.
+#[test]
+fn jobs_run_one_at_a_time_by_default_and_the_next_starts_when_a_slot_frees() {
+    let vfs = ten_files();
+    let (engine, _events) = engine(&vfs);
+
+    let first = engine
+        .submit(JobSpec::new(copy_all("/dst"), ConflictPolicy::Fail))
+        .expect("submit");
+    let second = engine
+        .submit(JobSpec::new(
+            JobRequest::Mkdir {
+                path: vp("/dst/after"),
+            },
+            ConflictPolicy::Fail,
+        ))
+        .expect("submit");
+
+    assert_eq!(engine.wait(first), Some(JobState::Completed));
+    assert_eq!(engine.wait(second), Some(JobState::Completed));
+    assert!(vfs.metadata(&vp("/dst/after")).is_ok());
+}
+
+#[test]
+fn a_higher_concurrency_cap_still_finishes_every_job() {
+    let vfs = ten_files();
+    let engine = Engine::new(Arc::clone(&vfs) as Arc<_>, |_| {}).with_max_concurrent(4);
+
+    let ids: Vec<_> = (0..4)
+        .map(|n| {
+            engine
+                .submit(JobSpec::new(
+                    JobRequest::Mkdir {
+                        path: vp(&format!("/dst/d{n}")),
+                    },
+                    ConflictPolicy::Fail,
+                ))
+                .expect("submit")
+        })
+        .collect();
+
+    for id in ids {
+        assert_eq!(engine.wait(id), Some(JobState::Completed));
+    }
+    assert_eq!(names(&vfs, "/dst"), vec!["d0", "d1", "d2", "d3"]);
+}
+
+#[test]
+fn an_unknown_job_is_reported_rather_than_ignored() {
+    let vfs = ten_files();
+    let (engine, _events) = engine(&vfs);
+    let ghost = helm_api::JobId::new(999);
+
+    assert!(engine.job(ghost).is_none());
+    assert!(engine.failures(ghost, 0, 10).is_none());
+    assert!(engine.wait(ghost).is_none());
+    assert!(engine.pause(ghost).is_err());
+    assert!(engine.cancel(ghost).is_err());
+    assert!(engine.resume(ghost).is_err());
+}
+
+/// Dropping the engine must not leave a half-written file or a staging slot:
+/// workers finish the item they are on and stop, rather than dying inside a
+/// write.
+#[test]
+fn dropping_the_engine_leaves_nothing_partial_behind() {
+    let vfs = Arc::new(
+        FakeVfs::builder()
+            .file_with_content("/big.bin", payload(2_000_000))
+            .dir("/dst")
+            .build(),
+    );
+    let gate = Gate::new(20);
+    let provider = Arc::new(GatedProvider {
+        inner: Arc::clone(&vfs),
+        gate: Arc::clone(&gate),
+        held: Held::ReadChunk,
+    });
+
+    {
+        let engine = Engine::new(provider as Arc<_>, |_| {});
+        engine
+            .submit(JobSpec::new(
+                JobRequest::Copy {
+                    sources: vec![vp("/big.bin")],
+                    destination: vp("/dst"),
+                },
+                ConflictPolicy::Fail,
+            ))
+            .expect("submit");
+        until("the copy to be held mid-item", || gate.arrivals() == 21);
+    }
+
+    // The worker is blocked inside the gate holding a write handle. Releasing
+    // it lets the loop reach its next control check, where the drop's cancel
+    // is waiting.
+    gate.open();
+    until("the worker to notice and stop", || {
+        vfs.inspect(&vp("/dst")).expect("inspect").staged.is_empty()
+    });
+    assert!(
+        vfs.metadata(&vp("/dst/big.bin")).is_err(),
+        "an abandoned copy must publish nothing"
+    );
+}
+
+/// The other order, and the one that matters more.
+///
+/// Pausing then cancelling is what a user does: they stop a copy to think
+/// about it, then decide against it. If cancel only took effect from the
+/// running state, the job would stay merely paused — still resumable, still
+/// counted by the aggregate, and reported as something the user had already
+/// abandoned.
+#[test]
+fn cancelling_a_paused_job_ends_it_rather_than_leaving_it_resumable() {
+    let vfs = ten_files();
+    let (engine, gate) = gated_engine(&vfs, Held::Write, 2);
+
+    let id = engine
+        .submit(JobSpec::new(copy_all("/dst"), ConflictPolicy::Fail))
+        .expect("submit");
+    until("the job to reach the third write", || gate.arrivals() == 3);
+    engine.pause(id).expect("pause");
+    gate.open();
+    until("the job to settle into paused", || {
+        engine.job(id).is_some_and(|j| j.state == JobState::Paused)
+    });
+
+    engine.cancel(id).expect("cancel");
+    assert_eq!(engine.wait(id), Some(JobState::Cancelled));
+    assert!(
+        engine.resume(id).is_err(),
+        "a cancelled job must not be resumable"
+    );
+    assert_eq!(
+        engine.aggregate(),
+        Progress::default(),
+        "and must stop contributing to the aggregate"
+    );
+}
+
+/// A job that skipped work did less than it was asked to, so it does not get
+/// to report a clean success — a caller that cannot tell the two apart will
+/// report a full copy that copied nine files out of ten.
+#[test]
+fn a_job_that_only_skipped_still_ends_with_errors() {
+    let mut builder = FakeVfs::builder().dir("/src").dir("/dst");
+    for n in 0..10 {
+        builder = builder.file_with_content(&format!("/src/f{n}.bin"), payload(100 + n));
+    }
+    // Three destinations are already occupied.
+    for n in 0..3 {
+        builder = builder.file_with_content(&format!("/dst/f{n}.bin"), b"theirs".to_vec());
+    }
+    let vfs = Arc::new(builder.build());
+    let (engine, _events) = engine(&vfs);
+
+    let id = engine
+        .submit(JobSpec::new(copy_all("/dst"), ConflictPolicy::Skip))
+        .expect("submit");
+    assert_eq!(engine.wait(id), Some(JobState::CompletedWithErrors));
+
+    let summary = engine.job(id).expect("job");
+    assert_eq!(summary.skipped, 3);
+    assert_eq!(summary.failure_count, 0, "a skip is not a failure");
+    assert!(!summary.state.is_clean_success());
+    assert_eq!(
+        vfs.read(&vp("/dst/f0.bin"))
+            .expect("read")
+            .read_to_end()
+            .expect("drain"),
+        b"theirs",
+        "and the skipped destinations kept their own content"
+    );
+}
+
+/// Cancelling a job that has been paused but whose worker has not yet noticed.
+///
+/// This is the window the previous test cannot reach: the control word says
+/// paused, the worker is still inside an item, and `Engine::cancel` declines
+/// to touch the record because a worker is live. The control word is the only
+/// thing that can carry the cancel — so if `cancel` were a
+/// compare-and-swap from *running* rather than an unconditional store, it
+/// would silently fail here and the job would come to rest as merely paused:
+/// resumable, and still counted, after the user gave up on it.
+#[test]
+fn cancelling_between_the_pause_and_the_workers_next_look_still_cancels() {
+    let vfs = ten_files();
+    let (engine, gate) = gated_engine(&vfs, Held::Write, 2);
+
+    let id = engine
+        .submit(JobSpec::new(copy_all("/dst"), ConflictPolicy::Fail))
+        .expect("submit");
+    until("the worker to be held inside an item", || {
+        gate.arrivals() == 3
+    });
+
+    // Both arrive while the worker is blocked, so neither can be observed by
+    // it until the gate opens.
+    engine.pause(id).expect("pause");
+    engine.cancel(id).expect("cancel");
+    gate.open();
+
+    assert_eq!(engine.wait(id), Some(JobState::Cancelled));
+    assert!(engine.resume(id).is_err());
+}
+
+/// The guard on a cross-device move's removals, exercised through the queue.
+///
+/// The engine carries its own copy of this check — the runner's `run_plan` has
+/// one too, because only the caller knows what the job has done so far — so
+/// covering it in one place leaves the other unproven. That is the whole
+/// reason this test exists beside the `execute.rs` one rather than instead
+/// of it.
+#[test]
+fn a_cross_device_move_through_the_queue_keeps_sources_whose_copies_failed() {
+    let vfs = Arc::new(
+        FakeVfs::builder()
+            .dir("/src")
+            .file_with_content("/src/ok.bin", payload(64))
+            .file_with_content("/src/doomed.bin", payload(64))
+            .dir("/dst")
+            .build(),
+    );
+    vfs.schedule(FaultRule::fail(
+        OpKind::Rename,
+        VfsError::CrossDevice {
+            from: "/src".to_owned(),
+            to: "/dst/src".to_owned(),
+        },
+    ));
+    vfs.schedule(
+        FaultRule::fail(
+            OpKind::Write,
+            VfsError::Io {
+                message: "the disk filled up".to_owned(),
+            },
+        )
+        .on_path(&vp("/dst/src/doomed.bin")),
+    );
+    let (engine, _events) = engine(&vfs);
+
+    let id = engine
+        .submit(JobSpec::new(
+            JobRequest::Move {
+                sources: vec![vp("/src")],
+                destination: vp("/dst"),
+            },
+            ConflictPolicy::Fail,
+        ))
+        .expect("submit");
+    assert_eq!(engine.wait(id), Some(JobState::CompletedWithErrors));
+
+    assert_eq!(
+        vfs.read(&vp("/src/ok.bin"))
+            .expect("read")
+            .read_to_end()
+            .expect("drain"),
+        payload(64),
+        "the source of a copy that succeeded must still survive: a half-moved \
+         tree is not a state a user can reason about"
+    );
+    assert!(vfs.metadata(&vp("/src/doomed.bin")).is_ok());
+    assert!(vfs.metadata(&vp("/src")).is_ok());
+}

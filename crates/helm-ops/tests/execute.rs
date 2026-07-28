@@ -8,7 +8,7 @@
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 
 use helm_ops::{
-    scan, ConflictPolicy, Executed, ItemContext, JobRequest, JobSpec, PlanItem, RunReport,
+    scan, ConflictPolicy, Control, Executed, ItemContext, JobRequest, JobSpec, PlanItem, RunReport,
 };
 use helm_testkit::{FakeVfs, FaultRule, OpKind};
 use helm_vfs::{ListOptions, StagingTag, VPath, VfsError, VfsProvider};
@@ -21,6 +21,8 @@ fn ctx<'a>(vfs: &'a FakeVfs, policy: ConflictPolicy) -> ItemContext<'a> {
     ItemContext {
         provider: vfs,
         policy,
+        control: Control::default(),
+        progress: None,
         staging_tag: None,
     }
 }
@@ -467,6 +469,8 @@ fn a_copy_stages_under_the_tag_it_was_given() {
     let tagged = ItemContext {
         provider: &vfs,
         policy: ConflictPolicy::Fail,
+        control: Control::default(),
+        progress: None,
         staging_tag: Some(StagingTag::new("job1-item0").expect("tag")),
     };
     let outcome = helm_ops::execute(
