@@ -137,6 +137,14 @@ pub enum CoreError {
     /// query requires one.
     #[error("this query requires a live workspace, but none was provided")]
     NoWorkspace,
+    /// A job command or query arrived at a workspace with no operation engine
+    /// attached.
+    ///
+    /// Refused explicitly rather than accepted and dropped: a caller that
+    /// submitted a copy and got `Ok` back would have every reason to believe
+    /// files were moving.
+    #[error("no operation engine is attached to this workspace")]
+    NoEngine,
 }
 
 /// Result alias for core fallible paths.
@@ -242,6 +250,11 @@ fn classify(err: &CoreError) -> (helm_api::ApiErrorKind, Option<String>, Option<
             Kind::CursorIndexOutOfRange,
             Some(index.to_string()),
             Some("choose an index within the current view"),
+        ),
+        CoreError::NoEngine => (
+            Kind::NoEngine,
+            None,
+            Some("this build has no operation engine attached to the workspace"),
         ),
         CoreError::NoWorkspace => (
             Kind::NoWorkspace,

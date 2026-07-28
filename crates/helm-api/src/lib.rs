@@ -233,6 +233,35 @@ pub enum Command {
         #[serde(default)]
         args: serde_json::Value,
     },
+
+    // ------------------------------------------------------------- jobs ---
+    /// Queue a file operation. The response names the job; the work happens
+    /// on a worker and is followed through [`Query::Job`].
+    SubmitJob {
+        submission: JobSubmission,
+        conflict: ConflictPolicy,
+        #[serde(default)]
+        error: ErrorPolicy,
+    },
+    /// Ask a running job to stop at the next boundary. Resumable.
+    PauseJob { job: JobId },
+    /// Let a paused job continue from where it stopped.
+    ResumeJob { job: JobId },
+    /// Stop a job for good. Items already completed stay completed.
+    CancelJob { job: JobId },
+    /// Settle the collision a job is parked on.
+    ///
+    /// The whole reason the conflict protocol is shaped this way: the engine
+    /// cannot ask, because there may be a socket between it and whoever could
+    /// answer (ADR-0004). So the question is a state a caller reads and the
+    /// answer is an ordinary command — which also means a parked job outlives
+    /// the frontend that parked it, where a callback would have died with it.
+    ResolveConflict {
+        job: JobId,
+        decision: ConflictDecision,
+        #[serde(default)]
+        apply_to_all: bool,
+    },
 }
 
 /// Synchronous-feeling reads with bounded payloads.
@@ -290,6 +319,17 @@ pub enum Query {
     /// Answerable with no live workspace, like `Commands` — chord
     /// resolution depends only on the active keymap.
     ResolveChord { sequence: Vec<String> },
+    /// Every job the queue holds, oldest first. Bounded by job count, never
+    /// by the size of any job (ADR-0002) — see [`JobInfo`].
+    Jobs,
+    /// One job's state. `None` in the result when no such job exists.
+    Job { job: JobId },
+    /// A bounded window over one job's recorded failures.
+    ///
+    /// `len` is required, exactly as it is for `ListWindow`: a job over a
+    /// hundred thousand entries must not be able to answer with a hundred
+    /// thousand errors.
+    JobErrors { job: JobId, offset: u64, len: u32 },
 }
 
 /// The answer to a [`Query`] — one variant per `Query` case, so a transport
@@ -307,6 +347,18 @@ pub enum QueryResult {
     Hotlist(Vec<HotlistEntry>),
     /// Answers [`Query::ResolveChord`].
     ChordResolution(ChordResolution),
+    /// Answers [`Query::Jobs`].
+    Jobs(Vec<JobInfo>),
+    /// Answers [`Query::Job`] — `None` when the id names no job.
+    Job(Option<JobInfo>),
+    /// Answers [`Query::JobErrors`].
+    JobErrors(JobErrorWindow),
+    /// Answers [`Command::SubmitJob`], naming the job that was queued.
+    ///
+    /// A command that produces a value is unusual here, and deliberate: a
+    /// caller that could not learn the id would have to guess which of the
+    /// queue's jobs was its own.
+    JobQueued(JobId),
 }
 
 /// The outcome of resolving a chord sequence against a keymap — the wire
@@ -358,6 +410,14 @@ pub enum Event {
         generation: u64,
         total: u64,
     },
+    /// A job changed. Carries identity and a monotonic counter and **nothing
+    /// else** — no progress numbers, no item list, no error text.
+    ///
+    /// The same rule the listing events follow, for the same reason: a
+    /// consumer that misses this must be able to catch up by asking. A
+    /// progress figure carried only in an event would make the event stream
+    /// load-bearing, and ADR-0004 requires that it never is.
+    JobUpdated { job: JobId, generation: u64 },
 }
 
 /// One row in a directory listing window.
@@ -516,6 +576,195 @@ pub struct HotlistEntry {
     pub path: VPathRepr,
 }
 
+// ------------------------------------------------------------------ jobs ---
+//
+// The operation queue's wire surface. `JobId` is defined above, beside
+// `TabId`, because a caller names a job exactly the way it names a tab.
+//
+// The enums below are shared with `helm-ops` rather than mirrored: they carry
+// no engine internals, only the choices a caller makes and the states a caller
+// reads, and duplicating them would mean a conversion at the boundary whose
+// only job is to rename five variants. `SortKey` is mirrored instead because
+// it is genuinely `helm-core`'s type — the difference is whether the engine
+// would have to take a serde dependency to be queried, and `helm-ops` already
+// has one for its journal.
+
+/// What to do when a destination already exists.
+///
+/// No `Default`: `ARCHITECTURE.md` §5.4 requires that a job never silently
+/// overwrites, and a default is how that erodes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum ConflictPolicy {
+    /// Park the job and wait for a decision.
+    Ask,
+    /// Replace the existing destination.
+    Overwrite,
+    /// Leave it alone and record the item as skipped.
+    Skip,
+    /// Write beside it under a deterministically derived name.
+    Rename,
+    /// Record the item as failed and touch nothing.
+    Fail,
+}
+
+/// What a caller answers a parked job with.
+///
+/// Deliberately not [`ConflictPolicy`]: `Ask` is not an answer, and a type
+/// that could carry it would let a frontend resolve a parked job by parking it
+/// again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum ConflictDecision {
+    Overwrite,
+    Skip,
+    Rename,
+    Fail,
+}
+
+/// What to do when an item fails for a reason that is not a conflict.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+pub enum ErrorPolicy {
+    /// Record the failure and carry on with the remaining items.
+    #[default]
+    Continue,
+    /// Stop the job at the first failure.
+    Stop,
+}
+
+/// Where a job is in its life.
+///
+/// The two completed variants are separate on purpose: a caller that cannot
+/// tell "finished" from "finished, having skipped four files it could not
+/// read" will report success for both, and the second is the one a user needs
+/// to hear about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum JobState {
+    Queued,
+    Running,
+    Paused,
+    AwaitingDecision,
+    Completed,
+    CompletedWithErrors,
+    Failed,
+    Cancelled,
+}
+
+impl JobState {
+    /// True once the job will not change state again on its own.
+    pub fn is_terminal(self) -> bool {
+        matches!(
+            self,
+            Self::Completed | Self::CompletedWithErrors | Self::Failed | Self::Cancelled
+        )
+    }
+
+    /// True for the one terminal state that means "nothing went wrong".
+    ///
+    /// The single place the clean/not-clean question is answered, so a caller
+    /// cannot get it right for `Completed` and wrong for
+    /// [`Self::CompletedWithErrors`] by writing the match itself.
+    pub fn is_clean_success(self) -> bool {
+        matches!(self, Self::Completed)
+    }
+}
+
+impl ConflictDecision {
+    /// The policy that behaves the way this decision says.
+    pub fn as_policy(self) -> ConflictPolicy {
+        match self {
+            Self::Overwrite => ConflictPolicy::Overwrite,
+            Self::Skip => ConflictPolicy::Skip,
+            Self::Rename => ConflictPolicy::Rename,
+            Self::Fail => ConflictPolicy::Fail,
+        }
+    }
+}
+
+/// What a caller is asking the queue to do.
+///
+/// One variant per thing a person can mean. A move's destination is a
+/// *directory* to move into; a rename's is the new path itself.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum JobSubmission {
+    Copy {
+        sources: Vec<VPathRepr>,
+        destination: VPathRepr,
+    },
+    Move {
+        sources: Vec<VPathRepr>,
+        destination: VPathRepr,
+    },
+    Delete {
+        targets: Vec<VPathRepr>,
+        recursive: bool,
+    },
+    Rename {
+        from: VPathRepr,
+        to: VPathRepr,
+    },
+    Mkdir {
+        path: VPathRepr,
+    },
+}
+
+/// How far a job has got. Four counters, no derived percentage: a frontend
+/// that wants one can divide, and a wire that carried one would have to decide
+/// what to report when the total is zero.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+pub struct JobProgress {
+    pub items_done: u64,
+    pub items_total: u64,
+    pub bytes_done: u64,
+    pub bytes_total: u64,
+}
+
+/// The collision a job is parked on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct JobConflict {
+    /// Where the job wanted to write.
+    pub target: VPathRepr,
+    /// Whether what is in the way is a directory — replacing a file and
+    /// replacing a directory are not the same decision.
+    pub existing_is_dir: bool,
+    /// Its size, so a frontend can show what is about to be lost.
+    pub existing_size: u64,
+}
+
+/// Everything a caller can learn about one job in a bounded payload.
+///
+/// Bounded is the point (ADR-0002): a job over a hundred thousand entries
+/// answers this query with the same number of bytes as a job over one. The
+/// failures themselves come through [`Query::JobErrors`], which is windowed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct JobInfo {
+    pub id: JobId,
+    /// A short label — `"copy"`, `"move"` — for a queue listing.
+    pub verb: String,
+    pub state: JobState,
+    pub progress: JobProgress,
+    /// Monotonic, bumped on every observable change. A consumer compares it
+    /// with the last one it saw to know whether its view is stale — which is
+    /// what makes a missed [`Event::JobUpdated`] recoverable.
+    pub generation: u64,
+    pub failure_count: u64,
+    pub skipped: u64,
+    pub parked_on: Option<JobConflict>,
+}
+
+/// One item that did not succeed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct JobError {
+    pub path: VPathRepr,
+    pub reason: String,
+}
+
+/// A bounded window over a job's recorded failures, with the total beside it
+/// so a caller can page and still show a count.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct JobErrorWindow {
+    pub errors: Vec<JobError>,
+    pub total: u64,
+}
+
 /// Machine-readable classification of an [`ApiError`].
 ///
 /// Maps 1:1 onto `helm_core::CoreError`'s variants (see that crate's
@@ -558,6 +807,8 @@ pub enum ApiErrorKind {
     /// was dispatched with no live workspace — `Query::Commands`/
     /// `ResolveChord` need none, but the rest do.
     NoWorkspace,
+    /// A job command or query arrived at a core with no operation engine.
+    NoEngine,
 }
 
 /// A serde- and schema-derived error every core failure converts into
@@ -603,7 +854,13 @@ pub struct PublicApiSurface {
     pub query_result_commands: QueryResult,
     pub query_result_hotlist: QueryResult,
     pub query_result_chord_resolution: QueryResult,
+    pub query_result_jobs: QueryResult,
+    pub query_result_job: QueryResult,
+    pub query_result_job_errors: QueryResult,
+    pub query_result_job_queued: QueryResult,
     pub event: Event,
+    pub event_job: Event,
+    pub job_submission: JobSubmission,
     pub window_result: WindowResult,
     pub row: Row,
     pub path: VPathRepr,
@@ -1143,6 +1400,54 @@ mod tests {
                 id: "nav.parent".into(),
                 args: Value::Null,
             }),
+            query_result_jobs: QueryResult::Jobs(vec![JobInfo {
+                id: JobId::new(3),
+                verb: "copy".into(),
+                state: JobState::Running,
+                progress: JobProgress {
+                    items_done: 4,
+                    items_total: 10,
+                    bytes_done: 4096,
+                    bytes_total: 40960,
+                },
+                generation: 9,
+                failure_count: 0,
+                skipped: 0,
+                parked_on: None,
+            }]),
+            query_result_job: QueryResult::Job(Some(JobInfo {
+                id: JobId::new(4),
+                verb: "move".into(),
+                state: JobState::AwaitingDecision,
+                progress: JobProgress::default(),
+                generation: 2,
+                failure_count: 1,
+                skipped: 2,
+                // Populated deliberately: a parked job is the one shape whose
+                // payload is easy to leave `None` in a fixture and therefore
+                // never round-tripped at all.
+                parked_on: Some(JobConflict {
+                    target: VPathRepr::from("/dst/a.txt"),
+                    existing_is_dir: false,
+                    existing_size: 12,
+                }),
+            })),
+            query_result_job_errors: QueryResult::JobErrors(JobErrorWindow {
+                errors: vec![JobError {
+                    path: VPathRepr::from("/dst/b.txt"),
+                    reason: "permission denied".into(),
+                }],
+                total: 1,
+            }),
+            query_result_job_queued: QueryResult::JobQueued(JobId::new(5)),
+            job_submission: JobSubmission::Copy {
+                sources: vec![VPathRepr::from("/a.txt")],
+                destination: VPathRepr::from("/dst"),
+            },
+            event_job: Event::JobUpdated {
+                job: JobId::new(3),
+                generation: 9,
+            },
             event: Event::ListingUpdated {
                 pane: PaneSide::Right,
                 tab: TabId::new(7),
@@ -1180,6 +1485,190 @@ mod tests {
         assert_eq!(
             round_tripped, surface,
             "every field of the public API surface must survive a JSON round trip unchanged"
+        );
+    }
+
+    /// A job event carries identity and staleness, and nothing a consumer
+    /// could not recover by asking.
+    ///
+    /// Structural, on the serialised wire form rather than on the type: the
+    /// rule is about what crosses the boundary, and a field added later would
+    /// cross it whether or not anyone remembered this rule existed.
+    #[test]
+    fn a_job_event_carries_no_progress_and_no_item_content() {
+        let event = Event::JobUpdated {
+            job: JobId::new(42),
+            generation: 17,
+        };
+        let text = serde_json::to_string(&event).expect("events serialise");
+
+        for forbidden in [
+            "rows", "items", "path", "paths", "error", "bytes", "progress", "reason", "target",
+        ] {
+            assert!(
+                !text.contains(forbidden),
+                "a job event must not carry `{forbidden}`: a consumer that \
+                 missed this event has to be able to catch up by querying, and \
+                 a number carried only here would make the stream \
+                 load-bearing. Got {text}"
+            );
+        }
+        assert!(
+            text.contains("42") && text.contains("17"),
+            "and it must carry enough to name the job and date the view: {text}"
+        );
+    }
+
+    /// Everything a job event omits is available by asking. Checked against
+    /// the *type*, so a field that moved out of `JobInfo` would fail here.
+    #[test]
+    fn everything_a_job_event_omits_is_present_in_the_query_result() {
+        let info = JobInfo {
+            id: JobId::new(42),
+            verb: "copy".into(),
+            state: JobState::Running,
+            progress: JobProgress {
+                items_done: 4,
+                items_total: 10,
+                bytes_done: 4096,
+                bytes_total: 40960,
+            },
+            generation: 17,
+            failure_count: 2,
+            skipped: 1,
+            parked_on: None,
+        };
+        let text = serde_json::to_string(&info).expect("serialises");
+        for expected in [
+            "items_done",
+            "bytes_done",
+            "failure_count",
+            "skipped",
+            "state",
+        ] {
+            assert!(
+                text.contains(expected),
+                "a consumer that missed every event recovers by querying, so \
+                 `{expected}` must be here: {text}"
+            );
+        }
+    }
+
+    /// `Ask` is not an answer. A decision type that could carry it would let a
+    /// frontend resolve a parked job by parking it again.
+    #[test]
+    fn a_conflict_decision_cannot_be_ask() {
+        let decisions = [
+            ConflictDecision::Overwrite,
+            ConflictDecision::Skip,
+            ConflictDecision::Rename,
+            ConflictDecision::Fail,
+        ];
+        for decision in decisions {
+            let text = serde_json::to_string(&decision).expect("serialises");
+            assert_ne!(text, "\"Ask\"");
+            assert_ne!(decision.as_policy(), ConflictPolicy::Ask);
+        }
+        assert!(
+            serde_json::from_str::<ConflictDecision>("\"Ask\"").is_err(),
+            "`Ask` must not even deserialise into a decision"
+        );
+    }
+
+    /// Every job command and query is plain data with no process-local
+    /// reference — the rule that keeps a socket possible between core and
+    /// frontend (ADR-0004), checked on the hardest case it has faced.
+    #[test]
+    fn the_whole_conflict_protocol_is_plain_data() {
+        let asked = QueryResult::Job(Some(JobInfo {
+            id: JobId::new(1),
+            verb: "copy".into(),
+            state: JobState::AwaitingDecision,
+            progress: JobProgress::default(),
+            generation: 3,
+            failure_count: 0,
+            skipped: 0,
+            parked_on: Some(JobConflict {
+                target: VPathRepr::from("/dst/a.txt"),
+                existing_is_dir: false,
+                existing_size: 9,
+            }),
+        }));
+        let answered = Command::ResolveConflict {
+            job: JobId::new(1),
+            decision: ConflictDecision::Overwrite,
+            apply_to_all: true,
+        };
+
+        // Both halves survive a round trip through text, which is the only
+        // property a socket needs and a callback could never have.
+        let question = serde_json::to_string(&asked).expect("serialises");
+        let answer = serde_json::to_string(&answered).expect("serialises");
+        assert_eq!(
+            serde_json::from_str::<QueryResult>(&question).expect("round trip"),
+            asked
+        );
+        assert_eq!(
+            serde_json::from_str::<Command>(&answer).expect("round trip"),
+            answered
+        );
+    }
+
+    /// `apply_to_all` and `error` default, so a minimal frontend can send the
+    /// common case without knowing the fields exist.
+    #[test]
+    fn the_optional_job_fields_default_to_the_conservative_choice() {
+        let resolve: Command =
+            serde_json::from_str(r#"{"ResolveConflict":{"job":1,"decision":"Skip"}}"#)
+                .expect("deserialises without apply_to_all");
+        assert_eq!(
+            resolve,
+            Command::ResolveConflict {
+                job: JobId::new(1),
+                decision: ConflictDecision::Skip,
+                apply_to_all: false,
+            },
+            "an omitted apply_to_all must mean *this one*, never *all of them*"
+        );
+
+        let submit: Command = serde_json::from_str(
+            r#"{"SubmitJob":{"submission":{"Mkdir":{"path":"/a"}},"conflict":"Fail"}}"#,
+        )
+        .expect("deserialises without an error policy");
+        assert!(matches!(
+            submit,
+            Command::SubmitJob {
+                error: ErrorPolicy::Continue,
+                ..
+            }
+        ));
+    }
+
+    /// A job errors query must carry an explicit `len`, exactly as
+    /// `ListWindow` does: ADR-0002 applies to jobs too.
+    #[test]
+    fn job_errors_requires_an_explicit_len() {
+        let missing = r#"{"JobErrors":{"job":1,"offset":0}}"#;
+        let err = serde_json::from_str::<Query>(missing)
+            .expect_err("JobErrors without `len` must fail to deserialize");
+        assert!(
+            err.to_string().contains("len") || err.to_string().contains("missing field"),
+            "expected a missing-field error mentioning len, got: {err}"
+        );
+    }
+
+    /// There is no `ConflictPolicy::default()`.
+    ///
+    /// Pinned on the wire as well as in the engine: a default is how "a job
+    /// never silently overwrites" erodes, and a `#[serde(default)]` on the
+    /// field would reintroduce it without anyone editing the enum.
+    #[test]
+    fn a_submission_must_state_its_conflict_policy() {
+        let missing = r#"{"SubmitJob":{"submission":{"Mkdir":{"path":"/a"}}}}"#;
+        assert!(
+            serde_json::from_str::<Command>(missing).is_err(),
+            "a submission with no conflict policy must be refused, not \
+             defaulted into one"
         );
     }
 

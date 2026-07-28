@@ -5,7 +5,7 @@
 //! the rest of the crate speaks, and keeping them free of I/O is what lets the
 //! pre-scan, the runner and the journal each be tested without the other two.
 
-use helm_api::JobId;
+use helm_api::{ConflictPolicy, ErrorPolicy, JobId, JobState};
 use helm_vfs::{FileType, VPath};
 use serde::{Deserialize, Serialize};
 
@@ -58,77 +58,15 @@ impl JobRequest {
     }
 }
 
-/// What to do when a destination already exists.
-///
-/// Deliberately **no `Default`**. `ARCHITECTURE.md` §5.4 requires that a job
-/// never silently overwrites, and the way that promise erodes is a default
-/// that quietly does more (overwrite) or less (skip) than the caller meant.
-/// Every submitter states this, and a submitter that has no opinion has not
-/// thought about it yet.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ConflictPolicy {
-    /// Park the job and wait for a decision. Correct for an interactive
-    /// frontend; a caller that cannot answer will park forever, which is
-    /// visible as a parked job rather than hidden as a hang.
-    Ask,
-    /// Replace the existing destination.
-    Overwrite,
-    /// Leave the destination alone and record the item as skipped.
-    Skip,
-    /// Write beside it under a deterministically derived name.
-    Rename,
-    /// Record the item as failed and touch nothing.
-    Fail,
-}
-
-/// What a caller answers a parked job with.
-///
-/// The four resolutions, and deliberately **not** [`ConflictPolicy`]: `Ask` is
-/// not an answer, and a type that could carry it would let a frontend resolve
-/// a parked job by parking it again.
-///
-/// Plain data by construction. The engine cannot ask — there may be a socket
-/// between it and whoever could answer (ADR-0004) — so a decision arrives the
-/// same way any other command does, naming the job it settles.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ConflictDecision {
-    /// Replace the existing destination.
-    Overwrite,
-    /// Leave it alone and record the item as skipped.
-    Skip,
-    /// Write beside it under a deterministically derived name.
-    Rename,
-    /// Record the item as failed and touch nothing.
-    Fail,
-}
-
-impl ConflictDecision {
-    /// The policy that behaves the way this decision says.
-    pub fn as_policy(self) -> ConflictPolicy {
-        match self {
-            Self::Overwrite => ConflictPolicy::Overwrite,
-            Self::Skip => ConflictPolicy::Skip,
-            Self::Rename => ConflictPolicy::Rename,
-            Self::Fail => ConflictPolicy::Fail,
-        }
-    }
-}
-
-/// What to do when an item fails for a reason that is not a conflict.
-///
-/// This one *does* have a default, and the asymmetry with [`ConflictPolicy`]
-/// is deliberate: continuing past a failure is what a file manager has always
-/// done — one unreadable file out of three hundred should not abandon the
-/// other two hundred and ninety-nine — and the outcome stays visible because
-/// the job ends in a terminal state that says errors occurred.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub enum ErrorPolicy {
-    /// Record the failure and carry on with the remaining items.
-    #[default]
-    Continue,
-    /// Stop the job at the first failure.
-    Stop,
-}
+// `ConflictPolicy`, `ConflictDecision`, `ErrorPolicy` and `JobState` live in
+// `helm-api` and are re-exported from this crate's root.
+//
+// Shared rather than mirrored because they carry no engine internals — only
+// the choices a caller makes and the states a caller reads — so a pair of
+// parallel types would exist solely to be converted between. `SortKey` is
+// mirrored instead, and the difference is instructive: `helm-core` would have
+// to take a serde dependency to share its version, while `helm-ops` already
+// has one for the journal.
 
 /// A submitted job: what was asked for, and how it should behave.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -152,52 +90,6 @@ impl JobSpec {
     pub fn with_error_policy(mut self, policy: ErrorPolicy) -> Self {
         self.error_policy = policy;
         self
-    }
-}
-
-/// Where a job is in its life.
-///
-/// The two completed variants are separate on purpose. A caller that cannot
-/// tell "finished" from "finished, having skipped four files it could not
-/// read" will report success for both, and the second is the one a user needs
-/// to hear about.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum JobState {
-    /// Accepted, scanned, not yet started.
-    Queued,
-    /// A worker is executing its items.
-    Running,
-    /// Stopped at an item boundary at the caller's request; resumable.
-    Paused,
-    /// Stopped on a collision the policy did not settle; waiting for a
-    /// decision to arrive as a command.
-    AwaitingDecision,
-    /// Every item succeeded.
-    Completed,
-    /// Every item was attempted; at least one failed or was skipped.
-    CompletedWithErrors,
-    /// The job stopped before attempting every item.
-    Failed,
-    /// Stopped at the caller's request; the remaining items were not started.
-    Cancelled,
-}
-
-impl JobState {
-    /// True once the job will not change state again on its own.
-    pub fn is_terminal(self) -> bool {
-        matches!(
-            self,
-            Self::Completed | Self::CompletedWithErrors | Self::Failed | Self::Cancelled
-        )
-    }
-
-    /// True for the one terminal state that means "nothing went wrong".
-    ///
-    /// The single place the clean/not-clean question is answered, so a caller
-    /// cannot get it right for `Completed` and wrong for
-    /// [`Self::CompletedWithErrors`] by writing the match itself.
-    pub fn is_clean_success(self) -> bool {
-        matches!(self, Self::Completed)
     }
 }
 
@@ -466,51 +358,6 @@ mod tests {
 
     fn vp(path: &str) -> VPath {
         VPath::parse(path).expect("valid test path")
-    }
-
-    #[test]
-    fn exactly_four_states_are_terminal() {
-        let all = [
-            JobState::Queued,
-            JobState::Running,
-            JobState::Paused,
-            JobState::AwaitingDecision,
-            JobState::Completed,
-            JobState::CompletedWithErrors,
-            JobState::Failed,
-            JobState::Cancelled,
-        ];
-        let terminal: Vec<_> = all.iter().filter(|s| s.is_terminal()).copied().collect();
-        assert_eq!(
-            terminal,
-            vec![
-                JobState::Completed,
-                JobState::CompletedWithErrors,
-                JobState::Failed,
-                JobState::Cancelled
-            ]
-        );
-    }
-
-    /// The distinction the whole two-variant design exists for.
-    #[test]
-    fn completed_with_errors_is_terminal_but_not_a_clean_success() {
-        assert!(JobState::CompletedWithErrors.is_terminal());
-        assert!(!JobState::CompletedWithErrors.is_clean_success());
-        assert!(JobState::Completed.is_clean_success());
-        assert_ne!(JobState::Completed, JobState::CompletedWithErrors);
-    }
-
-    #[test]
-    fn no_non_terminal_state_claims_a_clean_success() {
-        for state in [
-            JobState::Queued,
-            JobState::Running,
-            JobState::Paused,
-            JobState::AwaitingDecision,
-        ] {
-            assert!(!state.is_clean_success(), "{state:?} is not finished");
-        }
     }
 
     /// The asymmetry between the two policies, pinned so that adding a

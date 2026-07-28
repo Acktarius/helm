@@ -21,7 +21,9 @@ use helm_vfs::{
     DeleteMode, FileType, RenameOptions, StagingTag, VPath, VfsError, VfsProvider, WriteOptions,
 };
 
-use crate::job::{Collision, ConflictPolicy, ItemAction, PlanItem};
+use helm_api::ConflictPolicy;
+
+use crate::job::{Collision, ItemAction, PlanItem};
 
 /// What a caller has asked a running job to do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

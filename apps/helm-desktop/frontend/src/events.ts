@@ -17,9 +17,23 @@ import type { Event as CoreEvent } from "./generated/api";
 /** Must match `EVENT_CHANNEL` in `src/events.rs`. */
 const CHANNEL = "helm://listing";
 
-/** The tab an event concerns, whichever variant it is. */
-export function affectedTab(event: CoreEvent): number {
-  return "ListingUpdated" in event ? event.ListingUpdated.tab : event.ListingInvalidated.tab;
+/**
+ * The tab an event concerns, or `null` when it concerns no tab at all.
+ *
+ * The wire gained a third variant — `JobUpdated`, from the operation queue —
+ * and this narrowing stopped compiling the moment it did. That is the drift
+ * trap working as designed (ADR-0018): the frontend cannot quietly go on
+ * believing in a two-variant union.
+ *
+ * A job event is *not* a listing event and must not be answered by refetching
+ * a tab. It returns `null`, and the caller ignores it: this shell has no queue
+ * UI until Phase 3B, and inventing one here would mean rendering state the
+ * event stream is the only source of.
+ */
+export function affectedTab(event: CoreEvent): number | null {
+  if ("ListingUpdated" in event) return event.ListingUpdated.tab;
+  if ("ListingInvalidated" in event) return event.ListingInvalidated.tab;
+  return null;
 }
 
 /**
@@ -34,6 +48,7 @@ export async function onListingInvalidated(
   onInvalidated: (tab: number) => void,
 ): Promise<UnlistenFn> {
   return listen<CoreEvent>(CHANNEL, (message) => {
-    onInvalidated(affectedTab(message.payload));
+    const tab = affectedTab(message.payload);
+    if (tab !== null) onInvalidated(tab);
   });
 }

@@ -175,6 +175,16 @@ fn handle_command_core(
         }
         Command::SetFilter { pattern } => workspace.quick_filter(&pattern),
         Command::Execute { id, args } => registry.dispatch(workspace, &id, args),
+
+        // The job surface exists on the wire before the workspace holds an
+        // engine to answer it with. Refused explicitly rather than accepted
+        // and dropped: a caller that submitted a copy and got `Ok` back would
+        // have every reason to believe files were moving.
+        Command::SubmitJob { .. }
+        | Command::PauseJob { .. }
+        | Command::ResumeJob { .. }
+        | Command::CancelJob { .. }
+        | Command::ResolveConflict { .. } => Err(CoreError::NoEngine),
     }
 }
 
@@ -224,6 +234,7 @@ fn handle_query_core(
             let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
             Ok(QueryResult::Workspace(workspace_snapshot(workspace)))
         }
+        Query::Jobs | Query::Job { .. } | Query::JobErrors { .. } => Err(CoreError::NoEngine),
         Query::Commands { query } => Ok(QueryResult::Commands(commands_snapshot(
             registry,
             keymap,

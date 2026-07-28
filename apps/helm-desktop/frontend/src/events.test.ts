@@ -32,3 +32,28 @@ describe("reading an invalidation event", () => {
     }
   });
 });
+
+describe("a job event is not a listing event", () => {
+  // The wire gained `JobUpdated` when the operation queue landed, and this
+  // narrowing stopped compiling — which is the drift trap working (ADR-0018).
+  // What it must not do is start refetching a tab because *something*
+  // happened: a job event names no tab, and answering it by re-querying one
+  // would be a guess.
+  it("concerns no tab", () => {
+    expect(affectedTab({ JobUpdated: { job: 3, generation: 9 } })).toBeNull();
+  });
+
+  it("does not reach a listing subscriber", () => {
+    const seen: number[] = [];
+    const forward = (event: Parameters<typeof affectedTab>[0]) => {
+      const tab = affectedTab(event);
+      if (tab !== null) seen.push(tab);
+    };
+
+    forward({ ListingUpdated: { pane: "left", tab: 1, generation: 1, total: 4 } });
+    forward({ JobUpdated: { job: 3, generation: 9 } });
+    forward({ ListingInvalidated: { pane: "right", tab: 2 } });
+
+    expect(seen).toEqual([1, 2]);
+  });
+});

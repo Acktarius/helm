@@ -119,6 +119,12 @@ fn opening_a_workspace_produces_listing_events() {
     for event in &events {
         match event {
             Event::ListingUpdated { .. } | Event::ListingInvalidated { .. } => {}
+            // The shell has no engine behind it until Phase 3B, so a job
+            // event cannot reach here — matched rather than wildcarded so
+            // that when one can, this test has to say what it expects.
+            Event::JobUpdated { .. } => {
+                panic!("a navigator shell has no jobs to report")
+            }
         }
     }
 }
@@ -142,6 +148,7 @@ fn a_directory_change_produces_an_event_for_that_tab() {
             Event::ListingUpdated { tab: t, .. } | Event::ListingInvalidated { tab: t, .. } => {
                 *t == tab
             }
+            Event::JobUpdated { .. } => false,
         })
     });
 
@@ -149,6 +156,7 @@ fn a_directory_change_produces_an_event_for_that_tab() {
         events.iter().any(|event| match event {
             Event::ListingUpdated { tab: t, .. } | Event::ListingInvalidated { tab: t, .. } =>
                 *t == tab,
+            Event::JobUpdated { .. } => false,
         }),
         "a change under the watched directory must invalidate that tab; saw {events:?}"
     );

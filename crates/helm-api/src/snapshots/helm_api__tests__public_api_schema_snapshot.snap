@@ -11,11 +11,17 @@ expression: rendered
     "command",
     "error",
     "event",
+    "event_job",
+    "job_submission",
     "path",
     "query",
     "query_result_chord_resolution",
     "query_result_commands",
     "query_result_hotlist",
+    "query_result_job",
+    "query_result_job_errors",
+    "query_result_job_queued",
+    "query_result_jobs",
     "query_result_window",
     "query_result_workspace",
     "row",
@@ -31,6 +37,12 @@ expression: rendered
     "event": {
       "$ref": "#/definitions/Event"
     },
+    "event_job": {
+      "$ref": "#/definitions/Event"
+    },
+    "job_submission": {
+      "$ref": "#/definitions/JobSubmission"
+    },
     "path": {
       "type": "string"
     },
@@ -44,6 +56,18 @@ expression: rendered
       "$ref": "#/definitions/QueryResult"
     },
     "query_result_hotlist": {
+      "$ref": "#/definitions/QueryResult"
+    },
+    "query_result_job": {
+      "$ref": "#/definitions/QueryResult"
+    },
+    "query_result_job_errors": {
+      "$ref": "#/definitions/QueryResult"
+    },
+    "query_result_job_queued": {
+      "$ref": "#/definitions/QueryResult"
+    },
+    "query_result_jobs": {
       "$ref": "#/definitions/QueryResult"
     },
     "query_result_window": {
@@ -205,6 +229,13 @@ expression: rendered
           "enum": [
             "NoWorkspace"
           ]
+        },
+        {
+          "description": "A job command or query arrived at a core with no operation engine.",
+          "type": "string",
+          "enum": [
+            "NoEngine"
+          ]
         }
       ]
     },
@@ -358,6 +389,139 @@ expression: rendered
             }
           },
           "additionalProperties": false
+        },
+        {
+          "description": "Queue a file operation. The response names the job; the work happens on a worker and is followed through [`Query::Job`].",
+          "type": "object",
+          "required": [
+            "SubmitJob"
+          ],
+          "properties": {
+            "SubmitJob": {
+              "type": "object",
+              "required": [
+                "conflict",
+                "submission"
+              ],
+              "properties": {
+                "conflict": {
+                  "$ref": "#/definitions/ConflictPolicy"
+                },
+                "error": {
+                  "default": "Continue",
+                  "allOf": [
+                    {
+                      "$ref": "#/definitions/ErrorPolicy"
+                    }
+                  ]
+                },
+                "submission": {
+                  "$ref": "#/definitions/JobSubmission"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Ask a running job to stop at the next boundary. Resumable.",
+          "type": "object",
+          "required": [
+            "PauseJob"
+          ],
+          "properties": {
+            "PauseJob": {
+              "type": "object",
+              "required": [
+                "job"
+              ],
+              "properties": {
+                "job": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Let a paused job continue from where it stopped.",
+          "type": "object",
+          "required": [
+            "ResumeJob"
+          ],
+          "properties": {
+            "ResumeJob": {
+              "type": "object",
+              "required": [
+                "job"
+              ],
+              "properties": {
+                "job": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Stop a job for good. Items already completed stay completed.",
+          "type": "object",
+          "required": [
+            "CancelJob"
+          ],
+          "properties": {
+            "CancelJob": {
+              "type": "object",
+              "required": [
+                "job"
+              ],
+              "properties": {
+                "job": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Settle the collision a job is parked on.\n\nThe whole reason the conflict protocol is shaped this way: the engine cannot ask, because there may be a socket between it and whoever could answer (ADR-0004). So the question is a state a caller reads and the answer is an ordinary command — which also means a parked job outlives the frontend that parked it, where a callback would have died with it.",
+          "type": "object",
+          "required": [
+            "ResolveConflict"
+          ],
+          "properties": {
+            "ResolveConflict": {
+              "type": "object",
+              "required": [
+                "decision",
+                "job"
+              ],
+              "properties": {
+                "apply_to_all": {
+                  "default": false,
+                  "type": "boolean"
+                },
+                "decision": {
+                  "$ref": "#/definitions/ConflictDecision"
+                },
+                "job": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
         }
       ]
     },
@@ -392,6 +556,75 @@ expression: rendered
           "type": "string"
         }
       }
+    },
+    "ConflictDecision": {
+      "description": "What a caller answers a parked job with.\n\nDeliberately not [`ConflictPolicy`]: `Ask` is not an answer, and a type that could carry it would let a frontend resolve a parked job by parking it again.",
+      "type": "string",
+      "enum": [
+        "Overwrite",
+        "Skip",
+        "Rename",
+        "Fail"
+      ]
+    },
+    "ConflictPolicy": {
+      "description": "What to do when a destination already exists.\n\nNo `Default`: `ARCHITECTURE.md` §5.4 requires that a job never silently overwrites, and a default is how that erodes.",
+      "oneOf": [
+        {
+          "description": "Park the job and wait for a decision.",
+          "type": "string",
+          "enum": [
+            "Ask"
+          ]
+        },
+        {
+          "description": "Replace the existing destination.",
+          "type": "string",
+          "enum": [
+            "Overwrite"
+          ]
+        },
+        {
+          "description": "Leave it alone and record the item as skipped.",
+          "type": "string",
+          "enum": [
+            "Skip"
+          ]
+        },
+        {
+          "description": "Write beside it under a deterministically derived name.",
+          "type": "string",
+          "enum": [
+            "Rename"
+          ]
+        },
+        {
+          "description": "Record the item as failed and touch nothing.",
+          "type": "string",
+          "enum": [
+            "Fail"
+          ]
+        }
+      ]
+    },
+    "ErrorPolicy": {
+      "description": "What to do when an item fails for a reason that is not a conflict.",
+      "oneOf": [
+        {
+          "description": "Record the failure and carry on with the remaining items.",
+          "type": "string",
+          "enum": [
+            "Continue"
+          ]
+        },
+        {
+          "description": "Stop the job at the first failure.",
+          "type": "string",
+          "enum": [
+            "Stop"
+          ]
+        }
+      ]
     },
     "Event": {
       "description": "Subscription events pushed from core to frontends.\n\nEvery variant carries the `pane`/`tab` it originated from (Task 7.6) — the same tab addressing [`Query::ListWindow`] uses, so a consumer never has to disambiguate by path. Both variants are strictly invalidation- shaped: neither carries any data a consumer couldn't recover by re-issuing `Query::ListWindow` for the named tab, which is what keeps a missed event recoverable (ADR-0004) — see `helm_core::dispatch`'s event-recovery test.",
@@ -461,6 +694,35 @@ expression: rendered
             }
           },
           "additionalProperties": false
+        },
+        {
+          "description": "A job changed. Carries identity and a monotonic counter and **nothing else** — no progress numbers, no item list, no error text.\n\nThe same rule the listing events follow, for the same reason: a consumer that misses this must be able to catch up by asking. A progress figure carried only in an event would make the event stream load-bearing, and ADR-0004 requires that it never is.",
+          "type": "object",
+          "required": [
+            "JobUpdated"
+          ],
+          "properties": {
+            "JobUpdated": {
+              "type": "object",
+              "required": [
+                "generation",
+                "job"
+              ],
+              "properties": {
+                "generation": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                },
+                "job": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
         }
       ]
     },
@@ -479,6 +741,300 @@ expression: rendered
           "type": "string"
         }
       }
+    },
+    "JobConflict": {
+      "description": "The collision a job is parked on.",
+      "type": "object",
+      "required": [
+        "existing_is_dir",
+        "existing_size",
+        "target"
+      ],
+      "properties": {
+        "existing_is_dir": {
+          "description": "Whether what is in the way is a directory — replacing a file and replacing a directory are not the same decision.",
+          "type": "boolean"
+        },
+        "existing_size": {
+          "description": "Its size, so a frontend can show what is about to be lost.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "target": {
+          "description": "Where the job wanted to write.",
+          "type": "string"
+        }
+      }
+    },
+    "JobError": {
+      "description": "One item that did not succeed.",
+      "type": "object",
+      "required": [
+        "path",
+        "reason"
+      ],
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        }
+      }
+    },
+    "JobErrorWindow": {
+      "description": "A bounded window over a job's recorded failures, with the total beside it so a caller can page and still show a count.",
+      "type": "object",
+      "required": [
+        "errors",
+        "total"
+      ],
+      "properties": {
+        "errors": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/JobError"
+          }
+        },
+        "total": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        }
+      }
+    },
+    "JobInfo": {
+      "description": "Everything a caller can learn about one job in a bounded payload.\n\nBounded is the point (ADR-0002): a job over a hundred thousand entries answers this query with the same number of bytes as a job over one. The failures themselves come through [`Query::JobErrors`], which is windowed.",
+      "type": "object",
+      "required": [
+        "failure_count",
+        "generation",
+        "id",
+        "progress",
+        "skipped",
+        "state",
+        "verb"
+      ],
+      "properties": {
+        "failure_count": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "generation": {
+          "description": "Monotonic, bumped on every observable change. A consumer compares it with the last one it saw to know whether its view is stale — which is what makes a missed [`Event::JobUpdated`] recoverable.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "id": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "parked_on": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/JobConflict"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "progress": {
+          "$ref": "#/definitions/JobProgress"
+        },
+        "skipped": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "state": {
+          "$ref": "#/definitions/JobState"
+        },
+        "verb": {
+          "description": "A short label — `\"copy\"`, `\"move\"` — for a queue listing.",
+          "type": "string"
+        }
+      }
+    },
+    "JobProgress": {
+      "description": "How far a job has got. Four counters, no derived percentage: a frontend that wants one can divide, and a wire that carried one would have to decide what to report when the total is zero.",
+      "type": "object",
+      "required": [
+        "bytes_done",
+        "bytes_total",
+        "items_done",
+        "items_total"
+      ],
+      "properties": {
+        "bytes_done": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "bytes_total": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "items_done": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "items_total": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        }
+      }
+    },
+    "JobState": {
+      "description": "Where a job is in its life.\n\nThe two completed variants are separate on purpose: a caller that cannot tell \"finished\" from \"finished, having skipped four files it could not read\" will report success for both, and the second is the one a user needs to hear about.",
+      "type": "string",
+      "enum": [
+        "Queued",
+        "Running",
+        "Paused",
+        "AwaitingDecision",
+        "Completed",
+        "CompletedWithErrors",
+        "Failed",
+        "Cancelled"
+      ]
+    },
+    "JobSubmission": {
+      "description": "What a caller is asking the queue to do.\n\nOne variant per thing a person can mean. A move's destination is a *directory* to move into; a rename's is the new path itself.",
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "Copy"
+          ],
+          "properties": {
+            "Copy": {
+              "type": "object",
+              "required": [
+                "destination",
+                "sources"
+              ],
+              "properties": {
+                "destination": {
+                  "type": "string"
+                },
+                "sources": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "Move"
+          ],
+          "properties": {
+            "Move": {
+              "type": "object",
+              "required": [
+                "destination",
+                "sources"
+              ],
+              "properties": {
+                "destination": {
+                  "type": "string"
+                },
+                "sources": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "Delete"
+          ],
+          "properties": {
+            "Delete": {
+              "type": "object",
+              "required": [
+                "recursive",
+                "targets"
+              ],
+              "properties": {
+                "recursive": {
+                  "type": "boolean"
+                },
+                "targets": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "Rename"
+          ],
+          "properties": {
+            "Rename": {
+              "type": "object",
+              "required": [
+                "from",
+                "to"
+              ],
+              "properties": {
+                "from": {
+                  "type": "string"
+                },
+                "to": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "Mkdir"
+          ],
+          "properties": {
+            "Mkdir": {
+              "type": "object",
+              "required": [
+                "path"
+              ],
+              "properties": {
+                "path": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
     },
     "PaneSide": {
       "description": "Which pane a pane-targeted value refers to.\n\nMoved here from `helm-core` (Phase 2, group 7): it already appeared inside command argument payloads that cross the wire as JSON (e.g. `nav.open_in_other_pane`'s pane argument), so its schema was always part of the public surface even before `helm-api` had a copy of its own. `helm-core` re-exports this one definition (`pub use helm_api::PaneSide`) instead of keeping a second, parallel type with a boundary conversion — see the group-7 report for the reasoning.",
@@ -623,6 +1179,71 @@ expression: rendered
             }
           },
           "additionalProperties": false
+        },
+        {
+          "description": "Every job the queue holds, oldest first. Bounded by job count, never by the size of any job (ADR-0002) — see [`JobInfo`].",
+          "type": "string",
+          "enum": [
+            "Jobs"
+          ]
+        },
+        {
+          "description": "One job's state. `None` in the result when no such job exists.",
+          "type": "object",
+          "required": [
+            "Job"
+          ],
+          "properties": {
+            "Job": {
+              "type": "object",
+              "required": [
+                "job"
+              ],
+              "properties": {
+                "job": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "A bounded window over one job's recorded failures.\n\n`len` is required, exactly as it is for `ListWindow`: a job over a hundred thousand entries must not be able to answer with a hundred thousand errors.",
+          "type": "object",
+          "required": [
+            "JobErrors"
+          ],
+          "properties": {
+            "JobErrors": {
+              "type": "object",
+              "required": [
+                "job",
+                "len",
+                "offset"
+              ],
+              "properties": {
+                "job": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                },
+                "len": {
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0.0
+                },
+                "offset": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
         }
       ]
     },
@@ -696,6 +1317,70 @@ expression: rendered
           "properties": {
             "ChordResolution": {
               "$ref": "#/definitions/ChordResolution"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Answers [`Query::Jobs`].",
+          "type": "object",
+          "required": [
+            "Jobs"
+          ],
+          "properties": {
+            "Jobs": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/JobInfo"
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Answers [`Query::Job`] — `None` when the id names no job.",
+          "type": "object",
+          "required": [
+            "Job"
+          ],
+          "properties": {
+            "Job": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/JobInfo"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Answers [`Query::JobErrors`].",
+          "type": "object",
+          "required": [
+            "JobErrors"
+          ],
+          "properties": {
+            "JobErrors": {
+              "$ref": "#/definitions/JobErrorWindow"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Answers [`Command::SubmitJob`], naming the job that was queued.\n\nA command that produces a value is unusual here, and deliberate: a caller that could not learn the id would have to guess which of the queue's jobs was its own.",
+          "type": "object",
+          "required": [
+            "JobQueued"
+          ],
+          "properties": {
+            "JobQueued": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0.0
             }
           },
           "additionalProperties": false

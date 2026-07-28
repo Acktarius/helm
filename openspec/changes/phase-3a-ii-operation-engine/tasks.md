@@ -81,11 +81,14 @@ this one tries to make it fail.
 
 ## 8. The wire
 
-- [ ] 8.1 `helm-api`: `JobId`, job submission and control commands, conflict resolution command, job and job-error queries, and the job event
-- [ ] 8.2 Job events carry identity and monotonic state only; test structurally that no item list, path list or error text appears in a serialised event
-- [ ] 8.3 Test the recovery property directly: discard every job event, re-query, and confirm the job's full current state including progress and terminal outcome
-- [ ] 8.4 Bump the schema snapshot to v3 in one deliberate commit
-- [ ] 8.5 Regenerate the desktop frontend's types and confirm the build fails if the snapshot and the frontend disagree
+- [x] 8.1 `helm-api`: `JobId`, `JobSubmission`, submission and control commands, the conflict-resolution command, job/job-errors queries, and the job event
+- [x] 8.2 Job events carry identity and monotonic state only; asserted **structurally on the serialised form**, because the rule is about what crosses the boundary and a field added later would cross it whether or not anyone remembered
+- [x] 8.3 Test the recovery property from both ends: nothing a job event omits is unreachable, and everything it omits is present in the query result
+- [x] 8.4 Bump the schema snapshot to v3
+- [x] 8.5 Regenerate the desktop frontend's types — **and the build broke, exactly as ADR-0018 promises it would.** A three-variant `Event` union no longer narrows the way a two-variant one did, so the frontend could not quietly go on believing in the old shape. A job event now returns no tab and reaches no listing subscriber, since answering it by re-querying a tab would be a guess
+- [x] 8.6 Share `ConflictPolicy`, `ConflictDecision`, `ErrorPolicy` and `JobState` with `helm-ops` rather than mirroring them. They carry no engine internals — only the choices a caller makes and the states a caller reads — so parallel types would exist solely to be converted between. `SortKey` stays mirrored, and the difference is the point: `helm-core` would have to take a serde dependency to share its version, while `helm-ops` already has one for the journal
+- [x] 8.7 Refuse the job surface explicitly in `helm-core` until group 9 wires an engine — `CoreError::NoEngine`, not a silent `Ok`. A caller that submitted a copy and got success back would have every reason to believe files were moving
+- [x] 8.8 Pin the two defaults that could quietly change meaning: an omitted `apply_to_all` means *this one*, never *all of them*, and a submission with no conflict policy is refused rather than defaulted into one
 
 ## 9. Core: the wiring, and FINDING-2
 

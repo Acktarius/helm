@@ -37,9 +37,9 @@ use helm_api::JobId;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{OpsError, Result};
-use crate::job::{
-    ConflictDecision, ConflictPolicy, ErrorPolicy, ItemAction, JobRequest, JobState, PlanItem,
-};
+use helm_api::{ConflictDecision, ConflictPolicy, ErrorPolicy, JobState};
+
+use crate::job::{ItemAction, JobRequest, PlanItem};
 
 /// Journal format version, written as the first record.
 ///

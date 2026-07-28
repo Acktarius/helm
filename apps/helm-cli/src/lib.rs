@@ -1062,6 +1062,15 @@ pub fn run_watch_local(os_path: &Path, take: Option<u64>) -> Result<(), CliError
                 // today; matched explicitly so a future change that made it
                 // reachable here is a compile error, not a silent drop.
             }
+            Some(Event::JobUpdated { job, generation }) => {
+                // The compile error this arm answers is the one the comment
+                // above predicted: a second event variant arrived, and the
+                // exhaustive match turned it into a build failure rather than
+                // a `--take N` that silently never reaches N.
+                println!("JobUpdated job={} generation={generation}", job.get());
+                io::stdout().flush()?;
+                printed += 1;
+            }
             None => {
                 // `to_api_event` returns `None` for a `WorkspaceEvent` kind
                 // with no wire representation — currently none exist

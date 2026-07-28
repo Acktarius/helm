@@ -39,10 +39,8 @@ mod runner;
 
 pub use engine::{Engine, FailureWindow, ItemFailure, JobEvent, JobSummary, Progress};
 pub use error::{OpsError, Result};
-pub use job::{
-    Collision, ConflictDecision, ConflictPolicy, ErrorPolicy, ItemAction, Job, JobRequest, JobSpec,
-    JobState, Plan, PlanItem, ScanError,
-};
+pub use helm_api::{ConflictDecision, ConflictPolicy, ErrorPolicy, JobState};
+pub use job::{Collision, ItemAction, Job, JobRequest, JobSpec, Plan, PlanItem, ScanError};
 pub use journal::{replay, Journal, Recovered, RecoveredJob};
 pub use plan::scan;
 pub use runner::{

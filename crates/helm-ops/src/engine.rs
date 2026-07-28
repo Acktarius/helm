@@ -35,7 +35,9 @@ use helm_api::JobId;
 use helm_vfs::{StagingTag, VfsError, VfsProvider};
 
 use crate::error::{OpsError, Result};
-use crate::job::{Collision, ConflictDecision, ConflictPolicy, JobSpec, JobState, PlanItem};
+use helm_api::{ConflictDecision, ConflictPolicy, JobState};
+
+use crate::job::{Collision, JobSpec, PlanItem};
 use crate::journal::{ItemOutcome, Journal};
 use crate::runner::{execute, Control, ControlState, Executed, ItemContext};
 
@@ -795,7 +797,7 @@ fn run_job(shared: Arc<Shared>, id: u64) {
                         path: item.target().display(),
                         error,
                     });
-                    if record.spec.error_policy == crate::job::ErrorPolicy::Stop {
+                    if record.spec.error_policy == helm_api::ErrorPolicy::Stop {
                         record.state = JobState::Failed;
                         stop = true;
                     }
