@@ -39,8 +39,8 @@ mod runner;
 pub use engine::{Engine, FailureWindow, ItemFailure, JobEvent, JobSummary, Progress};
 pub use error::{OpsError, Result};
 pub use job::{
-    Collision, ConflictPolicy, ErrorPolicy, ItemAction, Job, JobRequest, JobSpec, JobState, Plan,
-    PlanItem, ScanError,
+    Collision, ConflictDecision, ConflictPolicy, ErrorPolicy, ItemAction, Job, JobRequest, JobSpec,
+    JobState, Plan, PlanItem, ScanError,
 };
 pub use plan::scan;
 pub use runner::{

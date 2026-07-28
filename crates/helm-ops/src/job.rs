@@ -80,6 +80,39 @@ pub enum ConflictPolicy {
     Fail,
 }
 
+/// What a caller answers a parked job with.
+///
+/// The four resolutions, and deliberately **not** [`ConflictPolicy`]: `Ask` is
+/// not an answer, and a type that could carry it would let a frontend resolve
+/// a parked job by parking it again.
+///
+/// Plain data by construction. The engine cannot ask — there may be a socket
+/// between it and whoever could answer (ADR-0004) — so a decision arrives the
+/// same way any other command does, naming the job it settles.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConflictDecision {
+    /// Replace the existing destination.
+    Overwrite,
+    /// Leave it alone and record the item as skipped.
+    Skip,
+    /// Write beside it under a deterministically derived name.
+    Rename,
+    /// Record the item as failed and touch nothing.
+    Fail,
+}
+
+impl ConflictDecision {
+    /// The policy that behaves the way this decision says.
+    pub fn as_policy(self) -> ConflictPolicy {
+        match self {
+            Self::Overwrite => ConflictPolicy::Overwrite,
+            Self::Skip => ConflictPolicy::Skip,
+            Self::Rename => ConflictPolicy::Rename,
+            Self::Fail => ConflictPolicy::Fail,
+        }
+    }
+}
+
 /// What to do when an item fails for a reason that is not a conflict.
 ///
 /// This one *does* have a default, and the asymmetry with [`ConflictPolicy`]

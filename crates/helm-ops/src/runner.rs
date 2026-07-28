@@ -238,6 +238,7 @@ fn execute_create_dir(item: &PlanItem, ctx: &ItemContext<'_>) -> Executed {
     // An explicit new-directory job: anything already at the name is a
     // collision, including another directory. The user asked for a *new* one.
     if let Some(found) = occupant(ctx.provider, item.target()) {
+        let occupied_by_directory = matches!(found.existing, FileType::Dir);
         return match resolve(ctx, item.target(), found) {
             Resolution::Skip => Executed::Skipped,
             Resolution::Park(found) => Executed::Parked(found),
@@ -248,13 +249,30 @@ fn execute_create_dir(item: &PlanItem, ctx: &ItemContext<'_>) -> Executed {
                 Ok(()) => Executed::Done { bytes: 0 },
                 Err(err) => Executed::Failed(err),
             },
-            // Overwriting a directory would mean discarding whatever is inside
-            // it, which is not something a policy flag may buy — the same
-            // position `VfsProvider::rename` takes. The caller deletes it
-            // explicitly or does not.
-            Resolution::Proceed => Executed::Failed(VfsError::AlreadyExists {
-                path: item.target().display(),
-            }),
+            Resolution::Proceed => {
+                // Replacing a *directory* would discard whatever is inside it,
+                // which is not something a policy flag may buy — the same
+                // position `VfsProvider::rename` takes about an overwrite. The
+                // caller deletes it explicitly or does not.
+                //
+                // Replacing a *file* is exactly what the caller asked for, and
+                // refusing it here — as this did until the every-kind sweep
+                // pointed it out — made `Overwrite` mean two different things
+                // depending on which action reached the destination.
+                if occupied_by_directory {
+                    return Executed::Failed(VfsError::AlreadyExists {
+                        path: item.target().display(),
+                    });
+                }
+                match ctx
+                    .provider
+                    .delete(item.target(), DeleteMode::Single)
+                    .and_then(|()| ctx.provider.mkdir(item.target()))
+                {
+                    Ok(()) => Executed::Done { bytes: 0 },
+                    Err(err) => Executed::Failed(err),
+                }
+            }
         };
     }
     match ctx.provider.mkdir(item.target()) {

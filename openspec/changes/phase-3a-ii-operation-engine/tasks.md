@@ -44,12 +44,14 @@
 
 ## 5. Conflict policy
 
-- [ ] 5.1 Implement all five policies; test each against an existing destination and assert what the destination holds afterwards, not what the engine reported
-- [ ] 5.2 Park on `Ask`: transition to awaiting-decision, record the conflict, and stay there
-- [ ] 5.3 Resolve by plain data — a job id plus a decision — with no closure, channel or process-local reference anywhere in the path
-- [ ] 5.4 Apply-to-all binds the remainder of that job only; test a second concurrent job with `Ask` still parks
-- [ ] 5.5 Deterministic rename resolution with a documented rule; test the same collision twice yields the documented first and second alternatives, and the pre-existing entry is untouched
-- [ ] 5.6 Prove the absolute: a test that runs every operation kind against every policy over existing destinations and fails if any combination writes without authorisation
+- [x] 5.1 Implement all five policies; test each against an existing destination and assert what the destination holds afterwards, not what the engine reported
+- [x] 5.2 Park on `Ask`: transition to awaiting-decision, record the conflict, and stay there
+- [x] 5.3 Resolve by plain data — `ConflictDecision` plus a job id — with no closure, channel or process-local reference anywhere in the path. `ConflictDecision` is deliberately **not** `ConflictPolicy`: `Ask` is not an answer, and a type that could carry it would let a frontend resolve a parked job by parking it again
+- [x] 5.4 Apply-to-all binds the remainder of that job only; test a second concurrent job with `Ask` still parks. Both jobs are submitted **before** the decision, because a leak cannot reach a record that does not exist yet
+- [x] 5.5 Deterministic rename resolution with a documented rule; test the same collision twice yields the documented first and second alternatives, and the pre-existing entry is untouched
+- [x] 5.6 The absolute, exhaustively: every operation kind against every policy over an occupied destination, failing if any combination writes without authorisation. **It found two real gaps.** `mkdir` onto an existing *file* refused even under `Overwrite`, because the refusal had been written for directories and applied to everything — so `Overwrite` meant two different things depending on which action reached the destination. And the sweep needed a third answer beyond "these bytes" — a copied tree legitimately replaces a file with a *directory* under `Overwrite`, which no byte comparison can express
+- [x] 5.7 Declare the one authorised exception rather than omitting it: a directory destination is never discarded, not even under `Overwrite`, matching `VfsProvider::rename`. Tested against an **empty** directory, because a populated one is protected by the provider's own refusal and the test would pass against an engine that tried and failed
+- [x] 5.8 Mutation-verify: 12 mutations, each caught by a named test. Two survived on non-discriminating fixtures — one where the second job was submitted after the decision it was meant to be immune to, one where the provider's own refusal masked the mutation
 
 ## 6. The journal
 

@@ -35,7 +35,7 @@ use helm_api::JobId;
 use helm_vfs::{StagingTag, VfsError, VfsProvider};
 
 use crate::error::{OpsError, Result};
-use crate::job::{Collision, JobSpec, JobState, PlanItem};
+use crate::job::{Collision, ConflictDecision, ConflictPolicy, JobSpec, JobState, PlanItem};
 use crate::runner::{execute, Control, ControlState, Executed, ItemContext};
 
 /// Lock a mutex, recovering the inner value even if a prior panic poisoned it.
@@ -127,6 +127,14 @@ struct JobRecord {
     failures: Vec<ItemFailure>,
     skipped: u64,
     parked_on: Option<(String, Collision)>,
+    /// A decision that applies to the next item only, then clears.
+    once: Option<ConflictDecision>,
+    /// A decision that applies to every remaining collision in this job.
+    ///
+    /// Scoped to the job on purpose: "apply to all" means all of *this*
+    /// operation, not everything the queue does afterwards, and it does not
+    /// reach back to items already resolved.
+    for_the_rest: Option<ConflictDecision>,
     generation: u64,
     /// True while a worker thread is executing this job, so a resume does not
     /// start a second one.
@@ -256,6 +264,8 @@ impl Engine {
             control: Control::default(),
             skipped: 0,
             parked_on: None,
+            once: None,
+            for_the_rest: None,
             generation: 1,
             running: false,
         };
@@ -290,6 +300,46 @@ impl Engine {
                 });
             }
             record.control.resume();
+            record.state = JobState::Queued;
+        }
+        self.start_ready();
+        Ok(())
+    }
+
+    /// Settle the collision a job is parked on and let it continue.
+    ///
+    /// `apply_to_all` binds every *later* collision in this job to the same
+    /// decision. It does not reach other jobs, and it does not reach back to
+    /// items already resolved.
+    ///
+    /// # Errors
+    ///
+    /// [`OpsError::InvalidRequest`] if the job does not exist or is not parked
+    /// — answering a question nobody asked is a caller bug, and silently
+    /// accepting it would hide a frontend that had lost track of which job it
+    /// was talking about.
+    pub fn resolve_conflict(
+        &self,
+        id: JobId,
+        decision: ConflictDecision,
+        apply_to_all: bool,
+    ) -> Result<()> {
+        {
+            let mut jobs = lock(&self.shared.jobs);
+            let record = jobs
+                .get_mut(&id.get())
+                .ok_or_else(|| Self::unknown_job(id))?;
+            if record.state != JobState::AwaitingDecision {
+                return Err(OpsError::InvalidRequest {
+                    message: format!("{id} is {:?}, not awaiting a decision", record.state),
+                });
+            }
+            if apply_to_all {
+                record.for_the_rest = Some(decision);
+            } else {
+                record.once = Some(decision);
+            }
+            record.parked_on = None;
             record.state = JobState::Queued;
         }
         self.start_ready();
@@ -472,12 +522,12 @@ fn run_job(shared: Arc<Shared>, id: u64) {
                     .items
                     .get(record.cursor)
                     .cloned()
-                    .map(|item| (item, record.spec.clone(), record.cursor)),
+                    .map(|item| (item, effective_policy(record), record.cursor)),
                 _ => None,
             }
         };
 
-        let Some((item, spec, cursor)) = taken else {
+        let Some((item, policy, cursor)) = taken else {
             finish(&shared, id);
             return;
         };
@@ -530,7 +580,7 @@ fn run_job(shared: Arc<Shared>, id: u64) {
                 &item,
                 &ItemContext {
                     provider: &*shared.provider,
-                    policy: spec.conflict_policy,
+                    policy,
                     control,
                     progress: Some(&sink),
                     staging_tag: staging_tag_for(id, cursor),
@@ -547,6 +597,11 @@ fn run_job(shared: Arc<Shared>, id: u64) {
                 return;
             };
             let mut stop = false;
+            // The one-shot decision belongs to the item that has just run,
+            // whatever became of it. Leaving it set would silently answer the
+            // *next* collision with a decision the caller made about a
+            // different file.
+            record.once = None;
             match outcome {
                 Executed::Done { bytes } => {
                     record.cursor += 1;
@@ -614,6 +669,20 @@ fn run_job(shared: Arc<Shared>, id: u64) {
             return;
         }
     }
+}
+
+/// The policy this job's next item runs under.
+///
+/// A one-shot decision wins over an apply-to-all one, which wins over the
+/// policy the job was submitted with. The order matters: a caller that answers
+/// one collision individually after having said "apply to all" means the
+/// individual answer, and reading it the other way round would make the more
+/// specific instruction the one that is ignored.
+fn effective_policy(record: &JobRecord) -> ConflictPolicy {
+    record
+        .once
+        .or(record.for_the_rest)
+        .map_or(record.spec.conflict_policy, ConflictDecision::as_policy)
 }
 
 /// How many of an item's bytes the within-item sink did *not* already report.
