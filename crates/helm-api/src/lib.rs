@@ -81,6 +81,48 @@ impl TabId {
     }
 }
 
+/// Opaque, stable identity for one queued file operation.
+///
+/// The same shape as [`TabId`], and for the same reason: a caller **names** a
+/// job and never holds one. That is what lets the queue live in another
+/// process — a handle could not cross a socket, and ADR-0004 keeps that
+/// topology open.
+///
+/// Minted by `helm_ops::Engine` from a monotonic counter and never reused
+/// within one queue. Unlike a `TabId`, a `JobId` outlives the process that
+/// created it: the queue is journaled, so an id read back after a restart
+/// still names the same job.
+///
+/// Lives here rather than in `helm-ops` so that the wire types carrying it —
+/// job commands, queries and events — need no conversion, exactly as
+/// `helm-core` mints `TabId`s that `Query::ListWindow` carries unchanged.
+/// `helm-api` depends on nothing internal (P2), so every real construction
+/// happens on the engine's side of the boundary.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(transparent)]
+pub struct JobId(u64);
+
+impl JobId {
+    /// Construct a `JobId` from its raw numeric value.
+    pub fn new(id: u64) -> Self {
+        Self(id)
+    }
+
+    /// The raw numeric value — for error messages, journal records and debug
+    /// rendering; not meant to be interpreted (see the type's doc comment).
+    pub fn get(self) -> u64 {
+        self.0
+    }
+}
+
+impl std::fmt::Display for JobId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "job {}", self.0)
+    }
+}
+
 /// Which pane a pane-targeted value refers to.
 ///
 /// Moved here from `helm-core` (Phase 2, group 7): it already appeared

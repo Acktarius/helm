@@ -1505,6 +1505,10 @@ dependencies = [
 name = "helm-ops"
 version = "0.1.0"
 dependencies = [
+ "helm-api",
+ "helm-testkit",
+ "helm-vfs",
+ "tempfile",
  "thiserror 2.0.19",
 ]
 

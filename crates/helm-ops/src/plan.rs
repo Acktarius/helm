@@ -1,0 +1,381 @@
+//! The pre-scan: turning a request into an ordered list of items.
+//!
+//! Runs before a job starts, and answers two questions the runner should not
+//! have to: **what** will this touch, in **what order**, and what is already
+//! sitting where it would land.
+//!
+//! # What the scan is not
+//!
+//! It is not authority. Between the scan and the write, another process — or
+//! another Helm job — can create the destination the scan found free. So the
+//! collisions recorded here are an *optimisation*: they let a frontend resolve
+//! most decisions up front instead of parking once per file. The runner checks
+//! again at write time regardless, and a design that trusted this snapshot
+//! would be a time-of-check-to-time-of-use hole with a user's file on the far
+//! side of it.
+//!
+//! # Symlinks are never walked through
+//!
+//! Recursion happens only into [`FileType::Dir`], never into a symlink that
+//! points at one. For a delete that is not a nicety: walking a symlinked
+//! directory would remove the contents of whatever it aimed at, somewhere
+//! else entirely on the disk. It also makes symlink cycles a non-issue rather
+//! than a depth limit.
+
+use helm_vfs::{FileType, ListOptions, VPath, VfsProvider};
+
+use crate::error::{OpsError, Result};
+use crate::job::{Collision, JobRequest, JobSpec, Plan, PlanItem, ScanError};
+
+/// Build the plan for `spec` by walking the filesystem through `provider`.
+///
+/// # Errors
+///
+/// [`OpsError::InvalidRequest`] when the request cannot mean anything — an
+/// empty source list, or a destination that is not an existing directory.
+/// Everything else that goes wrong on a *particular* path is recorded as a
+/// [`ScanError`] and the scan carries on, because one unreadable subdirectory
+/// must not stop a job from planning the other four hundred entries.
+pub fn scan(provider: &dyn VfsProvider, spec: &JobSpec) -> Result<Plan> {
+    let mut items = Vec::new();
+    let mut errors = Vec::new();
+
+    match &spec.request {
+        JobRequest::Copy {
+            sources,
+            destination,
+        } => {
+            require_sources(sources)?;
+            require_directory(provider, destination)?;
+            for source in sources {
+                scan_copy(provider, source, destination, &mut items, &mut errors);
+            }
+        }
+        JobRequest::Move {
+            sources,
+            destination,
+        } => {
+            require_sources(sources)?;
+            require_directory(provider, destination)?;
+            for source in sources {
+                scan_move(provider, source, destination, &mut items, &mut errors);
+            }
+        }
+        JobRequest::Delete { targets, recursive } => {
+            require_sources(targets)?;
+            for target in targets {
+                scan_delete(provider, target, *recursive, &mut items, &mut errors);
+            }
+        }
+        JobRequest::Rename { from, to } => match provider.metadata(from) {
+            Ok(meta) => {
+                let mut item = PlanItem::move_entry(from.clone(), to.clone(), meta.size);
+                if let Some(collision) = look_for_collision(provider, to) {
+                    item = item.with_collision(collision);
+                }
+                items.push(item);
+            }
+            Err(error) => errors.push(ScanError {
+                path: from.clone(),
+                error,
+            }),
+        },
+        JobRequest::Mkdir { path } => {
+            let mut item = PlanItem::create_dir(path.clone());
+            if let Some(collision) = look_for_collision(provider, path) {
+                item = item.with_collision(collision);
+            }
+            items.push(item);
+        }
+    }
+
+    Ok(Plan::new(items, errors))
+}
+
+fn require_sources(sources: &[VPath]) -> Result<()> {
+    if sources.is_empty() {
+        return Err(OpsError::InvalidRequest {
+            message: "a job needs at least one source".to_owned(),
+        });
+    }
+    Ok(())
+}
+
+/// A copy or move destination must be an existing directory.
+///
+/// Checked once, up front, rather than discovered per item: `write` never
+/// creates a parent (that is `mkdir -p`, a decision the caller makes), so a
+/// missing destination would otherwise fail every item in the job
+/// individually and bury the one thing that was actually wrong.
+fn require_directory(provider: &dyn VfsProvider, destination: &VPath) -> Result<()> {
+    let meta = provider
+        .metadata(destination)
+        .map_err(|error| OpsError::InvalidRequest {
+            message: format!(
+                "destination {}: {error} — it must already exist",
+                destination.display()
+            ),
+        })?;
+    if !meta.is_dir() {
+        return Err(OpsError::InvalidRequest {
+            message: format!("destination {} is not a directory", destination.display()),
+        });
+    }
+    Ok(())
+}
+
+/// `parent` with `source`'s last segment appended.
+fn child_of(parent: &VPath, source: &VPath) -> Option<VPath> {
+    let name = source.segments().last()?;
+    let mut path = parent.clone();
+    path.push(name.clone());
+    Some(path)
+}
+
+/// What is already at `path`, if anything.
+///
+/// A failure to stat is read as "nothing there": the only thing this
+/// influences is whether the plan warns about a collision up front, and the
+/// runner re-checks anyway. Reporting a scan error for every non-existent
+/// destination — which is the normal case — would fill the plan with noise.
+fn look_for_collision(provider: &dyn VfsProvider, path: &VPath) -> Option<Collision> {
+    let meta = provider.metadata(path).ok()?;
+    Some(Collision {
+        existing: meta.file_type,
+        size: meta.size,
+    })
+}
+
+fn scan_copy(
+    provider: &dyn VfsProvider,
+    source: &VPath,
+    destination: &VPath,
+    items: &mut Vec<PlanItem>,
+    errors: &mut Vec<ScanError>,
+) {
+    let Some(target) = child_of(destination, source) else {
+        errors.push(ScanError {
+            path: source.clone(),
+            error: helm_vfs::VfsError::InvalidInput {
+                message: "a provider root cannot be copied by name".to_owned(),
+            },
+        });
+        return;
+    };
+    let meta = match provider.metadata(source) {
+        Ok(meta) => meta,
+        Err(error) => {
+            errors.push(ScanError {
+                path: source.clone(),
+                error,
+            });
+            return;
+        }
+    };
+
+    if !meta.is_dir() {
+        items.push(with_collision(
+            provider,
+            PlanItem::copy_file(source.clone(), target.clone(), meta.size),
+            &target,
+        ));
+        return;
+    }
+
+    // Pre-order: a directory's own item is pushed before anything that lands
+    // inside it, which is the ordering `operation-engine`'s spec requires and
+    // the only one a provider can actually execute.
+    items.push(with_collision(
+        provider,
+        PlanItem::create_dir(target.clone()),
+        &target,
+    ));
+    // Source paired with where its contents are going. A delete walk carries
+    // only the source, so the two loops keep their own shapes rather than
+    // sharing one with a field that is always `Some` here and always `None`
+    // there — an `Option` that is never really optional is a branch no test
+    // can reach and no reader can trust.
+    let mut pending = vec![(source.clone(), target)];
+    while let Some((dir_source, dir_target)) = pending.pop() {
+        for entry in read_children(provider, &dir_source, errors) {
+            let mut child_source = dir_source.clone();
+            child_source.push(entry.name.clone());
+            let mut child_target = dir_target.clone();
+            child_target.push(entry.name.clone());
+
+            match entry.metadata.file_type {
+                FileType::Dir => {
+                    items.push(with_collision(
+                        provider,
+                        PlanItem::create_dir(child_target.clone()),
+                        &child_target,
+                    ));
+                    pending.push((child_source, child_target));
+                }
+                FileType::Symlink { target: link } => {
+                    // A symlink to a directory is refused rather than
+                    // followed: this VFS has no way to reproduce the link
+                    // itself, and copying *through* it would silently
+                    // duplicate a tree that lives somewhere else. A link to a
+                    // file is copied through, producing an ordinary file —
+                    // which is what `cp` does by default and what a user
+                    // dragging a file expects.
+                    if matches!(link, Some(helm_vfs::TargetKind::Dir)) {
+                        errors.push(ScanError {
+                            path: child_source,
+                            error: helm_vfs::VfsError::Unsupported {
+                                op: "copying a symlink to a directory",
+                            },
+                        });
+                    } else {
+                        items.push(with_collision(
+                            provider,
+                            PlanItem::copy_file(
+                                child_source,
+                                child_target.clone(),
+                                entry.metadata.size,
+                            ),
+                            &child_target,
+                        ));
+                    }
+                }
+                FileType::File => items.push(with_collision(
+                    provider,
+                    PlanItem::copy_file(child_source, child_target.clone(), entry.metadata.size),
+                    &child_target,
+                )),
+            }
+        }
+    }
+}
+
+/// A move is planned **shallowly**: one item per top-level source.
+///
+/// It may well be a rename, in which case the whole tree moves in one
+/// operation — and walking a hundred thousand entries to discover that they
+/// are about to move three bytes sideways would cost more than the move
+/// itself. A move that has to fall back to copy-then-delete expands into a
+/// sub-plan at the moment it finds out, which is also the first moment anyone
+/// could have known.
+fn scan_move(
+    provider: &dyn VfsProvider,
+    source: &VPath,
+    destination: &VPath,
+    items: &mut Vec<PlanItem>,
+    errors: &mut Vec<ScanError>,
+) {
+    let Some(target) = child_of(destination, source) else {
+        errors.push(ScanError {
+            path: source.clone(),
+            error: helm_vfs::VfsError::InvalidInput {
+                message: "a provider root cannot be moved by name".to_owned(),
+            },
+        });
+        return;
+    };
+    match provider.metadata(source) {
+        Ok(meta) => items.push(with_collision(
+            provider,
+            PlanItem::move_entry(source.clone(), target.clone(), meta.size),
+            &target,
+        )),
+        Err(error) => errors.push(ScanError {
+            path: source.clone(),
+            error,
+        }),
+    }
+}
+
+/// Post-order: everything beneath a directory is removed before the directory
+/// itself, so no step ever asks a provider to remove something that still has
+/// entries.
+///
+/// Built by walking pre-order and reversing. The reverse of a pre-order visit
+/// puts every child before its parent, which is exactly the property required
+/// — and it costs one `Vec::reverse` instead of a second traversal with a
+/// visited-marker stack.
+fn scan_delete(
+    provider: &dyn VfsProvider,
+    target: &VPath,
+    recursive: bool,
+    items: &mut Vec<PlanItem>,
+    errors: &mut Vec<ScanError>,
+) {
+    let meta = match provider.metadata(target) {
+        Ok(meta) => meta,
+        Err(error) => {
+            errors.push(ScanError {
+                path: target.clone(),
+                error,
+            });
+            return;
+        }
+    };
+
+    // A non-recursive delete plans exactly one item. If the directory turns
+    // out to be populated the provider refuses it, the item is recorded as
+    // failed, and nothing was removed — which is the same outcome a scan-time
+    // check would produce, without a second way to decide the same question.
+    if !meta.is_dir() || !recursive {
+        items.push(PlanItem::remove(target.clone(), meta.size));
+        return;
+    }
+
+    let mut pre_order = vec![PlanItem::remove(target.clone(), meta.size)];
+    let mut pending = vec![target.clone()];
+    while let Some(dir) = pending.pop() {
+        for entry in read_children(provider, &dir, errors) {
+            let mut child = dir.clone();
+            child.push(entry.name.clone());
+            pre_order.push(PlanItem::remove(child.clone(), entry.metadata.size));
+            // Only a real directory is descended into. A symlink pointing at
+            // one is removed as the link it is; following it would delete
+            // somebody else's files.
+            if matches!(entry.metadata.file_type, FileType::Dir) {
+                pending.push(child);
+            }
+        }
+    }
+    pre_order.reverse();
+    items.append(&mut pre_order);
+}
+
+/// Children of `dir`, with per-entry failures recorded rather than raised.
+fn read_children(
+    provider: &dyn VfsProvider,
+    dir: &VPath,
+    errors: &mut Vec<ScanError>,
+) -> Vec<helm_vfs::DirEntry> {
+    let stream = match provider.list(dir, ListOptions::default()) {
+        Ok(stream) => stream,
+        Err(error) => {
+            errors.push(ScanError {
+                path: dir.clone(),
+                error,
+            });
+            return Vec::new();
+        }
+    };
+    let mut entries = Vec::new();
+    for item in stream {
+        match item {
+            Ok(entry) => entries.push(entry),
+            Err(error) => errors.push(ScanError {
+                path: dir.clone(),
+                error,
+            }),
+        }
+    }
+    // Sorted so a plan is reproducible: `read_dir` order is not stable across
+    // filesystems or runs, and a plan that permutes between runs makes every
+    // downstream assertion about item order untestable.
+    entries.sort_by(|a, b| a.name.as_os_str().cmp(b.name.as_os_str()));
+    entries
+}
+
+fn with_collision(provider: &dyn VfsProvider, item: PlanItem, target: &VPath) -> PlanItem {
+    match look_for_collision(provider, target) {
+        Some(collision) => item.with_collision(collision),
+        None => item,
+    }
+}

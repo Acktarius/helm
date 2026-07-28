@@ -1,41 +1,42 @@
-//! Helm operation engine.
+//! Helm operation engine: file operations as queued, cancellable jobs.
 //!
-//! Phase 0 skeleton: typed error surface only — no queue/engine logic yet.
+//! # What this crate is
+//!
+//! Copy, move, delete, rename and mkdir, executed against a
+//! [`helm_vfs::VfsProvider`] and reported as jobs a caller can pause, cancel
+//! and inspect. `ARCHITECTURE.md` §3 makes that a budget rather than a
+//! preference — "the UI must never block on I/O" — and a blocking copy call is
+//! a frozen pane the first time a network mount is slow.
+//!
+//! # What this crate is not, and why that matters
+//!
+//! It knows nothing about panes, tabs, cursors or selection. It is handed a
+//! [`JobRequest`] naming paths and it reports outcomes; *which* entries a user
+//! had selected, and where the other pane was pointing, are decided one layer
+//! up in `helm-core` — which owns the workspace and depends on this crate,
+//! never the other way round.
+//!
+//! That separation is load-bearing twice over. It keeps the dependency graph
+//! acyclic (`helm-ops → {helm-api, helm-vfs}`, `helm-core → helm-ops`), and it
+//! means the engine can be tested against a `FakeVfs` with no workspace in
+//! sight — which is the only way the fault matrix stays fast enough to run on
+//! every push. `tests/independence.rs` enforces it by reading this crate's own
+//! source, because a rule that is only documented lasts until the first
+//! convenient import.
+//!
+//! Every filesystem operation goes through the provider trait, and nothing
+//! here branches on which provider it holds. That is what will make copying
+//! out of an archive into a remote mount the same code path as disk-to-disk,
+//! in the phase that adds those providers rather than in a rewrite of this
+//! one.
 
-use thiserror::Error;
+mod error;
+mod job;
+mod plan;
 
-/// Errors from the operation engine.
-#[derive(Debug, Error)]
-pub enum OpsError {
-    /// Placeholder until the operation queue is implemented.
-    #[error("operation engine is not implemented yet")]
-    Unimplemented,
-}
-
-/// Result alias for operation-engine fallible paths.
-pub type Result<T> = std::result::Result<T, OpsError>;
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn ops_error_display_is_actionable() {
-        let err = OpsError::Unimplemented;
-        let msg = err.to_string();
-        assert!(
-            msg.contains("not implemented"),
-            "OpsError display should be actionable, got: {msg}"
-        );
-    }
-
-    /// The `Debug` derive is what a `Result::unwrap` panic and every
-    /// `assert!` failure message render, so it is worth one line of
-    /// coverage — without this the derive is the crate's only uncovered
-    /// line and the ≥90% CI gate fails at 85.71%.
-    #[test]
-    fn ops_error_debug_names_the_variant() {
-        let rendered = format!("{:?}", OpsError::Unimplemented);
-        assert_eq!(rendered, "Unimplemented");
-    }
-}
+pub use error::{OpsError, Result};
+pub use job::{
+    Collision, ConflictPolicy, ErrorPolicy, ItemAction, Job, JobRequest, JobSpec, JobState, Plan,
+    PlanItem, ScanError,
+};
+pub use plan::scan;

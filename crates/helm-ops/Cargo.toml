@@ -6,6 +6,12 @@ description = "Helm operation engine (queue, progress, conflicts)"
 
 [dependencies]
 thiserror = { workspace = true }
+helm-api = { path = "../helm-api" }
+helm-vfs = { path = "../helm-vfs" }
+
+[dev-dependencies]
+helm-testkit = { path = "../helm-testkit" }
+tempfile = "3"
 
 [lints]
 workspace = true

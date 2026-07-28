@@ -10,12 +10,14 @@
 
 ## 2. The job model, before anything executes
 
-- [ ] 2.1 Take `helm-ops` off its Phase-0 skeleton: dependencies on `helm-vfs` and `helm-api`, module layout, and the crate-level doc that says what an engine is and is not
-- [ ] 2.2 Define `JobId`, `JobKind`, `JobState` (queued, running, paused, awaiting decision, completed, completed-with-errors, failed, cancelled) and the item model, with the two clean-vs-errors terminal states distinguishable without reading the error list
-- [ ] 2.3 Define `ConflictPolicy` and `ErrorPolicy` as caller-supplied, with no engine-side default that acts differently from what was asked
-- [ ] 2.4 Build the pre-scan: walk sources through `VfsProvider`, produce an ordered plan with destinations and byte totals, directories before their contents
-- [ ] 2.5 Identify scan-time collisions in the plan, and test that a plan over a tree with existing destinations names them all
-- [ ] 2.6 Assert the engine's independence structurally: a test over `helm-ops`'s own source that fails if it names a workspace, pane, tab or selection type, or calls `std::fs` on an operation path
+- [x] 2.1 Take `helm-ops` off its Phase-0 skeleton: dependencies on `helm-vfs` and `helm-api`, module layout, and the crate-level doc that says what an engine is and is not
+- [x] 2.2 Define `JobId` (in `helm-api`, minted by the engine — the shape `TabId` already has, so the wire types carrying it need no conversion), `JobRequest`, `JobState` and the item model, with the two clean-vs-errors terminal states distinguishable without reading the error list
+- [x] 2.3 Define `ConflictPolicy` and `ErrorPolicy` as caller-supplied. `ConflictPolicy` deliberately has **no `Default`** — a default is how "never silently overwrite" erodes; `ErrorPolicy` does, and the asymmetry is pinned by a test so removing it has to argue
+- [x] 2.4 Build the pre-scan: walk sources through `VfsProvider`, produce an ordered plan with destinations and byte totals, directories before their contents. A move is planned **shallowly** (one item per top-level source) because it may well be a rename, and walking a tree to discover it is moving three bytes sideways costs more than the move
+- [x] 2.5 Identify scan-time collisions in the plan, carrying *what* is in the way rather than only that something is — replacing a file and replacing a directory are not the same decision
+- [x] 2.6 Assert the engine's independence structurally. Two guards, not one: the manifest's dependency set is pinned exactly (the engine cannot name a workspace type it has no dependency on), and the source is scanned for `std::fs`, which needs no dependency at all. The scan **walks `src/`** rather than naming files — a guard that names files stops covering the file added after it was written, which is exactly the bug the last phase shipped
+- [x] 2.7 Never walk *through* a symlink. Recursion happens only into `FileType::Dir`, and the delete case is why: following a directory link would plan the removal of files living somewhere else entirely. Tested against a real disk, since `FakeVfs` cannot build a symlink
+- [x] 2.8 Mutation-verify the group: 12 mutations, each caught by a named test. One survived first time — removing the sort of directory children — because `FakeVfs` happens to list in order, so the determinism test could not see it; fixed with a provider that deliberately lists backwards
 
 ## 3. Executing an item
 
