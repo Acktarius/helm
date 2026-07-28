@@ -106,14 +106,16 @@ this one tries to make it fail.
 
 ## 10. The CLI, and the layering debt
 
-- [ ] 10.1 Re-point `write`, `read`, `mkdir`, `delete`, `rename` at the engine with **no change to their surface** — the exception was scoped so that discharging it is invisible to a user, and that is the test of the scoping
-- [ ] 10.2 Delete the layering-exception comment and add a test over the CLI's source that fails if any operation path calls a provider method directly
-- [ ] 10.3 Queue subcommands: copy, move, list the queue, show a job, pause, resume, cancel, resolve a conflict
-- [ ] 10.4 Foreground mode that waits for a terminal state and exits non-zero on anything but a clean completion, so a script can depend on it
-- [ ] 10.5 `--on-conflict` defaulting to fail; test that a conflict with no policy given leaves the existing destination unchanged and exits non-zero
-- [ ] 10.6 An explicit queue location; test that jobs submitted in one invocation are visible in the next
-- [ ] 10.7 Kill a foreground job mid-copy, run again against the same queue, and confirm it recovers with no partial destination and no leftover artefact
-- [ ] 10.8 Extend `e2e.json` to drive the whole loop against a real filesystem and record it with `forge e2e run`
+- [x] 10.1 Re-point `mkdir`, `delete` and `rename` at the engine with **no change to their surface** — the exception was scoped so that discharging it is invisible to a user, and that is the test of the scoping
+- [x] 10.2 **`write` and `read` stay on the provider, and the exception is narrowed rather than closed.** The engine's vocabulary is copy, move, delete, rename and mkdir; "take bytes from stdin and put them in a file" is none of those. They exist to exercise the *provider's* streaming write contract from a shell — which is what `--fail-after-bytes` is for — and inventing a `JobRequest::WriteBytes` to satisfy a comment would put a test affordance into the operation vocabulary permanently
+- [x] 10.3 One-shot subcommands run through a queue that lives only for that command, so they meet the same conflict policy, journal and recovery as anything else
+- [ ] 10.4 A source test pinning exactly which functions may reach a provider directly, so the narrowed exception cannot widen unnoticed
+- [ ] 10.5 Queue subcommands: copy, move, list the queue, show a job, pause, resume, cancel, resolve a conflict
+- [ ] 10.6 Foreground mode that waits for a terminal state and exits non-zero on anything but a clean completion — the `settle` helper exists and is used by the one-shot commands; what is missing is the subcommands that expose it
+- [ ] 10.7 `--on-conflict` defaulting to fail
+- [ ] 10.8 An explicit queue location surviving between invocations
+- [ ] 10.9 Kill a foreground job mid-copy, run again against the same queue, and confirm it recovers
+- [ ] 10.10 Extend `e2e.json` to drive the whole loop and record it with `forge e2e run`
 
 ## 11. The shell, the docs, and the gate
 
