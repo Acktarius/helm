@@ -67,6 +67,8 @@ pub enum Category {
     History,
     /// The directory hotlist (favorites).
     Hotlist,
+    /// File operations that go through the operation queue.
+    File,
     /// Cursor movement within the active view (up/down/first/last/paging/
     /// direct row). Distinct from `Navigation` the same way `History` is:
     /// it moves within the current listing rather than between

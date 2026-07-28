@@ -45,14 +45,13 @@ mod tab;
 
 pub mod commands;
 
-pub use events::{EventBus, TaggedEvent, WorkspaceEvent};
+pub use events::{EventBus, EventSubscription, TaggedEvent, WorkspaceEvent};
 pub use history::History;
 pub use hotlist::{Hotlist, HotlistEntry};
 pub use pane::PaneColumn;
 pub use tab::{Tab, TabId};
 
 use std::collections::HashMap;
-use std::sync::mpsc::Receiver;
 use std::sync::Arc;
 
 use helm_vfs::{MountTable, VPath};
@@ -117,6 +116,15 @@ pub struct Workspace {
     active_side: PaneSide,
     hotlist: Hotlist,
     bus: EventBus,
+    /// The operation queue, once a frontend has attached one.
+    ///
+    /// `Option` because a workspace is useful without it — every read-only
+    /// path, and every test that has no business starting worker threads,
+    /// runs with none. A job command arriving at a workspace with no engine
+    /// is refused with a typed error rather than silently accepted, since a
+    /// caller that submitted a copy and got success back would have every
+    /// reason to believe files were moving.
+    engine: Option<std::sync::Arc<helm_ops::Engine>>,
     /// Monotonic counter handing out every [`TabId`] this workspace ever
     /// assigns — never reused, even across tab closes (see [`TabId`]'s doc
     /// comment on why reuse would be a correctness hazard for the event
@@ -198,6 +206,7 @@ impl Workspace {
             hotlist: Hotlist::new(),
             mounts,
             bus,
+            engine: None,
             next_tab_id,
             size_jobs: HashMap::new(),
             clock,
@@ -243,10 +252,53 @@ impl Workspace {
         &self.hotlist
     }
 
-    /// The republished, pane/tab-tagged event stream — see [`events`]'s
-    /// module docs.
-    pub fn events(&self) -> &Receiver<TaggedEvent> {
-        self.bus.events()
+    /// Attach an operation queue, bridging its events onto this workspace's
+    /// bus.
+    ///
+    /// The engine reports to an in-process callback and knows nothing about
+    /// panes, tabs or this workspace; the bridge is one closure that tags its
+    /// events and sends them where every listing event already goes. That is
+    /// what puts both on **one** stream — two would mean every transport
+    /// interleaving and re-sequencing two independent sources to keep events
+    /// resumable (ADR-0004).
+    ///
+    /// Takes the engine by `Arc` because the frontend keeps its own handle:
+    /// `helm-cli`'s queue subcommands and the workspace's `file.*` commands
+    /// are two callers of one queue.
+    pub fn attach_engine(&mut self, engine: std::sync::Arc<helm_ops::Engine>) {
+        self.engine = Some(engine);
+    }
+
+    /// A sink that republishes an engine's events onto this workspace's bus.
+    ///
+    /// Handed to [`helm_ops::Engine::new`] or `open` at construction, before
+    /// the engine exists to be attached — which is why this is separate from
+    /// [`Self::attach_engine`] rather than part of it.
+    pub fn job_event_sink(&self) -> impl Fn(helm_ops::JobEvent) + Send + Sync + 'static {
+        let sender = self.bus.job_sender();
+        move |event| {
+            // A dead bus means the workspace is gone, which is not the
+            // engine's problem: it keeps working, and nobody is listening.
+            let _ = sender.send(TaggedEvent::Job {
+                job: event.job,
+                generation: event.generation,
+            });
+        }
+    }
+
+    /// The attached operation queue, if there is one.
+    pub fn engine(&self) -> Option<&std::sync::Arc<helm_ops::Engine>> {
+        self.engine.as_ref()
+    }
+
+    /// Take an owned subscription to this workspace's event stream.
+    ///
+    /// Replaces the borrowed `events()` this used to expose — see
+    /// [`EventSubscription`] for what that could not do and why it mattered
+    /// (FINDING-2). The returned handle can be moved to another thread and
+    /// blocked on there while commands and queries run here.
+    pub fn subscribe(&self) -> EventSubscription {
+        self.bus.subscribe()
     }
 
     /// Hand out a fresh, never-reused [`TabId`].

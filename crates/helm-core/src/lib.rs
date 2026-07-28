@@ -23,8 +23,8 @@ pub use keymap::{
 pub use listing::{list_window, EntryFlags, EntryId, ListingTable, RowRef, SortDirection, SortKey};
 pub use session::{DirectorySizeHandle, ListingSession, ListingUpdated};
 pub use workspace::{
-    commands::build_registry, EventBus, History, Hotlist, HotlistEntry, PaneColumn, Tab, TabId,
-    TaggedEvent, Workspace, WorkspaceEvent,
+    commands::build_registry, EventBus, EventSubscription, History, Hotlist, HotlistEntry,
+    PaneColumn, Tab, TabId, TaggedEvent, Workspace, WorkspaceEvent,
 };
 
 #[cfg(test)]

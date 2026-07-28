@@ -122,6 +122,7 @@ fn to_api_category(category: CoreCategory) -> ApiCategory {
         CoreCategory::Cursor => ApiCategory::Cursor,
         CoreCategory::Selection => ApiCategory::Selection,
         CoreCategory::Palette => ApiCategory::Palette,
+        CoreCategory::File => ApiCategory::File,
     }
 }
 
@@ -424,13 +425,18 @@ fn hotlist_snapshot(workspace: &Workspace) -> Vec<HotlistEntry> {
 /// variant with no wire representation stays a deliberate `None` here
 /// rather than forcing one onto the wire.
 pub fn to_api_event(tagged: TaggedEvent) -> Option<Event> {
-    match tagged.event {
-        WorkspaceEvent::Listing(update) => Some(Event::ListingUpdated {
-            pane: tagged.side,
-            tab: tagged.tab,
+    match tagged {
+        TaggedEvent::Listing {
+            side,
+            tab,
+            event: WorkspaceEvent::Listing(update),
+        } => Some(Event::ListingUpdated {
+            pane: side,
+            tab,
             generation: update.generation,
             total: update.total,
         }),
+        TaggedEvent::Job { job, generation } => Some(Event::JobUpdated { job, generation }),
     }
 }
 
@@ -1199,7 +1205,7 @@ mod dispatch_tests {
         use crate::session::ListingUpdated;
         use crate::workspace::WorkspaceEvent;
 
-        let tagged = TaggedEvent {
+        let tagged = TaggedEvent::Listing {
             side: PaneSide::Right,
             tab: TabId::new(9),
             event: WorkspaceEvent::Listing(ListingUpdated {

@@ -145,6 +145,16 @@ pub enum CoreError {
     /// files were moving.
     #[error("no operation engine is attached to this workspace")]
     NoEngine,
+    /// A file operation was dispatched with nothing selected and nothing
+    /// under the cursor.
+    ///
+    /// Refused rather than treated as "everything in this directory": a copy
+    /// that quietly meant the whole tree is a mistake nobody recovers from.
+    #[error("nothing is selected and no entry is under the cursor")]
+    NothingChosen,
+    /// The operation engine refused the request.
+    #[error("operation engine: {0}")]
+    Ops(String),
 }
 
 /// Result alias for core fallible paths.
@@ -251,6 +261,12 @@ fn classify(err: &CoreError) -> (helm_api::ApiErrorKind, Option<String>, Option<
             Some(index.to_string()),
             Some("choose an index within the current view"),
         ),
+        CoreError::NothingChosen => (
+            Kind::NothingChosen,
+            None,
+            Some("select an entry, or move the cursor onto one"),
+        ),
+        CoreError::Ops(_) => (Kind::Ops, None, None),
         CoreError::NoEngine => (
             Kind::NoEngine,
             None,

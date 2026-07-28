@@ -80,22 +80,31 @@ fn wait_for_listing(state: &ShellState, tab: TabId) -> WindowResult {
     }
 }
 
-/// Drain until `predicate` is satisfied or the deadline passes.
+/// Collect events from an owned subscription until `predicate` holds.
 ///
-/// Bounded polling rather than a sleep-then-check: a fixed sleep either
-/// flakes on a loaded machine or wastes time on a fast one, and this repo has
-/// paid for wall-clock assumptions before. The deadline is generous because
-/// it bounds a *failure*, never a success — a passing run returns as soon as
-/// the condition holds.
+/// Takes the subscription itself rather than reaching back into the shell: a
+/// consumer owns its stream now (FINDING-2), and a test that went on asking
+/// the shell to drain for it would be testing an API that no longer exists.
+///
+/// Bounded polling on the *predicate*, not on the channel — `try_recv` returns
+/// immediately, so the loop is about giving the filesystem time to produce an
+/// event rather than about giving the channel time to deliver one. The
+/// deadline bounds a failure; a passing run leaves as soon as the condition
+/// holds.
 fn drain_until(
-    state: &ShellState,
+    events: &helm_core::EventSubscription,
     deadline: Duration,
     mut predicate: impl FnMut(&[Event]) -> bool,
 ) -> Vec<Event> {
     let start = Instant::now();
     let mut seen = Vec::new();
     while start.elapsed() < deadline {
-        seen.extend(state.drain_events());
+        seen.extend(
+            events
+                .drain()
+                .into_iter()
+                .filter_map(helm_core::to_api_event),
+        );
         if predicate(&seen) {
             return seen;
         }
@@ -110,7 +119,9 @@ fn drain_until(
 #[test]
 fn opening_a_workspace_produces_listing_events() {
     let (state, _dir) = shell();
-    let events = drain_until(&state, Duration::from_secs(5), |seen| !seen.is_empty());
+    let events = drain_until(&state.subscribe(), Duration::from_secs(5), |seen| {
+        !seen.is_empty()
+    });
 
     assert!(
         !events.is_empty(),
@@ -138,12 +149,13 @@ fn a_directory_change_produces_an_event_for_that_tab() {
 
     // Let the initial enumeration settle so the events counted below are the
     // change's, not the opening's.
-    drain_until(&state, Duration::from_secs(5), |seen| !seen.is_empty());
-    let _ = state.drain_events();
+    let events = state.subscribe();
+    drain_until(&events, Duration::from_secs(5), |seen| !seen.is_empty());
+    let _ = events.drain();
 
     std::fs::write(dir.path().join("appeared.txt"), b"new").expect("write");
 
-    let events = drain_until(&state, Duration::from_secs(10), |seen| {
+    let events = drain_until(&events, Duration::from_secs(10), |seen| {
         seen.iter().any(|event| match event {
             Event::ListingUpdated { tab: t, .. } | Event::ListingInvalidated { tab: t, .. } => {
                 *t == tab
@@ -184,10 +196,11 @@ fn a_missed_event_is_recoverable_by_re_querying() {
     // deadline that gates failure, not success: the loop exits the moment the
     // re-query sees the change, so a passing run costs milliseconds rather
     // than waiting out the timeout.
+    let subscription = state.subscribe();
     let deadline = Instant::now() + Duration::from_secs(10);
     let mut after = window(&state, tab);
     while Instant::now() < deadline && !after.rows.iter().any(|row| row.name == "appeared.txt") {
-        let _discarded = state.drain_events();
+        let _discarded = subscription.drain();
         std::thread::sleep(Duration::from_millis(10));
         after = window(&state, tab);
     }
@@ -213,7 +226,9 @@ fn a_missed_event_is_recoverable_by_re_querying() {
 #[test]
 fn an_event_carries_no_row_content() {
     let (state, _dir) = shell();
-    let events = drain_until(&state, Duration::from_secs(5), |seen| !seen.is_empty());
+    let events = drain_until(&state.subscribe(), Duration::from_secs(5), |seen| {
+        !seen.is_empty()
+    });
     let event = events.first().expect("at least one event");
 
     let json = serde_json::to_value(event).expect("events serialise");

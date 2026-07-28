@@ -12,7 +12,7 @@
 use std::path::Path;
 use std::sync::Mutex;
 
-use helm_core::{build_registry, default_keymap, Keymap, Registry, Workspace};
+use helm_core::{build_registry, default_keymap, EventSubscription, Keymap, Registry, Workspace};
 use helm_vfs::{MountTable, VPath};
 
 use crate::error::ShellError;
@@ -82,36 +82,23 @@ impl ShellState {
 
     /// Take every event core has queued since the last call.
     ///
-    /// # Why this drains instead of blocking
+    /// Take an owned subscription to core's event stream.
     ///
-    /// See FINDING-2. `Workspace::events()` hands back
-    /// `&std::sync::mpsc::Receiver`, which is neither cloneable nor `Sync`
-    /// and borrows the workspace — so a thread cannot hold it and wait.
-    /// Blocking on `recv()` would mean holding the workspace borrow for the
-    /// whole wait, during which no command or query could run: the window
-    /// would be frozen between events.
+    /// This replaces `drain_events`, and the deletion is the point. That
+    /// method existed because `Workspace::events()` handed back a borrowed,
+    /// non-`Sync` receiver: a thread could not hold it and wait, so the pump
+    /// woke on a 16 ms interval and drained whatever had arrived. Its own doc
+    /// comment said it was a workaround and that closing the API gap would
+    /// delete it — FINDING-2, closed.
     ///
-    /// So the caller polls this on a short interval and this drains what has
-    /// arrived. It is polling, which is the shape the architecture avoids
-    /// everywhere else, and it is confined here so that fixing the API
-    /// upstream deletes this method rather than rippling.
+    /// The subscription owns its receiver half and moves to the pump thread,
+    /// which blocks there. Nothing polls, and no lock is held while waiting.
     ///
-    /// `try_recv` in a loop, never `recv`: the lock is held for the drain and
-    /// nothing else, so a burst of events costs one acquisition rather than
-    /// one per event.
-    pub fn drain_events(&self) -> Vec<helm_api::Event> {
-        let inner = lock(&self.inner);
-        let mut out = Vec::new();
-        while let Ok(tagged) = inner.workspace.events().try_recv() {
-            // `to_api_event` returns `None` for anything with no wire
-            // representation; such an event is not "dropped" in a way a
-            // consumer could miss, because every wire event is
-            // invalidation-shaped and recoverable by re-querying.
-            if let Some(event) = helm_core::to_api_event(tagged) {
-                out.push(event);
-            }
-        }
-        out
+    /// Not stored on `ShellState`: a `Receiver` is not `Sync`, which is the
+    /// type system saying the same thing the design does — the handle belongs
+    /// to the one thread that reads it, not to shared state.
+    pub fn subscribe(&self) -> EventSubscription {
+        lock(&self.inner).workspace.subscribe()
     }
 }
 

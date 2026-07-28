@@ -1023,14 +1023,14 @@ pub fn run_filter_local(
 pub fn run_watch_local(os_path: &Path, take: Option<u64>) -> Result<(), CliError> {
     let (ws, ctx) = open_workspace_pair(os_path)?;
     let target_tab = active_tab_id(&ws, &ctx, PaneSide::Left)?;
-    let events = ws.events();
+    let events = ws.subscribe();
 
     let mut printed: u64 = 0;
     loop {
         if take.is_some_and(|limit| printed >= limit) {
             return Ok(());
         }
-        let Ok(tagged) = events.recv() else {
+        let Some(tagged) = events.recv() else {
             // Sender-side disconnect: every tab's session (and its worker
             // threads) would have to be dropped for that, which can't
             // happen while `ws` is still alive in this stack frame — kept
@@ -1038,7 +1038,12 @@ pub fn run_watch_local(os_path: &Path, take: Option<u64>) -> Result<(), CliError
             // channel's `Err` should never crash a caller.
             return Ok(());
         };
-        if tagged.side != PaneSide::Left || tagged.tab != target_tab {
+        // A job event has no pane and no tab, so it passes this filter by
+        // having nothing to filter on — which is right: `watch` reports what
+        // the workspace bus carries, and the queue is now on it.
+        if tagged.tab().is_some_and(|tab| tab != target_tab)
+            || tagged.side().is_some_and(|side| side != PaneSide::Left)
+        {
             // The right pane's own (unaddressed, but genuinely live) watcher
             // on the same directory — see `active_tab_id`'s doc comment.
             continue;

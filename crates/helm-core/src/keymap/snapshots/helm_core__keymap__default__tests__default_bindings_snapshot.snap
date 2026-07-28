@@ -1,6 +1,5 @@
 ---
 source: crates/helm-core/src/keymap/default.rs
-assertion_line: 209
 expression: "lines.join(\"\\n\")"
 ---
 cursor.down -> Down
@@ -9,6 +8,11 @@ cursor.last -> End
 cursor.page_down -> PgDn
 cursor.page_up -> PgUp
 cursor.up -> Up
+file.copy -> F5
+file.delete_permanent -> Shift+Delete
+file.mkdir -> F7
+file.move -> F6
+file.rename -> Shift+F6
 hotlist.go -> Ctrl+D
 nav.enter -> Ctrl+PgDn
 nav.enter -> Enter

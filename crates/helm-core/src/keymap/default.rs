@@ -306,4 +306,61 @@ mod tests {
             serde_json::to_string_pretty(&entries).expect("registry snapshot must serialize");
         insta::assert_snapshot!(rendered);
     }
+
+    /// The Total Commander file-operation chords resolve.
+    #[test]
+    fn tc_file_operation_chords_resolve() {
+        let keymap = default_keymap().expect("load");
+        for (chord, id) in [
+            ("F5", "file.copy"),
+            ("F6", "file.move"),
+            ("Shift+F6", "file.rename"),
+            ("F7", "file.mkdir"),
+            ("Shift+Delete", "file.delete_permanent"),
+        ] {
+            assert_eq!(command_id(&resolve_one(&keymap, chord)), id, "{chord}");
+        }
+    }
+
+    /// `F8` and `Delete` stay unbound while there is no recycle bin.
+    ///
+    /// The one decision in this phase that cannot be taken back after a user
+    /// has made it. To a Total Commander user these two keys mean *delete to
+    /// the recycle bin* — recoverable, reflexive, pressed without looking —
+    /// and binding them to an unrecoverable delete would meet the letter of
+    /// §7.1 and invert its meaning. This test is what stops a later change
+    /// "completing the keymap" without noticing.
+    #[test]
+    fn the_delete_to_trash_chords_stay_unbound_until_trash_exists() {
+        let keymap = default_keymap().expect("load");
+        for chord in ["F8", "Delete"] {
+            assert_eq!(
+                resolve_one(&keymap, chord),
+                Resolution::Unbound,
+                "{chord} means *delete to the recycle bin* to a TC user, and \
+                 there is no recycle bin — an unbound key does nothing, which \
+                 is the honest outcome"
+            );
+        }
+    }
+
+    /// The only delete that exists is the permanent one, and it is bound at
+    /// exactly one chord.
+    #[test]
+    fn permanent_delete_is_bound_only_at_shift_delete() {
+        let keymap = default_keymap().expect("load");
+        let mut chords: Vec<String> = keymap
+            .bindings()
+            .filter(|(_, binding)| binding.command == "file.delete_permanent")
+            .map(|(sequence, _)| {
+                sequence
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            })
+            .collect();
+        chords.sort();
+        assert_eq!(chords, vec!["Shift+Delete".to_string()]);
+    }
 }

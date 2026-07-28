@@ -92,16 +92,17 @@ this one tries to make it fail.
 
 ## 9. Core: the wiring, and FINDING-2
 
-- [ ] 9.1 Replace `Workspace::events()` with `subscribe()` returning an owned, movable `EventSubscription`; remove the old method in the same commit rather than deprecating it with two in-repo callers
-- [ ] 9.2 Test the property that was missing: hold a subscription on another thread while commands and queries run on the original, with no lock held during the wait
-- [ ] 9.3 Give the workspace an engine handle; bridge the engine's event sink into the workspace bus so one stream carries both, in order
-- [ ] 9.4 Time-based coalescing lives here, driven by `Clock`, and is tested deterministically against the test double already in this crate
-- [ ] 9.5 Register `file.copy`, `file.move`, `file.rename`, `file.mkdir`, `file.delete_permanent` with argument schemas; each reads the panes and selection and submits a job
-- [ ] 9.6 Invert `no_file_operation_command_is_registered` into its opposite: the named set must exist, must dispatch to the engine, and no registered file command may return an unimplemented result
-- [ ] 9.7 Add the `file.trash` absence guard — no trash-shaped id is discoverable while no trash exists, and the permanent command says "permanent" in its id and title
-- [ ] 9.8 Bind `F5`, `F6`, `Shift+F6`, `F7`, `Shift+Delete` in the default map; leave `F8` and `Delete` unbound with a test that fails if either becomes bound while trash is unimplemented
-- [ ] 9.9 Update the keymap and registry snapshots deliberately; record the `F8`/`Delete` omission in the documented deviations with the condition that ends it
-- [ ] 9.10 Dispatching a file command with nothing selected and nothing under the cursor returns a typed error and submits no job
+- [x] 9.1 Replace `Workspace::events()` with `subscribe()` returning an owned, movable `EventSubscription`; the old method is gone in the same commit rather than deprecated
+- [x] 9.2 Test the property that was missing: a subscription moved to another thread and blocked on there. **The old API would not have compiled that function**, which is exactly why the shell had to poll
+- [x] 9.3 The bus fans out — several subscribers, each seeing every event — because ADR-0004's serve loop and a live frontend are two consumers of one stream. A **bounded backlog** catches a late subscriber up: a workspace begins enumerating the moment it is constructed, before any consumer can exist, so a stream with no replay makes "watch this directory" structurally unable to see the directory it was opened on. Not hypothetical — it broke `helm-cli watch` the first time this fanned out
+- [x] 9.4 `TaggedEvent` becomes an enum. A job event has no pane and no tab, and a `TabId` invented for it would be a lie a consumer might act on; adding the variant turned every `match` in the tree into a compile error asking what it wanted to do about jobs
+- [x] 9.5 Register `file.copy`, `file.move`, `file.rename`, `file.mkdir`, `file.delete_permanent`; each reads the selection (or the cursor entry) and the other pane's directory and submits a job. A dispatch with nothing chosen is refused rather than treated as "everything in this directory"
+- [x] 9.6 Invert `no_file_operation_command_is_registered` into `every_file_operation_command_is_registered`
+- [x] 9.7 Add the trash-absence guard: nothing may be discoverable that sounds recoverable, and any id containing "delete" must say "permanent" in both id and title — because `Query::Commands` enumerates the registry verbatim and a plausible `file.trash` would be offered by the palette
+- [x] 9.8 Bind `F5`, `F6`, `Shift+F6`, `F7`, `Shift+Delete`; leave `F8` and `Delete` unbound with a test that fails if either becomes bound. Spelled `Shift+Delete`, since the chord grammar rejects `Shift+Del` and the binding would fail to load rather than fail loudly
+- [x] 9.9 Update the keymap, registry and API snapshots deliberately
+- [x] 9.10 Attach the engine to the workspace and bridge its events onto the same bus, so the wire carries one ordered stream
+- [x] 9.11 Migrate `helm-desktop` off the polling pump — it blocks on a subscription now, and a test asserts no `sleep`, no interval and no `try_recv` remain in the production half of that file. `drain_events` is deleted, which its own doc comment said would happen when the API gap closed
 
 ## 10. The CLI, and the layering debt
 

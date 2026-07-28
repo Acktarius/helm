@@ -39,10 +39,48 @@ use crate::state::ShellState;
 pub type BridgeResult<T> = Result<T, ApiError>;
 
 /// Dispatch one [`Command`] against the workspace.
+///
+/// Refuses anything that would modify the filesystem. See [`refuse_writes`].
 #[tauri::command]
 pub fn dispatch_command(state: State<'_, ShellState>, command: Command) -> BridgeResult<()> {
+    refuse_writes(&command)?;
     state.with_workspace_mut(|workspace, registry| {
         helm_core::handle_command(workspace, registry, command)
+    })
+}
+
+/// This shell is a navigator, and the refusal is structural.
+///
+/// The engine exists now, the commands are registered, and the keys are bound
+/// — so the only thing standing between a keystroke and a copy is this
+/// function. What is missing is the *queue UI*, which is Phase 3B: there is no
+/// progress strip, and no way to show a job that has stopped waiting for an
+/// answer about a conflict. A window that starts modifying the disk while
+/// displaying none of it is worse than one that declines to start, and a
+/// parked job looks exactly like a finished one when nothing draws either.
+///
+/// Enforced here rather than by the frontend choosing not to send: a guard the
+/// caller can decline to apply is not a guard.
+fn refuse_writes(command: &Command) -> BridgeResult<()> {
+    let blocked = match command {
+        Command::SubmitJob { .. }
+        | Command::PauseJob { .. }
+        | Command::ResumeJob { .. }
+        | Command::CancelJob { .. }
+        | Command::ResolveConflict { .. } => true,
+        Command::Execute { id, .. } => id.starts_with("file."),
+        Command::Navigate { .. } | Command::SetSort { .. } | Command::SetFilter { .. } => false,
+    };
+    if !blocked {
+        return Ok(());
+    }
+    Err(ApiError {
+        kind: helm_api::ApiErrorKind::CommandNotWired,
+        target: None,
+        reason: "this shell is a navigator: file operations are refused until \
+                 the queue UI exists (Phase 3B)"
+            .to_owned(),
+        action: Some("drive the operation queue with helm-cli for now".to_owned()),
     })
 }
 

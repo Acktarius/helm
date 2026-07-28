@@ -93,23 +93,52 @@ fn resolve(state: &ShellState, chord: &str) -> ChordResolution {
     }
 }
 
-/// Task 7.1: no write chord reaches a command.
+/// The transition this test's own failure message asked for.
+///
+/// It used to assert every write chord was `Unbound`, and said that when
+/// Phase 3A-ii landed a write command it must change to "asserting the
+/// operation is guarded, rather than being deleted". That is what it now
+/// does.
+///
+/// The chords resolve, because core has the commands and the keymap binds
+/// them. The *shell* refuses to dispatch them — see `bridge::refuse_writes` —
+/// and what is missing is the queue UI, not the engine. `F8` and `Delete`
+/// stay unbound for a different reason entirely: there is no recycle bin.
 #[test]
-fn no_write_chord_resolves_to_a_command() {
+fn write_chords_resolve_in_core_and_are_refused_by_the_shell() {
     let (state, _dir) = shell();
 
-    for chord in WRITE_CHORDS {
-        match resolve(&state, chord) {
-            ChordResolution::Unbound => {}
-            ChordResolution::Pending => {
-                panic!("{chord} reports a pending prefix, which would leave the keyboard armed")
-            }
-            ChordResolution::Command { id, .. } => panic!(
-                "{chord} resolved to `{id}` — if Phase 3A-ii has landed a write command, this \
-                 test must change from asserting `Unbound` to asserting the operation is \
-                 guarded, rather than being deleted"
-            ),
-        }
+    // No recycle bin, so these two mean nothing anywhere.
+    for chord in ["F8", "Delete"] {
+        assert_eq!(
+            resolve(&state, chord),
+            ChordResolution::Unbound,
+            "{chord} means *delete to the recycle bin* to a TC user, and there \
+             is none"
+        );
+    }
+
+    for chord in ["F5", "F6", "Shift+F6", "F7", "Shift+Delete"] {
+        let ChordResolution::Command { id, .. } = resolve(&state, chord) else {
+            panic!("{chord} must resolve in core now that the engine exists");
+        };
+        assert!(id.starts_with("file."), "{chord} resolved to `{id}`");
+
+        // …and the bridge refuses it.
+        let refused = state.with_workspace_mut(|ws, reg| {
+            helm_core::handle_command(
+                ws,
+                reg,
+                Command::Execute {
+                    id: id.clone(),
+                    args: serde_json::json!(null),
+                },
+            )
+        });
+        assert!(
+            refused.is_err(),
+            "{chord} (`{id}`) must not reach an engine from this shell"
+        );
     }
 }
 

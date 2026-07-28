@@ -194,6 +194,8 @@ pub enum Category {
     Cursor,
     Selection,
     Palette,
+    /// File operations that go through the operation queue.
+    File,
 }
 
 /// Imperative frontend commands (fire-and-forget or await).
@@ -809,6 +811,10 @@ pub enum ApiErrorKind {
     NoWorkspace,
     /// A job command or query arrived at a core with no operation engine.
     NoEngine,
+    /// A file operation was dispatched with nothing chosen to act on.
+    NothingChosen,
+    /// The operation engine refused the request.
+    Ops,
 }
 
 /// A serde- and schema-derived error every core failure converts into

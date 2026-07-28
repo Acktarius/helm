@@ -240,3 +240,15 @@ mod tests {
         assert_eq!(round_tripped, args);
     }
 }
+
+/// A single name — the new name for a rename, or the name of a directory to
+/// create.
+///
+/// A *name*, deliberately not a path: `Shift+F6` renames in place and `F7`
+/// creates a directory beside the cursor, both relative to the tab the
+/// command was dispatched against. Accepting a path would let a keystroke
+/// write anywhere on the disk.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct NameArgs {
+    pub name: String,
+}

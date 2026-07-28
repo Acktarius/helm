@@ -44,11 +44,13 @@
 //! no-ops, `cursor.to`'s reject-not-clamp) is pinned in
 //! [`super::cursor`]'s module docs, not repeated here.
 
+use helm_vfs::{VPath, VfsName};
+
 use crate::command::{
-    phase2a_commands, CommandId, CursorToArgs, HotlistTargetArgs, NoArgs, PageArgs, PaneArgs,
-    PatternArgs, Registry, SortArgs,
+    phase2a_commands, CommandId, CursorToArgs, HotlistTargetArgs, NameArgs, NoArgs, PageArgs,
+    PaneArgs, PatternArgs, Registry, SortArgs,
 };
-use crate::error::Result;
+use crate::error::{CoreError, Result};
 
 use super::Workspace;
 
@@ -64,7 +66,64 @@ pub fn build_registry() -> Result<Registry<Workspace>> {
     Ok(registry)
 }
 
+/// Attach the file-operation handlers.
+///
+/// Every one of them reads workspace state — what is selected, where the
+/// other pane is pointing — and hands the engine a list of paths. The engine
+/// knows nothing about panes; this is the layer that turns "what the user was
+/// looking at" into "these files".
+///
+/// All five submit with [`ConflictPolicy::Ask`]. A keystroke has no place to
+/// carry a policy, and an interactive frontend is exactly the caller that can
+/// answer a parked job. A non-interactive caller uses `Command::SubmitJob`,
+/// which states its own policy.
+fn attach_file_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
+    registry.attach_handler::<NoArgs, _>(CommandId::new("file.copy"), |ws, NoArgs| {
+        let request = helm_ops::JobRequest::Copy {
+            sources: ws.chosen_paths()?,
+            destination: ws.other_pane_path(),
+        };
+        ws.submit_job(request)
+    })?;
+    registry.attach_handler::<NoArgs, _>(CommandId::new("file.move"), |ws, NoArgs| {
+        let request = helm_ops::JobRequest::Move {
+            sources: ws.chosen_paths()?,
+            destination: ws.other_pane_path(),
+        };
+        ws.submit_job(request)
+    })?;
+    registry.attach_handler::<NoArgs, _>(
+        CommandId::new("file.delete_permanent"),
+        |ws, NoArgs| {
+            let request = helm_ops::JobRequest::Delete {
+                targets: ws.chosen_paths()?,
+                recursive: true,
+            };
+            ws.submit_job(request)
+        },
+    )?;
+    registry.attach_handler::<NameArgs, _>(
+        CommandId::new("file.rename"),
+        |ws, args: NameArgs| {
+            let from = ws.cursor_path()?;
+            let mut to = ws.active_tab_path();
+            to.push(VfsName::from(args.name.as_str()));
+            ws.submit_job(helm_ops::JobRequest::Rename { from, to })
+        },
+    )?;
+    registry.attach_handler::<NameArgs, _>(
+        CommandId::new("file.mkdir"),
+        |ws, args: NameArgs| {
+            let mut path = ws.active_tab_path();
+            path.push(VfsName::from(args.name.as_str()));
+            ws.submit_job(helm_ops::JobRequest::Mkdir { path })
+        },
+    )?;
+    Ok(())
+}
+
 fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
+    attach_file_handlers(registry)?;
     registry.attach_handler::<NoArgs, _>(CommandId::new("panel.switch"), |ws, NoArgs| {
         ws.toggle_active_side();
         Ok(())
@@ -162,6 +221,91 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
         .attach_handler::<NoArgs, _>(CommandId::new("select.all"), |ws, NoArgs| ws.select_all())?;
 
     Ok(())
+}
+
+// ------------------------------------------ turning panes into file lists ---
+
+impl Workspace {
+    /// The paths a file operation should act on: everything selected, or the
+    /// entry under the cursor when nothing is.
+    ///
+    /// Total Commander's rule, and the one users have in their hands. A
+    /// command dispatched with neither is refused rather than treated as
+    /// "everything", because "copy" with an empty selection meaning "copy the
+    /// whole directory" is a mistake nobody recovers from.
+    pub(crate) fn chosen_paths(&self) -> Result<Vec<VPath>> {
+        let tab = self.column(self.active_side()).active();
+        let session = tab.session();
+        let mut names: Vec<VfsName> = tab
+            .selection()
+            .iter()
+            .filter_map(|id| session.entry(*id))
+            .map(|row| VfsName::from(row.name.as_str()))
+            .collect();
+        if names.is_empty() {
+            names.extend(
+                tab.cursor()
+                    .and_then(|id| session.entry(id))
+                    .map(|row| VfsName::from(row.name.as_str())),
+            );
+        }
+        if names.is_empty() {
+            return Err(CoreError::NothingChosen);
+        }
+        // Sorted so a job's item order does not depend on a `HashSet`'s
+        // iteration order, which changes between runs.
+        names.sort_by(|a, b| a.as_os_str().cmp(b.as_os_str()));
+        Ok(names
+            .into_iter()
+            .map(|name| {
+                let mut path = tab.path().clone();
+                path.push(name);
+                path
+            })
+            .collect())
+    }
+
+    /// The entry under the cursor, for the operations that act on exactly one.
+    pub(crate) fn cursor_path(&self) -> Result<VPath> {
+        let tab = self.column(self.active_side()).active();
+        let row = tab
+            .cursor()
+            .and_then(|id| tab.session().entry(id))
+            .ok_or(CoreError::NothingChosen)?;
+        let mut path = tab.path().clone();
+        path.push(VfsName::from(row.name.as_str()));
+        Ok(path)
+    }
+
+    /// The active tab's directory.
+    pub(crate) fn active_tab_path(&self) -> VPath {
+        self.column(self.active_side()).active().path().clone()
+    }
+
+    /// Where the *other* pane is pointing — a copy's destination.
+    pub(crate) fn other_pane_path(&self) -> VPath {
+        self.column(self.active_side().other())
+            .active()
+            .path()
+            .clone()
+    }
+
+    /// Hand a request to the attached queue.
+    ///
+    /// [`ConflictPolicy::Ask`] because a keystroke carries no policy and an
+    /// interactive frontend is exactly the caller that can answer a parked
+    /// job. A caller that cannot answer uses `Command::SubmitJob` and states
+    /// its own.
+    pub(crate) fn submit_job(&mut self, request: helm_ops::JobRequest) -> Result<()> {
+        let engine = self.engine().ok_or(CoreError::NoEngine)?;
+        engine
+            .submit(helm_ops::JobSpec::new(
+                request,
+                helm_ops::ConflictPolicy::Ask,
+            ))
+            .map(|_| ())
+            .map_err(|err| CoreError::Ops(err.to_string()))
+    }
 }
 
 #[cfg(test)]

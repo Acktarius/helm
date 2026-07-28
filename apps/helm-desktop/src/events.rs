@@ -15,14 +15,12 @@
 //! The pump therefore forwards `Event` exactly as core produced it. It is a
 //! transport, not a decision point.
 //!
-//! # Why it polls
+//! # It blocks; it used to poll
 //!
-//! See FINDING-2. `Workspace::events()` cannot be moved to a thread, so this
-//! wakes on a short interval and drains. That is a workaround for an API gap
-//! and is marked as one; when the gap closes, this becomes a blocking
-//! receive and the interval disappears.
-
-use std::time::Duration;
+//! FINDING-2 is closed. `Workspace::subscribe()` hands out an owned
+//! subscription that moves to this thread, so the pump blocks on `recv` and
+//! wakes only when there is something to forward. The 16 ms interval it used
+//! to wake on is gone, along with the drain-and-sleep loop it existed for.
 
 use tauri::{AppHandle, Emitter, Manager};
 
@@ -34,19 +32,11 @@ use crate::state::ShellState;
 /// singular because one payload carries a batch.
 pub(crate) const EVENT_CHANNEL: &str = "helm://listing";
 
-/// How often the pump looks for new events.
-///
-/// One frame at 60 fps. Fast enough that a directory change appears
-/// immediately to a human, slow enough that an idle window is not doing
-/// meaningful work. This number exists only because of FINDING-2; with a
-/// blocking receive there would be no interval to choose.
-const POLL_INTERVAL: Duration = Duration::from_millis(16);
-
 /// Start forwarding core's events to the webview.
 ///
 /// Runs until the process exits. Deliberately a plain thread rather than an
-/// async task: the drain is a lock and a few `try_recv`s, with no I/O to
-/// await, and `helm-core` owns its own threads (ADR-0005).
+/// async task: it blocks on a channel with no I/O to await, and `helm-core`
+/// owns its own threads (ADR-0005).
 pub(crate) fn spawn_pump(app: AppHandle) {
     std::thread::Builder::new()
         .name("helm-event-pump".to_owned())
@@ -62,15 +52,18 @@ pub(crate) fn spawn_pump(app: AppHandle) {
 }
 
 fn pump(app: &AppHandle) {
-    loop {
-        let events = app.state::<ShellState>().drain_events();
-        for event in events {
-            if app.emit(EVENT_CHANNEL, &event).is_err() {
-                // The webview is gone; so is the reason to keep pumping.
-                return;
-            }
+    // Taken once. Holding the state lock only for this call is the whole
+    // difference: everything after it happens with no lock held at all, so a
+    // command or query can run while the pump is waiting.
+    let events = app.state::<ShellState>().subscribe();
+    while let Some(tagged) = events.recv() {
+        let Some(event) = helm_core::to_api_event(tagged) else {
+            continue;
+        };
+        if app.emit(EVENT_CHANNEL, &event).is_err() {
+            // The webview is gone; so is the reason to keep pumping.
+            return;
         }
-        std::thread::sleep(POLL_INTERVAL);
     }
 }
 
@@ -129,11 +122,34 @@ mod tests {
         );
     }
 
-    /// A poll interval longer than a frame would make a directory change
-    /// visibly lag; much shorter would burn wakeups for no gain.
+    /// There is no poll interval any more, and this is what makes sure one
+    /// does not quietly come back.
+    ///
+    /// The pump used to wake every 16 ms and drain, because the event
+    /// receiver could not be moved to a thread (FINDING-2). It now blocks.
+    /// A `sleep` reappearing here would mean the workaround had been
+    /// reintroduced without the finding coming back with it.
     #[test]
-    fn the_poll_interval_is_about_one_frame() {
-        assert!(POLL_INTERVAL <= Duration::from_millis(20));
-        assert!(POLL_INTERVAL >= Duration::from_millis(8));
+    fn the_pump_waits_rather_than_polling() {
+        const SOURCE: &str = include_str!("events.rs");
+        let code: String = SOURCE
+            .lines()
+            .filter(|line| !line.trim_start().starts_with("//"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        // Everything after the test module is this assertion talking about
+        // itself, so only the production half is examined.
+        let production = code.split("mod tests").next().unwrap_or_default();
+        for forbidden in ["sleep", "POLL_INTERVAL", "try_recv", "drain_events"] {
+            assert!(
+                !production.contains(forbidden),
+                "the pump must wait on its subscription, not poll: found \
+                 `{forbidden}`"
+            );
+        }
+        assert!(
+            production.contains("events.recv()"),
+            "and it must be blocking on the subscription it took"
+        );
     }
 }

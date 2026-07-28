@@ -38,7 +38,8 @@ mod meta;
 mod registry;
 
 pub use args::{
-    CursorToArgs, HotlistTargetArgs, NoArgs, PageArgs, PaneArgs, PaneSide, PatternArgs, SortArgs,
+    CursorToArgs, HotlistTargetArgs, NameArgs, NoArgs, PageArgs, PaneArgs, PaneSide, PatternArgs,
+    SortArgs,
 };
 pub use catalog::phase2a_commands;
 pub use meta::{Category, CommandId, CommandMeta};

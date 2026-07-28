@@ -7,6 +7,7 @@ description = "Helm core: session, commands, listing engine, keymaps, config"
 [dependencies]
 helm-api = { path = "../helm-api" }
 helm-vfs = { path = "../helm-vfs" }
+helm-ops = { path = "../helm-ops" }
 thiserror = { workspace = true }
 # Task 3.1: command argument schemas (`command::CommandMeta::args_schema`)
 # are generated via `schemars`, exactly like `helm-api`'s wire types — see

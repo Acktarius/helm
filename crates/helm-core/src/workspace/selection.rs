@@ -202,6 +202,7 @@ mod tests {
     use super::*;
     use crate::command::PaneSide;
     use crate::session::ListingUpdated;
+    use crate::workspace::TaggedEvent;
     use helm_testkit::FakeVfs;
     use helm_vfs::{
         Capabilities, ListOptions, ListingStream, MountTable, VPath, VfsProvider, WatchStream,
@@ -628,17 +629,26 @@ mod tests {
     /// `cargo test -p helm-api -p helm-core -p helm-cli` elsewhere in this
     /// crate before it was generalized into a shared helper).
     fn wait_for_listing_event(
-        ws: &Workspace,
+        events: &crate::workspace::EventSubscription,
         expected: (PaneSide, TabId),
         after: u64,
         within: Duration,
     ) -> Option<ListingUpdated> {
-        let tagged = poll_for_tagged_event(ws.events(), within, POLL_TICK, |tagged| {
-            let WorkspaceEvent::Listing(update) = tagged.event;
-            (tagged.side, tagged.tab) == expected && update.generation > after
-        })?;
-        let WorkspaceEvent::Listing(update) = tagged.event;
-        Some(update)
+        let matches = |tagged: &TaggedEvent| match tagged {
+            TaggedEvent::Listing {
+                side,
+                tab,
+                event: WorkspaceEvent::Listing(update),
+            } => (*side, *tab) == expected && update.generation > after,
+            TaggedEvent::Job { .. } => false,
+        };
+        match poll_for_tagged_event(events, within, POLL_TICK, matches)? {
+            TaggedEvent::Listing {
+                event: WorkspaceEvent::Listing(update),
+                ..
+            } => Some(update),
+            TaggedEvent::Job { .. } => None,
+        }
     }
 
     /// A completed `select.toggle_size` job must leave its result somewhere
@@ -682,13 +692,16 @@ mod tests {
             "the size must not be applied before the walk completes"
         );
 
+        // Subscribed before the gate is released: a fan-out has no backlog,
+        // so a subscription only receives what arrives after it exists.
+        let events = ws.subscribe();
         gate_tx.send(()).expect("release the gate");
 
         // The invalidation: an ORDINARY tagged `Listing` event, correctly
         // pane/tab-tagged and with a bumped generation — no new event
         // variant (see `WorkspaceEvent`'s doc comment).
         wait_for_listing_event(
-            &ws,
+            &events,
             (PaneSide::Left, tab_id),
             generation_before,
             Duration::from_secs(5),
@@ -908,11 +921,18 @@ mod tests {
         // `events::test_support::poll_for_tagged_event` generalizes —
         // calling that shared helper here instead of keeping this as a
         // second copy of the same shape.
-        poll_for_tagged_event(ws.events(), Duration::from_secs(5), POLL_TICK, |tagged| {
-            tagged.side == PaneSide::Left
-                && tagged.tab == left_tab_id
-                && matches!(tagged.event, WorkspaceEvent::Listing(_))
-        })
+        poll_for_tagged_event(
+            &ws.subscribe(),
+            Duration::from_secs(5),
+            POLL_TICK,
+            |tagged| {
+                matches!(
+                    tagged,
+                    TaggedEvent::Listing { side, tab, .. }
+                        if *side == PaneSide::Left && *tab == left_tab_id
+                )
+            },
+        )
         .unwrap_or_else(|| {
             panic!("the rescan's update must arrive on the bus tagged with the left tab")
         });

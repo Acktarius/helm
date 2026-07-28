@@ -211,3 +211,37 @@ command = "select.invert"
 [[binding]]
 chord = "Ctrl+A"
 command = "select.all"
+
+# ------------------------------------------------------------- file ops ---
+#
+# `F8` and `Delete` are deliberately absent, and their absence is a contract
+# rather than an oversight. To a Total Commander user they mean *delete to the
+# recycle bin* — recoverable, reflexive, pressed without looking — and there is
+# no recycle bin yet (that is `helm-platform`'s work, across three operating
+# systems). Binding them to an unrecoverable delete would satisfy the letter of
+# ARCHITECTURE.md §7.1 and invert its meaning.
+#
+# `Shift+Delete`, not `Shift+Del`: §7.1 writes the short form informally, and
+# the chord grammar names that key `Delete`. The short form is rejected as an
+# unrecognised key name, so a binding using it would fail to load rather than
+# fail loudly.
+
+[[binding]]
+chord = "F5"
+command = "file.copy"
+
+[[binding]]
+chord = "F6"
+command = "file.move"
+
+[[binding]]
+chord = "Shift+F6"
+command = "file.rename"
+
+[[binding]]
+chord = "F7"
+command = "file.mkdir"
+
+[[binding]]
+chord = "Shift+Delete"
+command = "file.delete_permanent"

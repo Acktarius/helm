@@ -1474,6 +1474,7 @@ version = "0.1.0"
 dependencies = [
  "criterion",
  "helm-api",
+ "helm-ops",
  "helm-testkit",
  "helm-vfs",
  "insta",

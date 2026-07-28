@@ -114,6 +114,82 @@ expression: rendered
     ]
   },
   {
+    "id": "file.copy",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "Explicit \"this command takes no arguments\" marker — Task 3.1's required \"no-args representation\".\n\nA true unit struct: `serde` derives `Deserialize` for it as expecting JSON `null`, so a call carrying any other JSON value (an object, a string, …) fails to deserialize into `NoArgs` and is rejected as a typed [`crate::CoreError::InvalidArguments`] before a handler ever runs — the command-registry spec's \"a command registered as taking no arguments MUST reject a call carrying arguments\", satisfied without a hand-written check.",
+      "title": "NoArgs",
+      "type": "null"
+    },
+    "bindings": [
+      "F5"
+    ]
+  },
+  {
+    "id": "file.delete_permanent",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "Explicit \"this command takes no arguments\" marker — Task 3.1's required \"no-args representation\".\n\nA true unit struct: `serde` derives `Deserialize` for it as expecting JSON `null`, so a call carrying any other JSON value (an object, a string, …) fails to deserialize into `NoArgs` and is rejected as a typed [`crate::CoreError::InvalidArguments`] before a handler ever runs — the command-registry spec's \"a command registered as taking no arguments MUST reject a call carrying arguments\", satisfied without a hand-written check.",
+      "title": "NoArgs",
+      "type": "null"
+    },
+    "bindings": [
+      "Shift+Delete"
+    ]
+  },
+  {
+    "id": "file.mkdir",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "A single name — the new name for a rename, or the name of a directory to create.\n\nA *name*, deliberately not a path: `Shift+F6` renames in place and `F7` creates a directory beside the cursor, both relative to the tab the command was dispatched against. Accepting a path would let a keystroke write anywhere on the disk.",
+      "properties": {
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "NameArgs",
+      "type": "object"
+    },
+    "bindings": [
+      "F7"
+    ]
+  },
+  {
+    "id": "file.move",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "Explicit \"this command takes no arguments\" marker — Task 3.1's required \"no-args representation\".\n\nA true unit struct: `serde` derives `Deserialize` for it as expecting JSON `null`, so a call carrying any other JSON value (an object, a string, …) fails to deserialize into `NoArgs` and is rejected as a typed [`crate::CoreError::InvalidArguments`] before a handler ever runs — the command-registry spec's \"a command registered as taking no arguments MUST reject a call carrying arguments\", satisfied without a hand-written check.",
+      "title": "NoArgs",
+      "type": "null"
+    },
+    "bindings": [
+      "F6"
+    ]
+  },
+  {
+    "id": "file.rename",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "A single name — the new name for a rename, or the name of a directory to create.\n\nA *name*, deliberately not a path: `Shift+F6` renames in place and `F7` creates a directory beside the cursor, both relative to the tab the command was dispatched against. Accepting a path would let a keystroke write anywhere on the disk.",
+      "properties": {
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "NameArgs",
+      "type": "object"
+    },
+    "bindings": [
+      "Shift+F6"
+    ]
+  },
+  {
     "id": "hotlist.add",
     "args_schema": {
       "$schema": "http://json-schema.org/draft-07/schema#",

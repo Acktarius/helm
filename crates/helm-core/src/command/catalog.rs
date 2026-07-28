@@ -52,7 +52,7 @@
 //! `command-registry` spec's "Phase-2A command coverage" requirement.
 
 use super::args::{
-    CursorToArgs, HotlistTargetArgs, NoArgs, PageArgs, PaneArgs, PatternArgs, SortArgs,
+    CursorToArgs, HotlistTargetArgs, NameArgs, NoArgs, PageArgs, PaneArgs, PatternArgs, SortArgs,
 };
 use super::meta::{Category, CommandId, CommandMeta};
 
@@ -300,6 +300,45 @@ pub fn phase2a_commands() -> Vec<CommandMeta> {
             Category::Selection,
             Some("Ctrl+A"),
         ),
+        // ------------------------------------------------------ file ops ---
+        //
+        // `F8` and `Delete` are deliberately absent. To a Total Commander
+        // user they mean *delete to the recycle bin* — recoverable,
+        // reflexive, pressed without looking — and there is no recycle bin
+        // yet. Binding them to an unrecoverable delete would meet the letter
+        // of §7.1 and invert its meaning. The one delete that exists says
+        // "permanent" in its own id and title, so neither a palette entry nor
+        // a keymap binding can be mistaken for the recoverable one.
+        CommandMeta::new::<NoArgs>(
+            CommandId::new("file.copy"),
+            "Copy to Other Pane",
+            Category::File,
+            Some("F5"),
+        ),
+        CommandMeta::new::<NoArgs>(
+            CommandId::new("file.move"),
+            "Move to Other Pane",
+            Category::File,
+            Some("F6"),
+        ),
+        CommandMeta::new::<NameArgs>(
+            CommandId::new("file.rename"),
+            "Rename in Place",
+            Category::File,
+            Some("Shift+F6"),
+        ),
+        CommandMeta::new::<NameArgs>(
+            CommandId::new("file.mkdir"),
+            "New Directory",
+            Category::File,
+            Some("F7"),
+        ),
+        CommandMeta::new::<NoArgs>(
+            CommandId::new("file.delete_permanent"),
+            "Delete Permanently",
+            Category::File,
+            Some("Shift+Delete"),
+        ),
     ]
 }
 
@@ -364,24 +403,61 @@ mod tests {
         }
     }
 
-    /// command-registry spec, "Phase-2A command coverage" scenario: no file
-    /// copy/move/delete/mkdir command is present.
+    /// The inverse of what this test used to assert.
+    ///
+    /// It read `no_file_operation_command_is_registered`, and it was right to:
+    /// a registered id that dispatches to nothing is worse than an absent one,
+    /// because a palette offers it and a keymap binds it. The engine now
+    /// exists, so the rule flips — the named set must be there, and nothing
+    /// may be registered that no engine backs.
     #[test]
-    fn no_file_operation_command_is_registered() {
+    fn every_file_operation_command_is_registered() {
         let registry = build_registry();
         let ids: Vec<&str> = registry.enumerate().iter().map(|m| m.id.as_str()).collect();
 
-        for id in &ids {
+        for expected in [
+            "file.copy",
+            "file.move",
+            "file.rename",
+            "file.mkdir",
+            "file.delete_permanent",
+        ] {
             assert!(
-                !id.starts_with("file."),
-                "file operations are out of scope for this change, found `{id}`"
+                ids.contains(&expected),
+                "missing required command id `{expected}`"
             );
         }
-        for verb in ["copy", "move", "delete", "mkdir", "rename"] {
+    }
+
+    /// No command may be discoverable that sounds like the recoverable
+    /// delete, because there is no recycle bin behind it.
+    ///
+    /// `Query::Commands` enumerates the registry verbatim, so a plausible
+    /// `file.trash` would be offered by the palette and would permanently
+    /// delete — wrong in the direction that destroys data.
+    #[test]
+    fn nothing_offers_a_delete_that_sounds_recoverable() {
+        let registry = build_registry();
+        for meta in registry.enumerate() {
+            let id = meta.id.as_str().to_ascii_lowercase();
+            let title = meta.title.to_ascii_lowercase();
             assert!(
-                !ids.iter().any(|id| id.contains(verb)),
-                "found a file-operation-shaped command id containing `{verb}`: {ids:?}"
+                !id.contains("trash") && !title.contains("trash"),
+                "`{}` offers a trash operation, and no trash exists",
+                meta.id.as_str()
             );
+            assert!(
+                !id.contains("recycle") && !title.contains("recycle"),
+                "`{}` offers a recycle-bin operation, and none exists",
+                meta.id.as_str()
+            );
+            if id.contains("delete") {
+                assert!(
+                    id.contains("permanent") && title.contains("permanent"),
+                    "`{}` deletes without saying it is permanent",
+                    meta.id.as_str()
+                );
+            }
         }
     }
 

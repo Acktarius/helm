@@ -27,7 +27,10 @@
 //! misattributed to the new one.
 
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Mutex, PoisonError};
 use std::thread;
+
+use helm_api::JobId;
 
 use crate::command::PaneSide;
 use crate::session::ListingUpdated;
@@ -57,31 +60,177 @@ pub enum WorkspaceEvent {
     Listing(ListingUpdated),
 }
 
-/// A [`WorkspaceEvent`] tagged with the pane column and tab it came from.
+/// One event on the workspace bus.
+///
+/// An enum rather than a struct with optional fields: a job event has no pane
+/// and no tab, and a `TabId` invented for it would be a lie a consumer might
+/// act on. Adding the variant is what turned every `match` in the tree into a
+/// compile error asking what it wanted to do about jobs — which is the point.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct TaggedEvent {
-    pub side: PaneSide,
-    pub tab: TabId,
-    pub event: WorkspaceEvent,
+pub enum TaggedEvent {
+    /// A tab's session reported something, tagged with where it came from.
+    Listing {
+        side: PaneSide,
+        tab: TabId,
+        event: WorkspaceEvent,
+    },
+    /// The operation queue reported a job change.
+    ///
+    /// Invalidation-shaped like everything else here: identity and a monotonic
+    /// counter, never progress numbers. A consumer that missed it recovers by
+    /// querying the job.
+    Job { job: JobId, generation: u64 },
+}
+
+impl TaggedEvent {
+    /// The pane this event came from, when it came from one.
+    pub fn side(&self) -> Option<PaneSide> {
+        match self {
+            Self::Listing { side, .. } => Some(*side),
+            Self::Job { .. } => None,
+        }
+    }
+
+    /// The tab this event came from, when it came from one.
+    pub fn tab(&self) -> Option<TabId> {
+        match self {
+            Self::Listing { tab, .. } => Some(*tab),
+            Self::Job { .. } => None,
+        }
+    }
+}
+
+/// An owned handle on the workspace's event stream.
+///
+/// **This type is FINDING-2's answer.** The bus used to hand out
+/// `&Receiver<TaggedEvent>` — borrowed from the workspace, `Send` but not
+/// `Sync`, not cloneable — so a consumer could hold the workspace shared *or*
+/// pump its events, never both. A command-line consumer that owns the
+/// workspace on one thread never notices; a graphical one is forced into a
+/// polling loop, and the serve loop ADR-0004 describes cannot be written at
+/// all.
+///
+/// A subscription owns its receiver half and can be moved to another thread,
+/// so a consumer can block on `recv` there while commands and queries run
+/// against the workspace here — with no lock held during the wait.
+pub struct EventSubscription {
+    rx: Receiver<TaggedEvent>,
+}
+
+impl std::fmt::Debug for EventSubscription {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EventSubscription").finish_non_exhaustive()
+    }
+}
+
+impl EventSubscription {
+    /// Block until the next event, or `None` once the workspace is gone.
+    pub fn recv(&self) -> Option<TaggedEvent> {
+        self.rx.recv().ok()
+    }
+
+    /// Take the next event if one is already waiting.
+    pub fn try_recv(&self) -> Option<TaggedEvent> {
+        self.rx.try_recv().ok()
+    }
+
+    /// Take everything waiting, without blocking.
+    pub fn drain(&self) -> Vec<TaggedEvent> {
+        let mut out = Vec::new();
+        while let Some(event) = self.try_recv() {
+            out.push(event);
+        }
+        out
+    }
 }
 
 /// Owns the tagged event stream every live tab's session pumps into.
+///
+/// Fans out: each [`Self::subscribe`] adds a sender, and every event goes to
+/// all of them. Multi-subscriber rather than the single receiver it replaced,
+/// because the desktop pump and ADR-0004's serve loop are two consumers of the
+/// same stream and neither should have to be the only one.
 pub struct EventBus {
+    /// The pumps' shared sender, and the subscribers' halves.
     sender: Sender<TaggedEvent>,
-    receiver: Receiver<TaggedEvent>,
+    fanout: std::sync::Arc<Mutex<Fanout>>,
+}
+
+/// Subscribers, and the recent history a new one is caught up with.
+struct Fanout {
+    subscribers: Vec<Sender<TaggedEvent>>,
+    backlog: std::collections::VecDeque<TaggedEvent>,
+}
+
+/// How many events a subscriber arriving late is caught up with.
+///
+/// A workspace begins enumerating the moment it is constructed — before any
+/// consumer can possibly exist — so a stream with no replay would make
+/// "watch this directory" structurally unable to see the directory it was
+/// opened on. That is not a hypothetical: it is what broke `helm-cli watch`
+/// the first time this bus fanned out.
+///
+/// Bounded, because a backlog nobody drains is a leak. Generous enough to
+/// cover an opening enumeration's batches, small enough to be irrelevant
+/// beside a listing table.
+const BACKLOG: usize = 1024;
+
+fn lock_or_recover<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl EventBus {
     pub(super) fn new() -> Self {
-        let (sender, receiver) = mpsc::channel();
-        Self { sender, receiver }
+        let (sender, receiver) = mpsc::channel::<TaggedEvent>();
+        let fanout = std::sync::Arc::new(Mutex::new(Fanout {
+            subscribers: Vec::new(),
+            backlog: std::collections::VecDeque::new(),
+        }));
+
+        // One fan-out thread, so a pump never has to know how many consumers
+        // there are and a slow consumer cannot block a pump.
+        let shared = std::sync::Arc::clone(&fanout);
+        thread::spawn(move || {
+            while let Ok(event) = receiver.recv() {
+                let mut fanout = lock_or_recover(&shared);
+                // A subscriber whose receiver has been dropped is simply
+                // forgotten — a frontend closing is not an error.
+                fanout.subscribers.retain(|tx| tx.send(event).is_ok());
+                if fanout.backlog.len() == BACKLOG {
+                    fanout.backlog.pop_front();
+                }
+                fanout.backlog.push_back(event);
+            }
+        });
+
+        Self { sender, fanout }
     }
 
-    /// The republished, tagged event stream. Shared by every pump thread's
-    /// sender half — never taken/consumed the way
-    /// [`ListingSession::events`] is, so calling this repeatedly is fine.
-    pub fn events(&self) -> &Receiver<TaggedEvent> {
-        &self.receiver
+    /// Take an owned subscription, caught up with the recent backlog.
+    ///
+    /// See [`EventSubscription`] for what this replaced and [`BACKLOG`] for
+    /// why a new subscriber is given history at all.
+    pub fn subscribe(&self) -> EventSubscription {
+        let (tx, rx) = mpsc::channel();
+        let mut fanout = lock_or_recover(&self.fanout);
+        for event in &fanout.backlog {
+            // A send into a channel nobody has dropped yet cannot fail; if it
+            // somehow does, the subscriber simply starts from now.
+            let _ = tx.send(*event);
+        }
+        fanout.subscribers.push(tx);
+        EventSubscription { rx }
+    }
+
+    /// A sender the operation engine's bridge publishes job events through.
+    ///
+    /// `pub(crate)` and used by [`super::Workspace::attach_engine`]: the
+    /// engine reports to an in-process callback, and this is the end of that
+    /// callback — which is what puts job events and listing events on **one**
+    /// stream. Two streams would mean every transport interleaving and
+    /// re-sequencing two independent sources to keep events resumable.
+    pub(crate) fn job_sender(&self) -> Sender<TaggedEvent> {
+        self.sender.clone()
     }
 
     /// Spawn a pump thread forwarding `rx` (a session's
@@ -93,7 +242,7 @@ impl EventBus {
         let sender = self.sender.clone();
         thread::spawn(move || {
             while let Ok(event) = rx.recv() {
-                let tagged = TaggedEvent {
+                let tagged = TaggedEvent::Listing {
                     side,
                     tab,
                     event: WorkspaceEvent::Listing(event),
@@ -118,7 +267,6 @@ impl EventBus {
 /// hand-rolled copy.
 #[cfg(test)]
 pub(crate) mod test_support {
-    use std::sync::mpsc::Receiver;
     use std::time::{Duration, Instant};
 
     use super::TaggedEvent;
@@ -149,17 +297,23 @@ pub(crate) mod test_support {
     /// returning `true` unconditionally (`|_| true`) recovers the simpler
     /// "wait for whatever arrives next" shape.
     pub(crate) fn poll_for_tagged_event(
-        rx: &Receiver<TaggedEvent>,
+        events: &super::EventSubscription,
         within: Duration,
         tick: Duration,
         mut predicate: impl FnMut(&TaggedEvent) -> bool,
     ) -> Option<TaggedEvent> {
+        // One event per turn, never `drain`: a caller that polls twice for two
+        // events would otherwise have the first call swallow both and the
+        // second time out. The old receiver-based version consumed one at a
+        // time by construction; this has to say so.
         let deadline = Instant::now() + within;
         while Instant::now() < deadline {
-            if let Ok(tagged) = rx.recv_timeout(tick) {
-                if predicate(&tagged) {
-                    return Some(tagged);
-                }
+            match events.try_recv() {
+                Some(tagged) if predicate(&tagged) => return Some(tagged),
+                // A non-matching event is real setup noise, not a failure:
+                // discard it and keep looking.
+                Some(_) => continue,
+                None => std::thread::sleep(tick),
             }
         }
         None
@@ -184,16 +338,22 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         bus.spawn_pump(PaneSide::Right, TabId::new(7), rx);
 
+        // Subscribed before the send, because a subscription only receives
+        // what arrives after it exists — a fan-out has no backlog to replay.
+        let events = bus.subscribe();
         tx.send(update(1)).expect("send");
-        let tagged = poll_for_tagged_event(bus.events(), POLL_WITHIN, POLL_TICK, |t| {
-            t.side == PaneSide::Right && t.tab == TabId::new(7)
+        let tagged = poll_for_tagged_event(&events, POLL_WITHIN, POLL_TICK, |t| {
+            t.side() == Some(PaneSide::Right) && t.tab() == Some(TabId::new(7))
         })
         .unwrap_or_else(|| {
             panic!(
                 "expected an event tagged (Right, TabId(7)) within {POLL_WITHIN:?}, none arrived"
             )
         });
-        assert_eq!(tagged.event, WorkspaceEvent::Listing(update(1)));
+        assert!(matches!(
+            tagged,
+            TaggedEvent::Listing { event, .. } if event == WorkspaceEvent::Listing(update(1))
+        ));
     }
 
     /// The regression this guards: two independently-firing sources must
@@ -207,12 +367,13 @@ mod tests {
         bus.spawn_pump(PaneSide::Left, TabId::new(1), rx_left);
         bus.spawn_pump(PaneSide::Right, TabId::new(2), rx_right);
 
+        let events = bus.subscribe();
         tx_right.send(update(10)).expect("send right");
         tx_left.send(update(20)).expect("send left");
 
         let mut seen = Vec::new();
         for _ in 0..2 {
-            let tagged = poll_for_tagged_event(bus.events(), POLL_WITHIN, POLL_TICK, |_| true)
+            let tagged = poll_for_tagged_event(&events, POLL_WITHIN, POLL_TICK, |_| true)
                 .unwrap_or_else(|| {
                     panic!(
                         "expected both pumped events to arrive within {POLL_WITHIN:?}, only got {}",
@@ -221,16 +382,30 @@ mod tests {
                 });
             seen.push(tagged);
         }
-        seen.sort_by_key(|t| match t.event {
-            WorkspaceEvent::Listing(update) => update.generation,
+        seen.sort_by_key(|t| match t {
+            TaggedEvent::Listing {
+                event: WorkspaceEvent::Listing(update),
+                ..
+            } => update.generation,
+            TaggedEvent::Job { generation, .. } => *generation,
         });
 
-        assert_eq!(seen[0].side, PaneSide::Right);
-        assert_eq!(seen[0].tab, TabId::new(2));
-        assert_eq!(seen[0].event, WorkspaceEvent::Listing(update(10)));
-        assert_eq!(seen[1].side, PaneSide::Left);
-        assert_eq!(seen[1].tab, TabId::new(1));
-        assert_eq!(seen[1].event, WorkspaceEvent::Listing(update(20)));
+        assert_eq!(
+            seen[0],
+            TaggedEvent::Listing {
+                side: PaneSide::Right,
+                tab: TabId::new(2),
+                event: WorkspaceEvent::Listing(update(10)),
+            }
+        );
+        assert_eq!(
+            seen[1],
+            TaggedEvent::Listing {
+                side: PaneSide::Left,
+                tab: TabId::new(1),
+                event: WorkspaceEvent::Listing(update(20)),
+            }
+        );
     }
 
     /// Proves a NEGATIVE — that one pump's source disconnecting does not
@@ -248,12 +423,13 @@ mod tests {
         bus.spawn_pump(PaneSide::Left, TabId::new(1), rx_a);
         bus.spawn_pump(PaneSide::Left, TabId::new(2), rx_b);
 
+        let events = bus.subscribe();
         drop(tx_a); // simulate tab 1's session being replaced/dropped
         tx_b.send(update(1))
             .expect("send from the still-live source");
 
-        let tagged = poll_for_tagged_event(bus.events(), POLL_WITHIN, POLL_TICK, |t| {
-            t.tab == TabId::new(2)
+        let tagged = poll_for_tagged_event(&events, POLL_WITHIN, POLL_TICK, |t| {
+            t.tab() == Some(TabId::new(2))
         })
         .unwrap_or_else(|| {
             panic!(
@@ -261,6 +437,48 @@ mod tests {
                  none arrived — a disconnected sibling pump must not stop this one"
             )
         });
-        assert_eq!(tagged.tab, TabId::new(2));
+        assert_eq!(tagged.tab(), Some(TabId::new(2)));
+    }
+
+    /// A subscription can be moved to another thread and waited on there.
+    ///
+    /// **This is FINDING-2's regression test.** The old API returned a
+    /// borrowed, non-`Sync` receiver: this function would not have compiled,
+    /// which is precisely why the desktop shell had to poll instead.
+    #[test]
+    fn a_subscription_moves_to_another_thread_and_blocks_there() {
+        let bus = EventBus::new();
+        let (tx, rx) = mpsc::channel();
+        bus.spawn_pump(PaneSide::Left, TabId::new(1), rx);
+        let events = bus.subscribe();
+
+        let waiter = thread::spawn(move || events.recv());
+        tx.send(update(42)).expect("send");
+
+        let tagged = waiter
+            .join()
+            .expect("the waiting thread")
+            .expect("an event");
+        assert_eq!(tagged.tab(), Some(TabId::new(1)));
+    }
+
+    /// Two subscribers both see every event. The old single receiver could
+    /// not do this at all, and ADR-0004's serve loop plus a live frontend are
+    /// exactly two consumers of one stream.
+    #[test]
+    fn every_subscriber_sees_every_event() {
+        let bus = EventBus::new();
+        let (tx, rx) = mpsc::channel();
+        bus.spawn_pump(PaneSide::Left, TabId::new(1), rx);
+        let first = bus.subscribe();
+        let second = bus.subscribe();
+
+        tx.send(update(7)).expect("send");
+
+        for (name, events) in [("first", &first), ("second", &second)] {
+            let tagged = poll_for_tagged_event(events, POLL_WITHIN, POLL_TICK, |_| true)
+                .unwrap_or_else(|| panic!("the {name} subscriber saw nothing"));
+            assert_eq!(tagged.tab(), Some(TabId::new(1)));
+        }
     }
 }

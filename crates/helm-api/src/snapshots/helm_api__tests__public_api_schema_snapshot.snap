@@ -236,21 +236,46 @@ expression: rendered
           "enum": [
             "NoEngine"
           ]
+        },
+        {
+          "description": "A file operation was dispatched with nothing chosen to act on.",
+          "type": "string",
+          "enum": [
+            "NothingChosen"
+          ]
+        },
+        {
+          "description": "The operation engine refused the request.",
+          "type": "string",
+          "enum": [
+            "Ops"
+          ]
         }
       ]
     },
     "Category": {
       "description": "Palette/enumeration grouping for [`CommandInfo`].\n\nWire-level mirror of `helm_core::command::Category` — see [`SortKey`]'s doc comment for why this is a distinct type rather than a shared one.",
-      "type": "string",
-      "enum": [
-        "Panel",
-        "Navigation",
-        "Tabs",
-        "History",
-        "Hotlist",
-        "Cursor",
-        "Selection",
-        "Palette"
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "Panel",
+            "Navigation",
+            "Tabs",
+            "History",
+            "Hotlist",
+            "Cursor",
+            "Selection",
+            "Palette"
+          ]
+        },
+        {
+          "description": "File operations that go through the operation queue.",
+          "type": "string",
+          "enum": [
+            "File"
+          ]
+        }
       ]
     },
     "ChordResolution": {
