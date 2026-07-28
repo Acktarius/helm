@@ -64,6 +64,18 @@ helm-cli rename /tmp/demo/a.txt /tmp/demo/b.txt
 helm-cli delete /tmp/demo --recursive
 ```
 
+**Three of these five now go through the operation queue.** `mkdir`, `delete` and `rename` are
+submitted as jobs — same conflict policy, same journal, same recovery as anything else — and their
+surface did not change, which was the test of whether the temporary layering exception they used
+to sit behind had been scoped correctly.
+
+`write` and `read` still reach the provider directly, and that is deliberate rather than
+unfinished. The queue's vocabulary is copy, move, delete, rename and mkdir; "take bytes from stdin
+and put them in a file" is none of those. These two exist to exercise the *provider's* streaming
+write contract from a shell — which is what `--fail-after-bytes` is for — and adding a
+byte-writing job kind to satisfy a comment would put a test affordance into the operation
+vocabulary permanently.
+
 Semantics worth knowing before you rely on them:
 
 - **`write` is create-or-replace, published atomically.** The destination is never visible
@@ -258,9 +270,18 @@ cargo run --release -p helm-desktop -- /some/directory   # defaults to the worki
 
 ### What does not
 
-- **Nothing writes.** No copy, move, delete, rename or mkdir. `F5`, `F6`, `F7`, `F8`,
-  `Shift+F4`, `Shift+F6` and `Delete` are not bound to anything and do nothing at all. The
-  operation engine is Phase 3A-ii; the status bar in the window says so, and tests enforce it.
+- **The window still writes nothing**, and the reason has changed. The operation engine exists
+  (Phase 3A-ii), the `file.*` commands are registered, and `F5`, `F6`, `Shift+F6` and `F7` resolve
+  in core — but the shell refuses to dispatch them, structurally, at its bridge. What is missing
+  is the **queue UI**: there is no progress strip, and no way to show a job that has stopped to
+  ask about a conflict. A window that starts modifying your disk while displaying none of it is
+  worse than one that declines to start, and a parked job looks exactly like a finished one when
+  nothing draws either. That is Phase 3B; drive the queue with `helm-cli` until then.
+- **`F8` and `Delete` are unbound, and will stay that way for longer.** To a Total Commander user
+  they mean *delete to the recycle bin* — recoverable, reflexive, pressed without looking — and
+  Helm has no recycle bin yet. Binding them to an unrecoverable delete would satisfy the letter of
+  §7.1 and invert its meaning. `Shift+Delete` is bound, deletes permanently, and says so in its
+  own name.
 - Command palette, directory hotlist, per-pane history UI and finished light/dark themes are
   deferred to a 2B-ii. The design-token layer is in place so those are additions rather than a
   retrofit.

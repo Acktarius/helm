@@ -86,7 +86,8 @@ command palette, directory hotlist, per-pane history UI, finished light/dark the
 the Playwright suite. Two exit criteria are **not** met and are held by 2B-ii: session
 state does not yet restore on restart, and the scrolling budget is measured but
 unenforced until R9 has a host worth believing (see the risk register). The shell is a
-navigator — no write operation exists until Phase 3A-ii.
+navigator — and it still is: Phase 3A-ii built the operation engine, but the shell refuses to
+dispatch a file operation until 3B gives it a queue UI to show one with.
 
 - Tauri 2 shell; SolidJS app skeleton; design tokens + light/dark themes from the start (retrofitting theming is misery).
 - Virtualized file panel over windowed queries: 60 fps scrolling on the 100k fixture is the acceptance test, measured, on all three OSes.
@@ -118,6 +119,20 @@ cancelled copy leaves no orphan and a killed job rolls back.
   writes, and crash-at-checkpoint simulation.
 - **3A-ii** — the operation engine, built against a harness that can actually fail it.
 - **3B** — the queue UI (progress strip, job panel), with the Phase 2B shell.
+
+**STATUS 2026-07-28.** 3A-i is archived. **3A-ii is largely built**: the job model and pre-scan,
+per-item execution with the cross-device fallback, the queue with pause/resume/cancel and
+progress, the five conflict policies with parked decisions and apply-to-all, a crash-safe
+append-only journal, the fault matrix, and a crash suite that kills the engine in a **child
+process** with `SIGKILL` at every checkpoint. The `file.*` commands are registered and bound at
+the Total Commander chords; `helm-cli`'s `mkdir`/`delete`/`rename` go through the queue.
+
+Still open in 3A-ii: the queue-driving CLI subcommands, the e2e loop, and the CI steps. **Trash
+and the provider-negotiated fast paths were deliberately deferred to a 3A-iii** — trash is a
+three-OS platform matrix orthogonal to whether the engine is correct, and the fast paths are
+optimisations under an interface this change exists to define. `F8`/`Delete` stay unbound until
+trash lands, since to a TC user they mean *delete to the recycle bin* and binding them to an
+unrecoverable delete is the one mistake here that cannot be taken back.
 
 Sequenced this way so the engine is never written against a harness incapable of falsifying it.
 Phase 2A's recurring defect was tests asserting the right property about the wrong subject; here

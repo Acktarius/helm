@@ -414,11 +414,20 @@ remains the cheap global count.
 
 **Two limits, stated plainly.**
 
-1. This is **abandon-and-inspect**, not `ARCHITECTURE.md` §8.1's
-   crash-and-restart simulation. Killing the engine at every persisted
-   checkpoint and restarting it needs a persisted operation queue to have
-   checkpoints in, and that queue arrives with **Phase 3A-ii**. Nothing here
-   restarts anything — only a handle dies, never the process.
+1. This is **abandon-and-inspect**: nothing here restarts anything, and only
+   a handle dies, never the process. `ARCHITECTURE.md` §8.1's
+   crash-and-restart simulation now exists alongside it, in
+   `helm-ops/tests/crash.rs` — the engine runs in a **child process** and the
+   parent sends `SIGKILL` at each journal checkpoint in turn.
+
+   The split is not incidental. A panic *unwinds*, which runs
+   `WriteHandle::Drop`, which abandons the staging artefact cleanly — so a
+   crash simulated in-process exercises the one path that already works. Only
+   an un-catchable signal leaves the orphan that recovery exists for, and only
+   a separate process can be sent one. What is still out of reach on both
+   sides is resuming *within* a single file (a checkpoint is an item boundary,
+   because that is where atomic publish lands — ADR-0012, ADR-0013) and true
+   power loss, which no test can produce.
 2. In `FakeVfs` a leaked staging slot is unreachable by every operation *by
    construction*, because staged bytes never enter the node map. "No
    enumerable temporary" is therefore true here for a reason that says nothing
