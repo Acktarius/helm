@@ -13,8 +13,8 @@
 use std::ffi::OsStr;
 
 use helm_vfs::{
-    DeleteMode, ListOptions, Metadata, RenameOptions, Result as VfsResult, VPath, VfsError,
-    VfsProvider, WriteOptions,
+    DeleteMode, ListOptions, Metadata, RenameOptions, Result as VfsResult, StagingTag, VPath,
+    VfsError, VfsProvider, WriteOptions,
 };
 
 use super::{Capability, CaseSensitivity, Expectations, RenameOverExisting};
@@ -250,6 +250,201 @@ const REQ_CAPABILITIES: &str = "vfs-write / Capability flags are obligations";
 const REQ_SEMANTICS: &str =
     "vfs-write / Directory creation, deletion and rename semantics are specified";
 const REQ_ONE_SUITE: &str = "vfs-write / One conformance suite covers every implementation";
+const REQ_STAGING_TAG: &str =
+    "vfs-write / A caller may tag a write so its staging artefact can be found again";
+const REQ_DISCARD: &str =
+    "vfs-write / A provider can discard an incomplete write it was told to expect";
+
+/// Build a tag or fail the case: an invalid tag here is a harness bug, not a
+/// provider defect, and saying so keeps the two apart in a failure report.
+fn tag(text: &str) -> Result<StagingTag, String> {
+    StagingTag::new(text)
+        .map_err(|err| format!("harness bug: {text:?} is not a valid tag: {err:?}"))
+}
+
+// ----------------------------------------------------- staging tag & discard ---
+//
+// What these cases can and cannot reach is worth stating, because the gap is
+// the contract rather than an omission. A staging artefact is by obligation
+// invisible through this trait — hidden from `list`, unreachable by `metadata`
+// and `read` — so no case here can watch one being created or removed. That
+// assertion belongs where the medium itself is visible: `helm-vfs`'s
+// `local_write_atomicity.rs` reads the directory with `std::fs` beneath the
+// VFS, and `FakeVfs`'s crash tests count staging slots directly.
+//
+// What every provider owes regardless of whether it stages at all is
+// observable, and that is exactly what these four cases pin: a tag changes
+// nothing about the published result, discarding what is not there is not an
+// error, discarding never touches published content, and discarding one tag
+// leaves a concurrent write under another tag able to publish.
+
+fn a_tagged_write_publishes_exactly_what_an_untagged_one_would(
+    provider: &dyn VfsProvider,
+    _expect: &Expectations,
+) -> CaseResult {
+    let tagged = vp("/tagged.bin")?;
+    let untagged = vp("/untagged.bin")?;
+    let bytes = payload(9000);
+
+    let mut handle = expect_ok(
+        "write(/tagged.bin) with a staging tag",
+        provider.write(
+            &tagged,
+            WriteOptions {
+                staging_tag: Some(tag("case-tagged-write")?),
+            },
+        ),
+    )?;
+    expect_ok("offering bytes to a tagged write", handle.write_all(&bytes))?;
+    expect_ok("publishing a tagged write", handle.finish())?;
+
+    write_file(provider, &untagged, &bytes)?;
+
+    ensure_bytes_eq(
+        "a tagged write's content",
+        &read_file(provider, &tagged)?,
+        &bytes,
+    )?;
+    ensure_eq!(
+        metadata(provider, &tagged)?.size,
+        bytes.len() as u64,
+        "a tagged write must report the same size an untagged one does"
+    );
+    ensure_eq!(
+        listing(provider, &root()?)?,
+        vec!["tagged.bin".to_owned(), "untagged.bin".to_owned()],
+        "the tag must not be observable at the destination: the listing shows \
+         the two destinations and nothing else"
+    );
+    Ok(())
+}
+
+fn discarding_an_incomplete_write_that_was_never_started_is_ok(
+    provider: &dyn VfsProvider,
+    _expect: &Expectations,
+) -> CaseResult {
+    let absent = vp("/never-written.bin")?;
+    let kept = vp("/kept.bin")?;
+    write_file(provider, &kept, b"kept")?;
+
+    expect_ok(
+        "discard_incomplete for a destination that was never written",
+        provider.discard_incomplete(&absent, &tag("case-absent")?),
+    )?;
+
+    ensure_eq!(
+        listing(provider, &root()?)?,
+        vec!["kept.bin".to_owned()],
+        "discarding nothing must remove nothing"
+    );
+    ensure_bytes_eq(
+        "the untouched neighbour",
+        &read_file(provider, &kept)?,
+        b"kept",
+    )?;
+    Ok(())
+}
+
+fn discarding_never_touches_a_published_destination(
+    provider: &dyn VfsProvider,
+    _expect: &Expectations,
+) -> CaseResult {
+    let dest = vp("/published.bin")?;
+    let bytes = payload(512);
+
+    let mut handle = expect_ok(
+        "write(/published.bin) with a staging tag",
+        provider.write(
+            &dest,
+            WriteOptions {
+                staging_tag: Some(tag("case-published")?),
+            },
+        ),
+    )?;
+    expect_ok("offering bytes", handle.write_all(&bytes))?;
+    expect_ok("publishing", handle.finish())?;
+
+    // The same tag the write used: a completed write is not an incomplete one,
+    // and reusing the tag is the sharpest way to say so.
+    expect_ok(
+        "discard_incomplete after the write published",
+        provider.discard_incomplete(&dest, &tag("case-published")?),
+    )?;
+
+    ensure_bytes_eq(
+        "a published destination after discarding its tag",
+        &read_file(provider, &dest)?,
+        &bytes,
+    )?;
+    ensure_eq!(
+        listing(provider, &root()?)?,
+        vec!["published.bin".to_owned()],
+        "a published destination must survive a discard of the tag that made it"
+    );
+    Ok(())
+}
+
+fn discarding_one_tag_leaves_another_tags_write_publishable(
+    provider: &dyn VfsProvider,
+    _expect: &Expectations,
+) -> CaseResult {
+    let doomed = vp("/doomed.bin")?;
+    let survivor = vp("/survivor.bin")?;
+    let bytes = payload(2048);
+
+    let mut doomed_handle = expect_ok(
+        "write(/doomed.bin)",
+        provider.write(
+            &doomed,
+            WriteOptions {
+                staging_tag: Some(tag("case-doomed")?),
+            },
+        ),
+    )?;
+    let mut survivor_handle = expect_ok(
+        "write(/survivor.bin)",
+        provider.write(
+            &survivor,
+            WriteOptions {
+                staging_tag: Some(tag("case-survivor")?),
+            },
+        ),
+    )?;
+    expect_ok(
+        "offering bytes to the doomed write",
+        doomed_handle.write_all(&bytes),
+    )?;
+    expect_ok(
+        "offering bytes to the surviving write",
+        survivor_handle.write_all(&bytes),
+    )?;
+
+    // Both writes are in flight, side by side, in the same directory. This is
+    // the shape recovery runs in: cleaning up after a dead job while a live
+    // one is still working.
+    expect_ok(
+        "discarding one in-flight write",
+        provider.discard_incomplete(&doomed, &tag("case-doomed")?),
+    )?;
+    drop(doomed_handle);
+
+    expect_ok(
+        "the untouched write must still publish",
+        survivor_handle.finish(),
+    )?;
+
+    ensure_bytes_eq(
+        "the surviving write's content",
+        &read_file(provider, &survivor)?,
+        &bytes,
+    )?;
+    ensure_eq!(
+        listing(provider, &root()?)?,
+        vec!["survivor.bin".to_owned()],
+        "only the write that was left alone may appear"
+    );
+    Ok(())
+}
 
 // ------------------------------------------------------- streaming handles ---
 
@@ -1528,6 +1723,40 @@ pub(super) const CASES: &[Case] = &[
         requirement: REQ_STREAMING,
         requires: &[Capability::Write, Capability::Read, Capability::Metadata],
         run: write_read_round_trip_is_byte_exact,
+    },
+    Case {
+        name: "a_tagged_write_publishes_exactly_what_an_untagged_one_would",
+        requirement: REQ_STAGING_TAG,
+        requires: &[
+            Capability::Write,
+            Capability::Read,
+            Capability::List,
+            Capability::Metadata,
+        ],
+        run: a_tagged_write_publishes_exactly_what_an_untagged_one_would,
+    },
+    Case {
+        name: "discarding_an_incomplete_write_that_was_never_started_is_ok",
+        requirement: REQ_DISCARD,
+        requires: &[Capability::Write, Capability::Read, Capability::List],
+        run: discarding_an_incomplete_write_that_was_never_started_is_ok,
+    },
+    Case {
+        name: "discarding_never_touches_a_published_destination",
+        requirement: REQ_DISCARD,
+        requires: &[Capability::Write, Capability::Read, Capability::List],
+        run: discarding_never_touches_a_published_destination,
+    },
+    Case {
+        name: "discarding_one_tag_leaves_another_tags_write_publishable",
+        requirement: REQ_DISCARD,
+        requires: &[
+            Capability::Write,
+            Capability::Read,
+            Capability::List,
+            Capability::AtomicPublish,
+        ],
+        run: discarding_one_tag_leaves_another_tags_write_publishable,
     },
     Case {
         name: "a_large_write_is_accepted_across_many_chunks",

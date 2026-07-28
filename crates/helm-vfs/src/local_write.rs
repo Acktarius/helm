@@ -21,10 +21,22 @@
 //!
 //! The price is stated rather than hidden: a staging file orphaned by a
 //! **process** that died (not merely a handle — [`StagedFile::abandon`]
-//! removes it, and so does `Drop`) is invisible to this VFS and so cannot be
-//! cleaned up through it. Reaping those belongs with the persisted operation
-//! queue in Phase 3A-ii, which is the thing that will know a write was ever
-//! in flight. Until then they are removable only from outside Helm.
+//! removes it, and so does `Drop`) is invisible to this VFS, so nothing can
+//! find it by looking.
+//!
+//! # Reaping what a killed process left
+//!
+//! That is now recoverable, but only for a caller that said in advance it
+//! might need to. A [`StagingTag`] supplied through
+//! [`WriteOptions`](crate::WriteOptions) is folded into the staging name, and
+//! [`discard_staged`] matches it back — so the persisted operation queue can
+//! record what it is about to stage, be killed, and clean up on restart.
+//!
+//! The knowledge is split deliberately: this module keeps sole ownership of
+//! *how* it stages, and the caller supplies the one fact this module cannot
+//! have — that a particular write is no longer in flight. An untagged write
+//! is unchanged and still leaves nothing findable, which is correct for every
+//! caller that will survive to run its own `Drop`.
 
 use std::ffi::OsStr;
 use std::fs;
@@ -34,7 +46,7 @@ use std::process;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::error::{Result, VfsError};
-use crate::provider::{ReadSource, WriteSink};
+use crate::provider::{ReadSource, StagingTag, WriteSink};
 use crate::vpath::VPath;
 
 /// Prefix marking a file as this provider's staging area.
@@ -64,6 +76,20 @@ pub(crate) fn is_staging_name(name: &OsStr) -> bool {
     }
 }
 
+/// Marker separating a tagged staging name from an untagged one.
+///
+/// An untagged name continues to be `<prefix><pid>.<counter>`, so its first
+/// component after the prefix is always decimal digits. Prefixing a tag with
+/// `t-` therefore puts tagged and untagged names in disjoint spaces: no tag,
+/// whatever it contains, can produce a component starting `t-` that a pid
+/// could also produce.
+///
+/// Without this, a caller tagging a write `"4711"` would produce
+/// `.helm-staging.4711.0`, which is indistinguishable from the untagged
+/// staging file of process 4711 — and [`discard_staged`] would delete a live,
+/// unrelated write.
+const TAG_MARKER: &str = "t-";
+
 /// Per-process counter making staging names unique.
 ///
 /// Process id **and** counter: the id keeps two Helm processes sharing a
@@ -73,9 +99,109 @@ pub(crate) fn is_staging_name(name: &OsStr) -> bool {
 /// rather than a silent overwrite.
 static STAGING_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-fn staging_path(parent: &Path) -> PathBuf {
+/// The name every artefact staged under `tag` begins with.
+///
+/// Ends with the `.` that terminates the tag component, which is the whole
+/// reason [`StagingTag`] excludes `.` from its accepted bytes: a tag cannot
+/// contain its own terminator, so this prefix matches `t-<tag>` and nothing
+/// that merely starts with those characters. Without the trailing separator,
+/// discarding tag `ab` would take tag `abc`'s artefact with it.
+fn staging_prefix_for(tag: &StagingTag) -> String {
+    format!("{STAGING_PREFIX}{TAG_MARKER}{tag}.")
+}
+
+fn staging_path(parent: &Path, tag: Option<&StagingTag>) -> PathBuf {
     let n = STAGING_COUNTER.fetch_add(1, Ordering::Relaxed);
-    parent.join(format!("{STAGING_PREFIX}{}.{n}", process::id()))
+    let pid = process::id();
+    match tag {
+        Some(tag) => parent.join(format!("{}{pid}.{n}", staging_prefix_for(tag))),
+        None => parent.join(format!("{STAGING_PREFIX}{pid}.{n}")),
+    }
+}
+
+/// Remove every artefact staged under `tag` beside `dest`.
+///
+/// Implements [`VfsProvider::discard_incomplete`] for this provider. Scans the
+/// destination's parent rather than reconstructing one name, because a write
+/// retried under the same tag may have staged more than once — the tag belongs
+/// to the caller's *item*, not to a single attempt.
+///
+/// A missing parent directory is not an error: recovery replays what it
+/// recorded, and what it recorded may name a directory that was itself
+/// removed in the meantime.
+///
+/// [`VfsProvider::discard_incomplete`]: crate::VfsProvider::discard_incomplete
+/// # The two uncovered branches
+///
+/// A destination with no parent at all, and a directory entry that fails to
+/// read while the directory itself opened fine. Neither is reachable through
+/// [`LocalProvider`](crate::LocalProvider): every path arriving here has been
+/// resolved beneath the provider root, so it always has a parent, and the
+/// second needs an entry that vanishes between `read_dir` and its own
+/// `next()`. They are boundary guards, like the spent-handle arms on
+/// [`StagedFile`] — answering with a typed `Ok`/`continue` rather than an
+/// `unwrap` costs nothing and cannot abort a recovery pass.
+pub(crate) fn discard_staged(dest: &Path, dest_vpath: &VPath, tag: &StagingTag) -> Result<()> {
+    let Some(parent) = dest.parent() else {
+        return Ok(());
+    };
+    let entries = match fs::read_dir(parent) {
+        Ok(entries) => entries,
+        // Nothing to discard, and nothing to report: the directory holding the
+        // artefact is gone, which means the artefact is too.
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(err) => {
+            return Err(VfsError::Io {
+                message: format!(
+                    "cannot scan {} for an incomplete write to {}: {err}",
+                    parent.display(),
+                    dest_vpath.display()
+                ),
+            })
+        }
+    };
+    let prefix = staging_prefix_for(tag);
+    for entry in entries {
+        let entry = match entry {
+            Ok(entry) => entry,
+            // One unreadable entry must not abort the sweep: the artefact we
+            // are looking for may be the next one.
+            Err(_) => continue,
+        };
+        if !name_has_prefix(&entry.file_name(), &prefix) {
+            continue;
+        }
+        match fs::remove_file(entry.path()) {
+            Ok(()) => {}
+            // Someone else removed it between the scan and the unlink, which
+            // is the outcome we wanted anyway.
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => {
+                return Err(VfsError::Io {
+                    message: format!(
+                        "cannot discard the incomplete write to {}: {err}",
+                        dest_vpath.display()
+                    ),
+                })
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Byte-wise prefix test, for the same reason [`is_staging_name`] is byte-wise:
+/// a lossy conversion can make a name whose bytes are not the prefix *render*
+/// as though it were, and this one decides whether to delete a file.
+fn name_has_prefix(name: &OsStr, prefix: &str) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        name.as_bytes().starts_with(prefix.as_bytes())
+    }
+    #[cfg(not(unix))]
+    {
+        name.to_string_lossy().starts_with(prefix)
+    }
 }
 
 /// Reads a real file incrementally.
@@ -121,14 +247,18 @@ impl StagedFile {
     ///
     /// `dest` must already have been resolved and its parent validated by the
     /// caller; this only opens the staging file.
-    pub(crate) fn create(dest: PathBuf, dest_vpath: VPath) -> Result<Self> {
+    pub(crate) fn create(
+        dest: PathBuf,
+        dest_vpath: VPath,
+        tag: Option<&StagingTag>,
+    ) -> Result<Self> {
         let parent = dest.parent().ok_or_else(|| VfsError::InvalidInput {
             message: format!(
                 "cannot write to {}: it has no parent directory",
                 dest_vpath.display()
             ),
         })?;
-        let staging = staging_path(parent);
+        let staging = staging_path(parent, tag);
         // `create_new`: a staging name that somehow already exists is an
         // error, never something to truncate. It would be someone else's
         // in-flight write.

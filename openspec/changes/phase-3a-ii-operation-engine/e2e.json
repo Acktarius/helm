@@ -1,0 +1,124 @@
+{
+  "change": "phase-3a-ii-operation-engine",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "build-release-binary",
+      "cmd": "cargo build --release -p helm-cli --features dev-fixtures",
+      "timeoutMs": 900000
+    },
+    {
+      "name": "clean-slate",
+      "cmd": "rm -rf target/e2e-3aii && mkdir -p target/e2e-3aii/src/nested target/e2e-3aii/dst target/e2e-3aii/queue && ls -a target/e2e-3aii/dst | tr '\\n' ' '",
+      "expect": "^\\. \\.\\. $"
+    },
+    {
+      "name": "fixture-tree-exists",
+      "cmd": "printf 'alpha' > target/e2e-3aii/src/a.txt && printf 'beta' > target/e2e-3aii/src/b.txt && printf 'deep' > target/e2e-3aii/src/nested/c.txt && find target/e2e-3aii/src -type f | sort | tr '\\n' ' '",
+      "expect": "src/a\\.txt target/e2e-3aii/src/b\\.txt target/e2e-3aii/src/nested/c\\.txt",
+      "timeoutMs": 60000
+    },
+    {
+      "name": "copy-job-runs-in-foreground-and-exits-clean",
+      "cmd": "./target/release/helm-cli copy --queue target/e2e-3aii/queue --wait target/e2e-3aii/src target/e2e-3aii/dst && echo COPY_CLEAN",
+      "expect": "COPY_CLEAN",
+      "timeoutMs": 120000
+    },
+    {
+      "name": "copied-tree-matches-the-source-byte-for-byte",
+      "cmd": "diff -r target/e2e-3aii/src target/e2e-3aii/dst/src && echo TREES_IDENTICAL",
+      "expect": "^TREES_IDENTICAL$",
+      "timeoutMs": 60000
+    },
+    {
+      "name": "no-staging-artefact-was-left-anywhere",
+      "cmd": "find target/e2e-3aii -name '.helm-staging.*' | wc -l",
+      "expect": "^0$",
+      "timeoutMs": 60000
+    },
+    {
+      "name": "a-conflict-with-no-policy-fails-and-changes-nothing",
+      "cmd": "./target/release/helm-cli copy --queue target/e2e-3aii/queue --wait target/e2e-3aii/src/a.txt target/e2e-3aii/dst/src 2>&1; test $? -ne 0 && cat target/e2e-3aii/dst/src/a.txt",
+      "expect": "^alpha$",
+      "timeoutMs": 60000
+    },
+    {
+      "name": "on-conflict-skip-leaves-the-destination-and-exits-clean",
+      "cmd": "printf 'CHANGED' > target/e2e-3aii/src/a.txt && ./target/release/helm-cli copy --queue target/e2e-3aii/queue --wait --on-conflict skip target/e2e-3aii/src/a.txt target/e2e-3aii/dst/src && cat target/e2e-3aii/dst/src/a.txt",
+      "expect": "^alpha$",
+      "timeoutMs": 60000
+    },
+    {
+      "name": "on-conflict-rename-writes-beside-and-leaves-the-original",
+      "cmd": "./target/release/helm-cli copy --queue target/e2e-3aii/queue --wait --on-conflict rename target/e2e-3aii/src/a.txt target/e2e-3aii/dst/src && cat target/e2e-3aii/dst/src/a.txt && echo -n ' | ' && cat 'target/e2e-3aii/dst/src/a (2).txt'",
+      "expect": "^alpha \\| CHANGED$",
+      "timeoutMs": 60000
+    },
+    {
+      "name": "on-conflict-overwrite-replaces-the-destination",
+      "cmd": "./target/release/helm-cli copy --queue target/e2e-3aii/queue --wait --on-conflict overwrite target/e2e-3aii/src/a.txt target/e2e-3aii/dst/src && cat target/e2e-3aii/dst/src/a.txt",
+      "expect": "^CHANGED$",
+      "timeoutMs": 60000
+    },
+    {
+      "name": "move-renames-within-the-provider-and-removes-the-source",
+      "cmd": "./target/release/helm-cli move --queue target/e2e-3aii/queue --wait target/e2e-3aii/src/b.txt target/e2e-3aii/dst && test ! -e target/e2e-3aii/src/b.txt && cat target/e2e-3aii/dst/b.txt",
+      "expect": "^beta$",
+      "timeoutMs": 60000
+    },
+    {
+      "name": "the-queue-is-listable-and-persists-across-invocations",
+      "cmd": "./target/release/helm-cli queue list --queue target/e2e-3aii/queue | grep -c -i 'completed'",
+      "expect": "^[1-9][0-9]*$",
+      "timeoutMs": 60000
+    },
+    {
+      "name": "a-killed-job-leaves-no-partial-destination-and-no-orphan",
+      "cmd": "rm -rf target/e2e-3aii/big target/e2e-3aii/bigdst target/e2e-3aii/q2 && mkdir -p target/e2e-3aii/big target/e2e-3aii/bigdst target/e2e-3aii/q2 && head -c 300000000 /dev/urandom > target/e2e-3aii/big/blob.bin && timeout -s KILL 2 ./target/release/helm-cli copy --queue target/e2e-3aii/q2 --wait target/e2e-3aii/big/blob.bin target/e2e-3aii/bigdst; ./target/release/helm-cli queue recover --queue target/e2e-3aii/q2 >/dev/null 2>&1; test ! -e target/e2e-3aii/bigdst/blob.bin && test $(find target/e2e-3aii/bigdst -name '.helm-staging.*' | wc -l) -eq 0 && echo NO_PARTIAL_NO_ORPHAN",
+      "expect": "^NO_PARTIAL_NO_ORPHAN$",
+      "timeoutMs": 300000
+    },
+    {
+      "name": "a-recovered-queue-still-reports-the-interrupted-job",
+      "cmd": "./target/release/helm-cli queue list --queue target/e2e-3aii/q2 | wc -l",
+      "expect": "^[1-9][0-9]*$",
+      "timeoutMs": 60000
+    },
+    {
+      "name": "recursive-delete-runs-as-a-job",
+      "cmd": "./target/release/helm-cli delete --queue target/e2e-3aii/queue --wait --recursive target/e2e-3aii/dst/src && test ! -e target/e2e-3aii/dst/src && echo TREE_GONE",
+      "expect": "^TREE_GONE$",
+      "timeoutMs": 60000
+    },
+    {
+      "name": "file-operation-commands-are-registered",
+      "cmd": "./target/release/helm-cli commands | grep -E '^file\\.(copy|move|rename|mkdir|delete_permanent)' | wc -l",
+      "expect": "^5$",
+      "timeoutMs": 60000
+    },
+    {
+      "name": "no-trash-command-is-discoverable",
+      "cmd": "./target/release/helm-cli commands | grep -ci trash",
+      "expect": "^0$",
+      "timeoutMs": 60000
+    },
+    {
+      "name": "the-tc-write-chords-resolve",
+      "cmd": "for c in F5 F6 Shift+F6 F7 Shift+Delete; do ./target/release/helm-cli resolve \"$c\"; done | grep -c '^file\\.'",
+      "expect": "^5$",
+      "timeoutMs": 60000
+    },
+    {
+      "name": "f8-and-delete-remain-unbound-until-trash-exists",
+      "cmd": "{ ./target/release/helm-cli resolve F8 2>&1; ./target/release/helm-cli resolve Delete 2>&1; } | tr 'A-Z' 'a-z' | grep -c unbound",
+      "expect": "^2$",
+      "timeoutMs": 60000
+    },
+    {
+      "name": "the-cli-no-longer-reaches-past-the-api",
+      "cmd": "grep -c 'the write side' apps/helm-cli/src/lib.rs || true",
+      "expect": "^0$",
+      "timeoutMs": 60000
+    }
+  ]
+}

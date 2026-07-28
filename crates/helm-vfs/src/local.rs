@@ -17,8 +17,8 @@ use crate::local_write::{is_staging_name, LocalReadSource, StagedFile};
 use crate::name::VfsName;
 use crate::provider::{
     Capabilities, DeleteMode, DirEntry, FileType, ListOptions, ListingStream, Metadata, ReadHandle,
-    RenameOptions, TargetKind, VfsProvider, WatchEvent, WatchEventKind, WatchSender, WatchStream,
-    WriteHandle, WriteOptions,
+    RenameOptions, StagingTag, TargetKind, VfsProvider, WatchEvent, WatchEventKind, WatchSender,
+    WatchStream, WriteHandle, WriteOptions,
 };
 use crate::vpath::VPath;
 
@@ -307,7 +307,7 @@ impl VfsProvider for LocalProvider {
         ))))
     }
 
-    fn write(&self, path: &VPath, _opts: WriteOptions) -> Result<WriteHandle> {
+    fn write(&self, path: &VPath, opts: WriteOptions) -> Result<WriteHandle> {
         let real = self.resolve(path)?;
         if path.segments().is_empty() {
             return Err(VfsError::InvalidInput {
@@ -347,7 +347,22 @@ impl VfsProvider for LocalProvider {
         Ok(WriteHandle::new(Box::new(StagedFile::create(
             real,
             path.clone(),
+            opts.staging_tag.as_ref(),
         )?)))
+    }
+
+    /// Removes any staging artefact left beside `dest` under `tag`.
+    ///
+    /// See [`VfsProvider::discard_incomplete`] for the obligations; the
+    /// mechanism is in `local_write`, which owns the naming this has to match.
+    ///
+    /// `dest` is resolved the same way `write` resolves it — through
+    /// [`Self::resolve`], which refuses staging names — so a caller cannot
+    /// reach an artefact by naming one directly, only by naming the
+    /// destination it belongs to.
+    fn discard_incomplete(&self, dest: &VPath, tag: &StagingTag) -> Result<()> {
+        let real = self.resolve(dest)?;
+        crate::local_write::discard_staged(&real, dest, tag)
     }
 
     fn mkdir(&self, path: &VPath) -> Result<()> {

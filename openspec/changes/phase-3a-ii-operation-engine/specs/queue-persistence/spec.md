@@ -1,0 +1,77 @@
+## ADDED Requirements
+
+### Requirement: The queue is journaled and survives the process that created it
+Job submission, plan, per-item progress, conflict state and terminal outcome SHALL be recorded to a durable journal. A new engine opened against an existing journal SHALL reconstruct the queue as it stood.
+
+`ARCHITECTURE.md` §5.4 requires that jobs survive frontend restarts. A queue held only in memory turns every crash during a long copy into an unanswerable question about what was actually written.
+
+#### Scenario: A queue reopens with its jobs
+- **WHEN** an engine with queued, running and completed jobs is dropped and a new engine opens the same journal
+- **THEN** the jobs are present with their states, plans and recorded failures
+
+#### Scenario: A parked job is still parked after a restart
+- **WHEN** a job awaiting a conflict decision is interrupted by a restart
+- **THEN** the reopened queue reports it awaiting the same decision, and resolving it proceeds correctly
+
+### Requirement: The checkpoint is the item boundary
+A checkpoint SHALL be recorded when an item completes, and the journal SHALL NOT claim durable progress within an item.
+
+This follows from the write contract rather than being a free choice: publication is atomic per item (ADR-0012), so "item N is complete" is a fact the provider already guarantees, while a failed chunk is terminal for publication (ADR-0013), so there is no partial file any finer checkpoint could resume into. Recording a byte offset would record a position nothing can seek back to.
+
+#### Scenario: Completed items are not redone
+- **WHEN** a job is killed after four of ten items and the queue is reopened
+- **THEN** resuming starts at the fifth item and does not rewrite the first four
+
+#### Scenario: The interrupted item is redone in full
+- **WHEN** a job is killed partway through writing an item and the queue is reopened
+- **THEN** that item is executed again from its start, and the specification states this rather than implying resumption
+
+### Requirement: A torn journal tail is discarded, not parsed
+The journal SHALL be append-only and record-per-line, and recovery SHALL read records until one fails to parse, discarding that record and everything after it.
+
+A crash can only ever truncate the final record of an append-only log. A format that re-serialises a whole document could be truncated into something that still parses and is wrong, which is the failure mode worth designing out rather than detecting.
+
+#### Scenario: A truncated final record is dropped
+- **WHEN** a journal whose last line has been cut mid-record is opened
+- **THEN** every complete record before it is recovered, the partial record is ignored, and no error is raised
+
+#### Scenario: Recovery is not confused by trailing bytes
+- **WHEN** a journal ends with arbitrary bytes that are not a valid record
+- **THEN** recovery yields the same queue as the same journal without them
+
+### Requirement: A killed process leaves no orphan staging artefact
+Before creating a write handle for an item, the engine SHALL journal the item's destination together with the staging tag it will pass to the provider, and SHALL make that record durable. On recovery, the engine SHALL ask the provider to discard any incomplete write for each destination recorded as in flight.
+
+This is the case a `SIGKILL` produces and nothing else can see: the provider hides its staging names from its own listing (ADR-0014), so an orphan is invisible to the engine, while the provider cannot distinguish a dead process's leftovers from a live process's work in progress. Journaling the tag first is what closes the window — a tag read back from the handle could only be recorded after the handle, and therefore the staging file, already existed.
+
+#### Scenario: A hard kill mid-write leaves nothing behind after recovery
+- **WHEN** the process is killed without unwinding while an item is mid-write, and the queue is then reopened
+- **THEN** recovery removes the staging artefact for that item, and the destination's parent directory contains no leftover entry under any name
+
+#### Scenario: Another process's in-flight write is not disturbed
+- **WHEN** recovery runs while a second writer holds an unrelated in-flight write in the same directory
+- **THEN** only artefacts matching the recorded tags are discarded and the second writer's work is untouched
+
+### Requirement: Restart resumes or rolls back, and never presents a partial file as complete
+After any interruption, every destination the queue touched SHALL be either the complete intended content or absent. No destination SHALL hold partial content under its final name.
+
+#### Scenario: Every checkpoint survives a kill
+- **WHEN** a job is killed at each of its checkpoints in turn and the queue is reopened after each
+- **THEN** in every case each destination is either complete and correct or absent, and the job resumes to a correct final state
+
+#### Scenario: A rolled-back job leaves the source untouched
+- **WHEN** a move is interrupted and rolls back
+- **THEN** the source entry remains present and unmodified
+
+### Requirement: A journal write failure is fatal to the job it describes
+If a checkpoint cannot be made durable, the engine SHALL stop the affected job and report the failure rather than continue executing un-journaled work.
+
+An item executed without a durable record is an item recovery cannot clean up, which converts a full disk into exactly the orphan this capability exists to prevent.
+
+#### Scenario: Journaling under a full disk stops the job
+- **WHEN** the journal's storage refuses a write during a running job
+- **THEN** the job stops with a reported failure and does not begin further items
+
+#### Scenario: The queue remains recoverable
+- **WHEN** a queue whose journal failed mid-job is reopened
+- **THEN** it recovers to the last durable checkpoint with the data-safety invariants intact

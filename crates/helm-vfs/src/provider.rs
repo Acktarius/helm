@@ -60,17 +60,121 @@ pub struct Capabilities {
 #[derive(Debug, Clone, Default)]
 pub struct ListOptions {}
 
+/// A caller-chosen label for whatever a provider stages during one write.
+///
+/// Opaque to the provider except as a lookup key: a provider that stages
+/// incorporates it into the artefact it creates, so that
+/// [`VfsProvider::discard_incomplete`] can find that artefact again knowing
+/// only the destination and the tag. A provider that does not stage ignores
+/// it.
+///
+/// # Why this is validated rather than sanitized
+///
+/// The tag reaches a real filename in [`LocalProvider`](crate::LocalProvider).
+/// Sanitizing — stripping separators, replacing what does not fit — would map
+/// two distinct tags onto one artefact name, and `discard_incomplete` would
+/// then remove a write it was never given. Two in-flight items would be one
+/// bug apart from deleting each other's staging file.
+///
+/// So the accepted set is small, and anything outside it is refused at
+/// construction: 1 to [`Self::MAX_LEN`] bytes of ASCII letters, digits, `-`
+/// and `_`. Crucially `.` is **excluded**, which is what lets a provider join
+/// the tag into a dotted name and match it back by an unambiguous prefix — a
+/// tag can never contain the separator that ends it, so `t-ab` cannot be
+/// mistaken for a prefix of `t-abc`.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct StagingTag(String);
+
+impl StagingTag {
+    /// Longest accepted tag, in bytes.
+    ///
+    /// Generous for the identifiers a queue generates, and short enough that
+    /// tag plus prefix plus the provider's own uniqueness suffix stays well
+    /// inside every platform's per-component name limit — the shortest of
+    /// which is 255 bytes.
+    pub const MAX_LEN: usize = 64;
+
+    /// Build a tag, refusing anything that could not survive being part of a
+    /// filename unambiguously.
+    ///
+    /// # Errors
+    ///
+    /// [`VfsError::InvalidInput`] — empty, longer than [`Self::MAX_LEN`], or
+    /// containing a byte outside `[A-Za-z0-9_-]`. The message names the rule
+    /// rather than restating the input, because the input is frequently a
+    /// generated identifier that tells a reader nothing.
+    pub fn new(tag: impl Into<String>) -> Result<Self> {
+        let tag = tag.into();
+        if tag.is_empty() {
+            return Err(VfsError::InvalidInput {
+                message: "a staging tag must not be empty".to_owned(),
+            });
+        }
+        if tag.len() > Self::MAX_LEN {
+            return Err(VfsError::InvalidInput {
+                message: format!(
+                    "a staging tag must be at most {} bytes, got {}",
+                    Self::MAX_LEN,
+                    tag.len()
+                ),
+            });
+        }
+        if let Some(bad) = tag
+            .bytes()
+            .find(|b| !(b.is_ascii_alphanumeric() || *b == b'-' || *b == b'_'))
+        {
+            return Err(VfsError::InvalidInput {
+                message: format!(
+                    "a staging tag accepts only ASCII letters, digits, '-' and '_'; \
+                     found byte {bad:#04x}"
+                ),
+            });
+        }
+        Ok(Self(tag))
+    }
+
+    /// The tag as it was accepted.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Display for StagingTag {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
 /// Options for [`VfsProvider::write`].
 ///
-/// Deliberately still empty. `write` is create-or-replace with atomic publish
-/// (see [`VfsProvider::write`]), and the two knobs one might reach for —
-/// appending, and mutating in place — are *incompatible* with staging content
-/// and publishing it under the final name. Neither is silently the default:
-/// when a caller genuinely needs in-place semantics it arrives here as an
-/// explicit opt-in, and providers that cannot offer it say so, rather than
-/// every write quietly changing behaviour.
+/// `write` is create-or-replace with atomic publish (see
+/// [`VfsProvider::write`]), and the two knobs one might reach for — appending,
+/// and mutating in place — are *incompatible* with staging content and
+/// publishing it under the final name. Neither is silently the default: when a
+/// caller genuinely needs in-place semantics it arrives here as an explicit
+/// opt-in, and providers that cannot offer it say so, rather than every write
+/// quietly changing behaviour.
 #[derive(Debug, Clone, Default)]
-pub struct WriteOptions {}
+pub struct WriteOptions {
+    /// Label the provider attaches to whatever it stages for this write, so
+    /// that [`VfsProvider::discard_incomplete`] can find it again.
+    ///
+    /// `None` — the default — writes exactly as before and leaves nothing
+    /// findable. That is correct for every caller that will still be alive to
+    /// clean up after itself: a dropped [`WriteHandle`] abandons its own
+    /// staging artefact, and so does an unwinding panic.
+    ///
+    /// It is **not** correct for a caller that may be killed outright, because
+    /// a provider that hides its staging from its own surface (as
+    /// [`LocalProvider`](crate::LocalProvider) must, to keep half-written
+    /// content out of listings) leaves an artefact nothing in the system can
+    /// then observe: not the caller, which cannot list it, and not the
+    /// provider, which cannot distinguish a dead process's leftovers from a
+    /// live one's work in progress. Supplying a tag — and recording it
+    /// durably *before* the write begins — is what makes that case
+    /// recoverable.
+    pub staging_tag: Option<StagingTag>,
+}
 
 /// Options for [`VfsProvider::rename`].
 ///
@@ -752,6 +856,23 @@ impl Iterator for WatchStream {
 /// [`Capabilities::atomic_publish`] as `false` so callers can degrade
 /// visibly; it MUST NOT quietly publish a partial file at its final name.
 ///
+/// ## The one case hiding the staging area does not cover
+///
+/// Every cleanup path above runs *code*: [`WriteHandle::abandon`], its `Drop`,
+/// the unwinding of a panic. A process killed outright runs none of them, and
+/// what it leaves behind is an artefact the provider has promised to keep off
+/// its own surface — so nothing can subsequently see it. The caller cannot
+/// list it; the provider cannot tell it apart from a live writer's file
+/// without liveness checks that are platform-specific and unreliable under pid
+/// reuse.
+///
+/// The contract closes this with [`WriteOptions::staging_tag`] and
+/// [`VfsProvider::discard_incomplete`]: a caller that may be killed labels its
+/// write, records that label durably *before* the write begins, and hands the
+/// labels back after a restart. The provider keeps sole knowledge of how it
+/// stages; the caller supplies only the knowledge the provider cannot have,
+/// which is that a particular write is no longer in flight.
+///
 /// ## Capability flags are obligations
 ///
 /// See [`Capabilities`]: a flag reported `true` is a promise that the
@@ -836,6 +957,43 @@ pub trait VfsProvider {
     fn write(&self, path: &VPath, opts: WriteOptions) -> Result<WriteHandle> {
         let _ = (path, opts);
         unsupported("write")
+    }
+
+    /// Discard whatever this provider staged for a write to `dest` under
+    /// `tag`, if anything survives.
+    ///
+    /// The counterpart to [`WriteOptions::staging_tag`], and the only way an
+    /// orphaned staging artefact can be removed: the provider hides those
+    /// artefacts from its own surface, so no caller can find one by listing,
+    /// and the provider cannot recognise a *dead* writer's artefact without
+    /// cross-process liveness checks that are platform-specific and racy under
+    /// pid reuse. The tag closes that gap by carrying the caller's own
+    /// knowledge — recorded before the write started — of what it was about to
+    /// create.
+    ///
+    /// # Obligations
+    ///
+    /// - **Idempotent.** Calling it when no such artefact exists is `Ok(())`,
+    ///   not an error. Recovery does not get to know in advance which of its
+    ///   recorded writes actually reached the medium.
+    /// - **Scoped to the tag.** An artefact staged under a *different* tag —
+    ///   including one belonging to a live, concurrent write in the same
+    ///   directory — MUST be left alone. This is the obligation that makes
+    ///   recovery safe to run while Helm is still working.
+    /// - **Never touches `dest` itself.** A published destination is a
+    ///   completed write, and completed work is not this method's business.
+    ///
+    /// The default implementation does nothing, which is exactly right for a
+    /// provider that publishes without staging.
+    ///
+    /// # Errors
+    ///
+    /// - [`VfsError::Io`] — the artefact was found and could not be removed.
+    ///   A missing artefact, or a missing parent directory, is **not** an
+    ///   error.
+    fn discard_incomplete(&self, dest: &VPath, tag: &StagingTag) -> Result<()> {
+        let _ = (dest, tag);
+        Ok(())
     }
 
     /// Create **one** directory at `path`.
@@ -1510,5 +1668,94 @@ mod handle_tests {
         let mut handle = ReadHandle::new(Box::new(Liar));
         let mut buf = [0u8; 4];
         assert!(handle.read(&mut buf).is_err());
+    }
+}
+
+#[cfg(test)]
+mod staging_tag_tests {
+    use super::*;
+
+    #[test]
+    fn an_ordinary_identifier_is_accepted_and_round_trips() {
+        for text in ["a", "job-7_item-3", "0", &"x".repeat(StagingTag::MAX_LEN)] {
+            let tag = StagingTag::new(text).expect("valid tag");
+            assert_eq!(tag.as_str(), text);
+            assert_eq!(tag.to_string(), text);
+        }
+    }
+
+    /// The refusals that matter are the ones that could reach a filename.
+    ///
+    /// A path separator is the obvious one; the dot is the subtle one, and it
+    /// is load-bearing rather than fastidious. Providers join the tag into a
+    /// dotted name and match it back by prefix, so a tag containing the
+    /// separator that terminates it would make `t-a.b` and `t-a` overlap —
+    /// and discarding one write would take the other with it.
+    #[test]
+    fn anything_that_could_confuse_a_filename_is_refused() {
+        for text in [
+            "with.dot",
+            "with/slash",
+            "with\\backslash",
+            "with space",
+            "with\0nul",
+            "with\nnewline",
+            "..",
+            "émoji-adjacent",
+        ] {
+            let err = StagingTag::new(text).expect_err("must be refused");
+            assert!(
+                matches!(err, VfsError::InvalidInput { .. }),
+                "{text:?} must be refused as invalid input, got {err:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_empty_tag_is_refused_and_says_so() {
+        let err = StagingTag::new("").expect_err("must be refused");
+        let VfsError::InvalidInput { message } = err else {
+            panic!("expected InvalidInput");
+        };
+        assert!(
+            message.contains("empty"),
+            "the message must name the rule, got {message:?}"
+        );
+    }
+
+    #[test]
+    fn a_tag_one_byte_over_the_limit_is_refused_and_names_both_numbers() {
+        let too_long = "x".repeat(StagingTag::MAX_LEN + 1);
+        let err = StagingTag::new(too_long).expect_err("must be refused");
+        let VfsError::InvalidInput { message } = err else {
+            panic!("expected InvalidInput");
+        };
+        assert!(
+            message.contains(&StagingTag::MAX_LEN.to_string())
+                && message.contains(&(StagingTag::MAX_LEN + 1).to_string()),
+            "the message must name the limit and what it got, got {message:?}"
+        );
+    }
+
+    /// Default `WriteOptions` still means "no tag", so every existing caller
+    /// keeps its previous behaviour without being edited.
+    #[test]
+    fn write_options_default_to_no_tag() {
+        assert!(WriteOptions::default().staging_tag.is_none());
+    }
+
+    /// The trait's default `discard_incomplete` does nothing and says `Ok`,
+    /// which is the right answer for a provider that never stages.
+    #[test]
+    fn the_default_discard_is_a_successful_no_op() {
+        struct NeverStages;
+        impl VfsProvider for NeverStages {
+            fn capabilities(&self) -> Capabilities {
+                Capabilities::default()
+            }
+        }
+        let path = VPath::parse("/anything").expect("valid path");
+        let tag = StagingTag::new("t").expect("valid tag");
+        assert!(NeverStages.discard_incomplete(&path, &tag).is_ok());
     }
 }

@@ -24,7 +24,7 @@
 use std::fs;
 use std::path::Path;
 
-use helm_vfs::{LocalProvider, VPath, VfsError, VfsProvider, WriteOptions};
+use helm_vfs::{LocalProvider, StagingTag, VPath, VfsError, VfsProvider, WriteOptions};
 use tempfile::TempDir;
 
 fn vp(path: &str) -> VPath {
@@ -317,4 +317,258 @@ fn publishing_replaces_the_original_only_on_success_and_only_whole() {
         vec!["a.txt".to_owned()],
         "the replaced file leaves no staging file behind either"
     );
+}
+
+// ------------------------------------- what a killed process leaves behind ---
+//
+// Every cleanup path above runs code — `abandon`, `Drop`, an unwinding panic.
+// A process killed outright runs none of it, and what it leaves is a staging
+// file that `list` hides by contract. That orphan is why `WriteOptions`
+// carries a tag and why the trait has `discard_incomplete`, and this is the
+// only vantage point in the tree from which it can be seen at all.
+//
+// `mem::forget` is the model for the kill: the handle's destructor never runs,
+// exactly as it would not if the process were signalled away. Simulating it by
+// panicking instead would unwind, run `Drop`, clean up, and prove nothing.
+
+/// Open a tagged write, accept bytes, and let the handle die without running
+/// any destructor. Returns the staging file's name, having asserted it is
+/// really there.
+///
+/// The assertion is not incidental: a test that only checks the directory is
+/// clean *after* recovery passes just as happily against a kill that left
+/// nothing to recover, and would keep passing if staging silently stopped
+/// happening. Group 7's kill tests rest on the same discipline.
+fn orphan_a_tagged_write(provider: &LocalProvider, dir: &Path, path: &str, tag: &str) -> String {
+    let before: Vec<String> = real_names(dir);
+    let mut handle = provider
+        .write(
+            &vp(path),
+            WriteOptions {
+                staging_tag: Some(StagingTag::new(tag).expect("valid tag")),
+            },
+        )
+        .expect("write must open");
+    handle.write_all(&[9u8; 8192]).expect("bytes are accepted");
+    // The kill. No `abandon`, no `Drop`, no unwind.
+    std::mem::forget(handle);
+
+    let orphans: Vec<String> = real_names(dir)
+        .into_iter()
+        .filter(|name| !before.contains(name))
+        .collect();
+    assert_eq!(
+        orphans.len(),
+        1,
+        "the killed write must have left exactly one staging file behind, got {orphans:?}"
+    );
+    assert!(
+        orphans[0].starts_with(".helm-staging."),
+        "the leftover must be a staging file, got {:?}",
+        orphans[0]
+    );
+    orphans.into_iter().next().expect("one orphan")
+}
+
+#[test]
+fn a_killed_write_leaves_an_orphan_that_the_provider_cannot_see() {
+    let (provider, dir) = provider();
+    write_file(&provider, "/marker.txt", b"marker");
+    let orphan = orphan_a_tagged_write(&provider, dir.path(), "/killed.bin", "job7-item3");
+
+    // Present on disk, and invisible through every operation the VFS offers —
+    // which is precisely why nothing but a tag can find it again.
+    assert!(dir.path().join(&orphan).exists());
+    let listed = provider
+        .list(&vp("/"), Default::default())
+        .expect("list")
+        .map(|entry| entry.expect("entry").name.display())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        listed,
+        vec!["marker.txt".to_owned()],
+        "a staging file must never appear in a listing, orphaned or not"
+    );
+}
+
+#[test]
+fn discarding_the_recorded_tag_removes_what_the_kill_left() {
+    let (provider, dir) = provider();
+    write_file(&provider, "/marker.txt", b"marker");
+    orphan_a_tagged_write(&provider, dir.path(), "/killed.bin", "job7-item3");
+
+    provider
+        .discard_incomplete(&vp("/killed.bin"), &StagingTag::new("job7-item3").unwrap())
+        .expect("discarding a recorded write must succeed");
+
+    assert_eq!(
+        real_names(dir.path()),
+        vec!["marker.txt".to_owned()],
+        "recovery must leave the directory as it was before the killed write"
+    );
+    assert!(
+        !dir.path().join("killed.bin").exists(),
+        "recovery must not publish what the kill interrupted"
+    );
+}
+
+#[test]
+fn discarding_one_tag_leaves_another_processs_orphan_alone() {
+    let (provider, dir) = provider();
+    orphan_a_tagged_write(&provider, dir.path(), "/mine.bin", "mine");
+    let theirs = orphan_a_tagged_write(&provider, dir.path(), "/theirs.bin", "theirs");
+
+    provider
+        .discard_incomplete(&vp("/mine.bin"), &StagingTag::new("mine").unwrap())
+        .expect("discard");
+
+    assert_eq!(
+        real_names(dir.path()),
+        vec![theirs],
+        "only the discarded tag's artefact may go — the other belongs to \
+         somebody else's write, quite possibly one still in flight"
+    );
+}
+
+/// A numeric tag must not collide with the untagged naming scheme.
+///
+/// Untagged staging is `.helm-staging.<pid>.<counter>`. Without the `t-`
+/// marker that separates the two spaces, tagging a write with this process's
+/// own pid would produce a prefix matching an untagged, *live* write — and
+/// discarding the tag would delete it. The whole failure is one missing
+/// two-character constant away.
+#[test]
+fn a_tag_that_looks_like_a_process_id_cannot_reach_an_untagged_write() {
+    let (provider, dir) = provider();
+    let pid = std::process::id().to_string();
+
+    // An untagged write, in flight and very much alive.
+    let mut live = provider
+        .write(&vp("/live.bin"), WriteOptions::default())
+        .expect("write must open");
+    live.write_all(&[1u8; 1024]).expect("bytes are accepted");
+
+    orphan_a_tagged_write(&provider, dir.path(), "/decoy.bin", &pid);
+    provider
+        .discard_incomplete(&vp("/decoy.bin"), &StagingTag::new(&pid).unwrap())
+        .expect("discard");
+
+    live.finish()
+        .expect("the untagged write must still be able to publish");
+    assert_eq!(
+        fs::read(dir.path().join("live.bin")).expect("read").len(),
+        1024
+    );
+}
+
+/// Recovery replays what it recorded, and what it recorded may name a
+/// directory that has since been removed. That is not an error to report — it
+/// is the outcome recovery wanted.
+#[test]
+fn discarding_under_a_directory_that_no_longer_exists_is_not_an_error() {
+    let (provider, _dir) = provider();
+    provider.mkdir(&vp("/gone")).expect("mkdir");
+    provider
+        .delete(&vp("/gone"), helm_vfs::DeleteMode::Single)
+        .expect("delete");
+
+    provider
+        .discard_incomplete(&vp("/gone/item.bin"), &StagingTag::new("orphaned").unwrap())
+        .expect("a missing parent directory is nothing to discard, not a failure");
+}
+
+/// One tag must not be a prefix of another's artefact name.
+///
+/// The staging prefix ends with the `.` that terminates the tag component,
+/// and `StagingTag` refuses `.` so a tag can never contain its own
+/// terminator. Drop the trailing separator from the prefix and discarding
+/// `item` takes `item2` with it — a live write, deleted by a recovery pass
+/// that was cleaning up something else entirely.
+#[test]
+fn discarding_a_tag_does_not_reach_a_tag_it_is_a_prefix_of() {
+    let (provider, dir) = provider();
+    orphan_a_tagged_write(&provider, dir.path(), "/short.bin", "item");
+    let longer = orphan_a_tagged_write(&provider, dir.path(), "/long.bin", "item2");
+
+    provider
+        .discard_incomplete(&vp("/short.bin"), &StagingTag::new("item").unwrap())
+        .expect("discard");
+
+    assert_eq!(
+        real_names(dir.path()),
+        vec![longer],
+        "`item` must not match `item2`'s artefact"
+    );
+}
+
+/// Recovery that *cannot* clean up must say so rather than report success.
+///
+/// A silent `Ok` here is the worst available outcome: the queue records the
+/// item as recovered, drops the only record of the tag, and the orphan becomes
+/// permanent — unreachable through the VFS and no longer named by anything.
+///
+/// Unix-only, for the same reason as the write test above: Windows enforces
+/// this through ACLs and a `chmod` does not deny the owner. Skipped when
+/// running as root, which is not denied by mode bits at all.
+#[cfg(unix)]
+#[test]
+fn a_discard_that_cannot_read_the_directory_reports_the_failure() {
+    use std::os::unix::fs::PermissionsExt;
+
+    if unsafe { libc_geteuid() } == 0 {
+        return;
+    }
+    let (provider, dir) = provider();
+    provider.mkdir(&vp("/sealed")).expect("mkdir");
+    orphan_a_tagged_write(
+        &provider,
+        &dir.path().join("sealed"),
+        "/sealed/item.bin",
+        "t1",
+    );
+
+    let sealed = dir.path().join("sealed");
+    fs::set_permissions(&sealed, fs::Permissions::from_mode(0o000)).expect("chmod");
+    let outcome =
+        provider.discard_incomplete(&vp("/sealed/item.bin"), &StagingTag::new("t1").unwrap());
+    fs::set_permissions(&sealed, fs::Permissions::from_mode(0o755)).expect("chmod back");
+
+    let err = outcome.expect_err("an unreadable directory must be reported, never swallowed");
+    assert!(
+        matches!(err, VfsError::Io { .. }),
+        "expected a typed I/O error, got {err:?}"
+    );
+}
+
+/// The other half: the directory reads fine and the unlink is refused.
+#[cfg(unix)]
+#[test]
+fn a_discard_that_cannot_remove_the_artefact_reports_the_failure() {
+    use std::os::unix::fs::PermissionsExt;
+
+    if unsafe { libc_geteuid() } == 0 {
+        return;
+    }
+    let (provider, dir) = provider();
+    provider.mkdir(&vp("/readonly")).expect("mkdir");
+    let readonly = dir.path().join("readonly");
+    orphan_a_tagged_write(&provider, &readonly, "/readonly/item.bin", "t2");
+
+    // r-x: `read_dir` succeeds, unlinking does not.
+    fs::set_permissions(&readonly, fs::Permissions::from_mode(0o555)).expect("chmod");
+    let outcome =
+        provider.discard_incomplete(&vp("/readonly/item.bin"), &StagingTag::new("t2").unwrap());
+    fs::set_permissions(&readonly, fs::Permissions::from_mode(0o755)).expect("chmod back");
+
+    let err = outcome.expect_err("a refused unlink must be reported, never swallowed");
+    assert!(
+        matches!(err, VfsError::Io { .. }),
+        "expected a typed I/O error, got {err:?}"
+    );
+}
+
+#[cfg(unix)]
+extern "C" {
+    #[link_name = "geteuid"]
+    fn libc_geteuid() -> u32;
 }

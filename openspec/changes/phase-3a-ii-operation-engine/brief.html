@@ -1,0 +1,163 @@
+<!-- forge-brief-specs-hash:4905bf34057fe042 -->
+<style>
+  body {
+    max-width: 48rem;
+    margin: 2.5rem auto;
+    padding: 0 1.25rem;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    line-height: 1.6;
+    color: #1c1c1e;
+    background: #fff;
+  }
+  h1 { font-size: 1.6rem; margin-bottom: 0.2rem; }
+  h2 { font-size: 1.15rem; margin-top: 2.2rem; border-bottom: 1px solid #e3e3e6; padding-bottom: 0.3rem; }
+  .sub { color: #6b6b70; margin-top: 0; font-size: 0.95rem; }
+  code { background: #f3f3f5; padding: 0.1rem 0.32rem; border-radius: 3px; font-size: 0.9em; }
+  ul { padding-left: 1.3rem; }
+  li { margin: 0.4rem 0; }
+  .callout { background: #f7f7f9; border-left: 3px solid #9a9aa0; padding: 0.8rem 1rem; margin: 1.2rem 0; }
+  .warn { border-left-color: #c08a2e; background: #fdf8ef; }
+  table { border-collapse: collapse; width: 100%; margin: 1rem 0; font-size: 0.94rem; }
+  th, td { text-align: left; padding: 0.45rem 0.6rem; border-bottom: 1px solid #e3e3e6; vertical-align: top; }
+  th { font-weight: 600; }
+  pre.mermaid { background: #fafafa; padding: 0.8rem; border-radius: 4px; overflow-x: auto; }
+</style>
+
+<h1>Phase 3A-ii — the part users have to trust</h1>
+<p class="sub">Change <code>phase-3a-ii-operation-engine</code> · planned 2026-07-28 · 76 tasks</p>
+
+<h2>TL;DR</h2>
+<p>
+  Helm can list a directory, sort it, filter it, watch it and render it smoothly — and it cannot
+  copy a file. The previous change built the machinery for writing to disk safely and stopped
+  there, deliberately. This change builds the thing that uses it: a queue of file operations you
+  can pause, cancel, and survive a crash with.
+</p>
+
+<h2>What you'll get</h2>
+<ul>
+  <li>Copy, move, delete, rename and make-folder, running as <strong>background jobs</strong> rather than as calls that freeze the app until they finish.</li>
+  <li>Pause, resume and cancel — on the whole operation, not per file. Selecting three hundred files and pressing copy is one thing you did, and one thing you can stop.</li>
+  <li><strong>Nothing is ever silently overwritten.</strong> Before work starts, Helm checks what already exists at the destination. You choose what happens: replace, skip, keep both under a new name, or stop. "Apply to all" covers the rest of that operation.</li>
+  <li><strong>A crash does not lose data.</strong> If the machine dies mid-copy, restarting Helm finds the queue where it left it. Every file is either completely copied or not there at all — never a half-file wearing a real name.</li>
+  <li>The Total Commander keys start working: <code>F5</code> copy, <code>F6</code> move, <code>Shift+F6</code> rename, <code>F7</code> new folder.</li>
+  <li>All of it drivable from the command line, which is how it gets tested before any of it has a user interface.</li>
+</ul>
+
+<div class="callout warn">
+  <strong>Two keys stay deliberately dead: <code>F8</code> and <code>Delete</code>.</strong>
+  To anyone coming from Total Commander those mean <em>delete to the recycle bin</em> — recoverable,
+  reflexive, pressed without looking. Helm has no recycle bin yet; that is a separate piece of work
+  across three operating systems. Binding the most reflexive key on the keyboard to an
+  <em>unrecoverable</em> delete in the meantime is the one mistake in this phase that cannot be
+  undone after someone has made it. So permanent delete exists, on <code>Shift+Delete</code> only,
+  and says "permanent" in its own name. The two familiar keys do nothing until there is a recycle
+  bin behind them.
+</div>
+
+<h2>How it works</h2>
+<p>
+  You ask for something — copy these files there. Helm first <em>walks</em> the sources to work out
+  exactly what it is about to do and how big it is, and notices which destinations already exist.
+  Then it starts working through that list on a background thread, writing a small line to a log
+  file each time a file is finished.
+</p>
+<p>
+  That log is what makes a crash survivable. It is append-only, so the worst a sudden death can do
+  is cut the last line in half — which is detected and thrown away. On restart, Helm reads the log,
+  sees which files were already finished, and picks up from there.
+</p>
+
+<pre class="mermaid">
+flowchart TD
+  A["You: copy these 300 files"] --> B["Walk the sources<br/>build the list, spot collisions"]
+  B --> C{"Destination<br/>already exists?"}
+  C -- "no" --> D["Copy one file"]
+  C -- "yes" --> E["Pause and ask<br/>replace / skip / keep both / stop"]
+  E --> D
+  D --> F["Write one line to the log"]
+  F --> G{"More files?"}
+  G -- "yes" --> C
+  G -- "no" --> H["Done"]
+  F -. "crash here" .-> I["Restart: read the log,<br/>skip finished files,<br/>clean up the interrupted one"]
+  I --> C
+</pre>
+
+<h2>The one subtle bit worth two minutes</h2>
+<p>
+  When Helm writes a file, it does not write to the final name. It writes to a hidden temporary
+  beside it and then swaps it into place in a single step — which is why a half-written file never
+  appears. That temporary is deliberately invisible: Helm refuses to show it in any listing, because
+  nobody wants half a copied file appearing next to the real one.
+</p>
+<p>
+  That is correct in every case except one. If the process is <em>killed outright</em> — not a
+  crash it can recover from, an actual kill — the temporary is left on disk, and it is invisible to
+  the very system that made it. Helm cannot list it to clean it up. The operating system will not
+  clean it up. It just sits there.
+</p>
+<p>
+  So the operation log records the temporary's name <em>before</em> the temporary is created, and on
+  restart Helm hands those names back to be removed. The ordering matters more than it looks: if the
+  name were recorded afterwards, there would be a brief moment where the file exists and nothing
+  knows about it — which is exactly the moment a crash would find.
+</p>
+
+<h2>What changes for you</h2>
+<table>
+  <tr><th>Thing</th><th>Before</th><th>After</th></tr>
+  <tr><td><code>F5</code> / <code>F6</code> / <code>F7</code> / <code>Shift+F6</code></td><td>do nothing</td><td>copy, move, new folder, rename</td></tr>
+  <tr><td><code>F8</code> / <code>Delete</code></td><td>do nothing</td><td>still nothing — see the note above</td></tr>
+  <tr><td><code>Shift+Delete</code></td><td>does nothing</td><td>permanent delete, and it says so</td></tr>
+  <tr><td>The desktop window</td><td>browses only</td><td>still browses only — see below</td></tr>
+  <tr><td>Command line</td><td>five write commands</td><td>plus a full job queue: run, list, pause, resume, cancel, resolve conflicts</td></tr>
+</table>
+
+<div class="callout">
+  <strong>The desktop window still will not copy anything, on purpose.</strong> The engine works,
+  the keys are bound in the core, and the window refuses to send them for one more phase. There is
+  no progress bar yet and no way to show a job that has paused waiting for your answer about a
+  conflict. A window that starts modifying your disk while displaying none of it is worse than one
+  that declines to start — and a paused job looks exactly like a finished one when nothing draws
+  either. The progress display is the next change, and it is what lifts this restriction.
+</div>
+
+<h2>Risks and open questions</h2>
+<ul>
+  <li><strong>An interrupted file restarts from the beginning.</strong> Killed 3.9 GB into a 4 GB file, Helm redoes all 4 GB. Resuming mid-file needs a capability the write layer deliberately does not have yet; it is genuinely needed for network transfers later, and that is the right place to design it. Stated up front rather than discovered.</li>
+  <li><strong>A move between two different disks cannot be atomic.</strong> Helm copies, then deletes. If it fails between the two, your original is still there and there may be a complete copy at the destination. That is the safe direction to fail in, and it is what the specification promises — no more.</li>
+  <li><strong>A full disk while writing the log.</strong> If the log cannot be written, the job stops rather than carrying on unrecorded, because unrecorded work is work that cannot be cleaned up afterwards. Tested by deliberately filling the disk.</li>
+  <li><strong>This change touches eleven areas of the system at once.</strong> That is unusually broad and it is not scope creep: three separate places in the code currently contain tests that <em>assert</em> file operations do not exist. Each has to be deliberately turned around. The ordering protects against this — the engine is proven under deliberate failure before a single key is bound to it.</li>
+</ul>
+
+<h2>Out of scope</h2>
+<ul>
+  <li><strong>The recycle bin.</strong> Three operating systems, three different mechanisms, each needing to be verified as actually recoverable. Its absence is why two keys stay unbound.</li>
+  <li><strong>Speed optimisations</strong> — the tricks that make a copy on the same disk nearly instant, and the benchmark that would hold them to being as fast as the system's own copy command. This change defines the shape they slot into.</li>
+  <li><strong>The progress display</strong> — progress bar and job panel. Next change.</li>
+  <li><strong>Undo.</strong> Needs a model of how to reverse an operation that this change does not build.</li>
+</ul>
+
+<h2>Work overview</h2>
+<table>
+  <tr><th>#</th><th>Group</th><th>Size</th></tr>
+  <tr><td>1</td><td>The hook that lets a killed process's leftovers be found again</td><td>6</td></tr>
+  <tr><td>2</td><td>The job model and the pre-flight walk, before anything executes</td><td>6</td></tr>
+  <tr><td>3</td><td>Actually copying, moving, deleting and renaming</td><td>7</td></tr>
+  <tr><td>4</td><td>Pause, resume, cancel, and progress reporting</td><td>7</td></tr>
+  <tr><td>5</td><td>Conflicts: the five policies and the never-silently-overwrite rule</td><td>6</td></tr>
+  <tr><td>6</td><td>The log, and recovering from it</td><td>7</td></tr>
+  <tr><td>7</td><td><strong>Trying to break it</strong> — full disk, denied permission, torn writes, killed mid-job</td><td>7</td></tr>
+  <tr><td>8</td><td>Exposing jobs over the interface the frontends talk to</td><td>5</td></tr>
+  <tr><td>9</td><td>Wiring it into the core, binding the keys, fixing the event plumbing</td><td>10</td></tr>
+  <tr><td>10</td><td>The command line, and paying off a documented shortcut</td><td>8</td></tr>
+  <tr><td>11</td><td>The desktop window, docs, and the CI gates</td><td>7</td></tr>
+</table>
+<p>
+  Group 7 is the one that matters. Everything before it demonstrates the engine working; that group
+  spends its whole effort trying to make it fail, and then deliberately breaks the engine to confirm
+  the tests notice. A safety test that cannot fail is worse than no test, because it is believed.
+</p>
+
+<script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+<script>mermaid.initialize({ startOnLoad: true });</script>

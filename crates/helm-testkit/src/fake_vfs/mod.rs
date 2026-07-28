@@ -52,7 +52,8 @@ use std::time::Duration;
 
 use helm_vfs::{
     Capabilities, DeleteMode, DirEntry, ListOptions, ListingStream, Metadata, ReadHandle,
-    RenameOptions, Result as VfsResult, VPath, VfsProvider, WatchStream, WriteHandle, WriteOptions,
+    RenameOptions, Result as VfsResult, StagingTag, VPath, VfsProvider, WatchStream, WriteHandle,
+    WriteOptions,
 };
 
 pub use faults::{Fault, FaultReport, FaultRule, OpKind};
@@ -302,15 +303,32 @@ impl VfsProvider for FakeVfs {
         lock_or_recover(&self.tree).open_read(path)
     }
 
-    fn write(&self, path: &VPath, _opts: WriteOptions) -> VfsResult<WriteHandle> {
+    fn write(&self, path: &VPath, opts: WriteOptions) -> VfsResult<WriteHandle> {
         self.check(OpKind::Write, path)?;
-        let stage = lock_or_recover(&self.tree).begin_write(path)?;
+        let stage = lock_or_recover(&self.tree).begin_write(path, opts.staging_tag)?;
         Ok(WriteHandle::new(Box::new(StagedWriteSink::new(
             Arc::clone(&self.tree),
             Arc::clone(&self.faults),
             path.clone(),
             stage,
         ))))
+    }
+
+    /// Releases every staging slot for `path` opened under `tag`.
+    ///
+    /// The fake stages in a side map rather than in the tree, so an orphaned
+    /// slot is already unreachable by every other operation — which makes this
+    /// the only way to observe one being cleaned up, and therefore the only
+    /// way an engine's recovery path can be tested here rather than only
+    /// against a real disk.
+    ///
+    /// Not routed through [`Self::check`]: recovery runs *after* whatever went
+    /// wrong, and a scheduled fault that made it fail would leave the orphan
+    /// it is trying to remove. Cleanup is not a step a test should be able to
+    /// sabotage by accident.
+    fn discard_incomplete(&self, path: &VPath, tag: &StagingTag) -> VfsResult<()> {
+        lock_or_recover(&self.tree).discard_tagged(path, tag);
+        Ok(())
     }
 
     fn mkdir(&self, path: &VPath) -> VfsResult<()> {

@@ -20,9 +20,9 @@ pub use mount::MountTable;
 pub use name::VfsName;
 pub use provider::{
     unsupported, Capabilities, DeleteMode, DirEntry, FileType, ListOptions, ListingStream,
-    Metadata, ReadHandle, ReadSource, RenameOptions, TargetKind, TryRecvResult, VfsProvider,
-    WatchEvent, WatchEventKind, WatchGuard, WatchSender, WatchStream, WriteHandle, WriteOptions,
-    WriteSink,
+    Metadata, ReadHandle, ReadSource, RenameOptions, StagingTag, TargetKind, TryRecvResult,
+    VfsProvider, WatchEvent, WatchEventKind, WatchGuard, WatchSender, WatchStream, WriteHandle,
+    WriteOptions, WriteSink,
 };
 pub use vpath::{VPath, VPathError};
 

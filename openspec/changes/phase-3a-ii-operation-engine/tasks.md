@@ -1,0 +1,114 @@
+## 1. The VFS hook a killed process needs
+
+- [x] 1.1 Add `WriteOptions::staging_tag`, documenting that a provider which stages incorporates it and one which does not ignores it — `WriteOptions` has been an empty struct since Phase 1, so this is the first thing it ever carries and sets the precedent for what belongs there. Carried as a validated `StagingTag` newtype rather than a bare `String`: the value reaches a real filename, and sanitizing instead of refusing would map two tags onto one artefact name so that discarding either took both
+- [x] 1.2 Add `VfsProvider::discard_incomplete(&self, dest: &VPath, tag: &StagingTag) -> Result<()>` with a no-op default; state on the trait that it must be safe to call when nothing is there and must not touch an artefact under a different tag. Tag is **required**, not `Option`: an absent tag could only mean "discard anything staged here", which is precisely the clobbering the obligation forbids
+- [x] 1.3 Implement both in `LocalProvider`: fold the tag into the staging name beside the existing pid-and-counter, and make `discard_incomplete` find and remove exactly that artefact
+- [x] 1.4 Implement both in `FakeVfs`, so the engine's fast tests exercise the same contract the real provider honours
+- [x] 1.5 Extend the conformance suite to cover tagged writes and discard. **No `Expectations` field was needed** — every property observable through the trait holds for staging and non-staging providers alike, so a descriptor would have described nothing
+- [x] 1.6 Prove the guards discriminate. **The planned mutation exposed the wrong instrument instead** (FINDING-1): a no-op `discard_incomplete` in `LocalProvider` leaves the whole conformance suite green, because the artefact it fails to remove is invisible through the trait by obligation. The tests that do catch it read the medium directly — `local_write_atomicity.rs` via `std::fs`, and the fake's crash tests via staging-slot inspection. Seven mutations run in total; the six against naming, matching and tag validation are each caught by a named test
+- [x] 1.7 Test the collision cases the naming scheme creates, since both are one small constant away from deleting a live write: a tag that looks like a process id must not reach an untagged artefact, and a tag must not match an artefact whose tag it is merely a prefix of
+
+## 2. The job model, before anything executes
+
+- [ ] 2.1 Take `helm-ops` off its Phase-0 skeleton: dependencies on `helm-vfs` and `helm-api`, module layout, and the crate-level doc that says what an engine is and is not
+- [ ] 2.2 Define `JobId`, `JobKind`, `JobState` (queued, running, paused, awaiting decision, completed, completed-with-errors, failed, cancelled) and the item model, with the two clean-vs-errors terminal states distinguishable without reading the error list
+- [ ] 2.3 Define `ConflictPolicy` and `ErrorPolicy` as caller-supplied, with no engine-side default that acts differently from what was asked
+- [ ] 2.4 Build the pre-scan: walk sources through `VfsProvider`, produce an ordered plan with destinations and byte totals, directories before their contents
+- [ ] 2.5 Identify scan-time collisions in the plan, and test that a plan over a tree with existing destinations names them all
+- [ ] 2.6 Assert the engine's independence structurally: a test over `helm-ops`'s own source that fails if it names a workspace, pane, tab or selection type, or calls `std::fs` on an operation path
+
+## 3. Executing an item
+
+- [ ] 3.1 Copy one file through `read`/`write` handles, honouring the accepted-byte count that 3A-i's short-write fault exists to catch
+- [ ] 3.2 Recursive copy: create each destination directory before writing into it; test a several-level tree matches the source in structure and content
+- [ ] 3.3 Delete, post-order, both `DeleteMode`s; test no step attempts to remove a directory that still holds entries
+- [ ] 3.4 `mkdir` and in-place `rename` as single-item jobs
+- [ ] 3.5 Move: attempt `rename`, fall back to copy-then-delete on the cross-boundary error shape; delete the source only after the copy is published
+- [ ] 3.6 Test the fallback's safe direction directly — a copy that fails partway leaves the source intact and unmodified
+- [ ] 3.7 Verify the write-time collision check is genuinely separate from the scan: create a destination between scan and execution and confirm it is caught, since a design that trusted the scan would be a TOCTOU hole
+
+## 4. Control and progress
+
+- [ ] 4.1 Worker threading: one thread per running job, a configurable maximum defaulting to 1, and a control word checked at chunk and item boundaries
+- [ ] 4.2 Pause and resume; test a job paused after four of ten items resumes at the fifth and does not rewrite the first four
+- [ ] 4.3 Cancel; test that cancelling mid-item leaves no destination entry and no staging artefact, and that completed items survive
+- [ ] 4.4 Progress: items done against total, bytes done against total, aggregate across running jobs
+- [ ] 4.5 Emit on item completion and byte thresholds only — no timer, no clock — and test that the same job over the same fixture produces the identical emission sequence twice
+- [ ] 4.6 Per-item failure recording with `ErrorPolicy::Continue` as default; test one refused item leaves the other nine attempted and the job `CompletedWithErrors`
+- [ ] 4.7 Bounded error window (offset and length) with a separately reported total, per ADR-0002
+
+## 5. Conflict policy
+
+- [ ] 5.1 Implement all five policies; test each against an existing destination and assert what the destination holds afterwards, not what the engine reported
+- [ ] 5.2 Park on `Ask`: transition to awaiting-decision, record the conflict, and stay there
+- [ ] 5.3 Resolve by plain data — a job id plus a decision — with no closure, channel or process-local reference anywhere in the path
+- [ ] 5.4 Apply-to-all binds the remainder of that job only; test a second concurrent job with `Ask` still parks
+- [ ] 5.5 Deterministic rename resolution with a documented rule; test the same collision twice yields the documented first and second alternatives, and the pre-existing entry is untouched
+- [ ] 5.6 Prove the absolute: a test that runs every operation kind against every policy over existing destinations and fails if any combination writes without authorisation
+
+## 6. The journal
+
+- [ ] 6.1 Append-only JSON Lines with a version record; the engine takes a journal path rather than choosing one
+- [ ] 6.2 Journal the destination and staging tag, and fsync, **before** creating the write handle — the ordering is the whole point, since a tag recorded afterwards leaves a window a crash can land in
+- [ ] 6.3 Checkpoint on item completion; record conflict state and terminal outcome
+- [ ] 6.4 Reopen a journal into a live queue: jobs, states, plans, recorded failures, and a parked job still parked and still resolvable
+- [ ] 6.5 Torn-tail recovery: truncate a journal mid-record and confirm every complete record before it survives, the partial one is dropped, and no error is raised
+- [ ] 6.6 Recovery calls `discard_incomplete` for every destination recorded in flight; test that a second writer's unrelated in-flight write in the same directory is untouched
+- [ ] 6.7 A journal write failure stops the job it describes rather than continuing un-journaled; test under injected ENOSPC on the journal's own storage
+
+## 7. The falsification pass
+
+The change's load-bearing group. Everything before it asserts the engine works; this one tries to
+make it fail. **Reserved for subagent review** — the same treatment 3A-i gave its conformance
+suite, and for the same reason: the author of a guard is the worst person to judge whether it can
+fail.
+
+- [ ] 7.1 Fault matrix over the engine: ENOSPC, EACCES, torn writes and injected short writes, at first item, mid-item, last item, and across a sequence ("the second write of the fourth file" — the composition primitive ADR-0016 built for exactly this)
+- [ ] 7.2 Assert invariants, never call counts: after each fault, every destination is complete or absent, sources are intact where the operation promised, no artefact remains
+- [ ] 7.3 Engine kill-at-checkpoint: terminate without unwinding at each checkpoint of a multi-item job in turn, reopen the queue, and assert the invariants for every kill point
+- [ ] 7.4 Prove the kill does not unwind — assert the staging artefact is present *before* recovery runs, since a crash simulated by panicking would exercise `Drop` and pass while proving nothing
+- [ ] 7.5 Run the matrix against `LocalProvider` as well as `FakeVfs`; a guarantee proven only in memory is not proven
+- [ ] 7.6 Mutation-verify the group: break each invariant in production code in turn, confirm the matrix fails, revert byte-identically. Record any mutation that survives and fix the test, not the mutant
+- [ ] 7.7 `cargo llvm-cov clean` first, then confirm `helm-ops` clears 90% — stale coverage data has produced a false reading in this repo before
+
+## 8. The wire
+
+- [ ] 8.1 `helm-api`: `JobId`, job submission and control commands, conflict resolution command, job and job-error queries, and the job event
+- [ ] 8.2 Job events carry identity and monotonic state only; test structurally that no item list, path list or error text appears in a serialised event
+- [ ] 8.3 Test the recovery property directly: discard every job event, re-query, and confirm the job's full current state including progress and terminal outcome
+- [ ] 8.4 Bump the schema snapshot to v3 in one deliberate commit
+- [ ] 8.5 Regenerate the desktop frontend's types and confirm the build fails if the snapshot and the frontend disagree
+
+## 9. Core: the wiring, and FINDING-2
+
+- [ ] 9.1 Replace `Workspace::events()` with `subscribe()` returning an owned, movable `EventSubscription`; remove the old method in the same commit rather than deprecating it with two in-repo callers
+- [ ] 9.2 Test the property that was missing: hold a subscription on another thread while commands and queries run on the original, with no lock held during the wait
+- [ ] 9.3 Give the workspace an engine handle; bridge the engine's event sink into the workspace bus so one stream carries both, in order
+- [ ] 9.4 Time-based coalescing lives here, driven by `Clock`, and is tested deterministically against the test double already in this crate
+- [ ] 9.5 Register `file.copy`, `file.move`, `file.rename`, `file.mkdir`, `file.delete_permanent` with argument schemas; each reads the panes and selection and submits a job
+- [ ] 9.6 Invert `no_file_operation_command_is_registered` into its opposite: the named set must exist, must dispatch to the engine, and no registered file command may return an unimplemented result
+- [ ] 9.7 Add the `file.trash` absence guard — no trash-shaped id is discoverable while no trash exists, and the permanent command says "permanent" in its id and title
+- [ ] 9.8 Bind `F5`, `F6`, `Shift+F6`, `F7`, `Shift+Delete` in the default map; leave `F8` and `Delete` unbound with a test that fails if either becomes bound while trash is unimplemented
+- [ ] 9.9 Update the keymap and registry snapshots deliberately; record the `F8`/`Delete` omission in the documented deviations with the condition that ends it
+- [ ] 9.10 Dispatching a file command with nothing selected and nothing under the cursor returns a typed error and submits no job
+
+## 10. The CLI, and the layering debt
+
+- [ ] 10.1 Re-point `write`, `read`, `mkdir`, `delete`, `rename` at the engine with **no change to their surface** — the exception was scoped so that discharging it is invisible to a user, and that is the test of the scoping
+- [ ] 10.2 Delete the layering-exception comment and add a test over the CLI's source that fails if any operation path calls a provider method directly
+- [ ] 10.3 Queue subcommands: copy, move, list the queue, show a job, pause, resume, cancel, resolve a conflict
+- [ ] 10.4 Foreground mode that waits for a terminal state and exits non-zero on anything but a clean completion, so a script can depend on it
+- [ ] 10.5 `--on-conflict` defaulting to fail; test that a conflict with no policy given leaves the existing destination unchanged and exits non-zero
+- [ ] 10.6 An explicit queue location; test that jobs submitted in one invocation are visible in the next
+- [ ] 10.7 Kill a foreground job mid-copy, run again against the same queue, and confirm it recovers with no partial destination and no leftover artefact
+- [ ] 10.8 Extend `e2e.json` to drive the whole loop against a real filesystem and record it with `forge e2e run`
+
+## 11. The shell, the docs, and the gate
+
+- [ ] 11.1 Migrate `helm-desktop` to `subscribe()`; delete the polling pump and the FINDING-2 comment that justified it
+- [ ] 11.2 Test that no interval-driven drain remains, that a watched change still refreshes the panel, and that a command runs while the shell waits on an event
+- [ ] 11.3 Re-anchor `no_write_path.rs` from "until Phase 3A-ii" to "until the queue UI in Phase 3B", and make the refusal structural at the bridge rather than a frontend choice
+- [ ] 11.4 CI: `helm-ops` coverage gate at 90%, the fault matrix, and the crash/restart suite as their own steps, each named so a failure says which invariant broke
+- [ ] 11.5 Update `docs/core-guide.md` (the layering rule now holds without an exception), `docs/running-helm.md` (the CLI drives operations; the shell still does not), `docs/architecture.md`, and `docs/MVP-PLAN.md`'s Phase 3 status
+- [ ] 11.6 Full-workspace verification on all three OSes: `cargo test`, clippy, fmt, coverage gates, snapshots, `forge e2e run`, and the desktop acceptance run
+- [ ] 11.7 Self-audit each group against its spec requirements; confirm every scenario in the three new capabilities has a test that would fail without the behaviour

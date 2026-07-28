@@ -1,0 +1,78 @@
+{
+  "change": "phase-3a-ii-operation-engine",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "operation-engine (jobs, queue, lifecycle, progress, cancellation)",
+      "library": "crates/helm-ops (job model, plan, item runner, worker control)",
+      "runtimeOwner": "helm-cli copy/move/queue subcommands (task group 10); helm-core file.* registry commands (group 9)",
+      "writes": "real filesystem entries via LocalProvider; in-memory nodes via FakeVfs — always through VfsProvider, never std::fs",
+      "reads": "caller-supplied source paths, the destination directory, and the plan produced by pre-scan",
+      "uiConsumer": "helm-cli stdout and exit codes. NOT the desktop shell: it stays write-free until the queue UI in Phase 3B, so the CLI is this change's only driver and P2 is what makes that sufficient",
+      "evidence": "PLANNED crates/helm-ops tests plus apps/helm-cli e2e — a recursive copy reproduces a several-level tree byte-for-byte; cancelling mid-item leaves no destination entry AND no staging artefact while completed items survive; a job paused after four of ten items resumes at the fifth without rewriting the first four; one refused item leaves the other nine attempted and ends CompletedWithErrors, distinguishable from Completed without reading the error list. Task 2.6 asserts independence structurally: a test over the crate's own source fails if it names a workspace type or calls std::fs on an operation path."
+    },
+    {
+      "capability": "conflict-policy (pre-scan, five policies, parked decisions, apply-to-all)",
+      "library": "crates/helm-ops (collision detection, policy application, parked-job state)",
+      "runtimeOwner": "helm-cli --on-conflict and the conflict-resolution subcommand (group 10); Command::ResolveConflict on the wire (group 8)",
+      "writes": "destinations only under an explicit policy or an explicit resolution — never otherwise",
+      "reads": "existing destination state at scan time AND again at write time",
+      "uiConsumer": "helm-cli exit codes and its pending-conflict output; the desktop queue UI in Phase 3B",
+      "evidence": "PLANNED crates/helm-ops tests — each of the five policies asserted by what the destination HOLDS afterwards, not by what the engine reported. Task 5.6 is the load-bearing one: a test running every operation kind against every policy over existing destinations, failing if any combination writes without authorisation. Task 3.7 proves the write-time check is genuinely separate from the scan by creating a destination between the two, since a design trusting the scan would be a TOCTOU hole with user data on the far side."
+    },
+    {
+      "capability": "queue-persistence (journal, checkpoints, recovery, orphan removal)",
+      "library": "crates/helm-ops (append-only JSON Lines journal, recovery)",
+      "runtimeOwner": "helm-cli queue location flag and its recovery path on next run (tasks 10.6, 10.7)",
+      "writes": "journal records fsynced at each checkpoint; on recovery, removal of staging artefacts recorded as in flight",
+      "reads": "an existing journal on open, tolerating a torn final record",
+      "uiConsumer": "helm-cli queue listing across invocations; a user-visible resume after a crash",
+      "evidence": "PLANNED crates/helm-ops tests plus an e2e kill-and-rerun step — a job killed after four of ten items resumes at the fifth; a truncated final record is discarded with every complete record before it recovered and no error raised; recovery removes the killed item's staging artefact while a second writer's unrelated in-flight write in the same directory is untouched. Task 6.2's ordering is the subtle one: the tag is journaled and fsynced BEFORE the handle exists, because a tag recorded afterwards leaves a window a crash lands in."
+    },
+    {
+      "capability": "crash-simulation extended to the engine (kill at every checkpoint)",
+      "library": "crates/helm-testkit (engine-level kill without unwinding)",
+      "runtimeOwner": "N/A — test-only harness, consumed by task group 7",
+      "writes": "the partial medium state a killed process leaves, deliberately preserved for inspection",
+      "reads": "a running engine at each of a job's checkpoints in turn",
+      "uiConsumer": "N/A — no production consumer by design",
+      "evidence": "PLANNED crates/helm-testkit and crates/helm-ops tests — each checkpoint of a multi-item job visited in turn, invariants asserted after every one. Task 7.4 is what makes it real: the test asserts the staging artefact is PRESENT before recovery runs, proving the kill did not unwind. A crash simulated by panicking would exercise WriteHandle::Drop, which already abandons cleanly, and would pass while proving nothing about the case that produces orphans."
+    },
+    {
+      "capability": "vfs-write extension (staging tag, discard_incomplete)",
+      "library": "crates/helm-vfs (WriteOptions::staging_tag, VfsProvider::discard_incomplete, LocalProvider implementation)",
+      "runtimeOwner": "the engine's item runner (group 3) and its recovery path (task 6.6)",
+      "writes": "staging artefacts carrying the caller's tag; their removal on discard",
+      "reads": "a destination path and a tag recorded by the engine before the write began",
+      "uiConsumer": "indirect — a user sees the absence of leftover files after a crash",
+      "evidence": "PLANNED extension of the existing write conformance suite, run against BOTH FakeVfs and LocalProvider with declared expectations for a non-staging provider. Task 1.6 proves it discriminates: make discard_incomplete a no-op in LocalProvider and only that provider's run fails, then revert byte-identically. This addition exists because ADR-0014 hides staging from the provider's own list, which is correct in every case except a SIGKILL — the one case where nothing in the system can currently observe the orphan."
+    },
+    {
+      "capability": "frontend-api job surface (submission, control, conflict resolution, queries, events)",
+      "library": "crates/helm-api (JobId, job commands, job queries, job event, v3 snapshot)",
+      "runtimeOwner": "helm-cli queue subcommands drive every one of them (group 10)",
+      "writes": "nothing directly — plain wire types",
+      "reads": "nothing directly — plain wire types",
+      "uiConsumer": "helm-cli today; the desktop queue UI in Phase 3B, whose generated TypeScript comes from this same snapshot",
+      "evidence": "PLANNED crates/helm-api tests — the v3 schema snapshot guard, a structural test that a serialised job event carries no item list, path list or error text, and the recovery test that discards every job event then re-queries and finds full current state. Task 8.5 closes the loop through ADR-0018: the frontend's types are regenerated from this snapshot and the build fails if the two disagree."
+    },
+    {
+      "capability": "command-registry file operations (file.copy/move/rename/mkdir/delete_permanent)",
+      "library": "crates/helm-core (registry catalog, argument schemas, dispatch to the engine)",
+      "runtimeOwner": "the default keymap's F5/F6/Shift+F6/F7/Shift+Delete bindings (task 9.8); Command::Execute over the wire",
+      "writes": "nothing directly — each command submits a job to the engine",
+      "reads": "the active pane's selection and cursor, and the other pane's directory",
+      "uiConsumer": "helm-cli exec and the command palette's enumeration. Deliberately NOT the desktop shell, which refuses these commands at its bridge until Phase 3B",
+      "evidence": "PLANNED crates/helm-core tests — task 9.6 inverts the existing no_file_operation_command_is_registered guard into its opposite, asserting the named set exists, dispatches to the engine, and that no registered file command returns an unimplemented result. Task 9.7 adds the absence guard the palette makes necessary: no trash-shaped id is discoverable while no trash exists, because Query::Commands enumerates the registry verbatim and a plausible file.trash that permanently deleted would be wrong in the direction that destroys data."
+    },
+    {
+      "capability": "workspace-session movable event subscription (FINDING-2)",
+      "library": "crates/helm-core (EventBus subscription, engine bridge, coalescing)",
+      "runtimeOwner": "apps/helm-desktop's event pump (task 11.1); helm-cli watch; ADR-0004's future serve loop",
+      "writes": "nothing — an event stream",
+      "reads": "listing session events and the operation engine's job events, merged into one ordered stream",
+      "uiConsumer": "the desktop panel's refresh path, which loses its 16 ms polling loop",
+      "evidence": "PLANNED crates/helm-core and apps/helm-desktop tests — a subscription moved to another thread keeps receiving while commands and queries run on the original, with no lock held during the wait. Task 11.2 asserts the workaround is genuinely gone: no interval-driven drain remains in the shell, a watched change still refreshes the panel, and a command runs while the shell waits on an event."
+    }
+  ]
+}

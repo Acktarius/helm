@@ -27,7 +27,7 @@ use std::collections::BTreeMap;
 
 use helm_vfs::{
     DeleteMode, DirEntry, FileType, Metadata, ReadHandle, RenameOptions, Result as VfsResult,
-    VPath, VfsError, VfsName,
+    StagingTag, VPath, VfsError, VfsName,
 };
 
 use super::handles::FakeReadSource;
@@ -56,6 +56,13 @@ pub(crate) struct StageId(u64);
 pub(crate) struct Staged {
     pub(crate) dest: Key,
     pub(crate) bytes: Vec<u8>,
+    /// The [`StagingTag`] this write was opened under, if any.
+    ///
+    /// The fake has no filenames to fold a tag into, so it simply remembers
+    /// it — but it must remember it, or `discard_incomplete` could not be
+    /// modelled here and the engine's recovery path would be testable only
+    /// against a real disk. `helm-testkit` exists so that core logic is not.
+    pub(crate) tag: Option<StagingTag>,
 }
 
 /// The bytes of a file node.
@@ -323,7 +330,11 @@ impl Tree {
     /// Open `path` for writing, allocating a staging slot.
     ///
     /// Nothing about `path` changes here — that is the point.
-    pub(crate) fn begin_write(&mut self, path: &VPath) -> VfsResult<StageId> {
+    pub(crate) fn begin_write(
+        &mut self,
+        path: &VPath,
+        tag: Option<StagingTag>,
+    ) -> VfsResult<StageId> {
         let key = path.segments().to_vec();
         if let Some(existing) = self.nodes.get(&key) {
             if existing.is_dir() {
@@ -341,9 +352,22 @@ impl Tree {
             Staged {
                 dest: key,
                 bytes: Vec::new(),
+                tag,
             },
         );
         Ok(id)
+    }
+
+    /// Release every staging slot for `dest` opened under `tag`.
+    ///
+    /// The in-memory counterpart of removing an orphaned staging file. Matches
+    /// on destination **and** tag together: a slot for the same destination
+    /// under a different tag belongs to somebody else's in-flight write, and
+    /// the trait obliges us to leave it alone.
+    pub(crate) fn discard_tagged(&mut self, dest: &VPath, tag: &StagingTag) {
+        let key = dest.segments();
+        self.staged
+            .retain(|_, staged| !(staged.dest == key && staged.tag.as_ref() == Some(tag)));
     }
 
     /// Append accepted bytes to a staging slot.
@@ -479,7 +503,7 @@ mod tests {
     fn a_file_written_with_a_leading_dot_is_hidden_like_a_fixture_one() {
         let mut tree = tree();
         let dest = vp("/.config");
-        let stage = tree.begin_write(&dest).expect("begin");
+        let stage = tree.begin_write(&dest, None).expect("begin");
         tree.stage_bytes(stage, b"x").expect("stage");
         tree.publish(stage, &dest).expect("publish");
 
@@ -498,7 +522,7 @@ mod tests {
         let mut tree = Tree::new(nodes);
 
         let dest = vp("/plain.txt");
-        let stage = tree.begin_write(&dest).expect("begin");
+        let stage = tree.begin_write(&dest, None).expect("begin");
         tree.publish(stage, &dest).expect("publish");
 
         assert!(

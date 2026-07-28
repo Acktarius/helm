@@ -22,7 +22,7 @@
 //! 6); [`FakeVfs::inspect`] exists so the in-memory half is at least
 //! *checked* rather than assumed.
 
-use helm_vfs::{ListOptions, VPath, VfsError, VfsProvider, WriteOptions};
+use helm_vfs::{ListOptions, StagingTag, VPath, VfsError, VfsProvider, WriteOptions};
 
 use super::{FakeVfs, FaultRule, StagedWrite};
 
@@ -487,4 +487,172 @@ fn inspecting_a_missing_path_or_a_file_is_a_typed_error_not_an_empty_snapshot() 
         vfs.inspect(&vp("/a.txt")),
         Err(VfsError::NotADirectory { .. })
     ));
+}
+
+// ------------------------------------- what a killed process leaves behind ---
+//
+// Everything above this line abandons a write through code that *runs*: a
+// scheduled `Abandon` effect, a dropped handle, an unwound `?`. A process
+// killed outright runs none of it, and the staging slot survives — the
+// in-memory shape of the orphan `LocalProvider` leaves on a real disk.
+//
+// `mem::forget` is the model, for the same reason it is over there: it skips
+// the destructor exactly as a signal would. Simulating the kill by panicking
+// would unwind, run `Drop`, release the slot, and prove the opposite of what
+// it claimed to.
+
+/// Open a tagged write, accept bytes, and let the handle die with no
+/// destructor. Asserts the slot really leaked before returning.
+fn orphan_a_tagged_write(vfs: &FakeVfs, path: &str, tag: &str) {
+    let before = vfs.inspect(&vp("/")).expect("inspect").staged.len();
+    let mut handle = vfs
+        .write(
+            &vp(path),
+            WriteOptions {
+                staging_tag: Some(StagingTag::new(tag).expect("valid tag")),
+            },
+        )
+        .expect("write must open");
+    handle.write_all(&[3u8; 512]).expect("bytes are accepted");
+    std::mem::forget(handle);
+
+    assert_eq!(
+        vfs.inspect(&vp("/")).expect("inspect").staged.len(),
+        before + 1,
+        "the killed write must have leaked its staging slot — a test that only \
+         checks the medium is clean afterwards passes against a kill that left \
+         nothing to clean up"
+    );
+}
+
+#[test]
+fn a_killed_write_leaks_a_staging_slot_that_no_operation_can_see() {
+    let vfs = FakeVfs::empty();
+    write_all(&vfs, "/marker.txt", b"marker");
+    orphan_a_tagged_write(&vfs, "/killed.bin", "job7-item3");
+
+    assert_eq!(
+        listing(&vfs, "/"),
+        vec!["marker.txt".to_owned()],
+        "an orphaned staging slot must be invisible to every operation"
+    );
+    assert!(matches!(
+        vfs.metadata(&vp("/killed.bin")),
+        Err(VfsError::NotFound { .. })
+    ));
+}
+
+#[test]
+fn discarding_the_recorded_tag_releases_what_the_kill_left() {
+    let vfs = FakeVfs::empty();
+    write_all(&vfs, "/marker.txt", b"marker");
+    orphan_a_tagged_write(&vfs, "/killed.bin", "job7-item3");
+
+    vfs.discard_incomplete(
+        &vp("/killed.bin"),
+        &StagingTag::new("job7-item3").expect("valid tag"),
+    )
+    .expect("discarding a recorded write must succeed");
+
+    let snapshot = vfs.inspect(&vp("/")).expect("inspect");
+    assert!(
+        snapshot.staged.is_empty(),
+        "recovery must release the slot, not merely make it unreachable — it \
+         was already unreachable; got {:?}",
+        snapshot.staged
+    );
+    assert_eq!(snapshot.names(), vec!["marker.txt".to_owned()]);
+}
+
+#[test]
+fn discarding_one_tag_leaves_every_other_tags_slot_alone() {
+    let vfs = FakeVfs::empty();
+    orphan_a_tagged_write(&vfs, "/mine.bin", "mine");
+    orphan_a_tagged_write(&vfs, "/theirs.bin", "theirs");
+
+    vfs.discard_incomplete(&vp("/mine.bin"), &StagingTag::new("mine").expect("tag"))
+        .expect("discard");
+
+    let staged: Vec<String> = vfs
+        .inspect(&vp("/"))
+        .expect("inspect")
+        .staged
+        .iter()
+        .map(|write| write.dest.display())
+        .collect();
+    assert_eq!(
+        staged,
+        vec!["/theirs.bin".to_owned()],
+        "only the named tag's slot may go: the other may belong to a write \
+         still in flight"
+    );
+}
+
+/// The destination is half the key, not decoration.
+///
+/// Two writes to the *same* destination under different tags is the shape a
+/// retried item produces. Matching on the tag alone would take both; matching
+/// on the destination alone would take both; only the pair is correct.
+#[test]
+fn discarding_matches_on_destination_and_tag_together() {
+    let vfs = FakeVfs::empty();
+    orphan_a_tagged_write(&vfs, "/contested.bin", "attempt-1");
+    orphan_a_tagged_write(&vfs, "/contested.bin", "attempt-2");
+    orphan_a_tagged_write(&vfs, "/elsewhere.bin", "attempt-1");
+
+    vfs.discard_incomplete(
+        &vp("/contested.bin"),
+        &StagingTag::new("attempt-1").expect("tag"),
+    )
+    .expect("discard");
+
+    let mut staged: Vec<String> = vfs
+        .inspect(&vp("/"))
+        .expect("inspect")
+        .staged
+        .iter()
+        .map(|write| write.dest.display())
+        .collect();
+    staged.sort();
+    assert_eq!(
+        staged,
+        vec!["/contested.bin".to_owned(), "/elsewhere.bin".to_owned()],
+        "the same destination under another tag, and the same tag at another \
+         destination, must both survive"
+    );
+}
+
+#[test]
+fn discarding_a_tag_that_never_staged_anything_is_a_no_op() {
+    let vfs = FakeVfs::empty();
+    write_all(&vfs, "/kept.txt", b"kept");
+
+    vfs.discard_incomplete(&vp("/never.bin"), &StagingTag::new("absent").expect("tag"))
+        .expect("discarding nothing must succeed");
+
+    assert_eq!(listing(&vfs, "/"), vec!["kept.txt".to_owned()]);
+    assert_eq!(read_all(&vfs, "/kept.txt"), b"kept");
+}
+
+/// Recovery runs *after* something went wrong, so a scheduled fault must not
+/// be able to make cleanup fail — that would leave the orphan it exists to
+/// remove.
+#[test]
+fn a_scheduled_fault_cannot_sabotage_recovery() {
+    let vfs = FakeVfs::empty();
+    orphan_a_tagged_write(&vfs, "/killed.bin", "job7-item3");
+    vfs.schedule(FaultRule::fail(
+        super::OpKind::Write,
+        VfsError::Io {
+            message: "the disk that killed the job is still angry".to_owned(),
+        },
+    ));
+
+    vfs.discard_incomplete(
+        &vp("/killed.bin"),
+        &StagingTag::new("job7-item3").expect("tag"),
+    )
+    .expect("recovery must not be schedulable to fail");
+
+    assert!(vfs.inspect(&vp("/")).expect("inspect").staged.is_empty());
 }

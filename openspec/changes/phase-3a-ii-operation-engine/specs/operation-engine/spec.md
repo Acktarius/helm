@@ -1,0 +1,140 @@
+## ADDED Requirements
+
+### Requirement: File operations are jobs, never blocking calls
+Copy, move, delete, rename and mkdir SHALL be submitted to a queue and executed on worker threads, returning a job identifier immediately. No caller SHALL block for the duration of a filesystem operation.
+
+`ARCHITECTURE.md` §3 makes this a budget, not a preference: "the UI must never block on I/O". A blocking copy call is a frozen pane the first time a network mount is slow, and no amount of care at the call site fixes it afterwards.
+
+#### Scenario: Submission returns before the work completes
+- **WHEN** a copy of a large tree is submitted
+- **THEN** submission returns a job identifier promptly, and the job is observable as running while bytes are still moving
+
+#### Scenario: Queries are answerable while a job runs
+- **WHEN** a job is running
+- **THEN** job state and listing queries both answer without waiting for the job to finish
+
+### Requirement: A job's lifecycle is explicit and observable
+A job SHALL occupy exactly one of a closed set of states — queued, running, paused, awaiting a conflict decision, and the terminal states completed, completed-with-errors, failed and cancelled — and every transition SHALL be observable through the event stream and recoverable by query.
+
+The terminal states MUST distinguish a clean completion from one with recorded item failures. A caller that cannot tell them apart will report success on a copy that skipped files.
+
+#### Scenario: A clean run and a run with failures end differently
+- **WHEN** one job copies three files successfully and another copies three of which one is refused by permissions
+- **THEN** the first ends `Completed` and the second ends `CompletedWithErrors`, and the two are distinguishable without inspecting the error list
+
+#### Scenario: Every transition is visible
+- **WHEN** a job is submitted, starts, is paused, is resumed, and completes
+- **THEN** each transition emits an event, and querying the job at any point reports the state it is actually in
+
+### Requirement: A job is one user action over many items
+A single submission SHALL produce one job containing one item per filesystem entry it affects, however many entries that is. Progress, cancellation, pause and conflict policy SHALL apply to the job as a whole.
+
+Selecting three hundred files and pressing copy is one thing a user did, and one thing they will want to cancel.
+
+#### Scenario: A multi-file copy is one job
+- **WHEN** a copy of three hundred selected entries is submitted
+- **THEN** exactly one job exists, reporting three hundred items
+
+#### Scenario: Cancelling the job cancels the remainder
+- **WHEN** a job with many items is cancelled partway
+- **THEN** no further item is started, and the job reaches the cancelled state
+
+### Requirement: Cancellation leaves no orphan
+A cancelled job SHALL leave no partially written file at any destination and no temporary artefact behind. Items already completed SHALL remain, because they are complete.
+
+#### Scenario: Cancelling mid-file leaves nothing at the destination
+- **WHEN** a job is cancelled while an item is partway through writing
+- **THEN** no entry exists at that item's destination, and no staging artefact remains in its parent directory
+
+#### Scenario: Completed items survive cancellation
+- **WHEN** a job that has completed four of ten items is cancelled
+- **THEN** those four destinations exist with correct content and the remaining six do not
+
+### Requirement: Pause and resume are honoured within a bounded delay
+A paused job SHALL stop starting new work and SHALL stop transferring bytes within one chunk of the pause request. A resumed job SHALL continue from where it stopped, without redoing completed items.
+
+Latency is bounded by the chunk boundary deliberately: interrupting a write mid-syscall is how orphans are made.
+
+#### Scenario: Pause stops progress
+- **WHEN** a running job is paused
+- **THEN** its progress stops advancing and it reports the paused state
+
+#### Scenario: Resume continues rather than restarting
+- **WHEN** a job paused after four of ten items is resumed
+- **THEN** it proceeds from the fifth item and does not rewrite the first four
+
+### Requirement: Every operation goes through the VFS
+The engine SHALL perform all filesystem work through `VfsProvider`, and SHALL NOT call platform filesystem APIs directly or branch on which provider it holds.
+
+This is what makes copying out of an archive into a remote mount the same code path as disk-to-disk, in the phase that adds those providers rather than a rewrite of this one.
+
+#### Scenario: The engine runs against an in-memory provider
+- **WHEN** the engine executes jobs against `FakeVfs`
+- **THEN** every operation succeeds through the trait with no real filesystem involved
+
+#### Scenario: No provider-specific branching
+- **WHEN** the engine source is inspected
+- **THEN** it contains no branch on concrete provider type and no direct `std::fs` call on an operation path
+
+### Requirement: Progress is reported per job and in aggregate
+A job SHALL report items completed against items total and bytes transferred against bytes total, and the queue SHALL report an aggregate across running jobs.
+
+Progress SHALL be emitted deterministically — on item completion and on crossing byte thresholds — not on a timer. Emission that depends on how fast the machine is produces tests that assert nothing.
+
+#### Scenario: Item and byte progress both advance
+- **WHEN** a job copying several files of known size runs to completion
+- **THEN** its reported item count and byte count reach exactly the totals from its plan
+
+#### Scenario: Emission is reproducible
+- **WHEN** the same job runs twice against the same in-memory fixture
+- **THEN** the same sequence of progress emissions is produced both times
+
+### Requirement: Per-item failures are recorded and do not end the job by default
+An item that fails SHALL be recorded with its path and the reason, and the job SHALL continue with remaining items unless the caller submitted it with a stop-on-error policy.
+
+The engine SHALL NOT classify some errors as inherently fatal. Which failures are worth abandoning a job for is the caller's policy, not the engine's judgement.
+
+#### Scenario: One refused item does not stop the rest
+- **WHEN** a job of ten items meets a permission error on the third
+- **THEN** the remaining seven are attempted and the job ends `CompletedWithErrors` with the third recorded
+
+#### Scenario: Stop-on-error stops
+- **WHEN** a job submitted with a stop-on-error policy meets a failure
+- **THEN** no further item is started and the job ends `Failed`
+
+### Requirement: Job payloads are bounded
+Job queries SHALL return bounded payloads. A job's item list SHALL NOT be returned whole; recorded failures SHALL be readable through an offset-and-length window.
+
+ADR-0002 applies to jobs exactly as it applies to listings: a job over a hundred thousand entries must not be able to answer a query with a hundred thousand entries.
+
+#### Scenario: Querying a huge job returns a summary
+- **WHEN** a job with a hundred thousand items is queried
+- **THEN** the response is a bounded summary whose size does not grow with the item count
+
+#### Scenario: Failures are read through a window
+- **WHEN** a job with many recorded failures is queried for failures at an offset with a length
+- **THEN** at most that many failures are returned, and the total count is reported separately
+
+### Requirement: Move renames where it can and copies where it cannot
+A move SHALL first attempt `rename`, and SHALL fall back to copy-then-delete when the provider reports the destination is not reachable by rename. A move that falls back SHALL delete the source only after the copy is published.
+
+Rename is the correct implementation of move, not an optimisation of it — it preserves inode identity, hardlinks and timestamps that a copy destroys. Predicting whether rename will work by comparing device identifiers is a separate, deferred concern.
+
+#### Scenario: A same-provider move renames
+- **WHEN** an entry is moved within one provider where rename succeeds
+- **THEN** the destination holds the entry, the source is gone, and no bytes were copied
+
+#### Scenario: A cross-boundary move falls back safely
+- **WHEN** a move must fall back to copy-then-delete and the copy fails partway
+- **THEN** the source remains intact and unmodified
+
+### Requirement: Directories are created before their contents and removed after
+A recursive copy SHALL create each destination directory before writing entries into it. A recursive delete SHALL remove entries before the directory containing them.
+
+#### Scenario: A nested tree copies in a valid order
+- **WHEN** a tree several levels deep is copied
+- **THEN** every destination directory exists before any entry is written into it, and the copied tree matches the source in structure and content
+
+#### Scenario: A nested tree deletes in a valid order
+- **WHEN** a populated tree is deleted
+- **THEN** the tree is gone and no step attempted to remove a directory that still held entries

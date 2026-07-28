@@ -783,7 +783,7 @@ fn every_case_is_accounted_for_and_named_once() {
     assert_eq!(unique, names.len(), "case names must be unique");
 
     // Every case cites the requirement it discharges, and between them they
-    // cover all five `vfs-write` requirements.
+    // cover every `vfs-write` requirement.
     let mut requirements: Vec<&str> = conformance::cases()
         .iter()
         .map(|case| case.requirement())
@@ -792,8 +792,8 @@ fn every_case_is_accounted_for_and_named_once() {
     requirements.dedup();
     assert_eq!(
         requirements.len(),
-        5,
-        "the case table must cite all five vfs-write requirements, got {requirements:?}"
+        7,
+        "the case table must cite all seven vfs-write requirements, got {requirements:?}"
     );
 }
 
@@ -1048,6 +1048,15 @@ fn the_suite_catches_a_write_that_publishes_before_it_finishes() {
                 "an_in_flight_destination_is_invisible_to_every_operation",
                 "metadata of an in-flight destination: expected NotFound",
             ),
+            // Publishing at open makes both in-flight writes visible at once,
+            // so the discarded one is still there when the case looks. That
+            // this case catches a defect about *publication timing* is not a
+            // coincidence: "discarding one write leaves the other publishable"
+            // is only meaningful if publication happens when it should.
+            (
+                "discarding_one_tag_leaves_another_tags_write_publishable",
+                "only the write that was left alone may appear",
+            ),
         ],
     );
 }
@@ -1254,6 +1263,10 @@ fn the_suite_catches_a_write_that_silently_drops_bytes() {
                 "a 100 KB write read back: got 4096 bytes, expected 100000",
             ),
             (
+                "a_tagged_write_publishes_exactly_what_an_untagged_one_would",
+                "a tagged write's content: got 4096 bytes, expected 9000",
+            ),
+            (
                 "completing_a_write_publishes_the_whole_content",
                 "the published content: got 4096 bytes, expected 5000",
             ),
@@ -1355,7 +1368,7 @@ fn the_suite_refuses_a_declared_path_limit_too_small_to_test() {
 /// Every case in the set below fails on a `payload` comparison and on nothing
 /// else — no size, no listing, no metadata assertion can see this defect. That
 /// makes the set the pin on the `payload` helper's pattern: flatten it to
-/// zeroes and this provider satisfies all six, shrinking the set and failing
+/// zeroes and this provider satisfies all nine, shrinking the set and failing
 /// this test.
 #[test]
 fn the_suite_catches_a_write_that_stores_the_right_length_and_the_wrong_bytes() {
@@ -1372,9 +1385,24 @@ fn the_suite_catches_a_write_that_stores_the_right_length_and_the_wrong_bytes() 
                  first differing byte at offset 256",
             ),
             (
+                "a_tagged_write_publishes_exactly_what_an_untagged_one_would",
+                "a tagged write's content: got 9000 bytes, expected 9000, \
+                 first differing byte at offset 256",
+            ),
+            (
                 "an_abandoned_overwrite_leaves_the_original_content_intact",
                 "the original content after an abandoned overwrite: got 3000 bytes, \
                  expected 3000, first differing byte at offset 256",
+            ),
+            (
+                "discarding_never_touches_a_published_destination",
+                "a published destination after discarding its tag: got 512 bytes, \
+                 expected 512, first differing byte at offset 256",
+            ),
+            (
+                "discarding_one_tag_leaves_another_tags_write_publishable",
+                "the surviving write's content: got 2048 bytes, expected 2048, \
+                 first differing byte at offset 256",
             ),
             (
                 "a_long_path_behaves_as_declared",
