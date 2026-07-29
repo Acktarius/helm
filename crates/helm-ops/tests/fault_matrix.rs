@@ -124,6 +124,11 @@ impl Medium {
     }
 
     /// The real root, for tests that need to reach under the VFS.
+    ///
+    /// Unix-only callers today (permission and ENOSPC injection via the real
+    /// tree). Gated with them so Windows clippy does not see a never-used
+    /// method under `-D warnings`.
+    #[cfg(unix)]
     fn root(&self) -> std::path::PathBuf {
         self._owned
             .as_ref()
