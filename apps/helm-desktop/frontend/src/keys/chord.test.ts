@@ -1,5 +1,6 @@
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
 import { chordFromEvent, type KeyEventLike } from "./chord";
@@ -93,7 +94,11 @@ describe("transcribing a key event", () => {
  * locally and asked core to run it".
  */
 describe("the key layer maps no keys to commands", () => {
-  const dir = new URL(".", import.meta.url).pathname;
+  // `URL.pathname` on Windows is `/D:/…`, which `readdirSync` then treats as
+  // relative to the current drive and looks for `D:\D:\…`. `fileURLToPath`
+  // is the platform-correct conversion (same failure mode as Node's own docs
+  // warn about).
+  const dir = fileURLToPath(new URL(".", import.meta.url));
 
   function sourceFiles(): string[] {
     return readdirSync(dir)

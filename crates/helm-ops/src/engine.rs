@@ -851,6 +851,14 @@ fn run_job(shared: Arc<Shared>, id: u64) {
                     }
                 }
                 Executed::Parked(collision) => {
+                    // `running` clears in the same lock as the park: `wait`
+                    // returns on `AwaitingDecision` without looking at the
+                    // flag, and a caller that then `resolve_conflict`s races
+                    // `start_ready` against the later `mark_stopped`. When
+                    // that loses, the job sits at `Queued` with nobody to
+                    // honour a pause that was set while parked (CI flake on
+                    // `a_paused_job_that_is_unparked_is_still_started_…`).
+                    record.running = false;
                     record.state = JobState::AwaitingDecision;
                     record.parked_on = Some((item.target().display(), collision));
                     stop = true;

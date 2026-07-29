@@ -143,18 +143,15 @@ pub fn fixtures() -> Vec<HostileFixture> {
         applicability: Applicability::ALL,
     });
     // NFD form: base 'e' + combining acute (U+0301) — same rendered glyph as
-    // the NFC sibling above, different byte sequence. Linux (ext4-style) and
-    // Windows (NTFS) store names as opaque bytes / UTF-16 units and keep
-    // both forms distinct. macOS's APFS/HFS+ normalizes names toward NFD
-    // internally and compares case/normalization-insensitively by default,
-    // so creating this alongside its NFC sibling collides with it there
-    // instead of producing a second entry. The name is not "impossible" on
-    // macOS — just not distinct from its sibling — so this fixture (the
-    // *pair*'s distinctness expectation) is excluded on macOS.
+    // the NFC sibling above, different byte sequence. The two filenames also
+    // differ by the `_nfc` / `_nfd` suffix, so they remain distinct entries
+    // even on APFS (which would otherwise fold a same-basename NFC/NFD pair).
+    // Both must round-trip on every OS; the case-collision pair below is what
+    // covers "two spellings, one entry".
     out.push(HostileFixture {
         name: VfsName::from("cafe\u{0301}_nfd.txt"),
-        description: "unicode NFD form ('e' + combining acute, U+0301); pairs with the NFC entry above — excluded on macOS, see doc comment",
-        applicability: Applicability::LINUX_AND_WINDOWS,
+        description: "unicode NFD form ('e' + combining acute, U+0301); pairs with the NFC entry above — distinct via the _nfd suffix",
+        applicability: Applicability::ALL,
     });
 
     // --- Emoji name -----------------------------------------------------
