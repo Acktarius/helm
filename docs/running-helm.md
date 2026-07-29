@@ -1,12 +1,18 @@
 # Running Helm
 
-> **Status as of Phase 2A (2026-07-26).** There is **no GUI yet** — `apps/helm-desktop` is
-> still an empty shell, and so is `apps/helm-tui`. Everything Helm can do today is driven from
-> **`helm-cli`**, which is a complete client, not a debugging stub: it opens a real two-pane
-> workspace, navigates, selects, sorts, filters, resolves Total Commander keys, and watches the
-> filesystem live.
+> **Status as of Phase 3A-ii (2026-07-29).** There is a window now, and it is a **navigator,
+> not yet a file manager**: it browses real directories and refuses every file operation,
+> because the queue UI that would show you a running job is Phase 3B — see
+> [The desktop shell](#6-the-desktop-shell). `apps/helm-tui` is still an empty shell.
 >
-> That is by design, not by accident — see [Why there is no GUI yet](#why-there-is-no-gui-yet).
+> So **`helm-cli` remains the complete client**, and it is the only way to drive Helm's file
+> operations today. It opens a real two-pane workspace, navigates, selects, sorts, filters,
+> resolves Total Commander keys, watches the filesystem live — and, since 3A-ii, submits
+> copies, moves, deletes, renames and mkdirs to the operation queue and controls them while
+> they run.
+>
+> That order — core and CLI first, pixels after — is by design, not by accident; see
+> [Why 2B was split from 2A](#why-2b-was-split-from-2a).
 
 ---
 
@@ -101,6 +107,82 @@ fail mid-write — and is gated behind the `dev-fixtures` feature so it cannot r
 binary. It simulates a process that gave up partway, **not** an I/O error from the medium;
 `FakeVfs`'s fault scheduler covers that case in-process, where it can be deterministic.
 
+### The operation queue
+
+| Command | What it does |
+| --- | --- |
+| `helm-cli copy [--queue DIR] [--wait] [--on-conflict P] <SRC>... <DEST-DIR>` | Copy paths into a directory, as a job |
+| `helm-cli move [--queue DIR] [--wait] [--on-conflict P] <SRC>... <DEST-DIR>` | Move paths into a directory, as a job |
+| `helm-cli queue list --queue DIR` | One line per job, with state and progress |
+| `helm-cli queue show <JOB> --queue DIR` | One job, plus its parked collision and failures |
+| `helm-cli queue pause \| resume \| cancel <JOB> --queue DIR` | Control one job |
+| `helm-cli queue resolve <JOB> --decision D [--all] --queue DIR` | Settle a parked collision |
+| `helm-cli queue recover [--resume] --queue DIR` | Report what a killed run left; `--resume` restarts it |
+
+`mkdir`, `delete` and `rename` take `--queue`/`--wait` too. Every invocation that worked before
+still works and still behaves identically: without `--queue`, the job runs on a queue that lives
+only for that command, and is always waited for.
+
+```bash
+mkdir -p /tmp/demo-queue
+helm-cli copy --queue /tmp/demo-queue --wait /tmp/src /tmp/dst   # exits 0 only if it completed
+helm-cli queue list --queue /tmp/demo-queue
+```
+
+- **`--on-conflict` is `ask|overwrite|skip|rename|fail`, and defaults to `fail`.** A
+  non-interactive caller that defaulted to *ask* would park forever; one that defaulted to *skip*
+  would silently do less than it was told; one that defaulted to *overwrite* would destroy data
+  nobody mentioned. `rename` writes beside the occupant as `a (2).txt`, deterministically.
+- **`--wait` is the foreground mode.** It blocks until the job stops moving on its own — a
+  terminal state, or `paused`, or parked awaiting a decision — and exits non-zero unless the job
+  finished with no recorded failure. Skipped items exit zero (you asked for them) but the count is
+  reported on stderr, so nothing goes unmentioned.
+- **Without `--wait`, the command prints the job's id and returns.** The job is journaled, but a
+  one-shot process ends before it can finish: use `--wait` to run it now, or `queue recover
+  --resume` to run what an earlier invocation left. **Ending the process does not cancel the
+  job** — a shutdown is an interruption, not a decision, so whatever the worker had not finished
+  comes back `queued` and the id you were given stays redeemable. (It used to be spelled as a
+  cancel, which is terminal: the job was journalled `Cancelled` from under the caller, `recover`
+  would never mention it again, and the work could never be done. FINDING-8.)
+- **There is no default queue location.** `--queue` is required for every `queue` subcommand,
+  because the first frontend that needs a user-level default is the desktop shell in Phase 3B, and
+  choosing one now would add a platform data-directory dependency before its consumer exists.
+- **`queue pause` and `queue resume` reach a job this process is running; `queue cancel` does
+  not have to.** The queue is not a daemon: a job runs in the invocation that submitted it, so a
+  second `helm-cli` process sees only what the journal recorded, and a reopened queue starts
+  nothing until `queue recover --resume`. The split follows what is durable. `Cancelled` is
+  terminal and journalled, so `queue cancel` means the same thing in the next process as in this
+  one. `Paused` is not, and by design: recovery puts every unfinished job back as `queued`,
+  because "paused" describes a worker holding station and after a restart there is no worker. So
+  **`queue pause` refuses a queued job** rather than setting a flag nothing will read and printing
+  a state it is about to discard — it names `queue cancel` instead. `queue resume` and
+  `queue resolve` are already refused by the engine unless the job is paused or parked
+  respectively. Phase 3B's queue UI holds one long-lived session and does not meet this at all.
+- **`queue recover` does not restart anything.** Opening the queue is itself the rollback —
+  staging artefacts a killed process left are discarded before any worker starts — and what
+  `recover` prints is the jobs that came back unfinished. `--resume` is what restarts them,
+  and it **waits** for what it restarted, exactly as `--wait` waits for a job it submitted:
+  the queue is not a daemon, so the process that asked for the resume is the only one that can
+  run it. Exit status is that of the first resumed job that did not end cleanly, and every
+  resumed job is waited for before that status is reported. (It used to return immediately,
+  which meant the process ended while the copy was still going and the shutdown journalled the
+  recovered job as `cancelled` — a resume that made the work permanently unfinishable and
+  reported success.)
+- **Submitting a new job into a queue that holds recovered work runs that work too.** Jobs run
+  oldest first, so `helm-cli copy --queue Q …` against a queue with an unfinished job starts
+  that job before its own. "A reopened queue starts nothing" means *nothing on its own* — it is
+  about `queue list`/`show`/`pause` reading a still queue, not a promise that recovered work
+  stays parked once something else asks the queue to run.
+
+`HELM_ABORT_AFTER_BYTES=N` makes the foreground wait kill its own process — `abort()`, so no
+destructor runs — once the job it is waiting on reports at least `N` bytes done. It is the
+queue's counterpart to `--fail-after-bytes`, gated behind `dev-fixtures` the same way, and it
+exists because the crash guarantee cannot otherwise be checked from a shell: `timeout -s KILL 2
+helm-cli copy …` is a race against an unknown disk, and on a fast one the kill never lands and
+every assertion about orphans is trivially true of a completed copy. Progress is announced in
+whole megabytes, so `N` lands at the same point of the same item on every machine. See
+`apps/helm-cli/tests/crash_recovery.rs`.
+
 ### Examples
 
 ```bash
@@ -186,11 +268,48 @@ printf 'exec no.such.command\n' | ./target/release/helm-cli workspace --root /tm
 printf 'exec palette.open\n'    | ./target/release/helm-cli workspace --root /tmp/helm-demo; echo "exit=$?"
 ```
 
+### Pressing F5 from a shell
+
+The session attaches an operation queue of its own, so the five `file.*` commands (§4) dispatch
+here like any other. This is the only place the *keystroke* path runs end to end: `helm-cli copy`
+(§2) reaches the same engine, but it is handed its sources and its destination, whereas `F5`
+works out both from the selection and from where the other pane is standing.
+
+```bash
+mkdir -p /tmp/helm-fileops-demo/inbox /tmp/helm-fileops-demo/outbox
+printf 'aaa' > /tmp/helm-fileops-demo/inbox/alpha.txt
+printf 'b'   > /tmp/helm-fileops-demo/inbox/beta.txt
+printf 'cc'  > /tmp/helm-fileops-demo/inbox/gamma.log
+
+# left -> outbox, right -> inbox (active), select the .txt files, then F5.
+printf 'exec cursor.to {"index":1}\nexec nav.enter\nexec panel.switch\nexec cursor.to {"index":0}\nexec nav.enter\nexec select.pattern {"pattern":"*.txt"}\nexec file.copy\nexec panel.switch\nexec nav.refresh\nquery window left\n' \
+  | ./target/release/helm-cli workspace --root /tmp/helm-fileops-demo
+#   alpha.txt
+#   beta.txt        <- the two selected files, now in the OTHER pane's directory
+```
+
+The session waits for each queued operation to finish before the next directive runs, so the
+`query` above needs no `sleep`. Two refusals are worth knowing about, and both exit non-zero:
+
+```bash
+# Nothing selected and no cursor: refused, never read as "everything in this directory".
+printf 'exec file.copy\n' | ./target/release/helm-cli workspace --root /tmp/helm-fileops-demo; echo "exit=$?"
+#   NothingChosen: nothing is selected and no entry is under the cursor (hint: select an entry, or move the cursor onto one)
+#   exit=1
+
+# Running the copy above a second time: the destination names are taken, and a keystroke's
+# operation submits under `ask` (§4), which a script has nobody to answer.
+#   job 1 (copy) ended AwaitingDecision
+#     a keystroke's file operation asks about a collision, and a script has nobody to ask —
+#     copy into an empty destination, or use `helm-cli copy --on-conflict`
+#   exit=1
+```
+
 ---
 
 ## 4. Every command available today
 
-33 commands. `helm-cli commands list` prints this live; the bindings come from the shipped
+38 commands. `helm-cli commands list` prints this live; the bindings come from the shipped
 Total Commander keymap and are snapshot-guarded in CI (ADR-0009).
 
 | Command | Binding(s) | Notes |
@@ -218,6 +337,10 @@ Total Commander keymap and are snapshot-guarded in CI (ADR-0009).
 | `select.pattern` / `_deselect` | `Num +` / `Num -` | `{"pattern":"*.txt"}` |
 | `select.invert` | `Num *` | |
 | `select.all` | `Ctrl+A` | |
+| `file.copy` / `file.move` | `F5` / `F6` | Submit the chosen paths to the other pane, as a job |
+| `file.rename` | `Shift+F6` | `{"name":"…"}`; renames the cursor entry in place |
+| `file.mkdir` | `F7` | `{"name":"…"}` |
+| `file.delete_permanent` | `Shift+Delete` | Recursive and unrecoverable, which is why the id says so |
 | `hotlist.add` / `hotlist.go` | — / `Ctrl+D` | In-memory only; not persisted yet |
 | `palette.open` | `Ctrl+P` | **Not wired** — needs a frontend overlay |
 
@@ -226,8 +349,35 @@ Total Commander keymap and are snapshot-guarded in CI (ADR-0009).
 core-side action to perform. They are registered so a frontend can *discover* them; inventing
 handlers that returned success would be worse than leaving them honest.
 
-File operations — copy, move, delete, rename, mkdir — are **Phase 3** and deliberately not
-registered.
+**The five `file.*` commands are registered, bound and wired** as of Phase 3A-ii, and they do not
+all read the same thing. `file.copy` and `file.move` act on the *chosen paths* — everything
+selected, or the entry under the cursor when nothing is — and take the **other** pane's directory
+as the destination. `file.delete_permanent` takes the same chosen paths and has no destination at
+all. `file.rename` and `file.mkdir` take a `{"name":"…"}` argument and act in the **active** pane:
+`rename` moves the entry under the cursor to that name beside itself, ignoring the selection
+entirely, and `mkdir` reads neither cursor nor selection. So `Shift+F6` renames in place; it does
+not rename into the other pane, which would be a move.
+
+A copy, move or delete dispatched with nothing chosen is refused rather than treated as
+"everything in this directory" — a `copy` that read an empty selection as "the whole directory"
+is a mistake nobody recovers from. All five submit under the `ask` conflict policy, because a
+keystroke has no place to carry one and the frontend that pressed the key is exactly the caller
+that can answer a parked job; a non-interactive caller sends `SubmitJob` and states its own
+policy.
+
+`F8` and `Delete` stay **unbound**, and a test fails if either becomes bound. To a Total
+Commander user they mean *delete to the recycle bin*, and Helm has no trash yet — it is deferred
+out of Phase 3A-ii deliberately, and not yet scheduled into a tracked change.
+`Shift+Delete` is bound, deletes permanently and recursively, and says "permanent" in both its id
+and its title so that neither the palette nor a keymap can offer it as the recoverable one.
+
+**The desktop shell does not dispatch them; `helm-cli workspace` does.** The shell resolves the
+chords and then refuses at its bridge (§6), and stays that way until the queue UI in Phase 3B.
+A scripted `workspace` session, though, attaches a queue of its own and dispatches all five — see
+§3's "Pressing F5 from a shell". That is the only driver of the path that turns *what the pane was
+showing* into *these files*, and P2 is why it exists: the `copy`/`move`/`queue` subcommands in §2
+reach the same engine, but they carry their sources and destination as arguments, so they never
+touch the selection, the cursor or the pane geometry.
 
 ---
 
@@ -271,8 +421,13 @@ cargo run --release -p helm-desktop -- /some/directory   # defaults to the worki
 ### What does not
 
 - **The window still writes nothing**, and the reason has changed. The operation engine exists
-  (Phase 3A-ii), the `file.*` commands are registered, and `F5`, `F6`, `Shift+F6` and `F7` resolve
-  in core — but the shell refuses to dispatch them, structurally, at its bridge. What is missing
+  (Phase 3A-ii), the `file.*` commands are registered, and `F5`, `F6`, `Shift+F6`, `F7` and
+  `Shift+Delete` resolve in core — but the shell refuses to dispatch them, structurally, at its
+  bridge. Structurally is the operative word: the bridge asks the **registry** whether the
+  command it was handed is in the `File` category, rather than matching an `id` prefix, and it
+  refuses every job command on the wire as well; a crate-wide test asserts the bridge is the only
+  module in the shell that can reach core's command path at all. So this is a refusal, not a
+  frontend that merely never asks. What is missing
   is the **queue UI**: there is no progress strip, and no way to show a job that has stopped to
   ask about a conflict. A window that starts modifying your disk while displaying none of it is
   worse than one that declines to start, and a parked job looks exactly like a finished one when
@@ -350,4 +505,7 @@ that `cargo build` works without Node. Run `npm ci && npm run build` in
 
 **A `workspace` directive exits non-zero** — that is usually correct. Unknown ids, unwired
 commands, malformed JSON arguments and out-of-range cursor indices all fail loudly by design.
-The stderr message names what failed, on which target, and what to do about it.
+The stderr message names what failed, on which target, and what to do about it. A `file.*`
+directive adds two of its own: nothing selected and no cursor (`NothingChosen`), and a job that
+ended `AwaitingDecision` because the destination name was taken — see
+[Pressing F5 from a shell](#pressing-f5-from-a-shell).

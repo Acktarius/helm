@@ -10,7 +10,7 @@ Paths are relative to the repo root unless noted.
 | Topic | Path | When to read |
 | ----- | ---- | ------------ |
 | Agent instructions (canonical) | [../AGENTS.md](../AGENTS.md) | Any agent, any task — behavioral rules, tests, ecosystem impact, git, OpenSpec |
-| **Running Helm** | [running-helm.md](running-helm.md) | How to actually build and drive the product today — every `helm-cli` command, the workspace session grammar, and why there is no GUI yet |
+| **Running Helm** | [running-helm.md](running-helm.md) | How to actually build and drive the product today — every `helm-cli` command, the operation queue's subcommands and their semantics, the workspace session grammar, and what the desktop shell does and does not do |
 | Conceptual architecture | [architecture.md](architecture.md) | High-level structure, layering, how pieces fit |
 | Founding architecture | [ARCHITECTURE.md](ARCHITECTURE.md) | Principles P1–P4, budgets, keymap, reliability, roadmap skeleton |
 | Repository layout | [monorepo.md](monorepo.md) | Workspace layout, cargo commands, what not to do |
@@ -34,7 +34,7 @@ Paths are relative to the repo root unless noted.
 | VFS trait & providers | [ARCHITECTURE.md](ARCHITECTURE.md) §5.2 · [openspec/specs/vfs-provider](../openspec/specs/vfs-provider) | Changing or implementing `VfsProvider` |
 | Listing engine | [ARCHITECTURE.md](ARCHITECTURE.md) §5.3 · [openspec/specs/listing-engine](../openspec/specs/listing-engine) | Sort, filter, windowed queries |
 | Frontend API | [ARCHITECTURE.md](ARCHITECTURE.md) §6 · [openspec/specs/frontend-api](../openspec/specs/frontend-api) | Commands, queries, events, snapshots |
-| Operation engine | [ARCHITECTURE.md](ARCHITECTURE.md) §5.4 | Copy/move/delete queue (as it lands) |
+| Operation engine | [architecture.md](architecture.md) §5 · [ARCHITECTURE.md](ARCHITECTURE.md) §5.4 · `crates/helm-ops` | The job queue: conflict policies, the journal, why there is no daemon, and how a frontend reaches it |
 | Keybindings / TC map | [ARCHITECTURE.md](ARCHITECTURE.md) §7 | Adding commands or changing bindings |
 | Performance budgets | [ARCHITECTURE.md](ARCHITECTURE.md) §3 · [benchmarks.md](benchmarks.md) | Before claiming perf work done; adding benches |
 | Benchmark calibration | [benchmarks.md](benchmarks.md) | Reference hardware, measured numbers, how to measure honestly, why the CI multiplier exists |
@@ -63,5 +63,5 @@ OpenSpec workflow.
 
 | In flight / recent | Path | When to read |
 | ------------------ | ---- | ------------ |
-| Phase 1 VFS + listing | [../openspec/changes/phase-1-vfs-listing](../openspec/changes/phase-1-vfs-listing) | Active Phase 1 implementation |
-| Phase 0 bedrock (archived) | [../openspec/changes/archive/2026-07-23-phase-0-bedrock](../openspec/changes/archive/2026-07-23-phase-0-bedrock) | Historical Phase 0 story |
+| Phase 3A-ii operation engine | [../openspec/changes/phase-3a-ii-operation-engine](../openspec/changes/phase-3a-ii-operation-engine) | Active implementation: `helm-ops`, the job surface on the wire, the CLI's queue subcommands |
+| Archived changes | [../openspec/changes/archive/](../openspec/changes/archive/) | Phase 0 bedrock, Phase 1 VFS + listing, Phase 2A core UI state, Phase 2B-i desktop shell, Phase 3A-i write path + harness |

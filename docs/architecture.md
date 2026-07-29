@@ -65,7 +65,11 @@ helm-platform   (OS-only: mounts, trash, elevation, …)
 ```
 
 **Dependency rule:** `helm-api` depends on nothing internal. Core never depends on Tauri
-or UI crates. Frontends speak `helm-api` (in-process or IPC) — not core internals.
+or UI crates. Frontends speak `helm-api` (in-process or IPC) — not core internals, and
+not `helm-vfs`. The one standing exception is `helm-cli`'s `write`/`read`, which exist to
+exercise the provider's streaming contract from a shell and are pinned as an exact set by
+`apps/helm-cli/tests/layering.rs` — see [core-guide.md](core-guide.md) § Where the rule
+bends, and how far.
 
 ---
 
@@ -87,11 +91,39 @@ see [core-guide.md](core-guide.md).
 
 ## 5. Operation engine
 
-File operations are **queued jobs** (copy/move/delete/pack/…): cancellable, pausable,
-conflict-aware, crash-safe. All go through VFS so archive↔disk↔remote share one path.
-Fast paths (rename, reflink, `copy_file_range`) are provider-negotiated optimizations.
+File operations are **queued jobs** (copy/move/delete/rename/mkdir, later pack/…):
+cancellable, pausable, conflict-aware, crash-safe. All go through VFS so
+archive↔disk↔remote share one path. Fast paths (rename, reflink, `copy_file_range`)
+are provider-negotiated optimizations, deferred along with trash and not yet scheduled.
 
-See [ARCHITECTURE.md](ARCHITECTURE.md) §5.4 and `helm-ops`.
+`helm-ops` exists as of Phase 3A-ii. A job is pre-scanned, then executed item by
+item; collisions are settled by one of five policies (`ask` parks the job until
+something answers it, and a decision can be applied to the rest of the job);
+progress and errors leave as events on the same bus as listing invalidations. An
+append-only **journal** in a queue directory is what makes the queue outlive its
+process: opening a queue discards the staging artefacts a killed one left, and
+restores unfinished jobs as `queued`.
+
+Two consequences that shape everything above it, and are easy to get wrong:
+
+- **There is no daemon.** A job runs inside the invocation that submitted it. So
+  `cancel` — terminal and journalled — means the same thing in the next process
+  as in this one, while `pause` only reaches a job a live session is running. A
+  reopened queue starts nothing on its own.
+- **Shutting a process down is not a user cancelling.** The engine distinguishes
+  *abandoned* from *cancelled*: an abandoned job journals nothing terminal, comes
+  back `queued`, and its id stays redeemable. Treating the two as one made
+  interrupted work permanently unfinishable.
+
+Frontends reach all of this through `helm-api` — `SubmitJob`, `PauseJob`,
+`ResumeJob`, `CancelJob`, `ResolveConflict`, and the `Jobs`/`Job`/`JobErrors`
+queries — never by calling `helm-ops`. `helm-cli` drives the whole surface today
+(`copy`, `move`, `queue …`); `apps/helm-desktop` refuses every file operation at
+its bridge until the queue UI lands in Phase 3B, which is a structural refusal
+rather than a frontend that merely does not ask.
+
+See [ARCHITECTURE.md](ARCHITECTURE.md) §5.4, `helm-ops`, and
+[running-helm.md](running-helm.md) § The operation queue for the commands.
 
 ---
 

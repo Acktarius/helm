@@ -234,6 +234,110 @@ jobs:
       - name: Symlink suite (real FS)
         run: cargo test -p helm-vfs --lib symlink -- --nocapture
 
+      # -- The operation engine's data-safety matrix, on all three OSes.
+      #
+      # The suite spans both media, but case by case rather than case for
+      # case, and it is worth being exact about which is which. Four cases run
+      # **in memory only** — the scheduled fault matrix, the torn write, the
+      # cancel-under-fault case, and
+      # `an_item_that_could_not_publish_is_not_reported_as_done`, which builds
+      # its `RefusesToPublish(FakeVfs)` provider directly instead of going
+      # through `Medium` and so has no on-disk half at all. The fault scheduler
+      # wraps `FakeVfs`, so a real disk cannot be *told* to fail. Exactly one case
+      # (`an_unfaulted_run_copies_everything_on_both_media`) runs on both, and
+      # exactly one (`the_medium_stays_sound_when_a_real_disk_refuses`) is
+      # real-disk only, making a disk refuse with `chmod` because permissions
+      # are the one lever that is deterministic and genuinely at the layer the
+      # fault comes from.
+      #
+      # So what this step actually asks of each runner's filesystem is the
+      # unfaulted on-disk half: every source arrives byte for byte and
+      # `leftovers()` is empty — publish-by-rename worked and no staging
+      # artefact survived or was enumerable. Those are per-filesystem answers
+      # and worth three of them, which is the whole of the all-OS argument.
+      # An in-memory provider cannot leave a directory entry behind, so its
+      # "no artefact survived" is a property of the model rather than a fact
+      # about disks; that is the blindness 3A-i found when a leaked staging
+      # file passed the whole conformance suite, and only the on-disk half can
+      # fail it.
+      #
+      # The Unix-only case is `#[cfg(unix)]` because Windows enforces this
+      # through ACLs and `chmod` does not deny an owner. Say it plainly: on
+      # Windows the only real-disk case that runs is the unfaulted one, so
+      # this step is weaker there than on Linux and macOS — what a refused
+      # write leaves behind is not asked of NTFS by anything here. It is not
+      # vacuous (five cases run, and the fault scheduling they exercise is
+      # engine logic, which is OS-independent), but it is not the full matrix
+      # either.
+      #
+      # `--test <name>`, as everywhere above: `cargo test <filter>` exits 0 when
+      # the filter matches nothing, so a renamed suite would leave this step
+      # green over an empty run.
+      - name: Operation fault matrix (FakeVfs + real FS, medium stays sound)
+        run: cargo test -p helm-ops --test fault_matrix -- --nocapture
+
+      # -- Kill the engine at every persisted checkpoint (ARCHITECTURE §8.1).
+      #
+      # The engine runs in a child process and the parent `SIGKILL`s it once it
+      # sees the checkpoint it is aiming at land in the journal — a real kill,
+      # not a simulated one, because a `panic!` unwinds and unwinding runs
+      # `WriteHandle::Drop`, which abandons the staging artefact cleanly. That
+      # is the one path that already works; the whole question is what happens
+      # when nothing gets to run. This is the step whose red means "a killed
+      # copy left something behind, or could not be resumed" — the invariant
+      # the phase exists for — and it is worth its own name because a hang
+      # (child never killed, parent waiting on a journal record that never
+      # arrives) is a timeout with no assertion text behind it.
+      #
+      # NOT run on Windows, and the `if:` is load-bearing rather than
+      # decorative: `crates/helm-ops/tests/crash.rs` is `#![cfg(unix)]` in its
+      # entirety, because `SIGKILL` has no portable equivalent. On Windows the
+      # target still compiles — to a binary containing no tests at all — and
+      # would report a green step that ran nothing. A step that cannot fail is
+      # worse than no step, so the platform where it cannot fail says so out
+      # loud instead. macOS is a second kernel's answer to the same question
+      # and does run it.
+      - name: Crash and restart at every checkpoint (engine killed in a child)
+        if: matrix.os != 'windows-latest'
+        run: cargo test -p helm-ops --test crash -- --nocapture
+
+      # -- The same guarantee one layer up, through the product entry point.
+      #
+      # `--test crash` proves kill-at-checkpoint *inside* the engine. What it
+      # cannot see is the wiring: whether the CLI's foreground wait, its journal
+      # location, its `queue recover` subcommand and `LocalProvider` still agree
+      # with one another when a real process dies mid-write. This spawns the
+      # real `helm-cli` binary, aborts it mid-copy, and reads the disk with
+      # `std::fs` afterwards — beneath the VFS, since `LocalProvider` hides
+      # staging files from its own listing and that is the only vantage point
+      # from which an orphan is visible.
+      #
+      # All three OSes: the wiring under test is a real filesystem's, and the
+      # journal-plus-rename recovery path is precisely where Windows differs
+      # (an open handle can refuse a rename outright). The kill is
+      # progress-driven rather than time-driven — `HELM_ABORT_AFTER_BYTES`
+      # aborts once the job reports a megabyte done — so it lands at the same
+      # point of the same item on a fast runner and a slow one, which is what
+      # makes it safe to run on hosts whose disks we do not control. The
+      # earlier `timeout -s KILL` spelling was measured passing vacuously on a
+      # machine where the copy simply finished first.
+      #
+      # `--features dev-fixtures` spelled out even though it is helm-cli's
+      # default: the whole test file is `#![cfg(feature = "dev-fixtures")]`, so
+      # a future change to the default feature set would turn this step into an
+      # empty green run rather than a compile error. Naming the feature makes
+      # its removal a hard failure here.
+      #
+      # Nothing further is needed for the three `abort()`s. On GitHub's runners
+      # `/proc/sys/kernel/core_pattern` is a pipe (Apport), so the kernel hands
+      # each ~190 KB dump to the handler rather than writing a file; where it is
+      # a plain relative path instead, the dump lands in the aborting process's
+      # working directory, which is the per-test `TempDir`. Either way nothing
+      # reaches the checkout, and the working-tree check at the end of this job
+      # would say so if it did.
+      - name: Crash recovery through the real binary (helm-cli, real FS)
+        run: cargo test -p helm-cli --features dev-fixtures --test crash_recovery -- --nocapture
+
       # -- Criterion smoke gate: keeps crates/helm-core/benches/listing.rs
       # compiling and its bench functions runnable (Criterion's `--test` mode
       # runs one iteration of each and exits, no statistical sampling) so the

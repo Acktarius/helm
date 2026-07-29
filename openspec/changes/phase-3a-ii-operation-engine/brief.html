@@ -1,4 +1,4 @@
-<!-- forge-brief-specs-hash:1bda6c4758e8382e -->
+<!-- forge-brief-specs-hash:b948ecbad750c409 -->
 <style>
   body {
     max-width: 48rem;
@@ -112,6 +112,23 @@ flowchart TD
   <tr><td>The desktop window</td><td>browses only</td><td>still browses only — see below</td></tr>
   <tr><td>Command line</td><td>five write commands</td><td>plus a full job queue: run, list, pause, resume, cancel, resolve conflicts</td></tr>
 </table>
+<p>
+  Two things about the command line are worth knowing before they surprise you, and both come down
+  to one distinction: <strong>a decision you made is remembered; a circumstance is not.</strong>
+</p>
+<p>
+  <em>Cancelling</em> is a decision, so it works from any later invocation and the queue still says
+  cancelled when you come back tomorrow. <em>Pausing</em> is a live instruction to something that is
+  running, and a job runs inside the invocation that started it — so pausing a job that is merely
+  waiting its turn now tells you so and points you at cancel, rather than reporting a pause that
+  would quietly evaporate.
+</p>
+<p>
+  And <em>closing the program is not you cancelling your copy.</em> Building the command line caught
+  the opposite: a queued copy submitted without waiting for it was being marked cancelled the moment
+  the process exited, so the work could never be finished and nothing said so. Shutting down now
+  simply sets the job down where it stood — the job id stays good, and the next run picks it up.
+</p>
 
 <div class="callout">
   <strong>The desktop window still will not copy anything, on purpose.</strong> The engine works,
@@ -149,10 +166,25 @@ flowchart TD
   <tr><td>6</td><td>The log, and recovering from it</td><td>7</td></tr>
   <tr><td>7</td><td><strong>Trying to break it</strong> — full disk, denied permission, torn writes, killed mid-job</td><td>7</td></tr>
   <tr><td>8</td><td>Exposing jobs over the interface the frontends talk to</td><td>5</td></tr>
-  <tr><td>9</td><td>Wiring it into the core, binding the keys, fixing the event plumbing</td><td>10</td></tr>
-  <tr><td>10</td><td>The command line, and paying off a documented shortcut</td><td>8</td></tr>
-  <tr><td>11</td><td>The desktop window, docs, and the CI gates</td><td>7</td></tr>
+  <tr><td>9</td><td>Wiring it into the core, binding the keys, fixing the event plumbing</td><td>12</td></tr>
+  <tr><td>10</td><td>The command line, and paying off a documented shortcut</td><td>11</td></tr>
+  <tr><td>11</td><td>The desktop window, docs, and the CI gates</td><td>9</td></tr>
 </table>
+<p>
+  Two groups grew while the work was under way, both for the same reason: something the plan
+  assumed was finished turned out not to be, and the thing that found it was trying to use it.
+  Group 11 gained the two tasks that closed the last of it — one keystroke path that had been
+  registered and bound but never once executed, and two tests that passed no matter what the code
+  did underneath them.
+</p>
+<p>
+  Group 9 grew by one during group 10. The interface had carried a job surface since group 8, and
+  group 8 deliberately made the core <em>refuse</em> every part of it — better an honest refusal than
+  a copy that reports success and moves nothing — until group 9 attached a queue for it to answer
+  from. Group 9 attached the queue and wired the keyboard shortcuts to it, but never went back and
+  reconnected that interface, so a job could be started by a key press and by nothing else. Building
+  the command line found it, because the command line is the only driver this phase ships.
+</p>
 <p>
   Group 7 is the one that matters. Everything before it demonstrates the engine working; that group
   spends its whole effort trying to make it fail, and then deliberately breaks the engine to confirm

@@ -120,15 +120,35 @@ cancelled copy leaves no orphan and a killed job rolls back.
 - **3A-ii** — the operation engine, built against a harness that can actually fail it.
 - **3B** — the queue UI (progress strip, job panel), with the Phase 2B shell.
 
-**STATUS 2026-07-28.** 3A-i is archived. **3A-ii is largely built**: the job model and pre-scan,
+**STATUS 2026-07-29.** 3A-i is archived. **3A-ii is built**: the job model and pre-scan,
 per-item execution with the cross-device fallback, the queue with pause/resume/cancel and
 progress, the five conflict policies with parked decisions and apply-to-all, a crash-safe
 append-only journal, the fault matrix, and a crash suite that kills the engine in a **child
 process** with `SIGKILL` at every checkpoint. The `file.*` commands are registered and bound at
-the Total Commander chords; `helm-cli`'s `mkdir`/`delete`/`rename` go through the queue.
+the Total Commander chords; `helm-cli`'s `mkdir`/`delete`/`rename` go through the queue, and
+`copy`, `move` and `queue list|show|pause|resume|cancel|resolve|recover` drive it directly, over
+a queue directory that survives between invocations. The product loop is recorded end to end in
+`e2e.json`, including a **progress-driven** kill mid-copy and the recovery that finishes it. CI
+names the invariants: the fault matrix, the engine's kill-at-every-checkpoint suite, and the
+same guarantee through the real binary each have their own step beside the `helm-ops` coverage
+gate.
 
-Still open in 3A-ii: the queue-driving CLI subcommands, the e2e loop, and the CI steps. **Trash
-and the provider-negotiated fast paths were deliberately deferred to a 3A-iii** — trash is a
+Two corrections the phase made to itself are worth carrying forward, because both were
+capabilities the plan assumed and the code did not have. **Shutting a process down is not a
+user cancelling** — the engine now records an interrupted job as abandoned rather than
+cancelled, so it comes back `queued` and its id stays redeemable, where before a
+fire-and-forget submission was journalled terminal and its work became permanently
+unfinishable. And **a job runs inside the invocation that submitted it**: there is no daemon,
+so `cancel` is durable across processes while `pause` only reaches a job a live session is
+running, and `queue recover --resume` waits for what it restarted.
+
+The `file.*` commands are now dispatched as well as registered: `helm-cli workspace` attaches a
+queue of its own, so a script can press `F5` and see the selection land in the other pane's
+directory. The desktop still refuses them, by design, until Phase 3B's queue UI.
+
+Still open in 3A-ii: the three-OS verification run and the closing self-audit.
+**Trash and the provider-negotiated fast paths were deliberately deferred out of 3A-ii and are
+not yet scheduled into a tracked change of their own** — trash is a
 three-OS platform matrix orthogonal to whether the engine is correct, and the fast paths are
 optimisations under an interface this change exists to define. `F8`/`Delete` stay unbound until
 trash lands, since to a TC user they mean *delete to the recycle bin* and binding them to an

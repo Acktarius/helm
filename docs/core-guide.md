@@ -19,11 +19,47 @@ frontends ─┼──►  helm-api  ──►  helm-core  ──►  helm-vfs  
 Three rules the layering exists to enforce:
 
 - **Frontends never touch `helm-vfs`.** They send `helm-api` commands and
-  queries; `helm-core` owns everything below.
+  queries; `helm-core` owns everything below. Two functions in `helm-cli`
+  are the standing exception, and they are named rather than tolerated —
+  see [Where the rule bends, and how far](#where-the-rule-bends-and-how-far).
 - **Queries never block on I/O.** Enumeration runs on worker threads; a query
   answers from whatever has landed.
 - **Frontends read a bounded window**, never a whole directory. A 100k-entry
   directory and a 10-entry one cost the frontend the same.
+
+### Where the rule bends, and how far
+
+The first rule used to be stated as an absolute while `helm-cli` broke it in
+five places, which is the worst of both: a reader could not tell a considered
+exception from an oversight. Phase 3A-ii built the operation engine, and
+`mkdir`, `delete` and `rename` moved onto it — submitted as jobs through
+`helm-api`, exactly like `copy` and `move` — without changing what any
+invocation that worked before now does. (They gained the optional `--queue` and
+`--wait` every job command has; nothing they already did was respelled.) That
+invisibility was the test of whether the exception had been scoped honestly in
+the first place.
+
+`write` and `read` stayed on the provider, and that is a decision rather than
+the remainder of the work. The engine's vocabulary is copy, move, delete,
+rename and mkdir; *take bytes from stdin and put them in a file* is none of
+those. Those two subcommands exist to drive the **provider's** streaming write
+contract from a shell — staging, atomic publish, abandonment partway, which is
+what `--fail-after-bytes` is for — and a `JobRequest::WriteBytes` invented to
+make a doc sentence true would have put a test affordance into the operation
+vocabulary permanently, where every future provider would have to implement it.
+
+So the rule is: **every filesystem effect goes through `helm-api` to the
+engine, and the only code below that line is the two subcommands that exist to
+test the line itself.** It is not an honour system.
+`apps/helm-cli/tests/layering.rs` walks `src/`, strips comments, and asserts an
+**exact set** — which functions call a provider, which merely resolve one and
+hand it to `helm_ops::Engine` / `Workspace` / `ListingSession`, and every
+receiver in the crate that is read from or written to at all. Exact in both
+directions, deliberately: a function reaching for a provider that is not on the
+list fails on the left, and a listed one that has stopped reaching fails on the
+right, so the list cannot decay into a licence nobody is using. Adding a third
+exception therefore means editing a test whose failure message asks you to argue
+for it in review first. That is the intended cost.
 
 ---
 
