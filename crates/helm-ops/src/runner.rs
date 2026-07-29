@@ -26,6 +26,10 @@ use helm_api::ConflictPolicy;
 use crate::job::{Collision, ItemAction, PlanItem};
 
 /// What a caller has asked a running job to do.
+///
+/// Three of these are decisions someone made about the *job*; the fourth is
+/// something that happened to the *process*, and keeping them apart is the
+/// whole point of the type. See [`ControlState::Abandoned`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ControlState {
     /// Keep going.
@@ -34,6 +38,21 @@ pub enum ControlState {
     Paused,
     /// Stop at the next boundary; the job is over.
     Cancelled,
+    /// Stop at the next boundary because the engine is going away. The job is
+    /// **not** over.
+    ///
+    /// A process ending is an interruption, not a decision, and the queue
+    /// already knows what to do with an interruption: a job that was not
+    /// finished comes back `Queued` and can be resumed. Spelling that as
+    /// [`Self::Cancelled`] — as this crate did until FINDING-8 — journals a
+    /// terminal state nobody chose, which is how `helm-cli copy --queue DIR`
+    /// without `--wait` came to return a job id for work that had been
+    /// cancelled from under the caller and could never be run again.
+    ///
+    /// It stops a worker exactly as the other two do: an item boundary, no
+    /// half-written destination, no orphan. What differs is only what is
+    /// written down afterwards, which is nothing.
+    Abandoned,
 }
 
 /// A pause/cancel switch shared between a caller and the worker running a job.
@@ -47,12 +66,14 @@ pub struct Control(Arc<AtomicU8>);
 const CONTROL_RUN: u8 = 0;
 const CONTROL_PAUSED: u8 = 1;
 const CONTROL_CANCELLED: u8 = 2;
+const CONTROL_ABANDONED: u8 = 3;
 
 impl Control {
     pub fn state(&self) -> ControlState {
         match self.0.load(Ordering::Relaxed) {
             CONTROL_PAUSED => ControlState::Paused,
             CONTROL_CANCELLED => ControlState::Cancelled,
+            CONTROL_ABANDONED => ControlState::Abandoned,
             _ => ControlState::Run,
         }
     }
@@ -80,6 +101,51 @@ impl Control {
 
     pub fn cancel(&self) {
         self.0.store(CONTROL_CANCELLED, Ordering::Relaxed);
+    }
+
+    /// The engine is going away: stop at the next boundary, decide nothing.
+    ///
+    /// **Never overwrites a cancel**, and a cancel arriving afterwards does win
+    /// — the same asymmetry [`Self::pause`] has, for the same reason: a
+    /// decision outranks a circumstance. Downgrading a cancel to "abandoned"
+    /// would resurrect, on the next open, a job the user had stopped.
+    ///
+    /// # This is defence in depth, not a race that exists today
+    ///
+    /// Say so plainly, because a guard that quietly describes an unreachable
+    /// interleaving is a guard nobody can judge. `Engine::drop` takes
+    /// `&mut self` and is this function's only caller; `Engine::cancel` takes
+    /// `&self` and is `Control::cancel`'s only caller; `Engine` is neither
+    /// `Clone` nor shared behind a handle of its own type. So no cancel can
+    /// currently be in flight while the shutdown sweep runs, and the drop holds
+    /// the jobs lock across its whole loop besides.
+    ///
+    /// The guard stays because that is an argument about *today's callers*, not
+    /// about the type: `Control` is `pub`, both methods take `&self`, and the
+    /// pair of them is exactly the kind of thing a future embedder — or a queue
+    /// that grows a second owner — reaches for. `an_abandon_never_downgrades_a_cancel_but_a_cancel_outranks_an_abandon`
+    /// in `tests/queue.rs` exercises the two calls directly for the same reason:
+    /// driven through the engine, the guard is unreachable and the test would
+    /// pass with the guard deleted.
+    ///
+    /// A compare-exchange loop rather than a store, because that asymmetry
+    /// cannot be expressed by a store, and rather than a single
+    /// `compare_exchange` from `RUN`, because a *paused* job being abandoned is
+    /// the ordinary case for a shutdown and must not be left looking resumable
+    /// by a worker that is about to disappear.
+    pub fn abandon(&self) {
+        let mut current = self.0.load(Ordering::Relaxed);
+        while current != CONTROL_CANCELLED && current != CONTROL_ABANDONED {
+            match self.0.compare_exchange_weak(
+                current,
+                CONTROL_ABANDONED,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => return,
+                Err(actual) => current = actual,
+            }
+        }
     }
 
     fn interrupted(&self) -> bool {

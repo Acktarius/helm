@@ -988,3 +988,264 @@ fn a_cross_device_move_through_the_queue_keeps_sources_whose_copies_failed() {
     assert!(vfs.metadata(&vp("/src/doomed.bin")).is_ok());
     assert!(vfs.metadata(&vp("/src")).is_ok());
 }
+
+// ------------------------------------------------- shutdown vs cancellation ---
+
+/// Dropping the engine **abandons** its jobs; it does not cancel them.
+///
+/// # Why this test lives here rather than in `journal.rs`
+///
+/// It is a durability claim — what the next process finds — but proving it
+/// needs a worker held *mid-job* at the moment the engine goes away, and the
+/// [`Gate`] that can do that lives in this file. So the journal comes here
+/// rather than the gate going there.
+///
+/// # The bug it pins (FINDING-8)
+///
+/// `Engine::drop` used to call `Control::cancel`, which conflates two different
+/// facts: **a user deciding to stop a job** and **a process ending**. The first
+/// is terminal and must be durable — that is FINDING-6. The second is an
+/// interruption, and the queue already has correct semantics for it: recovery
+/// restores a non-terminal job as `Queued`. Cancelling on shutdown meant
+/// `helm-cli copy --queue DIR` without `--wait` — the fire-and-forget half of
+/// the spec's requirement — submitted a job, returned exit 0 with an id, and
+/// then journalled that job `Cancelled` from under the caller. Terminal, so
+/// never reported by `queue recover` again, and never runnable: a job id the
+/// caller could never redeem, for work that was never done.
+///
+/// # Why the wait at the end is not a sleep
+///
+/// The worker holds its own handle on the engine's shared state, so it outlives
+/// the `Engine` value. What lets go of that state last is the worker thread —
+/// and with it the event sink, which is this test's own closure. Dropping a
+/// tombstone captured by that closure is therefore the exact moment the queue
+/// stops moving, observable without guessing at a duration.
+#[test]
+fn dropping_the_engine_abandons_its_jobs_rather_than_cancelling_them() {
+    struct Tombstone(Arc<std::sync::atomic::AtomicBool>);
+    impl Drop for Tombstone {
+        fn drop(&mut self) {
+            self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let vfs = ten_files();
+    let gate = Gate::new(2);
+    let stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+
+    let id = {
+        let provider = Arc::new(GatedProvider {
+            inner: Arc::clone(&vfs),
+            gate: Arc::clone(&gate),
+            held: Held::Write,
+        });
+        let journal =
+            helm_ops::Journal::open(dir.path().join("queue.jsonl")).expect("open the journal");
+        let tombstone = Tombstone(Arc::clone(&stopped));
+        let engine = Engine::open(provider as Arc<_>, journal, move |_| {
+            // Captured so the sink owns it, and so it is dropped exactly when
+            // the engine's last thread lets go.
+            let _ = &tombstone;
+        })
+        .expect("open the engine");
+
+        let id = engine
+            .submit(JobSpec::new(copy_all("/dst"), ConflictPolicy::Fail))
+            .expect("submit");
+        engine.resume_recovered();
+        until("the job to reach its third write", || gate.arrivals() == 3);
+
+        // The process going away, with a worker mid-job.
+        drop(engine);
+        gate.open();
+        id
+    };
+    until("the engine's last thread to let go", || {
+        stopped.load(std::sync::atomic::Ordering::SeqCst)
+    });
+
+    let journal =
+        helm_ops::Journal::open(dir.path().join("queue.jsonl")).expect("reopen the journal");
+    let reopened = Engine::open(Arc::clone(&vfs) as Arc<_>, journal, |_| {}).expect("reopen");
+    assert_eq!(
+        reopened.job(id).expect("the job must come back").state,
+        JobState::Queued,
+        "a process ending is an interruption, not a decision: the job must come \
+         back runnable. `Cancelled` here is terminal, so nothing would ever \
+         report or resume it again and the work could never be done"
+    );
+
+    // And it is genuinely runnable, which is the half a state name alone does
+    // not prove.
+    reopened.resume_recovered();
+    assert_eq!(reopened.wait(id), Some(JobState::Completed));
+    assert_eq!(
+        names(&vfs, "/dst").len(),
+        10,
+        "the resumed job must finish what the shutdown interrupted"
+    );
+}
+
+/// `Control`'s own precedence rule, exercised on the type rather than through
+/// the engine.
+///
+/// # Why this is the pin, and the integration test below is not
+///
+/// `a_cancelled_job_stays_cancelled_across_a_shutdown` reads like the guard's
+/// test and is not one: by the time its `drop(engine)` runs, the job is already
+/// terminal with its `Terminal` record fsynced, so `abandon`'s refusal is never
+/// what keeps it cancelled. Replacing the compare-exchange loop with a bare
+/// store leaves that test — and every other test in both crates — green, which
+/// is the definition of a pin that cannot fail.
+///
+/// Nor can the interleaving be reached through the engine at all today:
+/// `Engine::drop` takes `&mut self`, so no `&self` method can overlap it (see
+/// `Control::abandon`). So the two calls are made here directly, in both orders,
+/// which is the only place the asymmetry is observable — and is where it belongs
+/// anyway, since `Control` is `pub` and it is future callers the guard is for.
+#[test]
+fn an_abandon_never_downgrades_a_cancel_but_a_cancel_outranks_an_abandon() {
+    let decided_first = helm_ops::Control::default();
+    decided_first.cancel();
+    decided_first.abandon();
+    assert_eq!(
+        decided_first.state(),
+        helm_ops::ControlState::Cancelled,
+        "a circumstance must not undo a decision: the shutdown would otherwise \
+         journal nothing terminal, and the next open would resurrect as `Queued` \
+         a job the user had stopped"
+    );
+
+    let shutdown_first = helm_ops::Control::default();
+    shutdown_first.abandon();
+    shutdown_first.cancel();
+    assert_eq!(
+        shutdown_first.state(),
+        helm_ops::ControlState::Cancelled,
+        "and a decision outranks a circumstance, which is the same direction \
+         `pause` already yields in"
+    );
+}
+
+/// A cancelled job stays cancelled across a shutdown.
+///
+/// A durability assertion, and a real one — it is **not** the pin for
+/// `Control::abandon`'s precedence guard, which is
+/// `an_abandon_never_downgrades_a_cancel_but_a_cancel_outranks_an_abandon`
+/// above: here the job is already terminal and journalled before the drop, so
+/// the guard never has to say no. What this covers is the composition — that
+/// FINDING-6's durable cancel and FINDING-8's abandoning shutdown do not
+/// interfere at the level a user meets them.
+#[test]
+fn a_cancelled_job_stays_cancelled_across_a_shutdown() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let vfs = ten_files();
+    let gate = Gate::new(2);
+
+    let id = {
+        let provider = Arc::new(GatedProvider {
+            inner: Arc::clone(&vfs),
+            gate: Arc::clone(&gate),
+            held: Held::Write,
+        });
+        let journal =
+            helm_ops::Journal::open(dir.path().join("queue.jsonl")).expect("open the journal");
+        let engine = Engine::open(provider as Arc<_>, journal, |_| {}).expect("open the engine");
+        let id = engine
+            .submit(JobSpec::new(copy_all("/dst"), ConflictPolicy::Fail))
+            .expect("submit");
+        engine.resume_recovered();
+        until("the job to reach its third write", || gate.arrivals() == 3);
+
+        // The user's decision, and then the process ending on top of it.
+        engine.cancel(id).expect("cancel");
+        gate.open();
+        assert_eq!(engine.wait(id), Some(JobState::Cancelled));
+        drop(engine);
+        id
+    };
+
+    let journal =
+        helm_ops::Journal::open(dir.path().join("queue.jsonl")).expect("reopen the journal");
+    let reopened = Engine::open(Arc::clone(&vfs) as Arc<_>, journal, |_| {}).expect("reopen");
+    assert_eq!(
+        reopened.job(id).expect("the job must come back").state,
+        JobState::Cancelled,
+        "a cancel is a decision, and it outlives the process that made it \
+         (FINDING-6) whether or not a shutdown landed on top of it"
+    );
+    assert!(
+        reopened.resume(id).is_err(),
+        "and it must still be unresumable afterwards"
+    );
+}
+
+/// A job unparked by `resolve_conflict` while its pause switch is set must
+/// still be handed to a worker — that is how a pause is *honoured*.
+///
+/// # Why this exists as an engine test
+///
+/// `startable` says a job may be started unless it has been **abandoned**, and
+/// the obvious wider rule — "unless its switch says anything other than run" —
+/// is wrong in a way nothing in this crate noticed: only two `helm-cli` tests
+/// caught it, and they caught it as a thirty-second timeout, because a job that
+/// is never started simply sits at `Queued` forever. A slow hang in another
+/// crate is a bad way to learn about an invariant of this one.
+///
+/// So this asserts it where it is decided and without waiting for anything:
+/// `resolve_conflict` calls `start_ready` synchronously, and `start_ready` sets
+/// `Running` under the jobs lock *before* it spawns the thread. So the state the
+/// moment `resolve_conflict` returns already says whether a worker was started.
+/// `Queued` there means it was not, and never will be.
+#[test]
+fn a_paused_job_that_is_unparked_is_still_started_so_the_pause_can_land() {
+    let vfs = Arc::new(
+        FakeVfs::builder()
+            .dir("/src")
+            .dir("/dst")
+            .file_with_content("/src/a.bin", payload(64))
+            .file_with_content("/src/b.bin", payload(96))
+            // Occupied, so the job parks on its first item under `Ask`.
+            .file_with_content("/dst/a.bin", payload(8))
+            .build(),
+    );
+    let (engine, _events) = engine(&vfs);
+
+    let id = engine
+        .submit(JobSpec::new(
+            JobRequest::Copy {
+                sources: vec![vp("/src/a.bin"), vp("/src/b.bin")],
+                destination: vp("/dst"),
+            },
+            ConflictPolicy::Ask,
+        ))
+        .expect("submit");
+    assert_eq!(engine.wait(id), Some(JobState::AwaitingDecision));
+
+    // Paused while parked: no worker is on it, so nothing can read the flag
+    // until one is started again.
+    engine.pause(id).expect("pause");
+    engine
+        .resolve_conflict(id, helm_ops::ConflictDecision::Skip, false)
+        .expect("resolve");
+
+    assert_ne!(
+        engine.job(id).expect("job").state,
+        JobState::Queued,
+        "unparking must have started a worker despite the pause switch: a job \
+         nobody is running cannot notice it has been paused, so it would sit at \
+         `Queued` for good — neither paused, nor progressing, nor reporting \
+         anything a caller could act on"
+    );
+    assert_eq!(
+        engine.wait(id),
+        Some(JobState::Paused),
+        "and the worker's first act is to read the pause and settle there"
+    );
+    assert!(
+        vfs.metadata(&vp("/dst/b.bin")).is_err(),
+        "stopping at the boundary means the item after the collision is \
+         untouched"
+    );
+}

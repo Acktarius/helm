@@ -173,6 +173,14 @@ fn resolving_a_job_that_is_not_parked_is_refused() {
 
 // --------------------------------------------------------- apply to all ---
 
+/// Also the reason this file no longer carries a
+/// `a_single_decision_overrides_a_standing_apply_to_all` (FINDING-15): once
+/// the standing decision is in force the job never parks again — which is what
+/// this test asserts — so a one-shot answer can no longer arrive through
+/// `resolve_conflict`, and the test named for that precedence rule was
+/// asserting the same skip count as this one under either ordering. The rule
+/// itself is pinned where the state it arbitrates can be reached, beside
+/// `effective_policy` (`engine::conflict_precedence_tests`).
 #[test]
 fn apply_to_all_settles_every_later_collision_without_parking_again() {
     let vfs = three_collisions();
@@ -238,29 +246,6 @@ fn apply_to_all_does_not_reach_another_job() {
     );
     assert_eq!(read(&vfs, "/dst/a.txt"), b"theirs-a");
     engine.cancel(second).expect("cancel");
-}
-
-/// A later individual answer beats a standing one: the caller is being more
-/// specific, and reading it the other way would ignore the closer instruction.
-#[test]
-fn a_single_decision_overrides_a_standing_apply_to_all() {
-    let vfs = three_collisions();
-    let engine = engine(&vfs);
-
-    let id = engine
-        .submit(JobSpec::new(copy_three(), ConflictPolicy::Ask))
-        .expect("submit");
-    engine.wait(id);
-    engine
-        .resolve_conflict(id, ConflictDecision::Skip, true)
-        .expect("resolve");
-
-    // The standing decision means the job never parks again, so the override
-    // is exercised by resolving while it runs is impossible — instead check
-    // the reverse ordering, which is reachable: a one-shot set before the
-    // standing one applies to the very next item.
-    assert_eq!(engine.wait(id), Some(JobState::CompletedWithErrors));
-    assert_eq!(engine.job(id).expect("job").skipped, 3);
 }
 
 #[test]

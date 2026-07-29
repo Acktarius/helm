@@ -497,19 +497,56 @@ impl Engine {
     }
 
     /// Stop a job for good. Items already completed stay completed.
+    ///
+    /// A running job is stopped by its own worker, which settles it through
+    /// [`finish`] — journal included. A job with no worker to notice is
+    /// settled here instead, and that half used to write nothing durable: the
+    /// state changed in memory and the reopened queue saw the job back at
+    /// `Queued`, so a frontend that had reported `Cancelled` had told the user
+    /// something the next process disagreed with (FINDING-6). `Cancelled` is
+    /// terminal, and a terminal state that only ever existed in memory is not
+    /// one.
     pub fn cancel(&self, id: JobId) -> Result<()> {
         self.with_control(id, Control::cancel)?;
         // A job that never started has no worker to notice, so settle it here.
+        let settle_here = {
+            let jobs = lock(&self.shared.jobs);
+            let record = jobs.get(&id.get()).ok_or_else(|| Self::unknown_job(id))?;
+            !record.running && !record.state.is_terminal()
+        };
+        if !settle_here {
+            return Ok(());
+        }
+
+        // Durable before observable, the order and the reason `finish` has:
+        // the other order leaves a window in which a caller has been told the
+        // job is cancelled and the journal does not yet know. Writing it
+        // outside the jobs lock keeps a journal fsync off the path every query
+        // waits on.
+        let _ = journal_write(&self.shared, |journal| {
+            journal.terminal(id, JobState::Cancelled)
+        });
+
         let event = {
             let mut jobs = lock(&self.shared.jobs);
-            let record = jobs
-                .get_mut(&id.get())
-                .ok_or_else(|| Self::unknown_job(id))?;
-            if record.running || record.state.is_terminal() {
-                None
-            } else {
-                record.state = JobState::Cancelled;
+            // Re-checked, because a worker may have claimed the job between
+            // the two locks. If one did, its own `finish` settles it — and the
+            // control flag set above is what that worker reads first, so the
+            // outcome is `Cancelled` either way and the record just written
+            // stays true. A duplicate `Terminal` record replays to the same
+            // state, so the overlap costs a line rather than correctness.
+            let settled = jobs.get_mut(&id.get()).is_some_and(|record| {
+                if record.running || record.state.is_terminal() {
+                    false
+                } else {
+                    record.state = JobState::Cancelled;
+                    true
+                }
+            });
+            if settled {
                 self.shared.touch(&mut jobs, id.get())
+            } else {
+                None
             }
         };
         if let Some(event) = event {
@@ -619,7 +656,7 @@ impl Engine {
                     return;
                 }
                 jobs.iter()
-                    .find(|(_, record)| record.state == JobState::Queued && !record.running)
+                    .find(|(_, record)| startable(record))
                     .map(|(id, _)| *id)
             };
             let Some(id) = next else { return };
@@ -627,7 +664,7 @@ impl Engine {
             {
                 let mut jobs = lock(&self.shared.jobs);
                 match jobs.get_mut(&id) {
-                    Some(record) if record.state == JobState::Queued && !record.running => {
+                    Some(record) if startable(record) => {
                         record.running = true;
                         record.state = JobState::Running;
                     }
@@ -643,15 +680,26 @@ impl Engine {
 }
 
 impl Drop for Engine {
-    /// Ask every job to stop.
+    /// Ask every job to stop, **without deciding anything about it**.
     ///
     /// Workers hold their own `Arc<Shared>`, so they finish the item they are
     /// on and exit rather than being killed mid-write — which is what keeps a
-    /// dropped engine from leaving a staging artefact behind. Cancelling is
-    /// what makes that "the item they are on" rather than "the whole plan".
+    /// dropped engine from leaving a staging artefact behind. Interrupting them
+    /// is what makes that "the item they are on" rather than "the whole plan".
+    ///
+    /// It *cancelled* until FINDING-8, and that was wrong in a way that cost
+    /// work. A process ending and a user cancelling are different facts:
+    /// `Cancelled` is terminal and durable by design (FINDING-6), so a shutdown
+    /// that spelled itself that way journalled a decision nobody made. The job
+    /// then came back terminal, `queue recover` would never mention it, nothing
+    /// could resume it — and `helm-cli copy --queue DIR` without `--wait`, the
+    /// fire-and-forget half of the CLI's own spec, therefore returned exit 0 and
+    /// a job id for work that had been destroyed on the way out. Abandoning
+    /// writes nothing, so the next open finds an unfinished job and puts it back
+    /// as `Queued`, which is exactly what recovery is for.
     fn drop(&mut self) {
         for record in lock(&self.shared.jobs).values() {
-            record.control.cancel();
+            record.control.abandon();
         }
     }
 }
@@ -921,6 +969,12 @@ fn finish(shared: &Arc<Shared>, id: u64) {
         match record.control.state() {
             ControlState::Cancelled => JobState::Cancelled,
             ControlState::Paused => JobState::Paused,
+            // Not terminal, so nothing is journalled below and the next open
+            // recovers it as `Queued` — which is also what it is called here,
+            // because that is what this job now is: work waiting for someone to
+            // run it. `Paused` would be a claim about a worker holding station,
+            // and the worker is the thing that has just gone away.
+            ControlState::Abandoned => JobState::Queued,
             ControlState::Run => record.settle(),
         }
     };
@@ -956,6 +1010,28 @@ fn mark_stopped(shared: &Arc<Shared>, id: u64) {
     start_next(shared);
 }
 
+/// Whether this record is one a worker may be started for.
+///
+/// Queued, nobody on it, and not abandoned.
+///
+/// The third clause is the one that needs saying. An abandoned job settles as
+/// `Queued` (see [`finish`]) while its control switch still says stop, so
+/// without this the next `start_next` would hand it straight to a new worker,
+/// which would read the switch, settle it as `Queued` again, and start another
+/// — a thread-spawning loop that ends only with the process.
+///
+/// Deliberately **not** "the switch says `Run`", which is the wider rule it
+/// looks like it should be. A job that was paused while parked is unparked by
+/// `resolve_conflict` and then reaches `Paused` only because a worker is
+/// started for it, reads the pause, and settles it: starting jobs whose switch
+/// says pause is how a pause is honoured, not a bug. Cancellation is excluded
+/// by the record's own terminal state instead.
+fn startable(record: &JobRecord) -> bool {
+    record.state == JobState::Queued
+        && !record.running
+        && record.control.state() != ControlState::Abandoned
+}
+
 /// Start the next queued job, now that a slot is free.
 fn start_next(shared: &Arc<Shared>) {
     let next = {
@@ -965,14 +1041,14 @@ fn start_next(shared: &Arc<Shared>) {
             return;
         }
         jobs.iter()
-            .find(|(_, record)| record.state == JobState::Queued && !record.running)
+            .find(|(_, record)| startable(record))
             .map(|(id, _)| *id)
     };
     let Some(id) = next else { return };
     {
         let mut jobs = lock(&shared.jobs);
         match jobs.get_mut(&id) {
-            Some(record) if record.state == JobState::Queued && !record.running => {
+            Some(record) if startable(record) => {
                 record.running = true;
                 record.state = JobState::Running;
             }
@@ -991,4 +1067,124 @@ fn start_next(shared: &Arc<Shared>) {
 /// journal it before the write begins rather than reading it back afterwards.
 fn staging_tag_for(job: u64, item: usize) -> Option<StagingTag> {
     StagingTag::new(format!("j{job}-i{item}")).ok()
+}
+
+/// [`effective_policy`]'s precedence, pinned where it can be reached.
+///
+/// **FINDING-15.** `tests/conflicts.rs` carried a
+/// `a_single_decision_overrides_a_standing_apply_to_all` that could not fail:
+/// inverting [`effective_policy`] to `for_the_rest.or(once)` left every test
+/// in `helm-ops`, `helm-core` and `helm-cli` green, because the test asserted
+/// a skip count that holds under both orderings. Its own comment conceded it
+/// never reached the case.
+///
+/// It could not reach it from outside the crate, and neither can anything
+/// else: [`Engine::resolve_conflict`] is the only way to set either field, it
+/// refuses a job that is not parked, and a job with `for_the_rest` in force
+/// never parks again — [`effective_policy`] hands the runner that decision's
+/// policy, and only `Ask` parks (`runner::resolve`). So the state the rule
+/// arbitrates — both fields set at once — is not reachable through the public
+/// API today, which is exactly why the rule is easy to invert unnoticed and
+/// why the guard has to live in here, next to the function it is about.
+///
+/// The standing decision is therefore installed directly on the record — the
+/// one thing borrowed from the private side, and the same single field
+/// `resolve_conflict(.., apply_to_all = true)` sets; the un-parking that call
+/// also does is left to the public call that follows. Everything after it is
+/// the shipped path: the one-shot arrives through the public
+/// `resolve_conflict`, a real worker reads [`effective_policy`] when it takes
+/// the item, and the assertions are what the destination holds afterwards.
+#[cfg(test)]
+mod conflict_precedence_tests {
+    use super::*;
+    use crate::job::JobRequest;
+    use helm_testkit::FakeVfs;
+    use helm_vfs::VPath;
+
+    fn vp(path: &str) -> VPath {
+        VPath::parse(path).expect("valid test path")
+    }
+
+    fn read(vfs: &FakeVfs, path: &str) -> Vec<u8> {
+        vfs.read(&vp(path))
+            .expect("read must open")
+            .read_to_end()
+            .expect("read must drain")
+    }
+
+    /// A one-shot decision taken while an apply-to-all is already standing
+    /// governs the item it was given about — and only that item.
+    ///
+    /// Both halves discriminate the two orderings. Under
+    /// `for_the_rest.or(once)` the first item is overwritten instead of
+    /// skipped (`/dst/a.txt` becomes `mine-a`, `skipped` stays 0), which is
+    /// the more specific instruction being the one that is ignored — with a
+    /// file destroyed to show for it. The second item pins the other side of
+    /// the same rule: the one-shot is spent at the item boundary, so the
+    /// standing decision governs again and `/dst/b.txt` *is* overwritten.
+    #[test]
+    fn a_one_shot_decision_outranks_a_standing_apply_to_all_for_its_item_only() {
+        let vfs = Arc::new(
+            FakeVfs::builder()
+                .file_with_content("/a.txt", b"mine-a".to_vec())
+                .file_with_content("/b.txt", b"mine-b".to_vec())
+                .dir("/dst")
+                .file_with_content("/dst/a.txt", b"theirs-a".to_vec())
+                .file_with_content("/dst/b.txt", b"theirs-b".to_vec())
+                .build(),
+        );
+        let engine = Engine::new(Arc::clone(&vfs) as Arc<_>, |_| {});
+
+        let id = engine
+            .submit(JobSpec::new(
+                JobRequest::Copy {
+                    sources: vec![vp("/a.txt"), vp("/b.txt")],
+                    destination: vp("/dst"),
+                },
+                ConflictPolicy::Ask,
+            ))
+            .expect("submit");
+        assert_eq!(engine.wait(id), Some(JobState::AwaitingDecision));
+
+        // The standing decision, installed on the parked record exactly as
+        // `resolve_conflict(.., true)` would have written it — see this
+        // module's doc comment for why it cannot be installed by calling it.
+        {
+            let mut jobs = lock(&engine.shared.jobs);
+            let record = jobs.get_mut(&id.get()).expect("the parked job");
+            record.for_the_rest = Some(ConflictDecision::Overwrite);
+        }
+
+        // The one-shot, through the public path, answering the collision the
+        // job is actually parked on.
+        engine
+            .resolve_conflict(id, ConflictDecision::Skip, false)
+            .expect("resolve");
+        // Settled first, asserted last: what the destination holds is the
+        // claim this test is making, and it should be what a failure says.
+        let settled = engine.wait(id).expect("the job must settle");
+
+        assert_eq!(
+            read(&vfs, "/dst/a.txt"),
+            b"theirs-a",
+            "the one-shot Skip was the closer instruction and must decide this \
+             item — an Overwrite here means the standing decision won"
+        );
+        assert_eq!(
+            engine.job(id).expect("job").skipped,
+            1,
+            "the item the one-shot skipped must be counted as skipped"
+        );
+        assert_eq!(
+            read(&vfs, "/dst/b.txt"),
+            b"mine-b",
+            "the one-shot is spent at the item boundary: the next collision is \
+             governed by the standing apply-to-all again"
+        );
+        assert_eq!(
+            settled,
+            JobState::CompletedWithErrors,
+            "a job that skipped an item does not end clean"
+        );
+    }
 }

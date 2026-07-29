@@ -863,3 +863,66 @@ fn a_job_whose_path_cannot_be_recorded_exactly_is_failed_rather_than_resumed() {
         "acting on a nearly-right path is worse than not acting"
     );
 }
+
+/// FINDING-6: a job cancelled while it was **not running** must stay cancelled
+/// across a reopen.
+///
+/// `Cancelled` is terminal, and this phase's own requirement is that queue
+/// state persists between invocations *with the jobs' states*. The running
+/// case was already durable — the worker's `finish` writes the terminal record
+/// — but the branch that settles a job with no worker to notice only ever set
+/// the state in memory, so a `helm-cli queue cancel` in one process reported
+/// `Cancelled` and the next process saw `Queued` again: a terminal state that
+/// evaporated, and a CLI that had already told the user otherwise.
+///
+/// The job is held non-running by the engine's own conflict protocol rather
+/// than by timing: parked under `Ask`, it survives into the next queue as
+/// `Queued` (recovery deliberately restarts nothing until asked), which is
+/// exactly the state a real `queue cancel` invocation finds.
+#[test]
+fn cancelling_a_job_that_is_not_running_survives_a_reopen() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let vfs = Arc::new(
+        FakeVfs::builder()
+            .dir("/src")
+            .dir("/dst")
+            .file_with_content("/src/a.bin", payload(64))
+            .file_with_content("/dst/a.bin", payload(8))
+            .build(),
+    );
+    let request = JobRequest::Copy {
+        sources: vec![vp("/src/a.bin")],
+        destination: vp("/dst"),
+    };
+
+    let id = {
+        let engine = engine_at(&vfs, &dir);
+        let id = engine
+            .submit(JobSpec::new(request, ConflictPolicy::Ask))
+            .expect("submit");
+        engine.resume_recovered();
+        assert_eq!(
+            engine.wait(id),
+            Some(JobState::AwaitingDecision),
+            "the job must park on the occupied destination"
+        );
+        id
+    };
+
+    let next = engine_at(&vfs, &dir);
+    assert_eq!(
+        next.job(id).expect("job").state,
+        JobState::Queued,
+        "recovery puts an unfinished job back, and starts nothing"
+    );
+    next.cancel(id).expect("cancel");
+    assert_eq!(next.job(id).expect("job").state, JobState::Cancelled);
+    drop(next);
+
+    let reopened = engine_at(&vfs, &dir);
+    assert_eq!(
+        reopened.job(id).expect("job").state,
+        JobState::Cancelled,
+        "a terminal state that only ever existed in memory is not a terminal state"
+    );
+}
