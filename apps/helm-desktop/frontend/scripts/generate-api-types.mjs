@@ -43,17 +43,23 @@ const OUTPUT = resolve(here, "../src/generated/api.ts");
  * by locating the second `---` rather than by counting lines: insta has added
  * metadata fields before, and a line count would silently take the wrong slice
  * and fail somewhere far from the cause.
+ *
+ * Line endings are normalised first: Windows checkouts with `core.autocrlf`
+ * turn the committed LF snapshot into CRLF, and a literal `\n---\n` search
+ * then rejects a perfectly valid file. That is how CI on windows-latest
+ * failed the frontend build on the 3A-ii push.
  */
 function stripInstaHeader(text) {
+  const normalised = text.replace(/\r\n/g, "\n");
   const marker = "\n---\n";
-  const end = text.indexOf(marker, text.startsWith("---\n") ? 1 : 0);
-  if (!text.startsWith("---\n") || end === -1) {
+  const end = normalised.indexOf(marker, normalised.startsWith("---\n") ? 1 : 0);
+  if (!normalised.startsWith("---\n") || end === -1) {
     throw new Error(
       `${SNAPSHOT} does not look like an insta snapshot (expected YAML front matter). ` +
         `If the snapshot format changed, this script must change with it.`,
     );
   }
-  return text.slice(end + marker.length);
+  return normalised.slice(end + marker.length);
 }
 
 const raw = await readFile(SNAPSHOT, "utf8").catch((err) => {

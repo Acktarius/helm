@@ -1,0 +1,4 @@
+# Snapshots are parsed as text by tooling that assumes LF (insta, and the
+# desktop frontend's generate-api-types.mjs). Keep them LF on every checkout
+# so Windows autocrlf cannot turn a valid snapshot into a build failure.
+*.snap text eol=lf

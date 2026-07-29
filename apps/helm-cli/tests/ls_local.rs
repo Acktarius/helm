@@ -199,8 +199,14 @@ fn ls_parent_dotdot_lists_parent_directory() {
 /// real `ListingSession` enumerating and answering a window query — the
 /// end-to-end real-disk path for a directory whose name itself isn't valid
 /// UTF-8.
+///
+/// Linux only: APFS rejects invalid UTF-8 names (`Illegal byte sequence`),
+/// and NTFS names are UTF-16 — same applicability as
+/// `helm_testkit::hostile`'s non-UTF-8 fixtures (`Applicability::LINUX_ONLY`).
+/// A `#[cfg(unix)]` gate wrongly ran this on macOS CI and failed at
+/// `create_dir`, before any Helm path was exercised.
 #[test]
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 fn ls_non_utf8_directory_name_lists_successfully() {
     use std::ffi::OsString;
     use std::os::unix::ffi::OsStringExt;
