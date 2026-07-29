@@ -26,6 +26,7 @@
 //! schema-guarded types a remote consumer would receive.
 
 use helm_api::{ApiError, Command, Query, QueryResult};
+use helm_core::{Category, Registry, Workspace};
 use tauri::State;
 
 use crate::state::ShellState;
@@ -41,10 +42,22 @@ pub type BridgeResult<T> = Result<T, ApiError>;
 /// Dispatch one [`Command`] against the workspace.
 ///
 /// Refuses anything that would modify the filesystem. See [`refuse_writes`].
+///
+/// `Option<QueryResult>` because that is what core answers: `SubmitJob` names
+/// the job it queued ([`QueryResult::JobQueued`]) and every other command
+/// answers nothing. In *this* shell it is always `None` today — `refuse_writes`
+/// blocks the one command that could produce a value, and that refusal stays
+/// until the queue UI exists (Phase 3B). The value is forwarded rather than
+/// discarded anyway: a bridge typed `BridgeResult<()>` would say the shell can
+/// never learn a job id, which is a claim about the API and not about this
+/// shell's current policy.
 #[tauri::command]
-pub fn dispatch_command(state: State<'_, ShellState>, command: Command) -> BridgeResult<()> {
-    refuse_writes(&command)?;
+pub fn dispatch_command(
+    state: State<'_, ShellState>,
+    command: Command,
+) -> BridgeResult<Option<QueryResult>> {
     state.with_workspace_mut(|workspace, registry| {
+        refuse_writes(registry, &command)?;
         helm_core::handle_command(workspace, registry, command)
     })
 }
@@ -61,14 +74,52 @@ pub fn dispatch_command(state: State<'_, ShellState>, command: Command) -> Bridg
 ///
 /// Enforced here rather than by the frontend choosing not to send: a guard the
 /// caller can decline to apply is not a guard.
-fn refuse_writes(command: &Command) -> BridgeResult<()> {
+///
+/// # Why it asks the registry instead of reading the id
+///
+/// This used to be `id.starts_with("file.")`, and that was a guard over a
+/// *naming convention*. It happened to be exact — the five writing commands
+/// are the five `file.*` ids — but nothing made it stay exact: a write
+/// registered as `archive.pack` would have walked straight through, and a
+/// read-only `file.preview` would have been refused for its spelling. Neither
+/// mistake announces itself, and the first one loses data.
+///
+/// So the question asked is the one the registry can actually answer:
+/// [`Category::File`] is documented as "file operations that go through the
+/// operation queue", it is the same field the palette groups by and the API
+/// snapshot pins, and it is set at registration beside the handler that
+/// submits the job. A command still has to declare itself honestly — but it
+/// declares itself to the whole system rather than to this one `starts_with`,
+/// and `crates/helm-core`'s catalog tests are where that declaration is
+/// policed.
+///
+/// Reading a field the registry publishes is not the bridge deciding
+/// something: the decision (*is this a file operation?*) was made in core, and
+/// the only policy here is this shell's own "not until there is a queue UI".
+///
+/// # Public so that it can be falsified
+///
+/// A guard nothing can reach is a guard nothing can check. This was private,
+/// and the consequence was measurable: emptying its body left every test in
+/// this package green, because the one test that claimed to cover it
+/// (`tests/no_write_path.rs`) could only reach `helm_core::handle_command`
+/// and was in fact observing *core* refuse a command with no arguments.
+///
+/// # Errors
+///
+/// [`helm_api::ApiErrorKind::CommandNotWired`] for anything that would modify
+/// the filesystem.
+pub fn refuse_writes(registry: &Registry<Workspace>, command: &Command) -> BridgeResult<()> {
     let blocked = match command {
         Command::SubmitJob { .. }
         | Command::PauseJob { .. }
         | Command::ResumeJob { .. }
         | Command::CancelJob { .. }
         | Command::ResolveConflict { .. } => true,
-        Command::Execute { id, .. } => id.starts_with("file."),
+        Command::Execute { id, .. } => registry
+            .enumerate()
+            .iter()
+            .any(|meta| meta.id.as_str() == id && meta.category == Category::File),
         Command::Navigate { .. } | Command::SetSort { .. } | Command::SetFilter { .. } => false,
     };
     if !blocked {
@@ -94,6 +145,8 @@ pub fn run_query(state: State<'_, ShellState>, query: Query) -> BridgeResult<Que
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     /// This module's own source, embedded at compile time.
     ///
     /// Reading our own source to assert a structural property is unusual, and
@@ -170,6 +223,189 @@ mod tests {
             forwards, entry_points,
             "each of the {entry_points} bridge entry points must forward to exactly one \
              helm_core::handle_* call; found {forwards}"
+        );
+    }
+
+    /// The write guard cannot be skipped by adding a second command path.
+    ///
+    /// `refuse_writes` is only a guard where it is actually called, and the
+    /// hazard is a *new* entry point — a second `#[tauri::command]` reaching
+    /// `handle_command` without it — rather than someone deleting the call
+    /// from the one that exists. Counting the two against each other catches
+    /// the addition, which is the version nobody reviews as a security change.
+    ///
+    /// The definition is subtracted rather than matched around, so it holds
+    /// whether or not rustfmt keeps the signature on one line.
+    #[test]
+    fn no_entry_point_reaches_the_command_path_without_the_guard() {
+        let code = bridge_code();
+        let dispatches = code.matches("helm_core::handle_command").count();
+        assert!(dispatches > 0, "the bridge must dispatch something");
+
+        let mentions = code.matches("refuse_writes(").count();
+        let definitions = code.matches("fn refuse_writes").count();
+        assert_eq!(definitions, 1, "there must be exactly one guard to call");
+        assert_eq!(
+            mentions - definitions,
+            dispatches,
+            "every path to helm_core::handle_command must be guarded by refuse_writes; \
+             {dispatches} dispatch(es) but {} guarded call(s)",
+            mentions - definitions
+        );
+    }
+
+    /// The bridge is the *only* module in the crate that reaches the command
+    /// path.
+    ///
+    /// [`no_entry_point_reaches_the_command_path_without_the_guard`] counts
+    /// dispatches against guarded calls — but it counts them in *this file*,
+    /// and `#[tauri::command]` is an attribute any module can wear.
+    /// `acceptance.rs` already wears it twice, for reasons that have nothing
+    /// to do with the workspace. A third one, in a module that test cannot
+    /// see, would be a second command path with no guard on it, and the
+    /// sibling test would go on passing: it would still find one dispatch and
+    /// one `refuse_writes` here.
+    ///
+    /// So the property is stated over the whole crate. Two doors are checked
+    /// because a write needs either: `helm_core::handle_command`, and the
+    /// `&mut Workspace` that `with_workspace_mut` is the crate's only source
+    /// of. Together with the sibling test — every dispatch *here* is guarded —
+    /// this is what makes "guarded in `bridge.rs`" mean "guarded".
+    ///
+    /// Rooted at `CARGO_MANIFEST_DIR` because the working directory differs
+    /// between `cargo test` and some runners, and the tree is *walked* —
+    /// subdirectories included — so that a module added tomorrow is covered
+    /// without anyone remembering to add it here, which is the entire failure
+    /// mode being guarded against.
+    ///
+    /// The recursion is not hypothetical tidiness. This scan was a
+    /// single-level `read_dir` first, and `src/queue/second_door.rs`
+    /// containing `helm_core::handle_command` passed it — while `src/queue/`
+    /// is precisely the directory Phase 3B's queue UI creates, which is the
+    /// same phase that lifts the refusal this test protects.
+    #[test]
+    fn the_bridge_is_the_only_module_that_reaches_the_command_path() {
+        let src = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src"));
+        let mut offenders = Vec::new();
+        let mut modules = 0usize;
+        let mut saw_bridge = false;
+
+        // Stack rather than recursion, mirroring `tree_contents` in
+        // `tests/no_write_path.rs`.
+        let mut stack = vec![src.to_path_buf()];
+        while let Some(dir) = stack.pop() {
+            for entry in std::fs::read_dir(&dir).expect("the crate must have a src directory") {
+                let entry = entry.expect("readable directory entry");
+                let path = entry.path();
+                if entry.file_type().expect("file type").is_dir() {
+                    stack.push(path);
+                    continue;
+                }
+                if path.extension().and_then(|ext| ext.to_str()) != Some("rs") {
+                    continue;
+                }
+
+                // Named relative to `src/`, so an offender in a subdirectory
+                // is reported as `queue/second_door.rs` rather than by a bare
+                // file name that could be any of several.
+                let name = path
+                    .strip_prefix(src)
+                    .unwrap_or(&path)
+                    .to_string_lossy()
+                    .into_owned();
+                modules += 1;
+                if name == "bridge.rs" {
+                    saw_bridge = true;
+                    continue;
+                }
+
+                let text = std::fs::read_to_string(&path).expect("readable module");
+                let code: String = text
+                    .lines()
+                    .filter(|line| {
+                        let trimmed = line.trim_start();
+                        !trimmed.starts_with("//!")
+                            && !trimmed.starts_with("///")
+                            && !trimmed.starts_with("//")
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+
+                // `.with_workspace_mut(` rather than the bare name: `state.rs`
+                // *defines* it, and a definition is not a door.
+                for door in ["helm_core::handle_command", ".with_workspace_mut("] {
+                    if code.contains(door) {
+                        offenders.push(format!("{name} reaches `{door}`"));
+                    }
+                }
+            }
+        }
+
+        // Without these the test would pass just as happily against a scan
+        // that read nothing at all.
+        assert!(
+            saw_bridge,
+            "the scan never found bridge.rs — it read {}",
+            src.display()
+        );
+        assert!(
+            modules > 1,
+            "the crate has more than one module; the scan found {modules}"
+        );
+        assert!(
+            offenders.is_empty(),
+            "only the bridge may reach core's command path, because only the bridge \
+             applies refuse_writes: {offenders:?}"
+        );
+    }
+
+    /// The guard is about what a command *does*, not what it is spelled.
+    ///
+    /// Both halves matter and they fail in opposite directions. A write
+    /// registered outside the `file.` prefix is the one that loses data, and
+    /// the old `id.starts_with("file.")` rule would have let it through; a
+    /// read-only command that happens to be named `file.something` would have
+    /// been refused for no reason, which is the failure that gets "fixed" by
+    /// weakening the guard.
+    ///
+    /// Registered against a fresh [`Registry`] rather than the real catalog on
+    /// purpose: the real catalog cannot express either mistake today, so a
+    /// test using it would pass without ever exercising the property.
+    #[test]
+    fn the_guard_asks_what_a_command_does_not_what_it_is_called() {
+        use helm_core::{CommandId, CommandMeta, NoArgs};
+
+        let mut registry = Registry::<Workspace>::new();
+        registry
+            .register_meta(CommandMeta::new::<NoArgs>(
+                CommandId::new("archive.pack"),
+                "Pack Selection",
+                Category::File,
+                None,
+            ))
+            .expect("register");
+        registry
+            .register_meta(CommandMeta::new::<NoArgs>(
+                CommandId::new("file.preview"),
+                "Preview",
+                Category::Navigation,
+                None,
+            ))
+            .expect("register");
+
+        let execute = |id: &str| Command::Execute {
+            id: id.to_owned(),
+            args: serde_json::Value::Null,
+        };
+
+        assert!(
+            refuse_writes(&registry, &execute("archive.pack")).is_err(),
+            "a file operation registered outside the `file.` prefix must still be refused — \
+             that is the whole reason this stopped reading the id"
+        );
+        assert!(
+            refuse_writes(&registry, &execute("file.preview")).is_ok(),
+            "a command that only reads must not be refused for its spelling"
         );
     }
 }

@@ -1,0 +1,749 @@
+//! The wire's job surface, driven the way a frontend drives it.
+//!
+//! Every fact these tests assert is reached through `helm_core::handle_command`
+//! and `helm_core::handle_query` — the two functions a transport calls — plus
+//! the filesystem the job acted on. Nothing here calls `helm_ops::Engine`
+//! after construction, and that restraint is the point rather than a style
+//! preference: the frontend-api spec's scenario is "a job is submitted,
+//! paused, resumed and cancelled using only commands, with its state read only
+//! through queries", and a test that peeked at the engine would pass against a
+//! dispatch layer that answered nothing at all.
+//!
+//! An integration test rather than a `#[cfg(test)]` module for the same
+//! reason: from out here the engine is reachable only through what the crate
+//! exports, so "only through the wire" is enforced by the compiler and not by
+//! the author remembering.
+//!
+//! **Assert work, not wall-clock** (`AGENTS.md`). Nothing here sleeps for a
+//! fixed duration and hopes: a job is held still at a known point by a gated
+//! provider, and every wait is a bounded poll on a condition that the code
+//! under test is what makes true.
+
+#![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
+
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
+
+use helm_api::{
+    ApiError, ApiErrorKind, Command, ConflictDecision, ConflictPolicy, ErrorPolicy, JobId, JobInfo,
+    JobState, JobSubmission, Query, QueryResult, VPathRepr,
+};
+use helm_core::{
+    build_registry, default_keymap, handle_command, handle_query, Keymap, Registry, Workspace,
+};
+use helm_testkit::FakeVfs;
+use helm_vfs::{ListOptions, MountTable, VPath, VfsError, VfsProvider};
+
+// ------------------------------------------------------------- fixtures ---
+
+fn vp(path: &str) -> VPath {
+    VPath::parse(path).expect("valid test path")
+}
+
+fn rp(path: &str) -> VPathRepr {
+    VPathRepr::from(path)
+}
+
+/// A mount table serving `vfs` at the root.
+fn mounts(vfs: Arc<dyn VfsProvider + Send + Sync>) -> MountTable {
+    let mut table = MountTable::new();
+    table.mount(VPath::from_segments(Vec::new()), vfs);
+    table
+}
+
+fn payload(len: usize) -> Vec<u8> {
+    (0..len).map(|i| ((i * 31 + 7) % 251) as u8).collect()
+}
+
+/// Ten files to copy, a destination to copy them into, and a quiet directory
+/// for the two panes to sit in so watch traffic on the destination has nothing
+/// to do with what is being asserted.
+fn ten_files() -> Arc<FakeVfs> {
+    let mut builder = FakeVfs::builder().dir("/panes").dir("/src").dir("/dst");
+    for n in 0..10 {
+        builder = builder.file_with_content(&format!("/src/f{n}.bin"), payload(100 + n));
+    }
+    Arc::new(builder.build())
+}
+
+/// Three sources whose destinations are all already occupied.
+fn three_collisions() -> Arc<FakeVfs> {
+    Arc::new(
+        FakeVfs::builder()
+            .dir("/panes")
+            .file_with_content("/a.txt", b"mine-a".to_vec())
+            .file_with_content("/b.txt", b"mine-b".to_vec())
+            .file_with_content("/c.txt", b"mine-c".to_vec())
+            .dir("/dst")
+            .file_with_content("/dst/a.txt", b"theirs-a".to_vec())
+            .file_with_content("/dst/b.txt", b"theirs-b".to_vec())
+            .file_with_content("/dst/c.txt", b"theirs-c".to_vec())
+            .build(),
+    )
+}
+
+fn copy_ten() -> JobSubmission {
+    JobSubmission::Copy {
+        sources: (0..10).map(|n| rp(&format!("/src/f{n}.bin"))).collect(),
+        destination: rp("/dst"),
+    }
+}
+
+fn copy_three() -> JobSubmission {
+    JobSubmission::Copy {
+        sources: vec![rp("/a.txt"), rp("/b.txt"), rp("/c.txt")],
+        destination: rp("/dst"),
+    }
+}
+
+fn names(vfs: &FakeVfs, dir: &str) -> Vec<String> {
+    let mut out: Vec<String> = vfs
+        .list(&vp(dir), ListOptions::default())
+        .expect("list")
+        .map(|entry| entry.expect("entry").name.display())
+        .collect();
+    out.sort();
+    out
+}
+
+fn read(vfs: &FakeVfs, path: &str) -> Vec<u8> {
+    vfs.read(&vp(path))
+        .expect("read must open")
+        .read_to_end()
+        .expect("read must drain")
+}
+
+/// Block until `predicate` holds, failing rather than hanging.
+///
+/// The deadline bounds a *failure*: a passing run leaves as soon as the
+/// condition is true, so this costs milliseconds when the code works.
+fn until(what: &str, mut predicate: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !predicate() {
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+// ----------------------------------------------------------------- wire ---
+
+/// A workspace and the two context values every dispatch needs, exposing
+/// nothing but the wire.
+struct Wire {
+    ws: Workspace,
+    registry: Registry<Workspace>,
+    keymap: Keymap,
+}
+
+impl Wire {
+    /// A workspace over `vfs` with an engine attached, where the engine drives
+    /// `engine_provider` — the same tree, optionally behind a gate.
+    fn with_engine(
+        vfs: &Arc<FakeVfs>,
+        engine_provider: Arc<dyn VfsProvider + Send + Sync>,
+    ) -> Self {
+        let mut wire = Self::without_engine(vfs);
+        let engine = helm_ops::Engine::new(engine_provider, wire.ws.job_event_sink());
+        wire.ws.attach_engine(Arc::new(engine));
+        wire
+    }
+
+    /// The same workspace with no engine — what 8.7's refusal is about.
+    fn without_engine(vfs: &Arc<FakeVfs>) -> Self {
+        let ws = Workspace::new(
+            mounts(Arc::clone(vfs) as Arc<dyn VfsProvider + Send + Sync>),
+            vp("/panes"),
+            vp("/panes"),
+        )
+        .expect("workspace must open");
+        Self {
+            ws,
+            registry: build_registry().expect("registry must build"),
+            keymap: default_keymap().expect("shipped default keymap must load"),
+        }
+    }
+
+    fn send(&mut self, cmd: Command) -> Result<Option<QueryResult>, ApiError> {
+        handle_command(&mut self.ws, &self.registry, cmd)
+    }
+
+    fn ask(&self, q: Query) -> Result<QueryResult, ApiError> {
+        handle_query(Some(&self.ws), &self.registry, &self.keymap, q)
+    }
+
+    /// Submit `submission` under `conflict` and answer with the id the wire
+    /// reported — the whole reason `QueryResult::JobQueued` exists.
+    fn submit(&mut self, submission: JobSubmission, conflict: ConflictPolicy) -> JobId {
+        match self.send(Command::SubmitJob {
+            submission,
+            conflict,
+            error: ErrorPolicy::Continue,
+        }) {
+            Ok(Some(QueryResult::JobQueued(id))) => id,
+            other => panic!("SubmitJob must answer with the queued job's id, got {other:?}"),
+        }
+    }
+
+    /// One job's state, read through `Query::Job`.
+    fn job(&self, id: JobId) -> JobInfo {
+        match self.ask(Query::Job { job: id }) {
+            Ok(QueryResult::Job(Some(info))) => info,
+            other => panic!("Query::Job must find {id}, got {other:?}"),
+        }
+    }
+
+    fn state(&self, id: JobId) -> JobState {
+        self.job(id).state
+    }
+}
+
+// ----------------------------------------------------------------- gate ---
+
+/// Holds a worker at a chosen operation, so a test can observe a job
+/// mid-flight instead of racing it.
+///
+/// `allow` is a budget of arrivals, raised by the test: a worker blocked at
+/// the second write stays blocked until the test says otherwise, which is what
+/// makes "pause landed while the job was running" a fact rather than a hope.
+struct Gate {
+    state: Mutex<GateState>,
+    changed: Condvar,
+}
+
+#[derive(Default)]
+struct GateState {
+    arrivals: u64,
+    allow: u64,
+    open: bool,
+}
+
+impl Gate {
+    fn new(allow: u64) -> Arc<Self> {
+        Arc::new(Self {
+            state: Mutex::new(GateState {
+                allow,
+                ..GateState::default()
+            }),
+            changed: Condvar::new(),
+        })
+    }
+
+    /// Called on the worker thread. Returns once this operation may proceed.
+    fn arrive(&self) {
+        let mut state = self.state.lock().expect("lock");
+        state.arrivals += 1;
+        self.changed.notify_all();
+        while !state.open && state.arrivals > state.allow {
+            state = self.changed.wait(state).expect("wait");
+        }
+    }
+
+    fn arrivals(&self) -> u64 {
+        self.state.lock().expect("lock").arrivals
+    }
+
+    /// Raise the budget to `allow` arrivals in total.
+    fn allow(&self, allow: u64) {
+        self.state.lock().expect("lock").allow = allow;
+        self.changed.notify_all();
+    }
+
+    /// Let everything through from now on.
+    fn open(&self) {
+        self.state.lock().expect("lock").open = true;
+        self.changed.notify_all();
+    }
+}
+
+/// A provider that goes through the gate once per write — one arrival per
+/// copied item.
+struct GatedProvider {
+    inner: Arc<FakeVfs>,
+    gate: Arc<Gate>,
+}
+
+impl VfsProvider for GatedProvider {
+    fn capabilities(&self) -> helm_vfs::Capabilities {
+        self.inner.capabilities()
+    }
+
+    fn metadata(&self, path: &VPath) -> Result<helm_vfs::Metadata, VfsError> {
+        self.inner.metadata(path)
+    }
+
+    fn list(&self, path: &VPath, opts: ListOptions) -> Result<helm_vfs::ListingStream, VfsError> {
+        self.inner.list(path, opts)
+    }
+
+    fn read(&self, path: &VPath) -> Result<helm_vfs::ReadHandle, VfsError> {
+        self.inner.read(path)
+    }
+
+    fn write(
+        &self,
+        path: &VPath,
+        opts: helm_vfs::WriteOptions,
+    ) -> Result<helm_vfs::WriteHandle, VfsError> {
+        self.gate.arrive();
+        self.inner.write(path, opts)
+    }
+
+    fn mkdir(&self, path: &VPath) -> Result<(), VfsError> {
+        self.inner.mkdir(path)
+    }
+
+    fn delete(&self, path: &VPath, mode: helm_vfs::DeleteMode) -> Result<(), VfsError> {
+        self.inner.delete(path, mode)
+    }
+
+    fn rename(
+        &self,
+        from: &VPath,
+        to: &VPath,
+        opts: helm_vfs::RenameOptions,
+    ) -> Result<(), VfsError> {
+        self.inner.rename(from, to, opts)
+    }
+
+    fn discard_incomplete(&self, path: &VPath, tag: &helm_vfs::StagingTag) -> Result<(), VfsError> {
+        self.inner.discard_incomplete(path, tag)
+    }
+}
+
+fn gated(vfs: &Arc<FakeVfs>, allow: u64) -> (Arc<dyn VfsProvider + Send + Sync>, Arc<Gate>) {
+    let gate = Gate::new(allow);
+    let provider = Arc::new(GatedProvider {
+        inner: Arc::clone(vfs),
+        gate: Arc::clone(&gate),
+    });
+    (provider as Arc<dyn VfsProvider + Send + Sync>, gate)
+}
+
+// ------------------------------------------------------------- the tests ---
+
+/// The frontend-api spec's headline scenario: submitted, paused, resumed and
+/// cancelled using only commands, with its state read only through queries.
+///
+/// Held at a known write each time, so every transition is asserted on the
+/// job's own reported state and on what landed in the destination — never on a
+/// command having returned `Ok`.
+#[test]
+fn a_job_is_drivable_entirely_over_the_wire() {
+    let vfs = ten_files();
+    let (provider, gate) = gated(&vfs, 1);
+    let mut wire = Wire::with_engine(&vfs, provider);
+
+    let id = wire.submit(copy_ten(), ConflictPolicy::Fail);
+
+    // One file copied, the second held at its write.
+    until("the job to reach its second write", || gate.arrivals() == 2);
+    assert_eq!(wire.state(id), JobState::Running);
+    assert_eq!(wire.job(id).progress.items_done, 1);
+    assert_eq!(wire.job(id).progress.items_total, 10);
+
+    wire.send(Command::PauseJob { job: id })
+        .expect("PauseJob must be accepted");
+    // Release the held write; the worker abandons the item it was on (nothing
+    // is published) and stops at the boundary, which is what a pause means.
+    gate.allow(2);
+    until("the job to report itself paused", || {
+        wire.state(id) == JobState::Paused
+    });
+    assert_eq!(
+        names(&vfs, "/dst"),
+        vec!["f0.bin".to_owned()],
+        "a paused copy stops where it was: one file landed, and no more"
+    );
+
+    wire.send(Command::ResumeJob { job: id })
+        .expect("ResumeJob must be accepted");
+    until("the job to be running again", || {
+        wire.state(id) == JobState::Running
+    });
+    until("the resumed job to reach its next write", || {
+        gate.arrivals() == 3
+    });
+
+    wire.send(Command::CancelJob { job: id })
+        .expect("CancelJob must be accepted");
+    gate.open();
+    until("the job to settle cancelled", || {
+        wire.state(id) == JobState::Cancelled
+    });
+    assert_eq!(
+        names(&vfs, "/dst"),
+        vec!["f0.bin".to_owned()],
+        "a cancelled copy copies nothing further — nine files stayed put"
+    );
+    assert!(
+        wire.job(id).state.is_terminal(),
+        "Cancelled is terminal, so nothing more will happen on its own"
+    );
+}
+
+/// `SubmitJob` answers with the id, and the id names that job — the reason a
+/// command produces a value at all (`QueryResult::JobQueued`'s doc comment).
+#[test]
+fn submit_answers_with_an_id_that_names_the_job_it_queued() {
+    let vfs = ten_files();
+    let (provider, gate) = gated(&vfs, 0);
+    let mut wire = Wire::with_engine(&vfs, provider);
+
+    let first = wire.submit(copy_ten(), ConflictPolicy::Fail);
+    let second = wire.submit(
+        JobSubmission::Mkdir {
+            path: rp("/dst/made"),
+        },
+        ConflictPolicy::Fail,
+    );
+    assert_ne!(
+        first, second,
+        "two submissions must be told apart by their ids"
+    );
+
+    let found = wire.job(second);
+    assert_eq!(found.id, second);
+    assert_eq!(found.verb, "mkdir");
+
+    let listed = match wire.ask(Query::Jobs).expect("Query::Jobs must answer") {
+        QueryResult::Jobs(jobs) => jobs,
+        other => panic!("expected QueryResult::Jobs, got {other:?}"),
+    };
+    assert_eq!(
+        listed.iter().map(|j| j.id).collect::<Vec<_>>(),
+        vec![first, second],
+        "the queue lists every job it holds, oldest first"
+    );
+
+    // And the second job really runs: the directory it names appears.
+    gate.open();
+    until("the mkdir job to finish", || {
+        wire.state(second).is_terminal()
+    });
+    assert!(
+        names(&vfs, "/dst").contains(&"made".to_owned()),
+        "a queued mkdir must actually create the directory"
+    );
+}
+
+/// 8.7's refusal, still bought: with no engine attached, every one of the five
+/// commands and three queries is refused explicitly rather than accepted and
+/// dropped.
+#[test]
+fn the_whole_job_surface_still_refuses_a_workspace_with_no_engine() {
+    let vfs = ten_files();
+    let mut wire = Wire::without_engine(&vfs);
+    let job = JobId::new(1);
+
+    let commands = [
+        Command::SubmitJob {
+            submission: copy_ten(),
+            conflict: ConflictPolicy::Fail,
+            error: ErrorPolicy::Continue,
+        },
+        Command::PauseJob { job },
+        Command::ResumeJob { job },
+        Command::CancelJob { job },
+        Command::ResolveConflict {
+            job,
+            decision: ConflictDecision::Skip,
+            apply_to_all: false,
+        },
+    ];
+    for command in commands {
+        let err = wire
+            .send(command.clone())
+            .expect_err("a workspace with no engine must refuse {command:?}");
+        assert_eq!(err.kind, ApiErrorKind::NoEngine, "for {command:?}");
+    }
+
+    let queries = [
+        Query::Jobs,
+        Query::Job { job },
+        Query::JobErrors {
+            job,
+            offset: 0,
+            len: 10,
+        },
+    ];
+    for query in queries {
+        let err = wire
+            .ask(query.clone())
+            .expect_err("a workspace with no engine must refuse {query:?}");
+        assert_eq!(err.kind, ApiErrorKind::NoEngine, "for {query:?}");
+    }
+
+    assert!(
+        names(&vfs, "/dst").is_empty(),
+        "a refused submission must not have moved a byte"
+    );
+}
+
+/// An id naming no job: a successful "no such job" for the query whose result
+/// type says so, and a refusal for the commands, which the engine treats as a
+/// caller that has lost track of what it is talking to.
+///
+/// The asymmetry between the two queries is deliberate and is pinned here so
+/// that nobody "fixes" it into consistency. `QueryResult::Job` is an `Option`,
+/// so it can say *no such job* — and does. `JobErrorWindow` cannot: an empty
+/// window is the answer a real job that failed nothing gives, so answering one
+/// for an id that names nothing would make the two indistinguishable. Inside
+/// the pinned v3 shape a refusal is the only non-lying answer available.
+#[test]
+fn an_unknown_job_id_answers_none_for_the_query_and_fails_for_the_commands() {
+    let vfs = ten_files();
+    let (provider, _gate) = gated(&vfs, 0);
+    let mut wire = Wire::with_engine(&vfs, provider);
+    let job = JobId::new(4_242);
+
+    assert_eq!(
+        wire.ask(Query::Job { job })
+            .expect("Query::Job must answer"),
+        QueryResult::Job(None),
+        "an unknown id is a successful `no such job`, not an error"
+    );
+
+    let err = wire
+        .ask(Query::JobErrors {
+            job,
+            offset: 0,
+            len: 10,
+        })
+        .expect_err("an error window cannot express `no such job`, so it refuses");
+    assert_eq!(err.kind, ApiErrorKind::Ops);
+    assert!(
+        err.reason.contains("4242"),
+        "the refusal must name the id it could not find, got: {}",
+        err.reason
+    );
+
+    for command in [
+        Command::PauseJob { job },
+        Command::ResumeJob { job },
+        Command::CancelJob { job },
+        Command::ResolveConflict {
+            job,
+            decision: ConflictDecision::Skip,
+            apply_to_all: false,
+        },
+    ] {
+        let err = wire
+            .send(command.clone())
+            .expect_err("a command naming no job must fail");
+        assert_eq!(err.kind, ApiErrorKind::Ops, "for {command:?}");
+        assert!(
+            err.reason.contains("4242"),
+            "the refusal must name the id it could not find, got: {}",
+            err.reason
+        );
+    }
+}
+
+/// The conflict-policy spec's boundary scenario: the collision is readable as
+/// plain data through a query and settled by an ordinary command, and the
+/// filesystem shows the decision.
+#[test]
+fn a_parked_conflict_is_readable_and_resolvable_as_plain_data() {
+    let vfs = three_collisions();
+    let mut wire = Wire::with_engine(&vfs, Arc::clone(&vfs) as Arc<dyn VfsProvider + Send + Sync>);
+
+    let id = wire.submit(copy_three(), ConflictPolicy::Ask);
+    until("the job to park on its first collision", || {
+        wire.state(id) == JobState::AwaitingDecision
+    });
+
+    let parked = wire
+        .job(id)
+        .parked_on
+        .expect("a parked job says what it hit");
+    assert_eq!(parked.target.as_str(), "/dst/a.txt");
+    assert!(
+        !parked.existing_is_dir,
+        "a file is in the way, not a folder"
+    );
+    assert_eq!(parked.existing_size, 8, "`theirs-a` is eight bytes");
+    assert_eq!(
+        read(&vfs, "/dst/a.txt"),
+        b"theirs-a",
+        "a parked job has written nothing"
+    );
+
+    wire.send(Command::ResolveConflict {
+        job: id,
+        decision: ConflictDecision::Overwrite,
+        apply_to_all: true,
+    })
+    .expect("ResolveConflict must be accepted");
+
+    until("the resolved job to finish", || {
+        wire.state(id).is_terminal()
+    });
+    assert_eq!(
+        read(&vfs, "/dst/a.txt"),
+        b"mine-a",
+        "the decision must reach the filesystem, not merely the job's state"
+    );
+    assert_eq!(read(&vfs, "/dst/b.txt"), b"mine-b");
+    assert_eq!(read(&vfs, "/dst/c.txt"), b"mine-c");
+}
+
+/// Task 8.8: an omitted `apply_to_all` means *this one*, never *all of them* —
+/// asserted on a command deserialized without the field, so the default the
+/// wire actually applies is the one under test.
+#[test]
+fn apply_to_all_omitted_settles_only_this_collision() {
+    let vfs = three_collisions();
+    let mut wire = Wire::with_engine(&vfs, Arc::clone(&vfs) as Arc<dyn VfsProvider + Send + Sync>);
+
+    let id = wire.submit(copy_three(), ConflictPolicy::Ask);
+    until("the job to park on its first collision", || {
+        wire.state(id) == JobState::AwaitingDecision
+    });
+
+    let resolve: Command = serde_json::from_str(&format!(
+        r#"{{"ResolveConflict":{{"job":{},"decision":"Overwrite"}}}}"#,
+        id.get()
+    ))
+    .expect("a resolution without `apply_to_all` must deserialize");
+    wire.send(resolve)
+        .expect("ResolveConflict must be accepted");
+
+    until("the job to park again on the next collision", || {
+        wire.job(id)
+            .parked_on
+            .is_some_and(|c| c.target.as_str() == "/dst/b.txt")
+    });
+    assert_eq!(wire.state(id), JobState::AwaitingDecision);
+    assert_eq!(
+        read(&vfs, "/dst/a.txt"),
+        b"mine-a",
+        "the answered collision was settled"
+    );
+    assert_eq!(
+        read(&vfs, "/dst/b.txt"),
+        b"theirs-b",
+        "a decision about one file must not settle the next"
+    );
+}
+
+/// The submitted conflict policy is carried through verbatim, not defaulted:
+/// the same job under `Skip` and under `Overwrite` leaves the destination in
+/// two different states.
+#[test]
+fn the_submitted_conflict_policy_is_honoured_not_defaulted() {
+    let skipped = three_collisions();
+    let mut wire = Wire::with_engine(
+        &skipped,
+        Arc::clone(&skipped) as Arc<dyn VfsProvider + Send + Sync>,
+    );
+    let id = wire.submit(copy_three(), ConflictPolicy::Skip);
+    until("the skipping job to finish", || {
+        wire.state(id).is_terminal()
+    });
+    assert_eq!(
+        read(&skipped, "/dst/a.txt"),
+        b"theirs-a",
+        "`Skip` must leave the occupant alone"
+    );
+    assert_eq!(wire.job(id).skipped, 3);
+    assert_eq!(wire.state(id), JobState::CompletedWithErrors);
+
+    let overwritten = three_collisions();
+    let mut wire = Wire::with_engine(
+        &overwritten,
+        Arc::clone(&overwritten) as Arc<dyn VfsProvider + Send + Sync>,
+    );
+    let id = wire.submit(copy_three(), ConflictPolicy::Overwrite);
+    until("the overwriting job to finish", || {
+        wire.state(id).is_terminal()
+    });
+    assert_eq!(
+        read(&overwritten, "/dst/a.txt"),
+        b"mine-a",
+        "`Overwrite` must replace it — the policy the caller sent is the one that runs"
+    );
+    assert_eq!(wire.job(id).skipped, 0);
+}
+
+/// ADR-0002 for jobs: a job's failures are read through a window, with the
+/// total beside it, so a job over a hundred thousand entries answers in
+/// bounded bytes.
+#[test]
+fn job_errors_are_windowed_with_the_total_reported_separately() {
+    let vfs = three_collisions();
+    let mut wire = Wire::with_engine(&vfs, Arc::clone(&vfs) as Arc<dyn VfsProvider + Send + Sync>);
+
+    // `Fail` records each occupied destination as a failure and touches
+    // nothing — three failures, in plan order.
+    let id = wire.submit(copy_three(), ConflictPolicy::Fail);
+    until("the failing job to finish", || wire.state(id).is_terminal());
+    assert_eq!(wire.job(id).failure_count, 3);
+
+    let window = |offset: u64, len: u32| match wire
+        .ask(Query::JobErrors {
+            job: id,
+            offset,
+            len,
+        })
+        .expect("Query::JobErrors must answer")
+    {
+        QueryResult::JobErrors(window) => window,
+        other => panic!("expected QueryResult::JobErrors, got {other:?}"),
+    };
+
+    let all = window(0, 10);
+    assert_eq!(all.total, 3);
+    assert_eq!(
+        all.errors
+            .iter()
+            .map(|e| e.path.as_str().to_owned())
+            .collect::<Vec<_>>(),
+        vec!["/dst/a.txt", "/dst/b.txt", "/dst/c.txt"]
+    );
+    assert!(
+        all.errors.iter().all(|e| !e.reason.is_empty()),
+        "every recorded failure must say why"
+    );
+
+    let narrow = window(1, 1);
+    assert_eq!(
+        narrow.errors.len(),
+        1,
+        "`len` bounds the answer, whatever the job's size"
+    );
+    assert_eq!(narrow.errors[0].path.as_str(), "/dst/b.txt");
+    assert_eq!(
+        narrow.total, 3,
+        "the total is reported beside the window, not derived from it"
+    );
+
+    let past_the_end = window(99, 10);
+    assert!(past_the_end.errors.is_empty());
+    assert_eq!(past_the_end.total, 3);
+}
+
+/// A submission carrying a path the VFS cannot parse fails as the same typed
+/// error every other path on the wire gets — before anything is queued.
+#[test]
+fn a_submission_with_an_unparseable_path_is_a_typed_error_and_queues_nothing() {
+    let vfs = ten_files();
+    let (provider, _gate) = gated(&vfs, 0);
+    let mut wire = Wire::with_engine(&vfs, provider);
+
+    let err = wire
+        .send(Command::SubmitJob {
+            submission: JobSubmission::Copy {
+                sources: vec![rp("src/f0.bin")],
+                destination: rp("/dst"),
+            },
+            conflict: ConflictPolicy::Fail,
+            error: ErrorPolicy::Continue,
+        })
+        .expect_err("a relative path is not a VPath");
+    assert_eq!(err.kind, ApiErrorKind::InvalidPath);
+
+    match wire.ask(Query::Jobs).expect("Query::Jobs must answer") {
+        QueryResult::Jobs(jobs) => assert!(jobs.is_empty(), "a rejected submission queues nothing"),
+        other => panic!("expected QueryResult::Jobs, got {other:?}"),
+    }
+}

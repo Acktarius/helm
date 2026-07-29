@@ -5,9 +5,11 @@
 //! layer keeps scroll offset and viewport geometry and nothing else — cursor,
 //! selection, sort, filter, tabs and history all live below this line.
 //!
-//! That is not tidiness. Two sources of truth for a selection is a display
-//! bug today and a delete aimed at the wrong file the moment Phase 3A-ii
-//! lands, because the selection is what an operation acts on.
+//! That is not tidiness. Two sources of truth for a selection is a display bug
+//! only for as long as this shell refuses to write; the operation engine has
+//! landed and the selection is what an operation acts on, so the same
+//! divergence becomes a delete aimed at the wrong file the moment Phase 3B
+//! lifts the refusal.
 
 use std::path::Path;
 use std::sync::Mutex;
@@ -80,8 +82,6 @@ impl ShellState {
         f(&inner.workspace, &inner.registry, &inner.keymap)
     }
 
-    /// Take every event core has queued since the last call.
-    ///
     /// Take an owned subscription to core's event stream.
     ///
     /// This replaces `drain_events`, and the deletion is the point. That

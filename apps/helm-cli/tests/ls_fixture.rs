@@ -30,6 +30,13 @@ fn ls_fake_fixture_output_snapshot() {
 /// feature, so `--no-default-features` keeps them out of the shipped binary's
 /// dependency graph entirely. Asserted on the feature *line* rather than an
 /// exact string match so adding another gated dep doesn't spuriously fail here.
+///
+/// `tempfile` used to be on this list and is not any more (FINDING-3): a job
+/// subcommand run with no `--queue` needs a temporary directory to put its
+/// queue in, which is a production path in every build, so the gate made
+/// `cargo check -p helm-cli --no-default-features` fail outright. A dependency
+/// the shipped binary genuinely needs cannot be gated behind a dev feature, and
+/// listing it here again would re-break that build.
 #[test]
 fn cargo_toml_gates_dev_only_deps_behind_dev_fixtures() {
     let manifest =
@@ -42,20 +49,19 @@ fn cargo_toml_gates_dev_only_deps_behind_dev_fixtures() {
         .lines()
         .find(|l| l.trim_start().starts_with("dev-fixtures ="))
         .expect("dev-fixtures feature line");
-    for dep in ["helm-testkit", "tempfile"] {
-        assert!(
-            feature_line.contains(&format!("dep:{dep}")),
-            "dev-fixtures must enable the optional {dep} dep, got: {feature_line}"
-        );
-        // First match wins: `[dependencies]` precedes `[dev-dependencies]`, and
-        // it is the *runtime* entry that must carry `optional = true`.
-        let line = manifest
-            .lines()
-            .find(|l| l.trim_start().starts_with(dep))
-            .expect("dependency line");
-        assert!(
-            line.contains("optional = true"),
-            "{dep} must be optional, got: {line}"
-        );
-    }
+    let dep = "helm-testkit";
+    assert!(
+        feature_line.contains(&format!("dep:{dep}")),
+        "dev-fixtures must enable the optional {dep} dep, got: {feature_line}"
+    );
+    // First match wins: `[dependencies]` precedes `[dev-dependencies]`, and
+    // it is the *runtime* entry that must carry `optional = true`.
+    let line = manifest
+        .lines()
+        .find(|l| l.trim_start().starts_with(dep))
+        .expect("dependency line");
+    assert!(
+        line.contains("optional = true"),
+        "{dep} must be optional, got: {line}"
+    );
 }

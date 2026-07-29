@@ -664,6 +664,12 @@ impl JobState {
     /// The single place the clean/not-clean question is answered, so a caller
     /// cannot get it right for `Completed` and wrong for
     /// [`Self::CompletedWithErrors`] by writing the match itself.
+    ///
+    /// This is the question about the *state alone*. A caller deciding whether
+    /// to raise an alarm usually wants [`JobInfo::is_clean_outcome`] instead,
+    /// which distinguishes a job that skipped items the caller asked it to
+    /// skip from one that actually failed something — see that method for why
+    /// both exist.
     pub fn is_clean_success(self) -> bool {
         matches!(self, Self::Completed)
     }
@@ -750,6 +756,42 @@ pub struct JobInfo {
     pub failure_count: u64,
     pub skipped: u64,
     pub parked_on: Option<JobConflict>,
+}
+
+impl JobInfo {
+    /// True when this job finished and **nothing failed** — the question a
+    /// frontend asks to decide between reporting success and reporting a
+    /// problem.
+    ///
+    /// Deliberately distinct from [`JobState::is_clean_success`], and the two
+    /// differ by one state on purpose. A job that only ever *skipped* items
+    /// reports [`JobState::CompletedWithErrors`], because the engine refuses
+    /// to let a caller confuse "finished" with "finished, having skipped four
+    /// files it could not read". That is the right default for a job whose
+    /// skips nobody asked for — but when the caller *chose* the
+    /// [`ConflictPolicy::Skip`] policy, the skipping is the instruction, and
+    /// treating it as a problem makes the policy unusable (`cp -n` does not
+    /// fail either).
+    ///
+    /// So this asks "did anything **fail**", which the engine answers
+    /// separately from "did anything skip" — [`Self::failure_count`] beside
+    /// [`Self::skipped`] — precisely because they are different facts. A
+    /// caller that wants to mention the skips reads `skipped`; a caller that
+    /// wants to know whether to raise the alarm reads this.
+    ///
+    /// An inherent method, so it adds nothing to the serialized shape and no
+    /// schema version moves. It lives here rather than in a frontend because
+    /// `helm-cli`'s foreground exit status and Phase 3B's queue UI ask the
+    /// identical question, and a question answered twice is answered
+    /// differently sooner or later — the same reasoning that put
+    /// `is_clean_success` here.
+    pub fn is_clean_outcome(&self) -> bool {
+        match self.state {
+            JobState::Completed => true,
+            JobState::CompletedWithErrors => self.failure_count == 0,
+            _ => false,
+        }
+    }
 }
 
 /// One item that did not succeed.
@@ -1556,6 +1598,49 @@ mod tests {
                 text.contains(expected),
                 "a consumer that missed every event recovers by querying, so \
                  `{expected}` must be here: {text}"
+            );
+        }
+    }
+
+    /// `is_clean_outcome` and `is_clean_success` differ by exactly one case,
+    /// and that case is the whole reason both exist: a job that skipped items
+    /// the caller *asked* it to skip is not a job that failed.
+    #[test]
+    fn a_job_that_only_skipped_is_a_clean_outcome_but_not_a_clean_success() {
+        let job = |state: JobState, failure_count: u64, skipped: u64| JobInfo {
+            id: JobId::new(1),
+            verb: "copy".to_owned(),
+            state,
+            progress: JobProgress::default(),
+            generation: 1,
+            failure_count,
+            skipped,
+            parked_on: None,
+        };
+
+        let skipped_only = job(JobState::CompletedWithErrors, 0, 3);
+        assert!(skipped_only.is_clean_outcome());
+        assert!(
+            !skipped_only.state.is_clean_success(),
+            "the state alone still says something went differently than planned"
+        );
+
+        assert!(job(JobState::Completed, 0, 0).is_clean_outcome());
+        assert!(
+            !job(JobState::CompletedWithErrors, 1, 3).is_clean_outcome(),
+            "one recorded failure is not clean, however many items were skipped"
+        );
+        for state in [
+            JobState::Failed,
+            JobState::Cancelled,
+            JobState::Paused,
+            JobState::AwaitingDecision,
+            JobState::Queued,
+            JobState::Running,
+        ] {
+            assert!(
+                !job(state, 0, 0).is_clean_outcome(),
+                "{state:?} is not a job that finished with nothing wrong"
             );
         }
     }

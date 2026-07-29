@@ -214,7 +214,9 @@ function App() {
         <Show when={message()}>{(text) => <span class="statusbar__error">{text()}</span>}</Show>
         {/* Stated in the UI, not only in the docs: a user who believes F5
             copied something has lost data they think they have. */}
-        <span class="statusbar__note">navigator only — file operations arrive in Phase 3A-ii</span>
+        <span class="statusbar__note">
+          navigator only — file operations arrive with the queue UI in Phase 3B
+        </span>
       </footer>
     </div>
   );

@@ -42,10 +42,19 @@ function asCoreError(err: unknown): CoreError {
   } as ApiError);
 }
 
-/** Send one command to core. */
-export async function dispatch(command: Command): Promise<void> {
+/**
+ * Send one command to core.
+ *
+ * Answers `null` for every command but `SubmitJob`, which names the job it
+ * queued (`QueryResult::JobQueued`) — a command that produces a value is
+ * deliberate there: a caller that could not learn the id would have to guess
+ * which of the queue's jobs was its own. This shell cannot reach that path yet
+ * (the bridge refuses write commands until the queue UI exists), so today the
+ * answer is always `null`.
+ */
+export async function dispatch(command: Command): Promise<QueryResult | null> {
   try {
-    await invoke<void>("dispatch_command", { command });
+    return await invoke<QueryResult | null>("dispatch_command", { command });
   } catch (err) {
     throw asCoreError(err);
   }
@@ -67,6 +76,6 @@ export async function query(q: Query): Promise<QueryResult> {
  * needs to know what a command *does*, only its id, which is what keeps the
  * keymap a data file rather than a switch statement.
  */
-export function execute(id: string, args?: Record<string, unknown>): Promise<void> {
+export function execute(id: string, args?: Record<string, unknown>): Promise<QueryResult | null> {
   return dispatch({ Execute: { id, ...(args ? { args } : {}) } });
 }

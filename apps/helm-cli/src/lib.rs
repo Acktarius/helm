@@ -27,6 +27,16 @@
 //! predates `helm-api` entirely) — see their `run_*` functions' doc
 //! comments for exactly what they call instead and why.
 //!
+//! `copy`/`move` and the `queue` subcommands (Tasks 10.5-10.8) are this
+//! phase's only driver for the operation queue: the desktop shell refuses
+//! every file operation until the queue UI lands in Phase 3B, so anything not
+//! drivable from here is not drivable at all (P2). They construct an engine
+//! — sanctioned, and the only sanctioned half — attach it to a [`Workspace`],
+//! and then drive it exclusively through `handle_command`/`handle_query`. See
+//! [`QueueSession`] for what that costs and why nothing cheaper is honest, and
+//! its `wait_for_settled` for why the foreground wait blocks on the event
+//! stream and re-queries rather than calling `helm_ops::Engine::wait`.
+//!
 //! `bench` (Task 6.4) runs the Phase-1 budget-enforcement suite
 //! (`enumerate`/`re-sort`/`filter-keystroke`, docs/ARCHITECTURE.md §3)
 //! against a `helm_testkit::materialize_stress_tree` fixture and prints one
@@ -43,10 +53,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{Args, Parser, Subcommand, ValueEnum};
 use helm_api::{
-    ApiError, ChordResolution, Command, Event, PaneSide, Query, QueryResult,
-    SortDirection as ApiSortDirection, SortKey as ApiSortKey, TabId, WindowResult,
+    ApiError, ChordResolution, Command, ConflictDecision, ConflictPolicy, Event, JobId, JobInfo,
+    JobState, JobSubmission, PaneSide, Query, QueryResult, SortDirection as ApiSortDirection,
+    SortKey as ApiSortKey, TabId, VPathRepr, WindowResult,
 };
 #[cfg(feature = "dev-fixtures")]
 use helm_core::list_window;
@@ -56,7 +67,6 @@ use helm_core::{
     build_registry, default_keymap, handle_command, handle_query, to_api_event, Keymap, Registry,
     Workspace,
 };
-use helm_ops::{ConflictPolicy, JobRequest};
 use helm_vfs::{MountTable, VPath, VfsError, VfsName, VfsProvider, WriteOptions};
 use thiserror::Error;
 
@@ -137,9 +147,151 @@ pub enum CliProvider {
     Fake,
 }
 
+/// Conflict policy accepted by `--on-conflict`.
+///
+/// A CLI-local mirror of [`helm_api::ConflictPolicy`], for the same reason
+/// [`CliSortKey`] mirrors `helm_api::SortKey`: `clap` gets a `ValueEnum`
+/// (typed parsing, `--help` lists the choices, an invalid value is a
+/// parse-level error) without `helm-api` taking a `clap` dependency.
+///
+/// [`Self::Fail`] is the [`Default`], and that default is the whole of task
+/// 10.7. `helm-api`'s own type deliberately has **no** `Default` — a job must
+/// never silently overwrite (`docs/ARCHITECTURE.md` §5.4) — so the choice is
+/// made here, where a human typed a command and left the flag off, and it is
+/// made in the only direction that cannot quietly do something other than what
+/// was meant: `ask` would park a non-interactive caller forever, `skip` would
+/// silently do less than it was told, `overwrite` would destroy data nobody
+/// mentioned. Failing loudly leaves the destination untouched and the exit
+/// status non-zero.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum)]
+pub enum CliConflictPolicy {
+    /// Park the job and wait for `queue resolve`.
+    Ask,
+    /// Replace the existing destination.
+    Overwrite,
+    /// Leave it alone and record the item as skipped.
+    Skip,
+    /// Write beside it under a derived name (`a.txt` → `a (2).txt`).
+    Rename,
+    /// Record the item as failed and touch nothing.
+    #[default]
+    Fail,
+}
+
+impl From<CliConflictPolicy> for ConflictPolicy {
+    fn from(policy: CliConflictPolicy) -> Self {
+        match policy {
+            CliConflictPolicy::Ask => ConflictPolicy::Ask,
+            CliConflictPolicy::Overwrite => ConflictPolicy::Overwrite,
+            CliConflictPolicy::Skip => ConflictPolicy::Skip,
+            CliConflictPolicy::Rename => ConflictPolicy::Rename,
+            CliConflictPolicy::Fail => ConflictPolicy::Fail,
+        }
+    }
+}
+
+/// Decision accepted by `queue resolve --decision`.
+///
+/// Mirrors [`helm_api::ConflictDecision`], which is deliberately *not*
+/// [`ConflictPolicy`]: `ask` is not an answer, and a type that could carry it
+/// would let a caller resolve a parked job by parking it again. So this enum
+/// has four variants where [`CliConflictPolicy`] has five, and there is no
+/// default — a resolution nobody stated is a resolution nobody made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum CliConflictDecision {
+    Overwrite,
+    Skip,
+    Rename,
+    Fail,
+}
+
+impl From<CliConflictDecision> for ConflictDecision {
+    fn from(decision: CliConflictDecision) -> Self {
+        match decision {
+            CliConflictDecision::Overwrite => ConflictDecision::Overwrite,
+            CliConflictDecision::Skip => ConflictDecision::Skip,
+            CliConflictDecision::Rename => ConflictDecision::Rename,
+            CliConflictDecision::Fail => ConflictDecision::Fail,
+        }
+    }
+}
+
+/// The two flags every job-submitting subcommand carries (task 10.8).
+///
+/// Both are optional, and that is what keeps `mkdir`/`delete`/`rename`'s
+/// surface unchanged (task 10.1's promise): every invocation that worked
+/// before still parses to the same behaviour, because omitting `--queue` still
+/// means "a queue that lives only for this command".
+#[derive(Debug, Clone, Args)]
+pub struct QueueArgs {
+    /// Directory holding the queue's journal, so the queue outlives this
+    /// invocation. Must already exist. Omitted, the job runs on a queue that
+    /// is discarded when the command ends.
+    #[arg(long, value_name = "DIR")]
+    pub queue: Option<PathBuf>,
+    /// Wait for the job to stop moving and exit non-zero unless it completed
+    /// cleanly. Implied when no `--queue` is given, since a queue that ends
+    /// with the process has nobody left to run the job afterwards.
+    #[arg(long)]
+    pub wait: bool,
+}
+
+impl QueueArgs {
+    fn options(&self) -> QueueOptions<'_> {
+        QueueOptions {
+            location: self.queue.as_deref(),
+            wait: self.wait,
+        }
+    }
+}
+
+/// The queue a `queue` subcommand acts on.
+///
+/// Required, unlike [`QueueArgs::queue`]: there is deliberately no default
+/// user-level location yet (the first frontend that needs one is the desktop
+/// shell in Phase 3B, and choosing one here would put a platform
+/// data-directory dependency in place before its consumer exists), and a
+/// `queue list` with nowhere to look would answer about a queue nobody has.
+#[derive(Debug, Clone, Args)]
+pub struct QueueLocation {
+    /// Directory holding the queue's journal.
+    #[arg(long, value_name = "DIR")]
+    pub queue: PathBuf,
+}
+
 /// Top-level subcommands.
 #[derive(Debug, Subcommand)]
 pub enum Commands {
+    /// Copy paths into a destination directory, as a queued job.
+    Copy {
+        /// Sources first, then the destination directory last — the shape
+        /// `cp` has. One `Vec` rather than two positionals because `clap`
+        /// cannot place a required positional after a variadic one.
+        #[arg(required = true, num_args = 2.., value_name = "PATH")]
+        paths: Vec<PathBuf>,
+        /// What to do when a destination already exists.
+        #[arg(long, value_enum, default_value_t = CliConflictPolicy::default())]
+        on_conflict: CliConflictPolicy,
+        #[command(flatten)]
+        queue: QueueArgs,
+    },
+    /// Move paths into a destination directory, as a queued job.
+    #[command(name = "move")]
+    MoveCmd {
+        /// Sources first, then the destination directory last.
+        #[arg(required = true, num_args = 2.., value_name = "PATH")]
+        paths: Vec<PathBuf>,
+        /// What to do when a destination already exists.
+        #[arg(long, value_enum, default_value_t = CliConflictPolicy::default())]
+        on_conflict: CliConflictPolicy,
+        #[command(flatten)]
+        queue: QueueArgs,
+    },
+    /// Operation-queue inspection and control.
+    Queue {
+        #[command(subcommand)]
+        action: QueueAction,
+    },
     /// List a bounded window of directory rows via the real core stack.
     Ls {
         /// OS path to list (real local-disk mode). Ignored for `--provider fake`.
@@ -277,6 +429,8 @@ pub enum Commands {
     Mkdir {
         /// Directory to create.
         path: PathBuf,
+        #[command(flatten)]
+        queue: QueueArgs,
     },
     /// Delete a file, a symlink, or a directory.
     Delete {
@@ -286,6 +440,8 @@ pub enum Commands {
         /// populated directory is refused rather than emptied.
         #[arg(long)]
         recursive: bool,
+        #[command(flatten)]
+        queue: QueueArgs,
     },
     /// Move `from` to `to` within the same provider.
     Rename {
@@ -295,8 +451,94 @@ pub enum Commands {
         to: PathBuf,
         /// Replace an existing non-directory destination. A directory
         /// destination is never replaced, even with this flag.
+        ///
+        /// This IS `rename`'s conflict policy, and it already defaults the way
+        /// task 10.7 requires: without it a rename onto an occupied
+        /// destination fails the item and touches nothing. A second
+        /// `--on-conflict` flag beside it would be two spellings of one
+        /// choice, so `copy` and `move` — which have no such flag — are the
+        /// two that carry `--on-conflict`.
         #[arg(long)]
         overwrite: bool,
+        #[command(flatten)]
+        queue: QueueArgs,
+    },
+}
+
+/// `helm-cli queue` subcommands (task 10.5).
+///
+/// Every one of these drives the queue through `helm_core::handle_command` /
+/// `handle_query` — the surface a transport carries — never by calling
+/// `helm_ops::Engine` methods. See [`QueueSession`] for what that costs and
+/// what it buys, and for the one act (`recover`) that has no wire
+/// representation and why.
+///
+/// `--queue` is repeated on each variant rather than living on the `queue`
+/// group, so `helm-cli queue list --queue DIR` parses — a global argument on
+/// the parent could not be `required`, and a required flag is the right shape
+/// when there is no default location to fall back to.
+#[derive(Debug, Subcommand)]
+pub enum QueueAction {
+    /// One line per job, with its state and progress.
+    List {
+        #[command(flatten)]
+        at: QueueLocation,
+    },
+    /// One job in full: state, progress, the collision it is parked on if
+    /// any, and a bounded window of its recorded failures.
+    Show {
+        /// The job's numeric id, as `queue list` prints it.
+        job: u64,
+        #[command(flatten)]
+        at: QueueLocation,
+    },
+    /// Ask a running job to stop at the next item boundary.
+    Pause {
+        job: u64,
+        #[command(flatten)]
+        at: QueueLocation,
+    },
+    /// Let a paused job continue from where it stopped.
+    Resume {
+        job: u64,
+        #[command(flatten)]
+        at: QueueLocation,
+    },
+    /// Stop a job for good. Items already completed stay completed.
+    Cancel {
+        job: u64,
+        #[command(flatten)]
+        at: QueueLocation,
+    },
+    /// Settle the collision a job is parked on.
+    Resolve {
+        job: u64,
+        /// What to do with the collision. `ask` is deliberately not an
+        /// option: it is a question, not an answer.
+        #[arg(long, value_enum)]
+        decision: CliConflictDecision,
+        /// Apply the decision to every *later* collision in this job too.
+        /// Without it, the decision settles this one collision and the job
+        /// parks again on the next.
+        #[arg(long)]
+        all: bool,
+        #[command(flatten)]
+        at: QueueLocation,
+    },
+    /// Report what a killed process left in this queue.
+    ///
+    /// Opening the queue is itself the rollback: staging artefacts a killed
+    /// process left behind are discarded before anything runs. What this
+    /// prints is the jobs that came back unfinished. It deliberately does
+    /// **not** restart them — a file manager that resumed copying before
+    /// anyone could look would be a surprising thing — so resuming is
+    /// `--resume`, spelled out.
+    Recover {
+        /// Start the recovered jobs, rather than only reporting them.
+        #[arg(long)]
+        resume: bool,
+        #[command(flatten)]
+        at: QueueLocation,
     },
 }
 
@@ -399,31 +641,65 @@ pub fn run_main() -> Result<(), CliError> {
             io::stdout().write_all(&bytes)?;
             Ok(())
         }
-        Commands::Mkdir { path } => run_mkdir(&path),
-        Commands::Delete { path, recursive } => run_delete(&path, recursive),
+        Commands::Mkdir { path, queue } => {
+            let out = run_mkdir_queued(&path, queue.options())?;
+            print!("{out}");
+            Ok(())
+        }
+        Commands::Delete {
+            path,
+            recursive,
+            queue,
+        } => {
+            let out = run_delete_queued(&path, recursive, queue.options())?;
+            print!("{out}");
+            Ok(())
+        }
         Commands::Rename {
             from,
             to,
             overwrite,
-        } => run_rename(&from, &to, overwrite),
+            queue,
+        } => {
+            let out = run_rename_queued(&from, &to, overwrite, queue.options())?;
+            print!("{out}");
+            Ok(())
+        }
+        Commands::Copy {
+            paths,
+            on_conflict,
+            queue,
+        } => {
+            let (sources, destination) = split_destination(&paths)?;
+            let out = run_copy(sources, destination, on_conflict.into(), queue.options())?;
+            print!("{out}");
+            Ok(())
+        }
+        Commands::MoveCmd {
+            paths,
+            on_conflict,
+            queue,
+        } => {
+            let (sources, destination) = split_destination(&paths)?;
+            let out = run_move(sources, destination, on_conflict.into(), queue.options())?;
+            print!("{out}");
+            Ok(())
+        }
+        Commands::Queue { action } => {
+            let out = run_queue(action)?;
+            print!("{out}");
+            Ok(())
+        }
     }
 }
 
 // ------------------------------------------------------- the write side ---
 //
-// These five subcommands reach `helm-vfs` **directly**, which is the one
-// place this frontend steps outside the layering rule in `docs/core-guide.md`
-// ("frontends never touch `helm-vfs`; they send `helm-api` commands and
-// queries"). That is deliberate and temporary: `helm-core` has no write path
-// to dispatch to yet — the operation engine with its queue, progress and
-// conflict policy is Phase 3A-ii — so there is no `Command::Write` to send.
-//
-// The alternative was to invent thin pass-through API commands now and
-// redesign them the moment the engine lands, which would make the wire
-// contract a guess. Driving the provider directly keeps the exception small,
-// visible, and confined to this section; when 3A-ii lands, these bodies get
-// re-pointed at the engine and the rule holds again with no change to the
-// CLI's surface.
+// `mkdir`, `delete` and `rename` are jobs: they resolve a path and hand it to
+// the operation engine (`QueueSession`). `write` and `read` are not, and stay
+// on the provider — see the `--- the operation queue ---` section below for
+// why that is the shape of the thing rather than unfinished work, and
+// `tests/layering.rs` for the test that stops it spreading.
 
 /// Resolve an OS path that **may not exist yet** to its provider and
 /// mount-relative [`VPath`].
@@ -591,60 +867,25 @@ pub fn run_read(path: &Path) -> Result<Vec<u8>, CliError> {
         .map_err(|err| write_failure("read", path, &err))
 }
 
-/// Create one directory.
+/// Create one directory, on a queue that lives only for this command.
+///
+/// Kept exactly as it was (task 10.1's promise that discharging the layering
+/// exception is invisible to a user) — [`run_mkdir_queued`] is the same
+/// operation with 10.8's optional `--queue`/`--wait` attached.
 pub fn run_mkdir(path: &Path) -> Result<(), CliError> {
-    let (_, vpath) = resolve_write_target(path)?;
-    run_job_here(JobRequest::Mkdir { path: vpath }, ConflictPolicy::Fail)
+    run_mkdir_queued(path, QueueOptions::default()).map(drop)
 }
 
-/// Delete a path, in the requested mode.
+/// Delete a path, in the requested mode, on a queue that lives only for this
+/// command. See [`run_mkdir`] for why the one-argument shape survives.
 pub fn run_delete(path: &Path, recursive: bool) -> Result<(), CliError> {
-    let (_, vpath) = resolve_write_target(path)?;
-    run_job_here(
-        JobRequest::Delete {
-            targets: vec![vpath],
-            recursive,
-        },
-        ConflictPolicy::Fail,
-    )
-    .map_err(|err| {
-        // The one refusal a user hits routinely, and the one where naming the
-        // remedy saves a round trip.
-        let text = err.to_string();
-        if text.contains("not empty") {
-            CliError::Msg(format!(
-                "{text} — pass --recursive to delete it and everything beneath it"
-            ))
-        } else {
-            err
-        }
-    })
+    run_delete_queued(path, recursive, QueueOptions::default()).map(drop)
 }
 
-/// Move `from` to `to`.
+/// Move `from` to `to`, on a queue that lives only for this command. See
+/// [`run_mkdir`] for why the three-argument shape survives.
 pub fn run_rename(from: &Path, to: &Path, overwrite: bool) -> Result<(), CliError> {
-    let (_, vfrom) = resolve_write_target(from)?;
-    let (_, vto) = resolve_write_target(to)?;
-    let policy = if overwrite {
-        ConflictPolicy::Overwrite
-    } else {
-        ConflictPolicy::Fail
-    };
-    run_job_here(
-        JobRequest::Rename {
-            from: vfrom,
-            to: vto,
-        },
-        policy,
-    )
-    .map_err(|err| {
-        let text = err.to_string();
-        if text.contains("already exists") {
-            CliError::Msg(format!("{text} — pass --overwrite to replace it"))
-        } else {
-            err
-        }
-    })
+    run_rename_queued(from, to, overwrite, QueueOptions::default()).map(drop)
 }
 
 /// Dispatch `ls` for the given provider (library entry for tests and main).
@@ -1165,6 +1406,132 @@ fn parse_directive(line: &str) -> Result<Directive, CliError> {
     }
 }
 
+/// Every job the workspace's attached queue holds, through `Query::Jobs`.
+///
+/// Only [`run_workspace`] asks: the `queue` subcommands read the same surface
+/// through [`QueueSession::ask`], one job at a time by id, because they were
+/// given one to name. A scripted session names none — it dispatches `file.copy`
+/// and the id is invented inside the handler — so the only way to find the work
+/// it just started is to ask what is in the queue.
+fn workspace_jobs(ws: &Workspace, ctx: &DispatchContext) -> Result<Vec<JobInfo>, CliError> {
+    match handle_query(Some(ws), &ctx.registry, &ctx.keymap, Query::Jobs)
+        .map_err(|e| CliError::Msg(describe_api_error(&e)))?
+    {
+        QueryResult::Jobs(jobs) => Ok(jobs),
+        other => unreachable!("Query::Jobs always answers with QueryResult::Jobs, got {other:?}"),
+    }
+}
+
+/// Whether a job will change again on its own.
+///
+/// The same three states [`QueueSession::wait_for_settled`] stops on, for the
+/// same reason: `Paused` and `AwaitingDecision` never settle without the caller
+/// doing something, and waiting forever on a job that is waiting for *you* is a
+/// hang rather than a wait.
+fn job_has_settled(info: &JobInfo) -> bool {
+    info.state.is_terminal()
+        || info.state == JobState::Paused
+        || info.state == JobState::AwaitingDecision
+}
+
+/// Wait for every job the scripted session has queued to stop moving, and stop
+/// the session if any of them ended badly.
+///
+/// A `file.*` dispatch returns as soon as the job is *queued*, so without this
+/// the very next `query window` would race the copy it was written to observe.
+/// Waiting here is what makes a script's directives read in the order they were
+/// written.
+///
+/// The refusal half matters more than it looks. The `file.*` handlers submit
+/// under `ConflictPolicy::Ask` — right for the interactive frontend they exist
+/// for, and impossible for a script, which has nobody to ask. So a collision
+/// parks the job forever, and a session that merely waited would hang until the
+/// deadline and then blame the clock. Treating a parked job as settled-and-bad
+/// turns it into an immediate non-zero exit that names the collision.
+///
+/// `reported_through` is the highest job id whose clean-but-noteworthy outcome
+/// has already been printed. This runs after *every* directive and re-reads the
+/// whole queue each time — `Query::Jobs` is the only way to find a job whose id
+/// was invented inside a handler — so without the watermark a job that skipped
+/// an item would reprint its line once per subsequent directive. Ids are minted
+/// in ascending order by one engine, so "above the last one reported" is exactly
+/// "not yet reported". No script can reach that line today (`Ask` parks rather
+/// than skips, and this session has no resolve directive), which is why this is
+/// a watermark rather than a fix to a visible bug: the branch exists, and it
+/// should not start lying the day a policy flag reaches it.
+fn settle_workspace_queue(
+    ws: &Workspace,
+    ctx: &DispatchContext,
+    reported_through: &mut Option<JobId>,
+) -> Result<(), CliError> {
+    let deadline = Instant::now() + SESSION_COMPLETE_TIMEOUT;
+    let jobs = loop {
+        let jobs = workspace_jobs(ws, ctx)?;
+        if jobs.iter().all(job_has_settled) {
+            break jobs;
+        }
+        if Instant::now() >= deadline {
+            return Err(CliError::Msg(format!(
+                "timed out after {SESSION_COMPLETE_TIMEOUT:?} waiting for the queued \
+                 file operation to finish"
+            )));
+        }
+        std::thread::sleep(WAIT_SLEEP_TICK);
+    };
+
+    for info in &jobs {
+        if info.is_clean_outcome() {
+            if info.skipped > 0 && reported_through.is_none_or(|through| info.id > through) {
+                eprintln!("{} skipped {} item(s)", info.id, info.skipped);
+            }
+            continue;
+        }
+        let mut detail = format!("{} ({}) ended {:?}", info.id, info.verb, info.state);
+        let window = match handle_query(
+            Some(ws),
+            &ctx.registry,
+            &ctx.keymap,
+            Query::JobErrors {
+                job: info.id,
+                offset: 0,
+                len: SETTLE_FAILURE_WINDOW,
+            },
+        )
+        .map_err(|e| CliError::Msg(describe_api_error(&e)))?
+        {
+            QueryResult::JobErrors(window) => window,
+            other => unreachable!(
+                "Query::JobErrors always answers with QueryResult::JobErrors, got {other:?}"
+            ),
+        };
+        for failure in &window.errors {
+            detail.push_str(&format!(
+                "\n  {}: {}",
+                failure.path.as_str(),
+                failure.reason
+            ));
+        }
+        if window.total > window.errors.len() as u64 {
+            detail.push_str(&format!(
+                "\n  … and {} more",
+                window.total - window.errors.len() as u64
+            ));
+        }
+        if info.state == JobState::AwaitingDecision {
+            detail.push_str(
+                "\n  a keystroke's file operation asks about a collision, and a script \
+                 has nobody to ask — copy into an empty destination, or use \
+                 `helm-cli copy --on-conflict`",
+            );
+        }
+        return Err(CliError::Msg(detail));
+    }
+    // Reached only when every job settled cleanly, so everything now in the
+    // queue has had whatever it had to say said.
+    *reported_through = jobs.iter().map(|info| info.id).max().or(*reported_through);
+    Ok(())
+}
+
 /// `tab`'s window through `Query::ListWindow`, resolved via
 /// [`active_tab_id`] first — the shared read every `query` directive in
 /// [`run_workspace`] builds on.
@@ -1218,9 +1585,46 @@ fn window_for_pane(
 /// out-of-range `cursor.to`, …) stops the session immediately and returns
 /// the [`describe_api_error`]-formatted [`ApiError`] as this process's
 /// error — exit non-zero, naming the offending target.
+///
+/// # Why this session has a queue (FINDING-11)
+///
+/// The five `file.*` commands — `F5`, `F6`, `Shift+F6`, `F7`, `Shift+Delete` —
+/// are registered, bound, and dispatch through this exact `exec` grammar like
+/// every other command. They submit to the workspace's attached engine, and
+/// this session used to attach none, so every one of them failed with
+/// `NoEngine`: the one code path that decides *which files a keystroke acts on*
+/// had no driver anywhere in the repository. The desktop shell refuses file
+/// operations by design until Phase 3B's queue UI, which left nothing at all.
+///
+/// P2 is that a headless-core capability nothing can drive is not finished, so
+/// the session opens one. The queue lives only for this process, exactly as
+/// `mkdir`/`delete`/`rename` do when nobody passes `--queue`: a script's whole
+/// interest is what ends up on the filesystem, and a journal that outlived the
+/// run would have nobody to resume it. Its provider comes from
+/// [`open_engine`], the same construction every queue subcommand uses.
+///
+/// Adding it changes nothing for a script that does not dispatch a file
+/// operation: the grammar is unchanged, the queue starts empty, and
+/// [`settle_workspace_queue`] returns immediately when there is nothing in it.
 pub fn run_workspace(root: &Path, input: impl BufRead) -> Result<(), CliError> {
+    // Bound BEFORE the workspace, and therefore dropped after it: locals drop
+    // in reverse declaration order, and `ws` owns the `Arc<Engine>` whose
+    // journal holds an open file inside this directory and whose `Drop` lets
+    // workers finish the item they are on. Removing the directory first is
+    // invisible on Linux, where an unlink against an open inode succeeds — and
+    // on Windows it is a sharing violation that `TempDir::drop` swallows,
+    // leaking a queue directory into `%TEMP%` on every invocation.
+    // `QueueSession` orders its fields for the same reason (`ws` first,
+    // `_ephemeral` last).
+    let queue_dir = ephemeral_queue_dir()?;
     let (mut ws, ctx) = open_workspace_pair(root)?;
+    let engine = open_engine(queue_dir.path(), ws.job_event_sink())?;
+    ws.attach_engine(Arc::new(engine));
     wait_workspace_ready(&ws, &ctx)?;
+    // The watermark [`settle_workspace_queue`] carries across directives, so a
+    // job's clean-but-noteworthy line is printed once rather than once per
+    // directive that follows it.
+    let mut reported_through: Option<JobId> = None;
 
     for line in input.lines() {
         let line = line?;
@@ -1232,6 +1636,9 @@ pub fn run_workspace(root: &Path, input: impl BufRead) -> Result<(), CliError> {
             Directive::Exec { id, args } => {
                 handle_command(&mut ws, &ctx.registry, Command::Execute { id, args })
                     .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
+                // A file operation returns once the job is *queued*; the next
+                // directive must see what it did, not race it.
+                settle_workspace_queue(&ws, &ctx, &mut reported_through)?;
                 wait_workspace_ready(&ws, &ctx)?;
             }
             Directive::QueryWindow { pane } => {
@@ -1772,68 +2179,896 @@ fn format_window(window: &WindowResult) -> String {
 /// a platform data-directory dependency becomes worth adding; choosing one
 /// here would be guessing at a consumer that does not exist. Until then a
 /// one-shot command gets a queue beside nothing at all — see
-/// [`run_job_here`].
+/// [`QueueSession::open`].
+///
+/// `tempfile` is therefore a plain dependency, not a `dev-fixtures` one: this
+/// is a production path in every build. It was optional once, and
+/// `cargo check -p helm-cli --no-default-features` failed on it (FINDING-3).
 fn ephemeral_queue_dir() -> Result<tempfile::TempDir, CliError> {
     tempfile::tempdir().map_err(|err| CliError::Msg(format!("cannot make a queue: {err}")))
 }
 
-/// Build an engine over the local mount table with a journal at `dir`.
-fn open_engine(dir: &Path) -> Result<helm_ops::Engine, CliError> {
+/// Build an engine over the local mount table with a journal at `dir`,
+/// reporting its job events to `sink`.
+///
+/// Constructing the engine here is the sanctioned half of the layering rule —
+/// `Workspace::job_event_sink`'s own doc comment says it exists to be handed
+/// to `Engine::open` at construction, and `attach_engine`'s says "`helm-cli`'s
+/// queue subcommands and the workspace's `file.*` commands are two callers of
+/// one queue". *Driving* it is the other half, and that goes over the wire —
+/// see [`QueueSession`].
+fn open_engine(
+    dir: &Path,
+    sink: impl Fn(helm_ops::JobEvent) + Send + Sync + 'static,
+) -> Result<helm_ops::Engine, CliError> {
     let journal = helm_ops::Journal::open(dir.join("queue.jsonl"))
         .map_err(|err| CliError::Msg(err.to_string()))?;
     let provider = local_provider_for_cwd()?;
-    helm_ops::Engine::open(provider, journal, |_| {}).map_err(|err| CliError::Msg(err.to_string()))
+    helm_ops::Engine::open(provider, journal, sink).map_err(|err| CliError::Msg(err.to_string()))
 }
 
-/// Run one job to completion, with a queue that lives only for this command.
+/// Where a job subcommand's queue lives, and whether it waits for the outcome.
 ///
-/// The one-shot subcommands (`mkdir`, `delete`, `rename`) are synchronous from
-/// the caller's point of view: a shell that returns before the directory
-/// exists would be useless. They still go through the queue, so they meet the
-/// same conflict policy, the same journal and the same recovery as anything
-/// else — the difference is only that nobody keeps the queue afterwards.
-fn run_job_here(request: JobRequest, policy: ConflictPolicy) -> Result<(), CliError> {
-    let dir = ephemeral_queue_dir()?;
-    let engine = open_engine(dir.path())?;
-    let id = engine
-        .submit(helm_ops::JobSpec::new(request, policy))
-        .map_err(|err| CliError::Msg(err.to_string()))?;
-    engine.resume_recovered();
-    settle(&engine, id)
+/// [`Default`] is "a queue of this command's own, waited for" — exactly what
+/// `mkdir`/`delete`/`rename` did before 10.8 gave them the flags.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct QueueOptions<'a> {
+    /// An explicit queue directory (`--queue`), or `None` for one that lives
+    /// only for this command.
+    pub location: Option<&'a Path>,
+    /// Whether the caller asked to wait (`--wait`).
+    pub wait: bool,
 }
 
-/// Wait for `id` and turn its outcome into an exit status.
-///
-/// Anything but a clean completion is an error, so a script can depend on the
-/// result: a job that skipped four files did less than it was asked to, and a
-/// caller that could not tell would report a full copy.
-fn settle(engine: &helm_ops::Engine, id: helm_api::JobId) -> Result<(), CliError> {
-    let state = engine
-        .wait(id)
-        .ok_or_else(|| CliError::Msg(format!("{id} vanished from the queue")))?;
-    if state.is_clean_success() {
-        return Ok(());
+impl QueueOptions<'_> {
+    /// Whether this invocation waits for the job it submits.
+    ///
+    /// `--wait` says so, and so does having no `--queue`: a queue discarded
+    /// when the process ends has nobody left to run the job afterwards, so
+    /// submitting into one and returning would be a command that reported
+    /// success for work that never happened.
+    fn waits(self) -> bool {
+        self.wait || self.location.is_none()
     }
-    let window = engine.failures(id, 0, 20);
-    let mut detail = format!("{id} ended {state:?}");
-    if let Some(window) = window {
-        for failure in &window.failures {
-            detail.push_str(&format!("\n  {}: {}", failure.path, failure.error));
+}
+
+/// A queue, and the workspace the wire addresses it through.
+///
+/// # Why a workspace at all
+///
+/// `helm_core::handle_command`/`handle_query` answer the job surface from the
+/// engine **attached to a workspace**, so a queue subcommand needs one even
+/// though it never lists a directory. That is not free: [`Workspace`] has no
+/// single-pane constructor (`docs/ARCHITECTURE.md` fixes "exactly two columns"
+/// as an invariant), so opening one starts two live enumerations of the
+/// working directory and two watchers, for a command that will look at neither
+/// — the same cost [`open_workspace_pair`]'s doc comment records for `watch`,
+/// paid here for a different reason.
+///
+/// **This is a new cost for `mkdir`, `delete` and `rename`,** which opened no
+/// workspace at all before: they went straight from a resolved path to
+/// `Engine::submit`. Their *surface* is unchanged, which is what task 10.1
+/// promised, but each invocation now enumerates the working directory twice on
+/// its way to the queue. The alternative was to leave three subcommands
+/// driving the engine directly while the new ones went over the wire, which
+/// would mean two answers to "what does a queued file operation look like"
+/// differing only by which door it came in.
+///
+/// There is no cheaper honest option. The cheaper thing would be to call
+/// `helm_ops::Engine::pause` (and `job`, and `jobs`) directly, which is
+/// exactly the gap task 9.12 closed: a queue subcommand that reached around
+/// the wire would leave the wire surface with no shell-level driver, and P2
+/// says an untested surface is an unfinished one. The enumeration is the price
+/// of the subcommands being a real proof rather than a parallel implementation.
+///
+/// # What a session is, and is not
+///
+/// One session is one process's view of one queue — which is also the shape
+/// Phase 3B's queue UI will hold. The engine runs its jobs on this process's
+/// threads, so `pause`/`resume`/`resolve` reach a job that is live *here*. A
+/// separate `helm-cli` invocation opens a different engine over the same
+/// journal, and can only see what the journal recorded; there is no daemon
+/// behind the queue and this phase does not add one.
+///
+/// `cancel` is deliberately not in that list: it journals a terminal record, so
+/// it means the same thing in the next process as in this one. [`Self::pause`]'s
+/// doc comment argues the split in full.
+pub struct QueueSession {
+    ws: Workspace,
+    ctx: DispatchContext,
+    /// Where the foreground wait kills this process, if it was asked to — see
+    /// [`ABORT_AFTER_BYTES_ENV`].
+    ///
+    /// Always `None` in a build without `dev-fixtures`, because that build's
+    /// [`abort_after_bytes`] refuses the variable outright rather than
+    /// honouring it. The abort in [`Self::wait_for_settled`] is therefore
+    /// unreachable there by construction, and needs no `#[cfg]` of its own.
+    ///
+    /// Read once, here, rather than at the moment it is acted on: a threshold
+    /// that cannot be parsed must fail the command before it queues any work,
+    /// not after a job is already running.
+    abort_after_bytes: Option<u64>,
+    /// Kept alive, unread: dropping the [`tempfile::TempDir`] removes the
+    /// queue's directory, so an unnamed queue must outlive every command run
+    /// against it.
+    _ephemeral: Option<tempfile::TempDir>,
+}
+
+/// How many of a job's failures a foreground run reports before summarising
+/// the rest. Bounded because a job over a hundred thousand entries must not
+/// answer with a hundred thousand lines (ADR-0002).
+const SETTLE_FAILURE_WINDOW: u32 = 20;
+
+/// How long the foreground wait sits on the event stream before re-reading a
+/// job it has heard nothing about.
+///
+/// A backstop, not a poll interval: the wait is driven by `Event::JobUpdated`,
+/// and in the normal case a job that changes state wakes this within
+/// microseconds. What this bounds is the abnormal case — an event that never
+/// arrives — where the alternative is a CLI that hangs until it is killed.
+/// Deliberately coarse: it costs one bounded `Query::Job` every quarter second
+/// while a job runs, and nothing at all once it stops.
+const JOB_EVENT_BACKSTOP: Duration = Duration::from_millis(250);
+
+/// Makes the foreground wait kill its own process once the job it is waiting
+/// on reports at least this many bytes done (`dev-fixtures` only).
+///
+/// # Why this exists
+///
+/// The spec requires that a foreground job killed mid-copy leaves no partial
+/// destination and no orphan, and that the next invocation reports it. Proving
+/// that through the product entry point needs a process that really dies while
+/// a write is in flight, and nothing a shell can do produces one: `timeout -s
+/// KILL 2 helm-cli copy …` is a race against an unknown disk, and it was
+/// measured passing vacuously — on a machine where the copy finishes inside the
+/// timeout the kill never lands, and every assertion about orphans is trivially
+/// true of a *completed* copy. A bigger file and a longer timeout move that coin
+/// flip; they do not remove it.
+///
+/// So the kill is driven by the job's own progress instead of by the clock.
+/// `helm-ops` announces within-item progress in whole
+/// [`helm_ops::PROGRESS_STEP`] units, so the same byte count is reached on a
+/// fast machine and a slow one and the kill lands at the same place on both.
+///
+/// # Why an abort, and why an env var
+///
+/// [`std::process::abort`] does **not** unwind, which the crash-simulation spec
+/// requires explicitly: a `panic!` would run `WriteHandle::Drop`, which already
+/// abandons the staging artefact cleanly, and would therefore prove nothing
+/// about the case that produces orphans. The distinction between a panic and a
+/// kill is the whole point of the exercise.
+///
+/// This is the CLI's analogue of `--fail-after-bytes` on `write` — same reason,
+/// same `dev-fixtures` gate. It is spelled as an environment variable rather
+/// than a flag because the only place that can act on it is the foreground
+/// wait, several frames below the subcommand: a flag would have to be threaded
+/// through [`QueueSession::submit_copy`], [`QueueSession::run`] and
+/// [`QueueSession::settle`], putting a crash affordance into the session's own
+/// job-submission surface. Task 10.2's argument was that a test affordance must
+/// not enter the operation vocabulary; keeping it out of the API that *speaks*
+/// that vocabulary is the same argument one layer up. `HELM_BENCH_MULTIPLIER`
+/// is the precedent for a machine-local CLI knob living in the environment.
+const ABORT_AFTER_BYTES_ENV: &str = "HELM_ABORT_AFTER_BYTES";
+
+/// Read [`ABORT_AFTER_BYTES_ENV`], or `None` when it is unset.
+///
+/// Zero is refused along with everything unparseable. A threshold of zero would
+/// fire on the first reading, before any byte has moved and therefore before a
+/// write handle exists — which is not the case the scenario is about, and the
+/// caller who asked for it would read the resulting clean queue as proof of an
+/// invariant nobody tested. `write --fail-after-bytes 0` already covers "gave up
+/// before writing anything", in-process, where it means something.
+#[cfg(feature = "dev-fixtures")]
+fn abort_after_bytes() -> Result<Option<u64>, CliError> {
+    let raw = match std::env::var(ABORT_AFTER_BYTES_ENV) {
+        Ok(raw) => raw,
+        Err(std::env::VarError::NotPresent) => return Ok(None),
+        Err(std::env::VarError::NotUnicode(_)) => {
+            return Err(CliError::Msg(format!(
+                "{ABORT_AFTER_BYTES_ENV} must be valid UTF-8"
+            )));
         }
-        if window.total > window.failures.len() as u64 {
+    };
+    let bytes: u64 = raw.trim().parse().map_err(|_| {
+        CliError::Msg(format!(
+            "{ABORT_AFTER_BYTES_ENV} must be a positive number of bytes, got `{raw}`"
+        ))
+    })?;
+    if bytes == 0 {
+        return Err(CliError::Msg(format!(
+            "{ABORT_AFTER_BYTES_ENV} must be a positive number of bytes, got `{raw}`: \
+             aborting before a single byte has moved would kill the process before any \
+             write is in flight, which proves nothing about orphans"
+        )));
+    }
+    Ok(Some(bytes))
+}
+
+/// The same question in a build without `dev-fixtures`, where the answer is
+/// always `None` — and where a variable that *is* set is refused rather than
+/// ignored.
+///
+/// Ignoring it would be the worse failure: a caller who set it, saw a clean
+/// exit and a clean queue, and concluded the crash invariant holds would have
+/// been told nothing at all. `--fail-after-bytes` refuses the same way.
+#[cfg(not(feature = "dev-fixtures"))]
+fn abort_after_bytes() -> Result<Option<u64>, CliError> {
+    match std::env::var_os(ABORT_AFTER_BYTES_ENV) {
+        Some(_) => Err(CliError::Msg(format!(
+            "{ABORT_AFTER_BYTES_ENV} requires the `dev-fixtures` feature"
+        ))),
+        None => Ok(None),
+    }
+}
+
+impl QueueSession {
+    /// Open the queue at `location`, or a queue of this command's own when
+    /// there is none, and attach it to a fresh workspace.
+    ///
+    /// An explicit `location` must already be a directory: creating one would
+    /// mean guessing that a mistyped path was meant as a new queue, and the
+    /// journal's own error names the path it could not open.
+    pub fn open(location: Option<&Path>) -> Result<Self, CliError> {
+        // Before anything is opened or queued: a mistyped crash threshold is a
+        // crash that will never come, and the caller would read the clean exit
+        // that follows as proof of an invariant nobody tested.
+        let abort_after_bytes = abort_after_bytes()?;
+        let ephemeral = match location {
+            Some(_) => None,
+            None => Some(ephemeral_queue_dir()?),
+        };
+        let dir = match (location, ephemeral.as_ref()) {
+            (Some(named), _) => named,
+            (None, Some(temporary)) => temporary.path(),
+            (None, None) => {
+                return Err(CliError::Msg(
+                    "a queue with no location and no temporary directory".to_owned(),
+                ))
+            }
+        };
+
+        // The working directory, because that is what the engine's own
+        // provider is resolved from (`local_provider_for_cwd`) — a workspace
+        // rooted anywhere else would address a different tree than the queue
+        // acts on.
+        let cwd = std::env::current_dir()
+            .map_err(|err| CliError::Msg(format!("cannot read the working directory: {err}")))?;
+        let (mut ws, ctx) = open_workspace_pair(&cwd)?;
+        let engine = open_engine(dir, ws.job_event_sink())?;
+        ws.attach_engine(Arc::new(engine));
+        Ok(Self {
+            ws,
+            ctx,
+            abort_after_bytes,
+            _ephemeral: ephemeral,
+        })
+    }
+
+    /// Dispatch one command, exactly as a transport would.
+    fn send(&mut self, cmd: Command) -> Result<Option<QueryResult>, CliError> {
+        handle_command(&mut self.ws, &self.ctx.registry, cmd)
+            .map_err(|err| CliError::Msg(describe_api_error(&err)))
+    }
+
+    /// Answer one query, exactly as a transport would.
+    fn ask(&self, query: Query) -> Result<QueryResult, CliError> {
+        handle_query(Some(&self.ws), &self.ctx.registry, &self.ctx.keymap, query)
+            .map_err(|err| CliError::Msg(describe_api_error(&err)))
+    }
+
+    /// One job's state, through `Query::Job`.
+    pub fn job(&self, id: JobId) -> Result<JobInfo, CliError> {
+        match self.ask(Query::Job { job: id })? {
+            QueryResult::Job(Some(info)) => Ok(info),
+            QueryResult::Job(None) => Err(CliError::Msg(format!("{id} vanished from the queue"))),
+            other => unreachable!("Query::Job always answers with QueryResult::Job, got {other:?}"),
+        }
+    }
+
+    /// Queue `submission` under `conflict`, and answer with the id the wire
+    /// reported.
+    fn submit(
+        &mut self,
+        submission: JobSubmission,
+        conflict: ConflictPolicy,
+    ) -> Result<JobId, CliError> {
+        match self.send(Command::SubmitJob {
+            submission,
+            conflict,
+            error: helm_api::ErrorPolicy::Continue,
+        })? {
+            Some(QueryResult::JobQueued(id)) => Ok(id),
+            other => unreachable!("SubmitJob always answers with the queued id, got {other:?}"),
+        }
+    }
+
+    /// Submit, and wait for the outcome if asked to.
+    fn run(
+        &mut self,
+        submission: JobSubmission,
+        conflict: ConflictPolicy,
+        wait: bool,
+    ) -> Result<JobId, CliError> {
+        let id = self.submit(submission, conflict)?;
+        if wait {
+            self.settle(id)?;
+        }
+        Ok(id)
+    }
+
+    /// Block until `id` stops moving on its own, then turn its outcome into an
+    /// exit status (task 10.6).
+    ///
+    /// A job that recorded a failure, one that was cancelled or failed
+    /// outright, and one that stopped short of finishing (paused, or parked on
+    /// a collision nobody answered) are all errors, so a script can depend on
+    /// the result rather than on having read the output. A job that only
+    /// *skipped* items is not: the caller asked for that, and
+    /// [`JobInfo::is_clean_outcome`] makes the argument in full. It still says how many
+    /// were skipped, because a caller who cannot tell would report a full copy.
+    pub fn settle(&self, id: JobId) -> Result<(), CliError> {
+        let info = self.wait_for_settled(id)?;
+        if info.is_clean_outcome() {
+            if info.skipped > 0 {
+                // Zero exit, but never silently: the caller asked for the
+                // skips, and still gets to hear how many there were.
+                eprintln!("{id} skipped {} item(s)", info.skipped);
+            }
+            return Ok(());
+        }
+        let mut detail = format!("{id} ended {:?}", info.state);
+        let window = self.errors(id, 0, SETTLE_FAILURE_WINDOW)?;
+        for failure in &window.errors {
             detail.push_str(&format!(
-                "\n  … and {} more",
-                window.total - window.failures.len() as u64
+                "\n  {}: {}",
+                failure.path.as_str(),
+                failure.reason
             ));
         }
+        if window.total > window.errors.len() as u64 {
+            detail.push_str(&format!(
+                "\n  … and {} more",
+                window.total - window.errors.len() as u64
+            ));
+        }
+        if info.state == JobState::AwaitingDecision {
+            detail.push_str(
+                "\n  the job is waiting for a conflict decision — resolve it with \
+                 `helm-cli queue resolve`, or submit with --on-conflict",
+            );
+        }
+        Err(CliError::Msg(detail))
     }
-    if state == helm_api::JobState::AwaitingDecision {
-        detail.push_str(
-            "\n  the job is waiting for a conflict decision — resolve it with \
-             `helm-cli queue resolve`, or submit with --on-conflict",
-        );
+
+    /// Wait for `id` to reach a state it will not leave on its own, by
+    /// **blocking on the event stream and re-reading the job**.
+    ///
+    /// # Why not `Engine::wait`
+    ///
+    /// `helm_ops::Engine::wait` blocks on a condition variable inside the
+    /// engine, which is an in-process handle with no wire equivalent: it
+    /// cannot cross a socket, and ADR-0004 forbids a surface whose meaning
+    /// depends on being in the same process. The transport-neutral shape is
+    /// the one the architecture already commits to — an event is an
+    /// *invalidation*, and `Query::Job` says where the job actually is. So
+    /// this subscribes first, then queries, then waits for the next
+    /// `Event::JobUpdated` and queries again. Subscribing before the first
+    /// read is what closes the window: a job that settles in between is seen
+    /// by the query, and one that settles after is announced to a subscription
+    /// that already exists.
+    ///
+    /// The subscription is pumped on a thread of its own because
+    /// `EventSubscription::recv` has no timeout, and an unbounded block on an
+    /// event that never comes is a hang rather than a wait. Forwarding it onto
+    /// a channel this thread can wait on with [`JOB_EVENT_BACKSTOP`] keeps the
+    /// wake-up event-driven while making a lost event cost a quarter second
+    /// rather than the whole process.
+    ///
+    /// "Stops moving on its own" is three states, not one, and matches
+    /// `Engine::wait` exactly: terminal, `Paused`, and `AwaitingDecision` —
+    /// the last two never settle without the caller doing something, and
+    /// waiting forever on a job that is waiting for *you* is a hang.
+    fn wait_for_settled(&self, id: JobId) -> Result<JobInfo, CliError> {
+        let events = self.ws.subscribe();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            while let Some(tagged) = events.recv() {
+                let ours = matches!(
+                    to_api_event(tagged),
+                    Some(Event::JobUpdated { job, .. }) if job == id
+                );
+                if ours && tx.send(()).is_err() {
+                    // Nobody is waiting any more.
+                    return;
+                }
+            }
+        });
+
+        loop {
+            let info = self.job(id)?;
+            if self
+                .abort_after_bytes
+                .is_some_and(|at| info.progress.bytes_done >= at)
+            {
+                // The simulated crash (`ABORT_AFTER_BYTES_ENV`). Nothing is
+                // flushed, no destructor runs, and the write the engine's
+                // worker has open on another thread is left exactly where it
+                // was — which is the only state that produces the orphan
+                // recovery has to clean up.
+                //
+                // Deliberately here rather than on a timer, and deliberately
+                // after a *read of the job's own progress*: the job announces
+                // its bytes on byte thresholds, so this lands at the same point
+                // of the same item on every machine.
+                std::process::abort();
+            }
+            if info.state.is_terminal()
+                || info.state == JobState::Paused
+                || info.state == JobState::AwaitingDecision
+            {
+                return Ok(info);
+            }
+            match rx.recv_timeout(JOB_EVENT_BACKSTOP) {
+                // Woken by the job, or by the backstop: either way, re-read.
+                Ok(()) | Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                // The pump is gone, so no event will ever arrive again. Keep
+                // re-reading at the backstop's pace rather than spinning: the
+                // job is still running even if nothing is announcing it.
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                    std::thread::sleep(JOB_EVENT_BACKSTOP);
+                }
+            }
+        }
     }
-    Err(CliError::Msg(detail))
+
+    /// A bounded window over one job's recorded failures.
+    fn errors(
+        &self,
+        id: JobId,
+        offset: u64,
+        len: u32,
+    ) -> Result<helm_api::JobErrorWindow, CliError> {
+        match self.ask(Query::JobErrors {
+            job: id,
+            offset,
+            len,
+        })? {
+            QueryResult::JobErrors(window) => Ok(window),
+            other => unreachable!(
+                "Query::JobErrors always answers with QueryResult::JobErrors, got {other:?}"
+            ),
+        }
+    }
+
+    /// Copy `sources` into the directory `destination`, as one job.
+    ///
+    /// Answers with the job's id whether or not it waited, so a caller that
+    /// did not wait can name it later.
+    pub fn submit_copy(
+        &mut self,
+        sources: &[PathBuf],
+        destination: &Path,
+        conflict: ConflictPolicy,
+        wait: bool,
+    ) -> Result<JobId, CliError> {
+        let submission = JobSubmission::Copy {
+            sources: wire_paths(sources)?,
+            destination: wire_path(destination)?,
+        };
+        self.run(submission, conflict, wait)
+    }
+
+    /// Move `sources` into the directory `destination`, as one job.
+    pub fn submit_move(
+        &mut self,
+        sources: &[PathBuf],
+        destination: &Path,
+        conflict: ConflictPolicy,
+        wait: bool,
+    ) -> Result<JobId, CliError> {
+        let submission = JobSubmission::Move {
+            sources: wire_paths(sources)?,
+            destination: wire_path(destination)?,
+        };
+        self.run(submission, conflict, wait)
+    }
+
+    /// Create one directory, as a job.
+    pub fn submit_mkdir(&mut self, path: &Path, wait: bool) -> Result<JobId, CliError> {
+        let submission = JobSubmission::Mkdir {
+            path: wire_path(path)?,
+        };
+        self.run(submission, ConflictPolicy::Fail, wait)
+    }
+
+    /// Delete one path, as a job.
+    pub fn submit_delete(
+        &mut self,
+        path: &Path,
+        recursive: bool,
+        wait: bool,
+    ) -> Result<JobId, CliError> {
+        let submission = JobSubmission::Delete {
+            targets: vec![wire_path(path)?],
+            recursive,
+        };
+        self.run(submission, ConflictPolicy::Fail, wait)
+            .map_err(|err| {
+                // The one refusal a user hits routinely, and the one where naming
+                // the remedy saves a round trip.
+                let text = err.to_string();
+                if text.contains("not empty") {
+                    CliError::Msg(format!(
+                        "{text} — pass --recursive to delete it and everything beneath it"
+                    ))
+                } else {
+                    err
+                }
+            })
+    }
+
+    /// Move `from` to `to` within one provider, as a job.
+    pub fn submit_rename(
+        &mut self,
+        from: &Path,
+        to: &Path,
+        overwrite: bool,
+        wait: bool,
+    ) -> Result<JobId, CliError> {
+        let submission = JobSubmission::Rename {
+            from: wire_path(from)?,
+            to: wire_path(to)?,
+        };
+        let conflict = if overwrite {
+            ConflictPolicy::Overwrite
+        } else {
+            ConflictPolicy::Fail
+        };
+        self.run(submission, conflict, wait).map_err(|err| {
+            let text = err.to_string();
+            if text.contains("already exists") {
+                CliError::Msg(format!("{text} — pass --overwrite to replace it"))
+            } else {
+                err
+            }
+        })
+    }
+
+    /// Every job the queue holds, one [`job_line`] each.
+    pub fn list_jobs(&self) -> Result<String, CliError> {
+        let jobs = match self.ask(Query::Jobs)? {
+            QueryResult::Jobs(jobs) => jobs,
+            other => {
+                unreachable!("Query::Jobs always answers with QueryResult::Jobs, got {other:?}")
+            }
+        };
+        Ok(jobs.iter().map(job_line).collect())
+    }
+
+    /// One job in full: its line, the collision it is parked on if any, and a
+    /// bounded window of its recorded failures.
+    pub fn show(&self, id: JobId) -> Result<String, CliError> {
+        let info = self.job(id)?;
+        let mut out = job_line(&info);
+        if let Some(conflict) = &info.parked_on {
+            out.push_str(&format!(
+                "conflict target={} existing_is_dir={} existing_size={}\n",
+                conflict.target.as_str(),
+                conflict.existing_is_dir,
+                conflict.existing_size
+            ));
+        }
+        let window = self.errors(id, 0, SETTLE_FAILURE_WINDOW)?;
+        for failure in &window.errors {
+            out.push_str(&format!(
+                "failure path={} reason={}\n",
+                failure.path.as_str(),
+                failure.reason
+            ));
+        }
+        if window.total > window.errors.len() as u64 {
+            out.push_str(&format!(
+                "failures_not_shown={}\n",
+                window.total - window.errors.len() as u64
+            ));
+        }
+        Ok(out)
+    }
+
+    /// Ask a job this session is running to stop at the next item boundary,
+    /// and answer with what the job says about itself afterwards.
+    ///
+    /// The answer is a fresh `Query::Job`, never the command's own return
+    /// value: a subcommand that printed "paused" because a command was
+    /// accepted would be reporting its own request back to itself.
+    ///
+    /// # Why this refuses a queued job, where `cancel` does not
+    ///
+    /// A pause is a flag on a live job, and it is deliberately **not**
+    /// durable: `helm_ops`'s recovery puts every non-terminal job back as
+    /// `Queued`, so a paused job cannot survive a restart and is not supposed
+    /// to — "paused" describes a worker that is holding station, and after a
+    /// restart there is no worker. `Cancelled` is the opposite: terminal, and
+    /// journalled, so `queue cancel` means the same thing in the next process
+    /// as in this one.
+    ///
+    /// That leaves one bad case, and it is the one this rejects. A queue
+    /// reopened from its journal holds `Queued` jobs that nothing in this
+    /// process will ever start (recovery restarts nothing until `queue
+    /// recover --resume`). Sending `PauseJob` for one is accepted by the
+    /// engine, sets a flag on a record no worker will read, and is thrown away
+    /// when the process ends — while this function would go on to print the
+    /// job's state as if it had answered. Refusing says the true thing
+    /// instead, and names what the caller can do that *does* persist.
+    ///
+    /// `Running`, `AwaitingDecision` and `Paused` are all accepted: each names
+    /// a job that is live in this session, including a parked one, whose
+    /// worker reads the flag the moment the collision is answered.
+    pub fn pause(&mut self, id: JobId) -> Result<String, CliError> {
+        let before = self.job(id)?;
+        match before.state {
+            JobState::Running | JobState::AwaitingDecision | JobState::Paused => {}
+            JobState::Queued => {
+                return Err(CliError::Msg(format!(
+                    "{id} is queued, not running, so pausing it here would change nothing that \
+                     outlives this command: a job runs in the invocation that submitted it, and a \
+                     queue reopened from its journal starts nothing until `queue recover \
+                     --resume`. To stop it for good, use `queue cancel`, which is durable."
+                )));
+            }
+            terminal => {
+                return Err(CliError::Msg(format!(
+                    "{id} already ended {terminal:?}, so there is nothing to pause"
+                )));
+            }
+        }
+        self.send(Command::PauseJob { job: id })?;
+        self.show(id)
+    }
+
+    /// Let a paused job continue, and answer with its state afterwards.
+    pub fn resume(&mut self, id: JobId) -> Result<String, CliError> {
+        self.send(Command::ResumeJob { job: id })?;
+        self.show(id)
+    }
+
+    /// Stop a job for good, and answer with its state afterwards.
+    pub fn cancel(&mut self, id: JobId) -> Result<String, CliError> {
+        self.send(Command::CancelJob { job: id })?;
+        self.show(id)
+    }
+
+    /// Settle the collision a job is parked on, and answer with its state
+    /// afterwards.
+    pub fn resolve(
+        &mut self,
+        id: JobId,
+        decision: ConflictDecision,
+        apply_to_all: bool,
+    ) -> Result<String, CliError> {
+        self.send(Command::ResolveConflict {
+            job: id,
+            decision,
+            apply_to_all,
+        })?;
+        self.show(id)
+    }
+
+    /// Report what a killed process left behind, and optionally restart it.
+    ///
+    /// The rollback already happened: `Engine::open` discards the staging
+    /// artefacts a killed process left before any worker starts, so by the
+    /// time this runs there is nothing partial on disk to report. What is left
+    /// is the jobs that came back unfinished, and this prints those.
+    ///
+    /// `resume` reaches `Engine::resume_recovered` directly, and that is the
+    /// one act in this file with no wire representation. It is not a job
+    /// command — there is no `Command::` for "start what recovery put back",
+    /// because it is a property of *opening* a queue rather than of any job in
+    /// it, and `resume_recovered` is deliberately separate from `Engine::open`
+    /// precisely so a caller can look before work begins.
+    ///
+    /// # Why `--resume` waits
+    ///
+    /// It used to start the workers and return. That was worse than useless:
+    /// the process then ended, `Engine::drop` asks every job to stop, and the
+    /// job recovery had just put back was journalled **`Cancelled`** — terminal,
+    /// so `recover` would never report it again and the interrupted copy could
+    /// never be finished. A subcommand documented as "`--resume` is what
+    /// restarts them" reported success while making the work unrecoverable.
+    ///
+    /// So a resumed job is waited for exactly as `--wait` waits for one it
+    /// submitted, through [`Self::settle`]: the queue is not a daemon, and the
+    /// only process that can run this work is the one that asked for it. The
+    /// exit status is that of the first resumed job that did not end cleanly —
+    /// including a job that stopped parked on a collision, which `settle`
+    /// reports with the `queue resolve` remedy attached.
+    pub fn recover(&mut self, resume: bool) -> Result<String, CliError> {
+        let jobs = match self.ask(Query::Jobs)? {
+            QueryResult::Jobs(jobs) => jobs,
+            other => {
+                unreachable!("Query::Jobs always answers with QueryResult::Jobs, got {other:?}")
+            }
+        };
+        let interrupted: Vec<&JobInfo> = jobs
+            .iter()
+            .filter(|info| !info.state.is_terminal())
+            .collect();
+        let report: String = interrupted.iter().copied().map(job_line).collect();
+        if resume {
+            // Guarded on there being an engine at all, so a session without one
+            // cannot wait for work nothing will ever start.
+            if let Some(engine) = self.ws.engine() {
+                engine.resume_recovered();
+                // Every one of them, before answering about any of them. A `?`
+                // here would return at the first job that ended badly and leave
+                // the ones behind it running in a process about to end — where
+                // `Engine::drop` cancels them, which is the same bug this
+                // waiting exists to fix, one job over.
+                let mut refusal = None;
+                for info in &interrupted {
+                    if let Err(err) = self.settle(info.id) {
+                        refusal = refusal.or(Some(err));
+                    }
+                }
+                if let Some(err) = refusal {
+                    return Err(err);
+                }
+            }
+        }
+        Ok(report)
+    }
+}
+
+/// One job as a single stable, greppable line — the format `queue list` prints
+/// one of per job and `queue show` opens with.
+///
+/// `key=value`, like `watch`'s `ListingUpdated generation=… total=…`: a shell
+/// can grep it, and every field a caller might branch on is named rather than
+/// positional. State and progress are both on it because the spec's
+/// inspectability scenario asks for both.
+fn job_line(info: &JobInfo) -> String {
+    format!(
+        "job={} verb={} state={:?} items={}/{} bytes={}/{} failures={} skipped={}\n",
+        info.id.get(),
+        info.verb,
+        info.state,
+        info.progress.items_done,
+        info.progress.items_total,
+        info.progress.bytes_done,
+        info.progress.bytes_total,
+        info.failure_count,
+        info.skipped,
+    )
+}
+
+/// The wire form of an OS path, whether or not it exists yet.
+///
+/// Mount-relative, because that is the frame the engine's provider works in
+/// (see [`local_provider_for_cwd`]) — the same `VPath` `mkdir`/`delete`/
+/// `rename` have always submitted, now spelled as the string
+/// [`helm_api::VPathRepr`] carries. Lossy for a path segment that is not UTF-8,
+/// which is a property of the wire itself rather than of this function:
+/// `VPathRepr` is a `String`, so a non-UTF-8 name cannot cross it faithfully in
+/// any frontend.
+fn wire_path(os_path: &Path) -> Result<VPathRepr, CliError> {
+    let (_, vpath) = resolve_write_target(os_path)?;
+    Ok(VPathRepr::from(vpath.display()))
+}
+
+/// [`wire_path`] for a list, failing on the first path that cannot be
+/// resolved.
+fn wire_paths(os_paths: &[PathBuf]) -> Result<Vec<VPathRepr>, CliError> {
+    os_paths.iter().map(|path| wire_path(path)).collect()
+}
+
+/// Split `cp`-shaped positionals into the sources and the destination.
+///
+/// `clap` guarantees at least two (`num_args = 2..`), so the only failure this
+/// can report is a programming error rather than a user one.
+fn split_destination(paths: &[PathBuf]) -> Result<(&[PathBuf], &Path), CliError> {
+    match paths.split_last() {
+        Some((destination, sources)) if !sources.is_empty() => Ok((sources, destination)),
+        _ => Err(CliError::Msg(
+            "expected one or more sources followed by a destination directory".to_owned(),
+        )),
+    }
+}
+
+/// What a submitting subcommand prints.
+///
+/// Nothing when it waited — the exit status is the answer, and a script that
+/// waited already knows what happened. The job's id when it did not, so the
+/// caller can name it to `queue show` afterwards.
+fn queued_line(id: JobId, waited: bool) -> String {
+    if waited {
+        String::new()
+    } else {
+        format!("{}\n", id.get())
+    }
+}
+
+/// Copy `sources` into the directory `destination` (`helm-cli copy`).
+pub fn run_copy(
+    sources: &[PathBuf],
+    destination: &Path,
+    conflict: ConflictPolicy,
+    queue: QueueOptions<'_>,
+) -> Result<String, CliError> {
+    let mut session = QueueSession::open(queue.location)?;
+    let wait = queue.waits();
+    let id = session.submit_copy(sources, destination, conflict, wait)?;
+    Ok(queued_line(id, wait))
+}
+
+/// Move `sources` into the directory `destination` (`helm-cli move`).
+pub fn run_move(
+    sources: &[PathBuf],
+    destination: &Path,
+    conflict: ConflictPolicy,
+    queue: QueueOptions<'_>,
+) -> Result<String, CliError> {
+    let mut session = QueueSession::open(queue.location)?;
+    let wait = queue.waits();
+    let id = session.submit_move(sources, destination, conflict, wait)?;
+    Ok(queued_line(id, wait))
+}
+
+/// Create one directory (`helm-cli mkdir`), on the queue `queue` names.
+pub fn run_mkdir_queued(path: &Path, queue: QueueOptions<'_>) -> Result<String, CliError> {
+    let mut session = QueueSession::open(queue.location)?;
+    let wait = queue.waits();
+    let id = session.submit_mkdir(path, wait)?;
+    Ok(queued_line(id, wait))
+}
+
+/// Delete one path (`helm-cli delete`), on the queue `queue` names.
+pub fn run_delete_queued(
+    path: &Path,
+    recursive: bool,
+    queue: QueueOptions<'_>,
+) -> Result<String, CliError> {
+    let mut session = QueueSession::open(queue.location)?;
+    let wait = queue.waits();
+    let id = session.submit_delete(path, recursive, wait)?;
+    Ok(queued_line(id, wait))
+}
+
+/// Move `from` to `to` (`helm-cli rename`), on the queue `queue` names.
+pub fn run_rename_queued(
+    from: &Path,
+    to: &Path,
+    overwrite: bool,
+    queue: QueueOptions<'_>,
+) -> Result<String, CliError> {
+    let mut session = QueueSession::open(queue.location)?;
+    let wait = queue.waits();
+    let id = session.submit_rename(from, to, overwrite, wait)?;
+    Ok(queued_line(id, wait))
+}
+
+/// Run one `helm-cli queue` subcommand against the queue it names.
+pub fn run_queue(action: QueueAction) -> Result<String, CliError> {
+    match action {
+        QueueAction::List { at } => QueueSession::open(Some(&at.queue))?.list_jobs(),
+        QueueAction::Show { job, at } => QueueSession::open(Some(&at.queue))?.show(JobId::new(job)),
+        QueueAction::Pause { job, at } => {
+            QueueSession::open(Some(&at.queue))?.pause(JobId::new(job))
+        }
+        QueueAction::Resume { job, at } => {
+            QueueSession::open(Some(&at.queue))?.resume(JobId::new(job))
+        }
+        QueueAction::Cancel { job, at } => {
+            QueueSession::open(Some(&at.queue))?.cancel(JobId::new(job))
+        }
+        QueueAction::Resolve {
+            job,
+            decision,
+            all,
+            at,
+        } => QueueSession::open(Some(&at.queue))?.resolve(JobId::new(job), decision.into(), all),
+        QueueAction::Recover { resume, at } => QueueSession::open(Some(&at.queue))?.recover(resume),
+    }
 }
 
 /// A `LocalProvider` rooted where `MountTable::platform_local` puts it.
@@ -1845,4 +3080,91 @@ fn local_provider_for_cwd() -> Result<Arc<dyn VfsProvider + Send + Sync>, CliErr
         .resolve(&vpath)
         .map(|(provider, _)| provider)
         .map_err(|err| CliError::Path(err.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Task 10.7, asserted where the decision is actually made: at the parse
+    /// layer, on the real `clap` command, with the flag genuinely absent.
+    ///
+    /// In-crate rather than in `tests/` because an integration test cannot see
+    /// `clap` (a dependency of this crate, not of its test targets), and
+    /// asserting a constant instead would pin a value rather than the
+    /// behaviour — the parser could stop using it and nothing would notice.
+    #[test]
+    fn an_omitted_on_conflict_parses_as_fail_for_copy_and_move() {
+        for verb in ["copy", "move"] {
+            let cli = Cli::try_parse_from(["helm-cli", verb, "src", "dst"])
+                .unwrap_or_else(|err| panic!("`{verb} src dst` must parse: {err}"));
+            let policy = match cli.command {
+                Commands::Copy { on_conflict, .. } | Commands::MoveCmd { on_conflict, .. } => {
+                    ConflictPolicy::from(on_conflict)
+                }
+                other => panic!("`{verb}` parsed as {other:?}"),
+            };
+            assert_eq!(
+                policy,
+                ConflictPolicy::Fail,
+                "`{verb}` with no --on-conflict must fail the item rather than \
+                 overwrite, skip, or park"
+            );
+        }
+    }
+
+    /// The flag is still honoured when it is given — otherwise the default
+    /// above could be the only thing the parser can produce.
+    #[test]
+    fn an_explicit_on_conflict_reaches_the_parsed_command() {
+        let cli = Cli::try_parse_from(["helm-cli", "copy", "--on-conflict", "skip", "a", "b"])
+            .expect("`--on-conflict skip` must parse");
+        match cli.command {
+            Commands::Copy { on_conflict, .. } => {
+                assert_eq!(ConflictPolicy::from(on_conflict), ConflictPolicy::Skip);
+            }
+            other => panic!("parsed as {other:?}"),
+        }
+    }
+
+    /// `--queue` and `--wait` are additive: every `mkdir`/`delete`/`rename`
+    /// invocation that worked before still parses to the same behaviour
+    /// (task 10.1's promise), and the queue flags are simply absent.
+    #[test]
+    fn the_write_subcommands_keep_parsing_exactly_as_they_did() {
+        let cli = Cli::try_parse_from(["helm-cli", "delete", "--recursive", "tree"])
+            .expect("the pre-10.8 spelling must still parse");
+        match cli.command {
+            Commands::Delete {
+                path,
+                recursive,
+                queue,
+            } => {
+                assert_eq!(path, PathBuf::from("tree"));
+                assert!(recursive);
+                assert!(queue.queue.is_none(), "no --queue means an ephemeral one");
+                assert!(!queue.wait);
+                assert!(
+                    queue.options().waits(),
+                    "and an ephemeral queue is always waited for, since nothing \
+                     survives the process to run the job afterwards"
+                );
+            }
+            other => panic!("parsed as {other:?}"),
+        }
+    }
+
+    /// `queue list --queue DIR` — the flag after the subcommand, which is how
+    /// `e2e.json` spells it.
+    #[test]
+    fn a_queue_subcommand_takes_its_location_after_the_verb() {
+        let cli = Cli::try_parse_from(["helm-cli", "queue", "list", "--queue", "/tmp/q"])
+            .expect("`queue list --queue DIR` must parse");
+        match cli.command {
+            Commands::Queue {
+                action: QueueAction::List { at },
+            } => assert_eq!(at.queue, PathBuf::from("/tmp/q")),
+            other => panic!("parsed as {other:?}"),
+        }
+    }
 }

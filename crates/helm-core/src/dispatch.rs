@@ -41,8 +41,12 @@
 //! workspace exists, or `helm-cli commands list`/`keymap resolve`) can call
 //! `handle_query` with `None` rather than being forced to fabricate a real,
 //! directory-watching `Workspace` it would never otherwise need — see
-//! [`handle_query_core`]'s `Query::ListWindow`/`Workspace`/`Hotlist` arms,
-//! which reject `None` with [`CoreError::NoWorkspace`]. [`handle_command`]
+//! [`handle_query_core`]'s `Query::ListWindow`/`Workspace`/`Hotlist`/
+//! `Jobs`/`Job`/`JobErrors` arms, which reject `None` with
+//! [`CoreError::NoWorkspace`]. The three job queries are on that list because
+//! the queue they read hangs off the workspace ([`Workspace::engine`]): with
+//! no workspace there is no engine to ask, and answering an empty queue would
+//! be indistinguishable from a real one holding nothing. [`handle_command`]
 //! has no such split: every `Command` variant genuinely acts on a live
 //! workspace, so it keeps its plain `&mut Workspace` parameter.
 //!
@@ -56,10 +60,11 @@
 
 use helm_api::{
     ApiError, Category as ApiCategory, ChordResolution as ApiChordResolution, Command, CommandInfo,
-    Event, HotlistEntry, PaneSide, PaneSnapshot, Query, QueryResult,
-    SortDirection as ApiSortDirection, SortKey as ApiSortKey, TabSnapshot, WorkspaceSnapshot,
+    Event, HotlistEntry, JobConflict, JobError, JobErrorWindow, JobInfo, JobProgress,
+    JobSubmission, PaneSide, PaneSnapshot, Query, QueryResult, SortDirection as ApiSortDirection,
+    SortKey as ApiSortKey, TabSnapshot, VPathRepr, WorkspaceSnapshot,
 };
-use helm_vfs::VPath;
+use helm_vfs::{FileType, VPath};
 
 use crate::command::{Category as CoreCategory, Registry};
 use crate::error::{CoreError, Result};
@@ -150,11 +155,27 @@ fn to_api_category(category: CoreCategory) -> ApiCategory {
 ///   id with no handler attached, or arguments that don't fit all surface as
 ///   the same typed [`CoreError`] `Registry::dispatch` already returns,
 ///   converted to [`ApiError`] like every other failure here.
+/// - The five job commands act on the workspace's attached queue
+///   ([`Workspace::engine`]), which is where [`CoreError::NoEngine`] is now
+///   raised: when there is no engine, not merely because the command names a
+///   job (Task 9.12).
+///
+/// # Why a command can answer
+/// `Option<QueryResult>` rather than `()`: `SubmitJob` answers
+/// [`QueryResult::JobQueued`], naming the job it queued. That is unusual and
+/// deliberate — helm-api's own doc comment on the variant makes the argument
+/// ("a caller that could not learn the id would have to guess which of the
+/// queue's jobs was its own"), and the shape was pinned into the v3 schema
+/// snapshot before this signature caught up with it. Every other command
+/// answers `None`, which is the honest shape for "this changed something and
+/// has nothing to report"; a `CommandOutcome` enum of its own would strand
+/// `JobQueued` as dead wire and cost a second snapshot bump for no new
+/// information.
 pub fn handle_command(
     workspace: &mut Workspace,
     registry: &Registry<Workspace>,
     cmd: Command,
-) -> std::result::Result<(), ApiError> {
+) -> std::result::Result<Option<QueryResult>, ApiError> {
     handle_command_core(workspace, registry, cmd).map_err(ApiError::from)
 }
 
@@ -164,28 +185,108 @@ fn handle_command_core(
     workspace: &mut Workspace,
     registry: &Registry<Workspace>,
     cmd: Command,
-) -> Result<()> {
+) -> Result<Option<QueryResult>> {
     match cmd {
         Command::Navigate { path } => {
             let target = VPath::parse(path.as_str())?;
-            workspace.navigate(workspace.active_side(), target)
+            workspace.navigate(workspace.active_side(), target)?;
+            Ok(None)
         }
         Command::SetSort { key, direction } => {
             workspace.set_sort(to_core_sort_key(key), to_core_sort_direction(direction));
-            Ok(())
+            Ok(None)
         }
-        Command::SetFilter { pattern } => workspace.quick_filter(&pattern),
-        Command::Execute { id, args } => registry.dispatch(workspace, &id, args),
+        Command::SetFilter { pattern } => {
+            workspace.quick_filter(&pattern)?;
+            Ok(None)
+        }
+        Command::Execute { id, args } => {
+            registry.dispatch(workspace, &id, args)?;
+            Ok(None)
+        }
 
-        // The job surface exists on the wire before the workspace holds an
-        // engine to answer it with. Refused explicitly rather than accepted
-        // and dropped: a caller that submitted a copy and got `Ok` back would
-        // have every reason to believe files were moving.
-        Command::SubmitJob { .. }
-        | Command::PauseJob { .. }
-        | Command::ResumeJob { .. }
-        | Command::CancelJob { .. }
-        | Command::ResolveConflict { .. } => Err(CoreError::NoEngine),
+        // The job surface is answered from the attached queue. `NoEngine` is
+        // still the answer — but for the one workspace that genuinely has no
+        // engine, not for every workspace (Task 9.12 closing FINDING-4).
+        // Refused explicitly rather than accepted and dropped: a caller that
+        // submitted a copy and got `Ok` back would have every reason to
+        // believe files were moving.
+        Command::SubmitJob {
+            submission,
+            conflict,
+            error,
+        } => {
+            // The caller's conflict policy is carried through verbatim and is
+            // never defaulted — `ConflictPolicy` deliberately has no
+            // `Default`, because `ARCHITECTURE.md` §5.4's "a job never
+            // silently overwrites" is exactly what a default erodes (8.8).
+            let request = to_job_request(submission)?;
+            let spec = helm_ops::JobSpec::new(request, conflict).with_error_policy(error);
+            let id = engine(workspace)?.submit(spec).map_err(from_ops)?;
+            Ok(Some(QueryResult::JobQueued(id)))
+        }
+        Command::PauseJob { job } => {
+            engine(workspace)?.pause(job).map_err(from_ops)?;
+            Ok(None)
+        }
+        Command::ResumeJob { job } => {
+            engine(workspace)?.resume(job).map_err(from_ops)?;
+            Ok(None)
+        }
+        Command::CancelJob { job } => {
+            engine(workspace)?.cancel(job).map_err(from_ops)?;
+            Ok(None)
+        }
+        Command::ResolveConflict {
+            job,
+            decision,
+            apply_to_all,
+        } => {
+            // `apply_to_all` arrives already defaulted to `false` by serde
+            // when omitted, and is forwarded as it stands: an omitted flag
+            // means *this one*, never *all of them* (8.8).
+            engine(workspace)?
+                .resolve_conflict(job, decision, apply_to_all)
+                .map_err(from_ops)?;
+            Ok(None)
+        }
+    }
+}
+
+/// The queue a job command or query is answered from.
+///
+/// [`CoreError::NoEngine`] when the workspace holds none — the refusal 8.7
+/// bought, now narrowed to the case it was always about.
+fn engine(workspace: &Workspace) -> Result<&std::sync::Arc<helm_ops::Engine>> {
+    workspace.engine().ok_or(CoreError::NoEngine)
+}
+
+/// An engine refusal, as this crate's error.
+///
+/// Two arms, not one. A [`helm_ops::OpsError::Vfs`] is a *filesystem* failure
+/// that happened to be noticed by the queue, and it stays one: unwrapped into
+/// [`CoreError::Vfs`], it reaches the wire as `ApiErrorKind::Vfs` carrying the
+/// failing path in `target`, exactly like every other VFS failure — where
+/// stringifying it would have delivered `kind: Ops, target: null` and left a
+/// frontend parsing prose for the path. That is precisely the collapse this
+/// crate's error policy forbids ("map them faithfully, do not collapse
+/// everything into one stringly variant" — see [`crate::error`]'s `classify`).
+///
+/// Everything else — [`helm_ops::OpsError::InvalidRequest`],
+/// [`helm_ops::OpsError::Journal`] — is about the queue rather than about a
+/// path, and becomes [`CoreError::Ops`] with the engine's own message.
+/// `CoreError` cannot simply hold the `OpsError`: it is `Clone + PartialEq`
+/// and `OpsError` is neither.
+///
+/// `pub(crate)`: [`crate::workspace::commands::Workspace::submit_job`] — the
+/// keystroke path onto the same `Engine::submit` — routes through this rather
+/// than defining a second mapping, the same way it reuses
+/// [`to_core_sort_key`]. Two copies of this would be two answers to "what does
+/// a failed copy look like on the wire", differing by which door it came in.
+pub(crate) fn from_ops(err: helm_ops::OpsError) -> CoreError {
+    match err {
+        helm_ops::OpsError::Vfs(inner) => CoreError::Vfs(inner),
+        other => CoreError::Ops(other.to_string()),
     }
 }
 
@@ -235,7 +336,32 @@ fn handle_query_core(
             let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
             Ok(QueryResult::Workspace(workspace_snapshot(workspace)))
         }
-        Query::Jobs | Query::Job { .. } | Query::JobErrors { .. } => Err(CoreError::NoEngine),
+        Query::Jobs => {
+            let engine = engine(workspace.ok_or(CoreError::NoWorkspace)?)?;
+            Ok(QueryResult::Jobs(
+                engine.jobs().iter().map(to_api_job_info).collect(),
+            ))
+        }
+        Query::Job { job } => {
+            let engine = engine(workspace.ok_or(CoreError::NoWorkspace)?)?;
+            // `None` is a successful answer, not an error: the result variant
+            // is an `Option` precisely so a frontend polling a job it has just
+            // cancelled — or one from a queue a restart did not recover — can
+            // learn that it is gone without treating the reply as a failure.
+            Ok(QueryResult::Job(
+                engine.job(job).as_ref().map(to_api_job_info),
+            ))
+        }
+        Query::JobErrors { job, offset, len } => {
+            let engine = engine(workspace.ok_or(CoreError::NoWorkspace)?)?;
+            // An unknown job is refused here rather than answered with an
+            // empty window: `JobErrorWindow` has no way to say "no such job",
+            // and an empty window is what a job that failed nothing answers.
+            let window = engine
+                .failures(job, offset, len)
+                .ok_or_else(|| CoreError::Ops(format!("no such job: {job}")))?;
+            Ok(QueryResult::JobErrors(to_api_job_error_window(&window)))
+        }
         Query::Commands { query } => Ok(QueryResult::Commands(commands_snapshot(
             registry,
             keymap,
@@ -410,6 +536,129 @@ fn hotlist_snapshot(workspace: &Workspace) -> Vec<HotlistEntry> {
             path: entry.path.display().into(),
         })
         .collect()
+}
+
+/// Map a wire [`JobSubmission`] onto the engine's [`helm_ops::JobRequest`].
+///
+/// The only real work is the path type: the wire carries [`VPathRepr`]
+/// (an opaque string, because a socket cannot carry a `VPath`) and the engine
+/// takes parsed [`VPath`]s. A path that does not parse fails here — with the
+/// same typed [`CoreError::Path`] `Command::Navigate` raises — which is
+/// before the job is queued, so a bad submission leaves nothing behind in the
+/// queue to explain.
+fn to_job_request(submission: JobSubmission) -> Result<helm_ops::JobRequest> {
+    Ok(match submission {
+        JobSubmission::Copy {
+            sources,
+            destination,
+        } => helm_ops::JobRequest::Copy {
+            sources: to_vpaths(&sources)?,
+            destination: VPath::parse(destination.as_str())?,
+        },
+        JobSubmission::Move {
+            sources,
+            destination,
+        } => helm_ops::JobRequest::Move {
+            sources: to_vpaths(&sources)?,
+            destination: VPath::parse(destination.as_str())?,
+        },
+        JobSubmission::Delete { targets, recursive } => helm_ops::JobRequest::Delete {
+            targets: to_vpaths(&targets)?,
+            recursive,
+        },
+        JobSubmission::Rename { from, to } => helm_ops::JobRequest::Rename {
+            from: VPath::parse(from.as_str())?,
+            to: VPath::parse(to.as_str())?,
+        },
+        JobSubmission::Mkdir { path } => helm_ops::JobRequest::Mkdir {
+            path: VPath::parse(path.as_str())?,
+        },
+    })
+}
+
+/// Parse every path in a submission's list, failing on the first bad one.
+fn to_vpaths(paths: &[VPathRepr]) -> Result<Vec<VPath>> {
+    paths
+        .iter()
+        .map(|path| VPath::parse(path.as_str()).map_err(CoreError::from))
+        .collect()
+}
+
+/// Map the engine's [`helm_ops::JobSummary`] onto the wire's [`JobInfo`] —
+/// the answer to `Query::Jobs`/`Query::Job`.
+///
+/// Field for field, with two type changes and nothing else: `verb` is a
+/// `&'static str` in the engine (a label it owns) and an owned `String` on the
+/// wire (which cannot borrow), and `parked_on` becomes [`JobConflict`] — see
+/// [`to_api_job_conflict`].
+fn to_api_job_info(summary: &helm_ops::JobSummary) -> JobInfo {
+    JobInfo {
+        id: summary.id,
+        verb: summary.verb.to_owned(),
+        state: summary.state,
+        progress: to_api_job_progress(summary.progress),
+        generation: summary.generation,
+        failure_count: summary.failure_count,
+        skipped: summary.skipped,
+        parked_on: summary
+            .parked_on
+            .as_ref()
+            .map(|(target, collision)| to_api_job_conflict(target, collision)),
+    }
+}
+
+/// The same four counters, on the wire's own struct.
+fn to_api_job_progress(progress: helm_ops::Progress) -> JobProgress {
+    JobProgress {
+        items_done: progress.items_done,
+        items_total: progress.items_total,
+        bytes_done: progress.bytes_done,
+        bytes_total: progress.bytes_total,
+    }
+}
+
+/// Map the parked path plus the engine's [`helm_ops::Collision`] onto the
+/// wire's [`JobConflict`].
+///
+/// The wire narrows [`FileType`] to one bool on purpose — replacing a file and
+/// replacing a directory are not the same decision, and that is the only
+/// distinction a conflict prompt acts on. `FileType::Dir` is the only kind
+/// mapped to `true`, matching [`helm_vfs::Metadata::is_dir`], which documents
+/// the same choice: a symlink pointing at a directory is not a directory. So a
+/// symlink in the way reports `existing_is_dir: false` — true as far as it
+/// goes (it is not a directory, and removing it destroys no contents), but it
+/// is not distinguishable on the wire from an ordinary file. Recorded here
+/// rather than fixed by inventing a third state: the wire shape is pinned by
+/// the v3 snapshot, and widening it is a change with its own argument to make.
+fn to_api_job_conflict(target: &str, collision: &helm_ops::Collision) -> JobConflict {
+    JobConflict {
+        target: VPathRepr::from(target),
+        existing_is_dir: matches!(collision.existing, FileType::Dir),
+        existing_size: collision.size,
+    }
+}
+
+/// Map the engine's [`helm_ops::FailureWindow`] onto the wire's
+/// [`JobErrorWindow`] — the bounded answer to `Query::JobErrors`, with `total`
+/// carried beside the window rather than derived from it (ADR-0002).
+fn to_api_job_error_window(window: &helm_ops::FailureWindow) -> JobErrorWindow {
+    JobErrorWindow {
+        errors: window.failures.iter().map(to_api_job_error).collect(),
+        total: window.total,
+    }
+}
+
+/// One recorded failure, on the wire.
+///
+/// The engine's [`helm_vfs::VfsError`] becomes its rendered message: a
+/// frontend showing a failed item shows text, and the typed variant is not
+/// something `helm-api` carries (its error type is `ApiError`, which describes
+/// a refused *call*, not an item inside a job that continued past it).
+fn to_api_job_error(failure: &helm_ops::ItemFailure) -> JobError {
+    JobError {
+        path: VPathRepr::from(failure.path.as_str()),
+        reason: failure.error.to_string(),
+    }
 }
 
 /// Map a pane/tab-[`TaggedEvent`] onto the wire-level [`Event`] (Task 7.6).
@@ -1182,6 +1431,12 @@ mod dispatch_tests {
     /// other half of the workspace-optional split: `ListWindow`/`Workspace`/
     /// `Hotlist` are meaningless without one, so `handle_query` must not
     /// quietly answer with empty/default data.
+    ///
+    /// The three job queries joined that list in task 9.12: the queue they
+    /// read hangs off the workspace, so with none there is no engine to ask —
+    /// and an empty queue is exactly what a real, idle one answers, which is
+    /// the "quietly answer with default data" failure this test exists to
+    /// stop.
     #[test]
     fn workspace_scoped_queries_reject_a_missing_workspace() {
         let registry = build_registry().expect("registry must build");
@@ -1198,6 +1453,61 @@ mod dispatch_tests {
         let err = handle_query(None, &registry, &keymap, list_window(TabId::new(0), 0, 10))
             .expect_err("Query::ListWindow must require a live workspace");
         assert_eq!(err.kind, ApiErrorKind::NoWorkspace);
+
+        let job = helm_api::JobId::new(1);
+        for query in [
+            Query::Jobs,
+            Query::Job { job },
+            Query::JobErrors {
+                job,
+                offset: 0,
+                len: 10,
+            },
+        ] {
+            let err = handle_query(None, &registry, &keymap, query.clone())
+                .expect_err("a job query must require a live workspace");
+            assert_eq!(err.kind, ApiErrorKind::NoWorkspace, "for {query:?}");
+        }
+    }
+
+    /// Task 9.12: a VFS failure noticed by the queue reaches the wire as a VFS
+    /// failure — `kind: Vfs` with the failing path in `target` — and not as a
+    /// stringly `Ops` a frontend would have to read prose out of.
+    ///
+    /// Asserted on [`from_ops`] directly rather than through a dispatched
+    /// `SubmitJob`, because no engine call reachable from the dispatch layer
+    /// returns [`helm_ops::OpsError::Vfs`] today: `Engine::submit` fails only
+    /// through `plan::scan` (`InvalidRequest`) or the journal (`Journal`), and
+    /// the one producer of the `Vfs` variant — `plan::expand_move`, the
+    /// cross-device move fallback — runs on the worker thread mid-job, where
+    /// its failure becomes an item failure rather than a refused command. So
+    /// the conversion is pinned where it lives; a dispatch-level test would
+    /// have had to fabricate the error anyway, one layer further from the
+    /// thing being checked.
+    #[test]
+    fn an_engine_failure_that_is_really_a_vfs_failure_keeps_its_kind_and_target() {
+        let vfs = from_ops(helm_ops::OpsError::Vfs(helm_vfs::VfsError::NotFound {
+            path: "/src/gone.txt".to_owned(),
+        }));
+        assert!(
+            matches!(vfs, CoreError::Vfs(_)),
+            "a VFS failure must not be flattened into Ops, got {vfs:?}"
+        );
+        let wire = ApiError::from(vfs);
+        assert_eq!(wire.kind, ApiErrorKind::Vfs);
+        assert_eq!(
+            wire.target.as_deref(),
+            Some("/src/gone.txt"),
+            "the failing path must survive onto the wire, not be buried in prose"
+        );
+
+        // The other variants are about the queue, not about a path.
+        let queue = from_ops(helm_ops::OpsError::InvalidRequest {
+            message: "a job needs at least one source".to_owned(),
+        });
+        let wire = ApiError::from(queue);
+        assert_eq!(wire.kind, ApiErrorKind::Ops);
+        assert!(wire.reason.contains("at least one source"));
     }
 
     #[test]

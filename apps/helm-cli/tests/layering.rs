@@ -1,0 +1,684 @@
+//! Where this frontend is allowed to touch `helm-vfs`, pinned as an exact set.
+//!
+//! `docs/core-guide.md` states the rule plainly: **frontends never touch
+//! `helm-vfs`; they send `helm-api` commands and queries.** Before Phase
+//! 3A-ii this CLI broke it for five subcommands, because `helm-core` had no
+//! write path to dispatch to and no engine existed to send a job to. That was
+//! recorded as a deliberate, temporary exception in a comment.
+//!
+//! The engine landed, `mkdir`/`delete`/`rename` went through it, and the
+//! exception is now **narrowed rather than closed**: `write` and `read` stay
+//! on the provider on purpose, because the engine's vocabulary is copy, move,
+//! delete, rename and mkdir, and "take bytes from stdin and put them in a
+//! file" is none of those — they exist to exercise the *provider's* streaming
+//! contract from a shell, which is what `--fail-after-bytes` is for. The
+//! `--- the operation queue ---` section comment in `src/lib.rs` makes that
+//! argument in full; it is not repeated here.
+//!
+//! # Why an exact set, and why a source scanner
+//!
+//! A narrowed exception decays in one of two directions, and a "the CLI must
+//! not call `helm-vfs`" check would catch neither. It widens when the next
+//! function that needs a byte quietly helps itself to a provider — which a
+//! blanket ban cannot notice, because a blanket ban is red today and would
+//! therefore already have been deleted. And it goes stale when a listed
+//! function stops reaching, leaving an entry that reads like a licence nobody
+//! is using. `assert_eq!` on a sorted set fails in both directions, which is
+//! the whole reason this pins rather than forbids.
+//!
+//! This follows `crates/helm-ops/tests/independence.rs`, the same family of
+//! guard: walk `src/`, strip comments so prose about a rule does not read as
+//! a violation, and pin an exact set behind a message that states the rule
+//! rather than the symptom. It walks the directory instead of naming
+//! `lib.rs`, for that file's stated reason — a guard naming files one at a
+//! time silently stops covering the file added after it was written.
+//!
+//! # Two kinds of reach, kept apart
+//!
+//! Resolving an OS path to a provider is not the same act as calling one.
+//! `resolve_write_target` hands back an `Arc<dyn VfsProvider>` and touches
+//! nothing; `run_write` calls `.write(…)` and moves bytes. Collapsing the two
+//! would either licence every resolver to write, or make handing a provider
+//! to `helm_ops::Engine::open` look like a breach when it is precisely the
+//! layered path. So the pinned set records both acts, says which is which,
+//! and lets them move independently.
+//!
+//! # Features are not a hiding place
+//!
+//! `src/lib.rs` carries `#[cfg(feature = "dev-fixtures")]` items
+//! (`resolve_local_path`, `measure_bench_sample`, `run_ls_fake`, `run_bench`).
+//! A source scanner sees them whatever the feature flags say, and that is
+//! deliberate: reach that exists only in a dev build is still reach, and
+//! `bench` in particular is *supposed* to sit below the dispatch layer
+//! because it measures the engine's raw cost rather than the CLI's wiring.
+//! The two dev-fixtures functions that resolve a provider are listed below
+//! like any other, so the feature never becomes somewhere reach accumulates
+//! unread.
+
+#![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+// ------------------------------------------------------------- the rule ---
+
+/// Driving a provider: moving bytes, making a directory, asking a real
+/// filesystem a question. The act the layering rule is about.
+const CALLS: &str = "calls a provider method";
+
+/// Turning an OS path into a provider and giving it to something layered —
+/// `helm_ops::Engine`, `Workspace`, `ListingSession`. No filesystem is
+/// touched by the act itself; somebody else does the touching, through the
+/// layer that owns it.
+const HANDS_ON: &str = "resolves a provider and hands it on";
+
+/// Every function in `src/` that names a `helm-vfs` provider, and which of
+/// the two acts it performs. Nothing else may name one.
+///
+/// "Names one" is the exact scope, and [`PROVIDER_HANDOFF`] argues for it:
+/// functions that merely receive a provider from a resolver listed here and
+/// forward it — `open_engine`, `run_bench` — are deliberately absent.
+///
+/// The reason each entry is here is on the line above it. A reason that has
+/// stopped being true is a bug in this list, not a detail.
+const ALLOWED: &[(&str, &str)] = &[
+    // Resolves the working directory into a provider for the operation
+    // engine's journal-backed queue — the layered path itself, and the only
+    // one `mkdir`/`delete`/`rename` take.
+    ("lib.rs::local_provider_for_cwd", HANDS_ON),
+    // Names `VfsProvider` in its signature: `bench` measures the listing
+    // engine's raw cost against a bare `ListingSession`, deliberately below
+    // dispatch, and this is the frame that hands it over (`dev-fixtures`
+    // only).
+    ("lib.rs::measure_bench_sample", HANDS_ON),
+    // Builds the `MountTable` a `Workspace` needs; the workspace, not this
+    // function, decides what is ever read.
+    ("lib.rs::open_workspace_pair", HANDS_ON),
+    // `bench`'s path resolution, split from `resolve_write_target` because
+    // `bench` lists an existing tree rather than creating anything
+    // (`dev-fixtures` only).
+    ("lib.rs::resolve_local_path", HANDS_ON),
+    // The one resolver on the write side: it resolves a path that may not
+    // exist yet, via its parent. `mkdir`/`delete`/`rename` use it for the
+    // `VPath` alone and discard the provider — see their bodies.
+    ("lib.rs::resolve_write_target", HANDS_ON),
+    // The narrowed exception, half one: `helm-cli read` exists to read back
+    // what `write` published, at the same layer, so a shell test of the
+    // provider's streaming contract does not have to trust a second path.
+    ("lib.rs::run_read", CALLS),
+    // The narrowed exception, half two: `helm-cli write` streams stdin into a
+    // file to exercise the provider's write contract — atomic publish,
+    // abandonment mid-stream (`--fail-after-bytes`). Not an operation the
+    // engine has a vocabulary for; see `--- the operation queue ---` in
+    // src/lib.rs.
+    ("lib.rs::run_write", CALLS),
+];
+
+/// Methods on `VfsProvider` distinctive enough to recognise on sight,
+/// whatever the receiver is called.
+///
+/// `read` and `write` are deliberately **not** here: `std::io::Read`/`Write`
+/// and every lock in the standard library spell them the same way, and
+/// `run_drives` really does call `.read()` on a drive cache. Matching them
+/// bare would put functions in the pinned set that never saw a provider, and
+/// an allow-list padded with innocents stops being read.
+///
+/// So the two methods the narrowed exception is *entirely about* are the two
+/// this list cannot check, and heuristics do not close that gap: they are
+/// caught here only when the call happens to name [`PROVIDER_VOCABULARY`]
+/// (`fs.write(v, opts())` names none of it) or to sit on a receiver called
+/// `provider` (`self.fs.read(v)` does not). What closes it is
+/// [`READ_WRITE_RECEIVERS`], which pins every receiver in `src/` that is read
+/// from or written to at all — a set, not a sniff test.
+const PROVIDER_METHODS: &[&str] = &[
+    ".list(",
+    ".metadata(",
+    ".mkdir(",
+    ".delete(",
+    ".rename(",
+    ".watch(",
+    ".capabilities(",
+    ".discard_incomplete(",
+];
+
+/// Types and handle methods that exist only because a provider was called —
+/// the options its methods take and the handles they return. A read or write
+/// through a provider cannot be written without naming one of these, however
+/// the receiver was spelled.
+const PROVIDER_VOCABULARY: &[&str] = &[
+    "WriteOptions",
+    "ListOptions",
+    "DeleteMode",
+    "RenameOptions",
+    "StagingTag",
+    "ReadHandle",
+    "WriteHandle",
+    "ListingStream",
+    "WatchStream",
+    "read_to_end",
+    "read_chunk",
+    "write_chunk",
+];
+
+/// The vocabulary of *obtaining* a provider from `helm-vfs` itself.
+///
+/// This is the exact scope of the [`HANDS_ON`] half, and it is narrower than
+/// "every function that ever holds a provider": it pins the functions that
+/// **name a `helm-vfs` type**. A provider acquired from a CLI-local resolver
+/// instead — `open_engine` takes one from `local_provider_for_cwd` and gives
+/// it to `helm_ops::Engine::open`; `run_bench` takes one from
+/// `resolve_local_path` and gives it to `ListingSession::open` — names none
+/// of these tokens and is deliberately out of scope.
+///
+/// That is a judgement, not an oversight. A function that only binds a
+/// provider and forwards it has no way to misuse it without *calling*
+/// something, and calling is what [`PROVIDER_METHODS`],
+/// [`PROVIDER_VOCABULARY`] and [`READ_WRITE_RECEIVERS`] are for. Listing
+/// every frame a provider is passed through would grow with the call graph
+/// and say nothing about layering — an allow-list padded with innocents stops
+/// being read.
+const PROVIDER_HANDOFF: &[&str] = &["VfsProvider", "MountTable", "helm_vfs"];
+
+/// Every place in `src/` where something is read from or written to, pinned
+/// receiver by receiver.
+///
+/// The backstop under [`PROVIDER_METHODS`]'s blind spot. `.read(`/`.write(`
+/// cannot be matched bare without flagging `std::io` and every lock in the
+/// standard library — but the *receivers* are few, and each one is a claim
+/// about what kind of thing is being read or written. Pinning them as an
+/// exact set means a new `fs.read(&vpath)` cannot appear without a name on
+/// the left that nobody has argued for, whatever it is called and whatever
+/// types it does or does not mention.
+///
+/// Both directions, as everywhere in this file: a receiver that disappears
+/// leaves an entry claiming something untrue, and that is also a failure.
+const READ_WRITE_RECEIVERS: &[&str] = &[
+    // Not a provider: a cached snapshot of the platform's drive list, behind
+    // `helm-platform`. The clearest illustration of why `.read(` cannot be
+    // banned outright.
+    "lib.rs::run_drives — helm_platform::drives::DriveCache::native().read(…)",
+    // The exception: `helm-cli read` reads back what `write` published, at
+    // the same layer, so a shell test of the provider's streaming contract
+    // need not trust a second path.
+    "lib.rs::run_read — provider.read(…)",
+    // Not a provider: `std::io::Read` over stdin. This is where the bytes
+    // come *from* — the source of the write, not a filesystem.
+    "lib.rs::run_write — input.read(…)",
+    // The exception: `helm-cli write` streams stdin into a file to exercise
+    // the provider's write contract — atomic publish, abandonment mid-stream
+    // (`--fail-after-bytes`). See `--- the operation queue ---` in src/lib.rs.
+    "lib.rs::run_write — provider.write(…)",
+];
+
+// ---------------------------------------------------------- the scanner ---
+
+fn crate_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+}
+
+/// Every `.rs` file under `src/`, found by walking rather than by name.
+fn source_files() -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let mut stack = vec![crate_root().join("src")];
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir).expect("src/ must be readable") {
+            let path = entry.expect("entry").path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if path.extension().is_some_and(|ext| ext == "rs") {
+                found.push(path);
+            }
+        }
+    }
+    found.sort();
+    assert!(!found.is_empty(), "the walk found no source at all");
+    found
+}
+
+/// Source with comments removed, so this crate's long doc comments about what
+/// it does and does not reach do not read as it reaching.
+///
+/// Line-oriented and deliberately crude — the trade
+/// `independence.rs::code_only` makes: it strips from `//` to end of line,
+/// which would also cut a `//` inside a string literal. Nothing in `src/` has
+/// one. If that ever changes it over-strips, which loses coverage rather than
+/// raising a false alarm, so the failure direction is the safe one.
+fn code_only(path: &Path) -> String {
+    let text = std::fs::read_to_string(path).expect("source must be readable");
+    text.lines()
+        .map(|line| match line.find("//") {
+            Some(at) => &line[..at],
+            None => line,
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Whitespace collapsed to single spaces, so a call split across lines
+/// (`provider` on one, `.write(…)` on the next — exactly how `run_write` is
+/// formatted) is one string to search.
+fn normalize(code: &str) -> String {
+    code.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// The name a line declares, if the line starts a function.
+///
+/// `pub`, `pub(crate)` and `async` are the only prefixes it knows. A
+/// `const fn`, `unsafe fn`, `extern "C" fn`, or a declaration sharing its
+/// line with an attribute would not be recognised at all — its body is then
+/// skipped rather than attributed to its neighbour, which is a hole, not a
+/// misdirection. None exist in `src/` today and rustfmt keeps attributes on
+/// their own line; [`the_scanner_can_still_read_this_crate`] would not
+/// notice, so this sentence is the record.
+fn function_name(line: &str) -> Option<&str> {
+    let mut rest = line.trim_start();
+    if let Some(after) = rest.strip_prefix("pub(") {
+        rest = after.split_once(") ")?.1;
+    } else if let Some(after) = rest.strip_prefix("pub ") {
+        rest = after;
+    }
+    let rest = rest.strip_prefix("async ").unwrap_or(rest);
+    let rest = rest.strip_prefix("fn ")?;
+    let end = rest
+        .find(|c: char| !c.is_alphanumeric() && c != '_')
+        .unwrap_or(rest.len());
+    Some(&rest[..end]).filter(|name| !name.is_empty())
+}
+
+/// `<file>::<fn>` → that function's code, comment-free and normalized.
+///
+/// Sections close on brace depth from the `fn` line, not on "everything up to
+/// the next `fn`": a `const` or `struct` declared between two functions would
+/// otherwise be attributed to whichever function happened to precede it, and
+/// a struct field holding a provider would then name the wrong culprit in the
+/// failure message.
+///
+/// A nested `fn` or closure stays inside its enclosing function rather than
+/// getting a section of its own — the right owner, since reach smuggled into
+/// a closure is reach the surrounding function took.
+fn functions() -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for path in source_files() {
+        let file = path
+            .file_name()
+            .expect("a walked file has a name")
+            .to_string_lossy()
+            .into_owned();
+        let mut open: Option<(String, Vec<String>)> = None;
+        let mut depth: i32 = 0;
+        for line in code_only(&path).lines() {
+            if open.is_none() {
+                match function_name(line) {
+                    Some(name) => {
+                        open = Some((format!("{file}::{name}"), Vec::new()));
+                        depth = 0;
+                    }
+                    None => continue,
+                }
+            }
+            let Some((_, body)) = open.as_mut() else {
+                continue;
+            };
+            body.push(line.to_owned());
+            depth += i32::try_from(line.matches('{').count()).unwrap_or(i32::MAX);
+            depth -= i32::try_from(line.matches('}').count()).unwrap_or(i32::MAX);
+            // A body ends at the brace that balances its first; a signature
+            // with no body at all (none today) ends at its semicolon, so one
+            // could never swallow the rest of the file.
+            let closed = depth <= 0 && (line.contains('}') || line.trim_end().ends_with(';'));
+            if closed {
+                let (name, body) = open.take().expect("just borrowed it");
+                out.push((name, normalize(&body.join("\n"))));
+            }
+        }
+        if let Some((name, body)) = open {
+            out.push((name, normalize(&body.join("\n"))));
+        }
+    }
+    out
+}
+
+/// True when `code` calls a method on something whose name ends in
+/// `provider` — `provider.write(…)`, `local_provider.mkdir(…)`.
+///
+/// Reaches the two methods [`PROVIDER_METHODS`] cannot name without dragging
+/// in the standard library's, but only when the receiver says what it is:
+/// `self.fs.read(v)` slips past, which is why [`READ_WRITE_RECEIVERS`] pins
+/// the receivers rather than trusting this. `CliProvider` (the `--provider`
+/// flag's enum) is not matched: the search is for lowercase `provider`, and a
+/// parameter called `provider` is followed by `:` or `,`, never by a method.
+fn calls_something_named_provider(code: &str) -> bool {
+    let bytes = code.as_bytes();
+    let mut from = 0;
+    while let Some(at) = code[from..].find("provider") {
+        let after = from + at + "provider".len();
+        from = after;
+        // `local_provider_for_cwd(…)` is a function's name, not a receiver.
+        if bytes
+            .get(after)
+            .is_some_and(|c| c.is_ascii_alphanumeric() || *c == b'_')
+        {
+            continue;
+        }
+        if let Some(method) = code[after..].trim_start().strip_prefix('.') {
+            if method.starts_with(|c: char| c.is_ascii_lowercase()) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// The receiver a call at `dot` sits on, read backwards: a path expression
+/// (`provider`, `helm_platform::drives::DriveCache::native`), with `()`
+/// appended when the receiver is itself a call.
+///
+/// Backwards because forwards would need an expression parser, and this file
+/// stays a scanner. `<expression>` is returned for a receiver that is neither
+/// — an indexed or parenthesised one — which is still a distinct entry the
+/// pinned set has to account for, so nothing goes silently uncounted.
+fn receiver_before(code: &str, dot: usize) -> String {
+    let bytes = code.as_bytes();
+    let is_path = |c: u8| c.is_ascii_alphanumeric() || c == b'_' || c == b':';
+
+    let mut end = dot;
+    // `normalize` left one space wherever the source wrapped the line, which
+    // is how `run_write` is formatted.
+    while end > 0 && bytes[end - 1] == b' ' {
+        end -= 1;
+    }
+
+    let mut suffix = "";
+    if end > 0 && bytes[end - 1] == b')' {
+        // A receiver that is itself a call: step back over its arguments to
+        // the name in front of them.
+        let mut depth = 0i32;
+        while end > 0 {
+            end -= 1;
+            match bytes[end] {
+                b')' => depth += 1,
+                b'(' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        suffix = "()";
+    }
+
+    let mut start = end;
+    while start > 0 && is_path(bytes[start - 1]) {
+        start -= 1;
+    }
+    if start == end {
+        return "<expression>".to_owned();
+    }
+    format!("{}{suffix}", &code[start..end])
+}
+
+/// Every `.read(`/`.write(` call in `src/`, as `<file>::<fn> — <receiver>`.
+///
+/// Deduplicated and sorted, and carrying the function it sits in: a bare list
+/// of receiver names would say a `read` exists somewhere without saying where
+/// to look, and the point of a red guard is that the next person can act on
+/// it without re-deriving the scan.
+fn read_write_call_sites() -> Vec<String> {
+    let mut sites = std::collections::BTreeSet::new();
+    for (name, code) in functions() {
+        for method in [".read(", ".write("] {
+            let mut from = 0;
+            while let Some(at) = code[from..].find(method) {
+                let dot = from + at;
+                from = dot + method.len();
+                let who = receiver_before(&code, dot);
+                let called = method.trim_end_matches('(');
+                sites.insert(format!("{name} — {who}{called}(…)"));
+            }
+        }
+    }
+    sites.into_iter().collect()
+}
+
+/// Which of the two acts `code` performs, if either.
+fn reach(code: &str) -> Option<&'static str> {
+    let calls = PROVIDER_METHODS.iter().any(|t| code.contains(t))
+        || PROVIDER_VOCABULARY.iter().any(|t| code.contains(t))
+        || calls_something_named_provider(code);
+    if calls {
+        return Some(CALLS);
+    }
+    PROVIDER_HANDOFF
+        .iter()
+        .any(|t| code.contains(t))
+        .then_some(HANDS_ON)
+}
+
+// ------------------------------------------------------------ the guard ---
+
+/// The narrowed exception, pinned in both directions.
+///
+/// Named by `src/lib.rs`'s `--- the operation queue ---` comment, which tells
+/// the reader this is what stops the exception widening. It is the whole of
+/// that promise: a function that gains provider reach appears on the left and
+/// not the right, and a listed function that loses it appears on the right
+/// and not the left.
+#[test]
+fn the_cli_reaches_the_provider_only_where_it_says_it_does() {
+    let mut found: BTreeMap<String, &'static str> = BTreeMap::new();
+    for (name, code) in functions() {
+        if let Some(act) = reach(&code) {
+            // Two `#[cfg]`-gated definitions share one name (`run_bench`,
+            // `run_ls_fake`); the stronger act wins, so a call in one build
+            // is never hidden by a resolve in the other.
+            let slot = found.entry(name).or_insert(act);
+            if act == CALLS {
+                *slot = CALLS;
+            }
+        }
+    }
+
+    let found: Vec<String> = found
+        .iter()
+        .map(|(name, act)| format!("{name} — {act}"))
+        .collect();
+    let allowed: Vec<String> = ALLOWED
+        .iter()
+        .map(|(name, act)| format!("{name} — {act}"))
+        .collect();
+
+    assert_eq!(
+        found, allowed,
+        "\nthe CLI reaches a `helm-vfs` provider in exactly these places and \
+         nowhere else.\n\n\
+         `docs/core-guide.md`: frontends never touch `helm-vfs`; they send \
+         `helm-api` commands and queries. This frontend keeps one narrow \
+         exception — `write` and `read` drive a provider directly, because \
+         they exist to exercise the provider's streaming contract from a \
+         shell and the engine's vocabulary (copy, move, delete, rename, \
+         mkdir) has no word for writing stdin into a file. Everything else \
+         listed merely resolves a provider and hands it to `helm_ops::Engine`, \
+         `Workspace` or `ListingSession`. Resolving is not calling; the two \
+         acts are named separately above.\n\n\
+         LEFT but not RIGHT — a function gained provider reach. Every file \
+         operation belongs on the engine, submitted through `QueueSession` (see \
+         the `--- the operation queue ---` comment in src/lib.rs). If yours \
+         genuinely cannot be expressed as a job, that is a case to argue in \
+         review and to write down in that comment — not a line to append to \
+         `ALLOWED` in this file.\n\n\
+         RIGHT but not LEFT — a listed function stopped reaching. Delete its \
+         entry and the reason above it, so this list keeps saying something \
+         true.\n"
+    );
+}
+
+/// The other half of the pin, where the first half is blind.
+///
+/// `the_cli_reaches_the_provider_only_where_it_says_it_does` recognises a
+/// provider call by the vocabulary around it, and `read`/`write` are the two
+/// methods with no vocabulary of their own — `fs.write(v, opts())` names
+/// nothing `helm-vfs` owns, and those two methods are what the narrowed
+/// exception is entirely about. So they are pinned from the other side: not
+/// "which functions call a provider" but "which receivers are read or written
+/// at all, anywhere in `src/`". Four today, and the two that are not
+/// providers are as load-bearing as the two that are — they are the reason
+/// `.read(`/`.write(` cannot simply be forbidden.
+#[test]
+fn the_only_receivers_of_read_and_write_are_the_ones_argued_for() {
+    assert_eq!(
+        read_write_call_sites(),
+        READ_WRITE_RECEIVERS,
+        "\nevery `.read(…)`/`.write(…)` in the CLI's source, and what it is \
+         called on.\n\n\
+         These two methods are the whole of the layering exception: `helm-cli \
+         write` and `helm-cli read` drive a `helm-vfs` provider directly, \
+         because they exist to exercise its streaming contract from a shell \
+         and the operation engine has no word for writing stdin into a file. \
+         Everything else on this list is read or written for some other \
+         reason entirely — stdin, a drive cache — and that is exactly why \
+         these two method names cannot just be banned, and why the receivers \
+         are pinned instead.\n\n\
+         LEFT but not RIGHT — something new is being read or written. If it \
+         is a provider, it widens the exception, and the case for it belongs \
+         in review and in the `--- the operation queue ---` comment in \
+         src/lib.rs before it belongs in this list. If it is not a provider, \
+         say so on the line above the entry, so the next reader does not have \
+         to work it out.\n\n\
+         RIGHT but not LEFT — a pinned receiver is gone. Delete the entry; a \
+         list that describes code which no longer exists is worse than no \
+         list.\n"
+    );
+}
+
+/// The guard is only as good as the scan under it, so the scan is checked
+/// against facts about this crate that a broken scanner could not reproduce.
+///
+/// Without this, every assertion above passes the day the section walk stops
+/// matching anything: an empty set of reaching functions is indistinguishable
+/// from a clean one, and a suite that stays green against a no-op is the
+/// failure mode this whole file exists to prevent.
+#[test]
+fn the_scanner_can_still_read_this_crate() {
+    let files = source_files();
+    assert!(
+        files.iter().any(|p| p.ends_with("lib.rs")),
+        "the walk did not find src/lib.rs: {files:?}"
+    );
+
+    let fns = functions();
+    let declared: usize = files
+        .iter()
+        .map(|path| {
+            code_only(path)
+                .lines()
+                .filter(|line| function_name(line).is_some())
+                .count()
+        })
+        .sum();
+    assert!(
+        declared >= 40,
+        "only {declared} function declarations across {} files — the scanner \
+         has stopped matching, and everything built on it is vacuous",
+        files.len()
+    );
+    // Equality, not a floor. `functions` tracks brace depth through text, so
+    // a `format!("{{")`, a `'}'` literal, or a string containing `//` that
+    // `code_only` truncates would desync it and let one section swallow the
+    // functions after it — attributing their calls to the wrong owner and
+    // hiding the real one. A floor with headroom passes through several such
+    // merges; this passes through none. (It also fails on a nested `fn`,
+    // which `functions` deliberately keeps inside its parent — red-safe, and
+    // the right moment to reread this file.)
+    assert_eq!(
+        fns.len(),
+        declared,
+        "the walk produced {} sections for {declared} declared functions: \
+         brace counting has desynced and at least one section has swallowed \
+         its neighbour, so every token in it is now attributed to the wrong \
+         function",
+        fns.len()
+    );
+
+    let body = |name: &str| -> String {
+        fns.iter()
+            .find(|(found, _)| found == name)
+            .unwrap_or_else(|| panic!("{name} is gone; the scanner or the CLI moved under it"))
+            .1
+            .clone()
+    };
+
+    // Bodies, not just signatures…
+    let write = body("lib.rs::run_write");
+    assert!(
+        write.contains("WriteOptions::default()"),
+        "run_write's section is missing its body"
+    );
+    // …that stop at their closing brace instead of swallowing what follows…
+    assert!(
+        !write.contains("fn run_read"),
+        "run_write's section ran on into the next function"
+    );
+    // …with comments genuinely stripped, or prose about a rule reads as a
+    // breach of it.
+    // `submit_delete`, not `run_delete`: 10.5 moved the body onto
+    // `QueueSession` (and onto the wire's `JobSubmission` in place of
+    // `helm_ops::JobRequest`), leaving `run_delete` a one-line delegation with
+    // no comment in it for the strip to prove itself against. The probe has to
+    // point at code that still has both, or it stops checking anything.
+    let delete = body("lib.rs::submit_delete");
+    assert!(
+        delete.contains("JobSubmission::Delete"),
+        "submit_delete's section is missing its body"
+    );
+    assert!(
+        !delete.contains("routinely"),
+        "code_only left a comment behind in submit_delete"
+    );
+
+    // The detectors find what is there…
+    assert_eq!(reach(&write), Some(CALLS), "run_write calls provider.write");
+    assert_eq!(
+        reach(&body("lib.rs::open_workspace_pair")),
+        Some(HANDS_ON),
+        "open_workspace_pair builds a MountTable for a Workspace"
+    );
+    assert_eq!(
+        reach(&body("lib.rs::run_mkdir")),
+        None,
+        "run_mkdir goes through the engine and must look like it"
+    );
+
+    // …including violations this source does not contain, under receiver
+    // names it has never seen.
+    assert_eq!(
+        reach(&normalize(
+            "let (p, v) = resolve_write_target(path)?; p.mkdir(&v)"
+        )),
+        Some(CALLS),
+        "a provider method must be caught whatever the receiver is called"
+    );
+    assert_eq!(
+        reach(&normalize("let h = src_provider\n    .write(&v, opts)?;")),
+        Some(CALLS),
+        "a call split across lines, on a receiver named for what it is"
+    );
+
+    // …and do not flag the standard-library methods that share their names.
+    assert_eq!(
+        reach(&normalize("let n = input.read(&mut buf[..offer])?;")),
+        None,
+        "std::io::Read is not a provider"
+    );
+    assert_eq!(
+        reach(&normalize("DriveCache::native().read()")),
+        None,
+        "the drive cache is not a provider"
+    );
+    assert_eq!(
+        reach(&normalize("run_ls(provider, path, fixture, offset, len)")),
+        None,
+        "`--provider fake|local` is a CLI flag, not a VfsProvider"
+    );
+}

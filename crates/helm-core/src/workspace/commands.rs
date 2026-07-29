@@ -17,6 +17,11 @@
 //! `select.toggle_size`, `select.pattern`, `select.pattern_deselect`,
 //! `select.invert`, `select.all` — 30 ids.
 //!
+//! Phase 3A-ii added the file operations, wired by [`attach_file_handlers`]
+//! rather than in the block below because each one turns pane state into a
+//! list of paths before it submits: `file.copy`, `file.move`,
+//! `file.rename`, `file.mkdir`, `file.delete_permanent` — 5 ids.
+//!
 //! # Deliberately left unwired (fail closed)
 //! - `panel.drive_menu` / `nav.history_list` — both surface a menu, a
 //!   frontend concern; there is no meaningful core-side action to wire yet,
@@ -24,8 +29,8 @@
 //!   stub-with-success this project's runtime-integrity rule forbids.
 //! - `palette.open` — the command palette itself is a frontend concern.
 //!
-//! 30 wired + 3 explicitly deferred above (`drive_menu` + `history_list` +
-//! `palette.open`) accounts for all 33 catalog entries.
+//! 30 + 5 wired + 3 explicitly deferred above (`drive_menu` +
+//! `history_list` + `palette.open`) accounts for all 38 catalog entries.
 //!
 //! # `view.sort`'s direction (Task 5.10 follow-up)
 //! [`crate::SortArgs::direction`] is `Option`-al: an explicit direction is
@@ -296,6 +301,12 @@ impl Workspace {
     /// interactive frontend is exactly the caller that can answer a parked
     /// job. A caller that cannot answer uses `Command::SubmitJob` and states
     /// its own.
+    ///
+    /// Failures are mapped by [`crate::dispatch::from_ops`], the same function
+    /// `Command::SubmitJob` uses, so a refused copy looks the same whether it
+    /// arrived as a keystroke or as a wire command — in particular a VFS
+    /// failure stays `ApiErrorKind::Vfs` with its path, rather than being
+    /// flattened into a stringly `Ops`.
     pub(crate) fn submit_job(&mut self, request: helm_ops::JobRequest) -> Result<()> {
         let engine = self.engine().ok_or(CoreError::NoEngine)?;
         engine
@@ -304,7 +315,7 @@ impl Workspace {
                 helm_ops::ConflictPolicy::Ask,
             ))
             .map(|_| ())
-            .map_err(|err| CoreError::Ops(err.to_string()))
+            .map_err(crate::dispatch::from_ops)
     }
 }
 

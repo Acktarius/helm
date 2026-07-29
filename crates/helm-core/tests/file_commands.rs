@@ -1,0 +1,698 @@
+//! The five `file.*` commands, dispatched the way a keystroke dispatches them.
+//!
+//! `job_surface.rs` next door proves the *wire* job commands (`SubmitJob`,
+//! `PauseJob`, …), which carry their own paths and never touch the registry,
+//! the selection, or the pane geometry. This file proves the other path — the
+//! one a keymap reaches: `Command::Execute { id: "file.copy", .. }` against a
+//! workspace with an engine attached, where the handler has to turn *what the
+//! user was looking at* into *these files* before anything is queued.
+//!
+//! Those two steps are the whole risk. A handler that copied the wrong entry,
+//! or copied into the pane it was standing in, would submit a perfectly valid
+//! job and report success — so nothing here asserts that a dispatch returned
+//! `Ok`, or that "a job appeared". Every test names the entries it expects to
+//! find (and not find) in each pane's directory afterwards, read back off the
+//! provider the engine actually wrote to.
+//!
+//! An integration test rather than a `#[cfg(test)]` module, for the reason
+//! `job_surface.rs` gives: from out here the handlers are reachable only
+//! through what the crate exports, so "dispatched through the registry" is
+//! enforced by the compiler rather than by the author remembering.
+//!
+//! **Assert work, not wall-clock** (`AGENTS.md`): every wait below is a
+//! bounded poll on a condition the code under test is what makes true, and the
+//! condition is "the job stopped moving on its own" — terminal, paused, or
+//! parked on a collision — so a handler that queues a job which *cannot*
+//! finish fails in milliseconds instead of hanging until a deadline.
+
+#![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
+
+use std::collections::BTreeSet;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use helm_api::{
+    ApiError, ApiErrorKind, Command, JobInfo, JobState, PaneSide, Query, QueryResult, TabId,
+    WindowResult,
+};
+use helm_core::{
+    build_registry, default_keymap, handle_command, handle_query, Category, Keymap, Registry,
+    Workspace,
+};
+use helm_testkit::FakeVfs;
+use helm_vfs::{ListOptions, MountTable, VPath, VfsProvider};
+use serde_json::{json, Value};
+
+// ------------------------------------------------------------- fixtures ---
+
+/// Where the left pane stands. Four entries, two of them `.txt`, so a
+/// selection and a cursor can be made to disagree — and one of them a
+/// non-empty directory, so a chosen set can contain something that only a
+/// recursive operation can act on.
+const LEFT: &str = "/left";
+/// Where the right pane stands — not empty, so "the copy landed in the other
+/// pane" is distinguishable from "the other pane got replaced".
+const RIGHT: &str = "/right";
+
+/// The directory in the left pane, and the child that makes it non-empty.
+///
+/// `file.delete_permanent` submits `recursive: true`, and a non-empty directory
+/// is the only thing that can tell that field's two values apart: with
+/// `recursive: false` the delete fails on the directory and the job ends
+/// `CompletedWithErrors`, so a chosen set of plain files proves nothing about
+/// it. The child is deliberately NOT a `.txt`, so the `*.txt` selections
+/// elsewhere in this file cannot reach it even if a future filter ever looked
+/// below the view.
+const NESTED: &str = "nested";
+const NESTED_CHILD: &str = "/left/nested/inner.dat";
+
+fn vp(path: &str) -> VPath {
+    VPath::parse(path).expect("valid test path")
+}
+
+fn tree() -> Arc<FakeVfs> {
+    Arc::new(
+        FakeVfs::builder()
+            .dir(LEFT)
+            .dir(RIGHT)
+            .dir("/left/nested")
+            .file_with_content("/left/alpha.txt", b"alpha".to_vec())
+            .file_with_content("/left/beta.txt", b"beta".to_vec())
+            .file_with_content("/left/gamma.log", b"gamma".to_vec())
+            .file_with_content(NESTED_CHILD, b"inner".to_vec())
+            .file_with_content("/right/delta.dat", b"delta".to_vec())
+            .build(),
+    )
+}
+
+/// Every entry name directly under `dir`, as a set — the assertion shape that
+/// makes "this landed AND nothing else did" one statement.
+fn names(vfs: &FakeVfs, dir: &str) -> BTreeSet<String> {
+    vfs.list(&vp(dir), ListOptions::default())
+        .expect("list")
+        .map(|entry| entry.expect("entry").name.display())
+        .collect()
+}
+
+fn set(names: &[&str]) -> BTreeSet<String> {
+    names.iter().map(|name| (*name).to_owned()).collect()
+}
+
+fn read(vfs: &FakeVfs, path: &str) -> Vec<u8> {
+    vfs.read(&vp(path))
+        .expect("read must open")
+        .read_to_end()
+        .expect("read must drain")
+}
+
+/// Block until `predicate` holds, failing rather than hanging. The deadline
+/// bounds a *failure*: a passing run leaves as soon as the condition is true.
+fn until(what: &str, mut predicate: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !predicate() {
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+/// A job that will not change again unless somebody does something.
+///
+/// Terminal is the ordinary case; `Paused` and `AwaitingDecision` are here
+/// because the handlers submit under [`helm_ops::ConflictPolicy::Ask`], so a
+/// handler that aimed a copy at the directory it was copying *from* parks on
+/// its own collision. Waiting only for terminal would turn that mistake into a
+/// thirty-second hang and a timeout message that says nothing; treating it as
+/// settled makes the very next assertion — *the state is `Completed`* — the one
+/// that fails, and it names what actually went wrong.
+fn settled(info: &JobInfo) -> bool {
+    info.state.is_terminal()
+        || info.state == JobState::Paused
+        || info.state == JobState::AwaitingDecision
+}
+
+// ----------------------------------------------------------- the panel ---
+
+/// Two panes over one tree, with an engine attached, driven only through
+/// `handle_command`/`handle_query`.
+struct Panel {
+    ws: Workspace,
+    registry: Registry<Workspace>,
+    keymap: Keymap,
+    vfs: Arc<FakeVfs>,
+}
+
+impl Panel {
+    /// Left pane on [`LEFT`], right pane on [`RIGHT`], both listed, engine
+    /// running over the same tree the panes are reading.
+    fn open() -> Self {
+        let vfs = tree();
+        let provider = Arc::clone(&vfs) as Arc<dyn VfsProvider + Send + Sync>;
+        let mut table = MountTable::new();
+        table.mount(VPath::from_segments(Vec::new()), Arc::clone(&provider));
+
+        let mut ws = Workspace::new(table, vp(LEFT), vp(RIGHT)).expect("workspace must open");
+        let engine = helm_ops::Engine::new(provider, ws.job_event_sink());
+        ws.attach_engine(Arc::new(engine));
+
+        let panel = Self {
+            ws,
+            registry: build_registry().expect("registry must build"),
+            keymap: default_keymap().expect("shipped default keymap must load"),
+            vfs,
+        };
+        panel.wait_listed();
+        panel
+    }
+
+    fn ask(&self, query: Query) -> QueryResult {
+        handle_query(Some(&self.ws), &self.registry, &self.keymap, query)
+            .expect("query must answer")
+    }
+
+    /// Dispatch a registered command by id, exactly as a keymap-driven
+    /// frontend does.
+    fn exec(&mut self, id: &str, args: Value) -> Result<(), ApiError> {
+        handle_command(
+            &mut self.ws,
+            &self.registry,
+            Command::Execute {
+                id: id.to_owned(),
+                args,
+            },
+        )
+        .map(|_| ())
+    }
+
+    fn tab(&self, pane: PaneSide) -> TabId {
+        match self.ask(Query::Workspace) {
+            QueryResult::Workspace(snapshot) => match pane {
+                PaneSide::Left => snapshot.left.active_tab,
+                PaneSide::Right => snapshot.right.active_tab,
+            },
+            other => panic!("expected QueryResult::Workspace, got {other:?}"),
+        }
+    }
+
+    fn window(&self, pane: PaneSide) -> WindowResult {
+        let tab = self.tab(pane);
+        match self.ask(Query::ListWindow {
+            tab,
+            offset: 0,
+            len: u32::MAX,
+        }) {
+            QueryResult::Window(window) => window,
+            other => panic!("expected QueryResult::Window, got {other:?}"),
+        }
+    }
+
+    fn wait_listed(&self) {
+        until("both panes to finish enumerating", || {
+            self.window(PaneSide::Left).complete && self.window(PaneSide::Right).complete
+        });
+    }
+
+    /// Put the active pane's cursor on the entry called `name`, by the index
+    /// the *view* reports — derived from the fixture rather than assumed, so a
+    /// change to sort order cannot silently move which entry a test acts on.
+    fn focus(&mut self, pane: PaneSide, name: &str) {
+        let index = self
+            .window(pane)
+            .rows
+            .iter()
+            .position(|row| row.name == name)
+            .unwrap_or_else(|| panic!("`{name}` must be visible in the {pane:?} pane"));
+        self.exec("cursor.to", json!({ "index": index }))
+            .expect("cursor.to must succeed for a visible row");
+    }
+
+    fn select(&mut self, pattern: &str) {
+        self.exec("select.pattern", json!({ "pattern": pattern }))
+            .expect("select.pattern must succeed");
+    }
+
+    fn jobs(&self) -> Vec<JobInfo> {
+        match self.ask(Query::Jobs) {
+            QueryResult::Jobs(jobs) => jobs,
+            other => panic!("expected QueryResult::Jobs, got {other:?}"),
+        }
+    }
+
+    /// Wait for every job the queue holds to stop moving, then answer with
+    /// them. An empty queue answers immediately with an empty list, which is
+    /// exactly what the "nothing was submitted" assertions want.
+    fn settle(&self) -> Vec<JobInfo> {
+        until("every queued job to stop moving on its own", || {
+            self.jobs().iter().all(settled)
+        });
+        self.jobs()
+    }
+
+    /// The one job this dispatch was supposed to queue, settled, with its verb
+    /// and its outcome checked before any caller looks at the filesystem.
+    fn one_completed_job(&self, verb: &str) -> JobInfo {
+        let jobs = self.settle();
+        assert_eq!(
+            jobs.len(),
+            1,
+            "the dispatch must queue exactly one job, got {jobs:?}"
+        );
+        let job = jobs.into_iter().next().expect("exactly one job");
+        assert_eq!(job.verb, verb, "the queued job must be a {verb}");
+        assert_eq!(
+            job.state,
+            JobState::Completed,
+            "the {verb} job must finish cleanly; {:?} means it never did the \
+             work — a copy aimed at its own source directory parks on the \
+             collision, and a delete that refuses a directory ends with errors",
+            job.state
+        );
+        job
+    }
+}
+
+/// Every registered command that names a file operation, taken from the
+/// registry rather than written down here.
+///
+/// [`Category::File`] is the registry's own answer to "does this go through the
+/// operation queue" — the same field the palette groups by, the API snapshot
+/// pins, and `helm-desktop`'s bridge refuses on. Deriving the set means a sixth
+/// file command registered tomorrow is dispatched by the loops below without
+/// anyone remembering to come back here, which is what the spec's "no file
+/// operation command lacks an implementation" is actually asking for.
+/// The non-vacuity guard lives here rather than in the callers, because every
+/// test that loops over this set is vacuous without it: a `Category::File` that
+/// matched nothing would make each of them pass by iterating zero times. One
+/// caller used to carry the assert and the other did not, which is exactly the
+/// asymmetry a shared helper removes.
+fn file_operation_ids() -> Vec<String> {
+    let ids: Vec<String> = build_registry()
+        .expect("registry must build")
+        .enumerate()
+        .iter()
+        .filter(|meta| meta.category == Category::File)
+        .map(|meta| meta.id.as_str().to_owned())
+        .collect();
+    assert!(
+        !ids.is_empty(),
+        "the registry must offer file operations at all — an empty set here \
+         would make every assertion that loops over it vacuous"
+    );
+    ids
+}
+
+/// Dispatch `id` with whichever argument shape it registered.
+///
+/// The two shapes in the catalog today are `NoArgs` (which accepts `null` and
+/// nothing else) and `NameArgs` (which requires `{"name": …}`), and they are
+/// mutually exclusive on the wire — so probing `null` first and falling back to
+/// a name is unambiguous, and neither probe can queue anything it should not:
+/// the registry deserializes before the handler runs, so a rejected probe never
+/// reaches `submit_job`.
+///
+/// A future file command taking some third shape makes this fail loudly with a
+/// message asking for the shape, rather than silently skipping the command.
+fn dispatch_with_registered_args(panel: &mut Panel, id: &str, name: &str) -> Result<(), ApiError> {
+    match panel.exec(id, Value::Null) {
+        Err(err) if err.kind == ApiErrorKind::InvalidArguments => {
+            panel.exec(id, json!({ "name": name }))
+        }
+        outcome => outcome,
+    }
+}
+
+// ------------------------------------------------- what a keystroke does ---
+
+/// `F5` with a selection: every selected entry, into the directory the OTHER
+/// pane is standing in.
+///
+/// The destination assertion is the whole test. A handler that submitted the
+/// same sources into the *active* pane's directory would also queue a copy job
+/// and also report success — and would land nothing in `/right`.
+#[test]
+fn copy_sends_the_selection_to_the_other_panes_directory() {
+    let mut panel = Panel::open();
+    panel.select("*.txt");
+
+    panel
+        .exec("file.copy", Value::Null)
+        .expect("file.copy must dispatch");
+    panel.one_completed_job("copy");
+
+    assert_eq!(
+        names(&panel.vfs, RIGHT),
+        set(&["delta.dat", "alpha.txt", "beta.txt"]),
+        "both selected entries must land beside what the other pane already held"
+    );
+    assert_eq!(
+        names(&panel.vfs, LEFT),
+        set(&["alpha.txt", "beta.txt", "gamma.log", NESTED]),
+        "a copy leaves its sources where they were"
+    );
+    assert_eq!(read(&panel.vfs, "/right/alpha.txt"), b"alpha");
+    assert_eq!(read(&panel.vfs, "/right/beta.txt"), b"beta");
+}
+
+/// With nothing selected, `F5` acts on the entry under the cursor — that one,
+/// and not the whole view.
+#[test]
+fn copy_with_nothing_selected_takes_the_cursor_entry_alone() {
+    let mut panel = Panel::open();
+    panel.focus(PaneSide::Left, "gamma.log");
+
+    panel
+        .exec("file.copy", Value::Null)
+        .expect("file.copy must dispatch");
+    panel.one_completed_job("copy");
+
+    assert_eq!(
+        names(&panel.vfs, RIGHT),
+        set(&["delta.dat", "gamma.log"]),
+        "exactly the cursor entry crossed over — not the two `.txt` files beside it"
+    );
+}
+
+/// "The other pane" is the one the user is *not* standing in, not "the right
+/// one": the same command from the right pane copies leftwards.
+///
+/// [`copy_sends_the_selection_to_the_other_panes_directory`] passes just as
+/// happily against a handler that hardcoded the right pane as the destination.
+/// This is the test that does not.
+#[test]
+fn copy_from_the_right_pane_lands_in_the_left_one() {
+    let mut panel = Panel::open();
+    panel
+        .exec("panel.switch", Value::Null)
+        .expect("panel.switch must dispatch");
+    panel.focus(PaneSide::Right, "delta.dat");
+
+    panel
+        .exec("file.copy", Value::Null)
+        .expect("file.copy must dispatch");
+    panel.one_completed_job("copy");
+
+    assert_eq!(
+        names(&panel.vfs, LEFT),
+        set(&["alpha.txt", "beta.txt", "gamma.log", NESTED, "delta.dat"]),
+        "with the right pane active, the destination is the LEFT pane's directory"
+    );
+    assert_eq!(
+        names(&panel.vfs, RIGHT),
+        set(&["delta.dat"]),
+        "and the source pane is untouched"
+    );
+}
+
+/// `F6`: the entry leaves the active pane and appears in the other one. Asserted
+/// on both halves, because a move that only copied would pass a
+/// destination-only check.
+#[test]
+fn move_takes_the_entry_out_of_the_active_pane() {
+    let mut panel = Panel::open();
+    panel.focus(PaneSide::Left, "beta.txt");
+
+    panel
+        .exec("file.move", Value::Null)
+        .expect("file.move must dispatch");
+    panel.one_completed_job("move");
+
+    assert_eq!(
+        names(&panel.vfs, LEFT),
+        set(&["alpha.txt", "gamma.log", NESTED]),
+        "the moved entry must be gone from the pane it came from"
+    );
+    assert_eq!(names(&panel.vfs, RIGHT), set(&["delta.dat", "beta.txt"]));
+    assert_eq!(read(&panel.vfs, "/right/beta.txt"), b"beta");
+}
+
+/// `Shift+F6` renames the entry under the CURSOR, in place, even when other
+/// entries are selected.
+///
+/// The selection and the cursor are deliberately made to disagree. `file.copy`
+/// and `file.move` prefer the selection; `file.rename` does not, because it
+/// renames exactly one thing and a selection of three has no single answer. A
+/// handler that reached for `chosen_paths()` here would rename `alpha.txt` (the
+/// first selected entry) and queue a perfectly ordinary rename job doing it.
+#[test]
+fn rename_uses_the_cursor_entry_not_the_selection() {
+    let mut panel = Panel::open();
+    panel.select("*.txt");
+    panel.focus(PaneSide::Left, "gamma.log");
+
+    panel
+        .exec("file.rename", json!({ "name": "gamma.renamed" }))
+        .expect("file.rename must dispatch");
+    panel.one_completed_job("rename");
+
+    assert_eq!(
+        names(&panel.vfs, LEFT),
+        set(&["alpha.txt", "beta.txt", "gamma.renamed", NESTED]),
+        "the CURSOR entry was renamed; the two selected `.txt` files kept their names"
+    );
+    assert_eq!(
+        read(&panel.vfs, "/left/gamma.renamed"),
+        b"gamma",
+        "and it is the same file under a new name, not a new empty one"
+    );
+    assert_eq!(
+        names(&panel.vfs, RIGHT),
+        set(&["delta.dat"]),
+        "a rename in place never touches the other pane"
+    );
+}
+
+/// `F7` creates the directory beside the active pane's listing — named by the
+/// argument, placed by the pane.
+#[test]
+fn mkdir_creates_the_directory_in_the_active_pane() {
+    let mut panel = Panel::open();
+
+    panel
+        .exec("file.mkdir", json!({ "name": "made" }))
+        .expect("file.mkdir must dispatch");
+    panel.one_completed_job("mkdir");
+
+    assert_eq!(
+        names(&panel.vfs, LEFT),
+        set(&["alpha.txt", "beta.txt", "gamma.log", NESTED, "made"])
+    );
+    assert!(
+        panel
+            .vfs
+            .metadata(&vp("/left/made"))
+            .expect("the new entry must exist")
+            .is_dir(),
+        "and it must be a directory, not an empty file of that name"
+    );
+    assert_eq!(
+        names(&panel.vfs, RIGHT),
+        set(&["delta.dat"]),
+        "the directory belongs to the active pane, not the other one"
+    );
+}
+
+/// `Shift+Delete` removes exactly what was chosen, and only that — including a
+/// non-empty directory, whole.
+///
+/// The directory is what makes this test able to fail on the handler's
+/// `recursive: true`. With `recursive: false` the engine refuses the
+/// directory, the job ends `CompletedWithErrors`, and `nested` is still
+/// standing — so a chosen set of plain files would leave that field, which
+/// `docs/running-helm.md` advertises as "recursive and unrecoverable", asserted
+/// by nothing at all.
+#[test]
+fn delete_permanent_removes_exactly_the_chosen_entries() {
+    let mut panel = Panel::open();
+    panel.select("*.txt");
+    panel.select(NESTED);
+    assert!(
+        panel.vfs.metadata(&vp(NESTED_CHILD)).is_ok(),
+        "test assumption: the chosen directory is not empty, which is the only \
+         thing a non-recursive delete refuses"
+    );
+
+    panel
+        .exec("file.delete_permanent", Value::Null)
+        .expect("file.delete_permanent must dispatch");
+    panel.one_completed_job("delete");
+
+    assert_eq!(
+        names(&panel.vfs, LEFT),
+        set(&["gamma.log"]),
+        "the chosen entries are gone — the two `.txt` files AND the directory — \
+         and the unchosen one is not"
+    );
+    assert!(
+        panel.vfs.metadata(&vp(NESTED_CHILD)).is_err(),
+        "the directory went with everything inside it; a delete that took the \
+         directory but left its contents is not what `recursive` means"
+    );
+    assert_eq!(
+        names(&panel.vfs, RIGHT),
+        set(&["delta.dat"]),
+        "and nothing was deleted from the other pane"
+    );
+}
+
+// --------------------------------------------------- the spec scenarios ---
+
+/// command-registry spec, "File operation commands are present and dispatch to
+/// the engine" and "No file operation command lacks an implementation":
+///
+/// > **WHEN** every registered command whose id names a file operation is
+/// > dispatched against a workspace with an engine
+/// > **THEN** each produces a job, and none returns an unimplemented or no-op
+/// > result
+///
+/// The set comes from [`file_operation_ids`] — the registry's own
+/// [`Category::File`] — so this covers whatever is registered, not whatever was
+/// remembered. "No-op" is read strictly: a job that queued and then did nothing
+/// would still be a no-op, so each one is settled and its state checked, and
+/// the tests above pin what each one did to the filesystem.
+#[test]
+fn no_file_operation_command_lacks_an_implementation() {
+    let ids = file_operation_ids();
+    // The five the scenario names, checked against the DERIVED set: this is a
+    // non-vacuity guard on the `Category::File` filter, not the list the loop
+    // iterates.
+    for expected in [
+        "file.copy",
+        "file.move",
+        "file.rename",
+        "file.mkdir",
+        "file.delete_permanent",
+    ] {
+        assert!(
+            ids.iter().any(|id| id == expected),
+            "`{expected}` must be registered as a file operation, got {ids:?}"
+        );
+    }
+
+    for id in &ids {
+        // A fresh tree per command: each one really modifies the filesystem,
+        // and the next command must not inherit the last one's leftovers.
+        let mut panel = Panel::open();
+        panel.focus(PaneSide::Left, "alpha.txt");
+        let name = format!("made-by-{}", id.replace('.', "-"));
+
+        if let Err(err) = dispatch_with_registered_args(&mut panel, id, &name) {
+            panic!(
+                "`{id}` is registered as a file operation but did not dispatch: \
+                 {:?} — {}. A registered id that dispatches to nothing is worse \
+                 than an absent one, because a palette offers it and a keymap \
+                 binds it.",
+                err.kind, err.reason
+            );
+        }
+
+        let jobs = panel.settle();
+        assert_eq!(
+            jobs.len(),
+            1,
+            "`{id}` must submit exactly one job to the engine, got {jobs:?}"
+        );
+        let job = &jobs[0];
+        assert!(
+            !job.verb.is_empty(),
+            "`{id}`'s job must name the operation it performs"
+        );
+        assert_eq!(
+            job.state,
+            JobState::Completed,
+            "`{id}` queued a job that never completed ({:?}) — queuing work that \
+             cannot run is the no-op this scenario forbids",
+            job.state
+        );
+    }
+}
+
+/// command-registry spec, "File operation commands validate their arguments
+/// like any other":
+///
+/// > **WHEN** a file operation command is dispatched with arguments that do not
+/// > fit its registered schema
+/// > **THEN** it is refused with a typed error and no job is submitted
+///
+/// Both halves, and the second is the one with teeth: a handler that read the
+/// pane and submitted before validating would return a typed error too, having
+/// already queued the work.
+///
+/// The three malformed values fit *neither* registered shape — `NoArgs` accepts
+/// only `null`, `NameArgs` requires a string `name` — so the same three are
+/// wrong for every command in the derived set.
+#[test]
+fn bad_arguments_are_refused_with_a_typed_error_and_submit_nothing() {
+    for id in file_operation_ids() {
+        let mut panel = Panel::open();
+        // A cursor, so that a refusal can only be about the arguments: without
+        // one, `file.copy` would be refused for having nothing to act on and
+        // this test would pass without validating anything.
+        panel.focus(PaneSide::Left, "alpha.txt");
+
+        for bad in [json!({ "name": 42 }), json!("nonsense"), json!([1, 2, 3])] {
+            let err = match panel.exec(&id, bad.clone()) {
+                Err(err) => err,
+                Ok(()) => panic!("`{id}` must refuse {bad}, not accept it"),
+            };
+            assert_eq!(
+                err.kind,
+                ApiErrorKind::InvalidArguments,
+                "`{id}` with {bad} must be a typed argument refusal, got {err:?}"
+            );
+            assert!(
+                panel.jobs().is_empty(),
+                "`{id}` refused {bad} but queued something anyway: {:?}",
+                panel.jobs()
+            );
+        }
+    }
+}
+
+/// A dispatch with nothing selected and no cursor is refused — never read as
+/// "everything in this directory".
+///
+/// `chosen_paths`' own argument: "copy" with an empty selection meaning "copy
+/// the whole directory" is a mistake nobody recovers from, and for
+/// `delete_permanent` there is no recovery even in principle. Asserted on the
+/// typed error AND the empty queue, since a handler that submitted three
+/// unwanted items and then failed would also return an error.
+#[test]
+fn a_dispatch_with_nothing_chosen_is_refused_and_queues_nothing() {
+    let mut panel = Panel::open();
+
+    // `file.mkdir` is deliberately absent: its target comes from its argument,
+    // not from the pane's selection, so it has nothing to refuse. That
+    // exclusion is checked at the bottom rather than assumed.
+    for (id, args) in [
+        ("file.copy", Value::Null),
+        ("file.move", Value::Null),
+        ("file.delete_permanent", Value::Null),
+        ("file.rename", json!({ "name": "whatever" })),
+    ] {
+        let err = panel
+            .exec(id, args)
+            .expect_err("a command with nothing chosen must be refused");
+        assert_eq!(
+            err.kind,
+            ApiErrorKind::NothingChosen,
+            "`{id}` with nothing chosen must say so, got {err:?}"
+        );
+    }
+    assert!(
+        panel.jobs().is_empty(),
+        "not one of those refusals may have queued work: {:?}",
+        panel.jobs()
+    );
+    assert_eq!(
+        names(&panel.vfs, LEFT),
+        set(&["alpha.txt", "beta.txt", "gamma.log", NESTED]),
+        "and nothing moved on the filesystem either"
+    );
+
+    // The exclusion, made real: `file.mkdir` on the very same workspace — same
+    // empty selection, same absent cursor — succeeds.
+    panel
+        .exec("file.mkdir", json!({ "name": "made" }))
+        .expect("file.mkdir takes its target from its argument, not the selection");
+    panel.one_completed_job("mkdir");
+    assert!(names(&panel.vfs, LEFT).contains("made"));
+}
