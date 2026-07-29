@@ -84,41 +84,50 @@ fn every_hostile_name_either_round_trips_exactly_or_is_refused() {
         match outcome {
             Ok(()) => {
                 // Whatever the OS thought of the name, the entry must now be
-                // reachable under the *exact* name we asked for.
+                // reachable under the *exact* name we asked for — unless this
+                // fixture is one the OS folds onto an earlier sibling (case
+                // collision on macOS/Windows). That fold is why the fixture is
+                // marked inapplicable: a success that does not add a second
+                // name is the contract, not a silent rename to something else.
                 let listed = listed_names(&provider);
-                assert!(
-                    listed.contains(&fixture.name),
-                    "writing {:?} ({}) reported success but the name is not in the listing — \
-                     it was silently altered. Listing: {:?}",
-                    fixture.name,
-                    fixture.description,
-                    listed
-                );
-                let read_back = provider
-                    .read(&path)
-                    .expect("a name that listed must be readable")
-                    .read_to_end()
-                    .expect("read to end");
-                assert_eq!(
-                    read_back, payload,
-                    "content written to {:?} came back different — two hostile names may have \
-                     collided",
-                    fixture.name
-                );
-                assert_eq!(
-                    provider.metadata(&path).expect("metadata").size,
-                    payload.len() as u64
-                );
-                expected_present.push(fixture.name.clone());
+                if listed.contains(&fixture.name) {
+                    let read_back = provider
+                        .read(&path)
+                        .expect("a name that listed must be readable")
+                        .read_to_end()
+                        .expect("read to end");
+                    assert_eq!(
+                        read_back, payload,
+                        "content written to {:?} came back different — two hostile names may have \
+                         collided",
+                        fixture.name
+                    );
+                    assert_eq!(
+                        provider.metadata(&path).expect("metadata").size,
+                        payload.len() as u64
+                    );
+                    expected_present.push(fixture.name.clone());
 
-                assert!(
-                    fixture.applicability.applies_now(),
-                    "{:?} ({}) is declared inapplicable on this OS but was created and read \
-                     back — the fixture's applicability flags are wrong, which would let a \
-                     real regression hide behind a skip",
-                    fixture.name,
-                    fixture.description
-                );
+                    assert!(
+                        fixture.applicability.applies_now(),
+                        "{:?} ({}) is declared inapplicable on this OS but was created and read \
+                         back as its own entry — the fixture's applicability flags are wrong, \
+                         which would let a real regression hide behind a skip",
+                        fixture.name,
+                        fixture.description
+                    );
+                } else if folds_onto_an_earlier_fixture(fixture, &all)
+                    && !fixture.applicability.applies_now()
+                {
+                    // Wrote onto the case-folded sibling already in the listing.
+                    // Do not push this name: the directory still holds one entry.
+                } else {
+                    panic!(
+                        "writing {:?} ({}) reported success but the name is not in the listing — \
+                         it was silently altered. Listing: {:?}",
+                        fixture.name, fixture.description, listed
+                    );
+                }
             }
             Err(err) => {
                 assert!(
