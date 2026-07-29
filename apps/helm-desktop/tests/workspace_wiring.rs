@@ -15,7 +15,6 @@
 
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 
-use std::path::Path;
 use std::time::{Duration, Instant};
 
 use helm_api::{Command, PaneSide, Query, QueryResult, WorkspaceSnapshot};
@@ -354,9 +353,13 @@ fn every_tab_reports_a_path_the_shell_can_display() {
     let ws = snapshot(&state);
     let shown = active_path(&ws, ws.active_side);
     let canonical = std::fs::canonicalize(dir.path()).expect("canonicalize");
+    // Compare in VPath space: Windows `canonicalize` returns a `\\?\`-prefixed
+    // path, while the snapshot carries the drive-segment form (`/C/Users/…`).
+    // Those are the same place; `Path` equality would say otherwise.
+    let shown_vpath = helm_vfs::VPath::parse(&shown).expect("snapshot path is a VPath");
+    let on_disk = helm_vfs::VPath::from_os_path(&canonical).expect("canonical is absolute");
     assert_eq!(
-        Path::new(&shown),
-        canonical.as_path(),
+        shown_vpath, on_disk,
         "the pane header shows the directory the tab is actually on"
     );
 }
