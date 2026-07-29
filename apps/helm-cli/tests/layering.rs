@@ -82,10 +82,12 @@ const HANDS_ON: &str = "resolves a provider and hands it on";
 /// The reason each entry is here is on the line above it. A reason that has
 /// stopped being true is a bug in this list, not a detail.
 const ALLOWED: &[(&str, &str)] = &[
-    // Resolves the working directory into a provider for the operation
+    // Resolves the queue directory into a provider for the operation
     // engine's journal-backed queue — the layered path itself, and the only
-    // one `mkdir`/`delete`/`rename` take.
-    ("lib.rs::local_provider_for_cwd", HANDS_ON),
+    // one `mkdir`/`delete`/`rename` take. Bound to the queue's mount (not
+    // cwd) so a Windows `%TEMP%` queue on another drive than the checkout
+    // still sees the paths `wire_path` submits.
+    ("lib.rs::local_provider_for_path", HANDS_ON),
     // Names `VfsProvider` in its signature: `bench` measures the listing
     // engine's raw cost against a bare `ListingSession`, deliberately below
     // dispatch, and this is the frame that hands it over (`dev-fixtures`
@@ -165,7 +167,7 @@ const PROVIDER_VOCABULARY: &[&str] = &[
 /// This is the exact scope of the [`HANDS_ON`] half, and it is narrower than
 /// "every function that ever holds a provider": it pins the functions that
 /// **name a `helm-vfs` type**. A provider acquired from a CLI-local resolver
-/// instead — `open_engine` takes one from `local_provider_for_cwd` and gives
+/// instead — `open_engine` takes one from `local_provider_for_path` and gives
 /// it to `helm_ops::Engine::open`; `run_bench` takes one from
 /// `resolve_local_path` and gives it to `ListingSession::open` — names none
 /// of these tokens and is deliberately out of scope.
@@ -353,7 +355,7 @@ fn calls_something_named_provider(code: &str) -> bool {
     while let Some(at) = code[from..].find("provider") {
         let after = from + at + "provider".len();
         from = after;
-        // `local_provider_for_cwd(…)` is a function's name, not a receiver.
+        // `local_provider_for_path(…)` is a function's name, not a receiver.
         if bytes
             .get(after)
             .is_some_and(|c| c.is_ascii_alphanumeric() || *c == b'_')

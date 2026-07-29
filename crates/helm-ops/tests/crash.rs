@@ -461,5 +461,24 @@ fn a_killed_queue_reopens_at_its_last_checkpoint() {
         job.progress.items_done, recorded as u64,
         "the reopened queue must agree with the journal about how far it got"
     );
-    assert!(!job.state.is_terminal(), "and must still have work to do");
+    // The kill can land after the child finished every item: the header of
+    // this file says so, and a fast runner (Ubuntu CI) has done it. The
+    // invariant is that the journal and the reopened job agree — not that
+    // the signal always won the race. When it did interrupt mid-job, the
+    // recovered state must still be runnable.
+    if recorded < FILES {
+        assert!(
+            !job.state.is_terminal(),
+            "a job interrupted after {recorded} of {FILES} items must still \
+             have work to do, got {:?}",
+            job.state
+        );
+    } else {
+        assert!(
+            job.state.is_terminal(),
+            "a job that finished before the kill landed must reopen terminal, \
+             got {:?}",
+            job.state
+        );
+    }
 }
