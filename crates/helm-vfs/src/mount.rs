@@ -506,6 +506,7 @@ mod tests {
     fn mounted_provider_strips_the_mount_prefix_before_forwarding() {
         let dir = tempfile::tempdir().expect("tempdir");
         std::fs::write(dir.path().join("marker.txt"), b"here").expect("write");
+        std::fs::create_dir(dir.path().join("sub")).expect("mkdir");
 
         let mut table = MountTable::new();
         table.mount(
@@ -514,10 +515,66 @@ mod tests {
         );
         let mounted = MountedProvider::new(table);
 
+        assert!(mounted.capabilities().list);
+        assert!(mounted.capabilities().write);
+
         let meta = mounted
             .metadata(&vp("/X/marker.txt"))
             .expect("absolute path with mount prefix must resolve");
         assert_eq!(meta.size, 4);
+
+        let listed: Vec<_> = mounted
+            .list(&vp("/X"), crate::provider::ListOptions::default())
+            .expect("list")
+            .collect::<Result<Vec<_>>>()
+            .expect("entries");
+        assert!(listed.iter().any(|e| e.name.display() == "marker.txt"));
+
+        let mut handle = mounted.read(&vp("/X/marker.txt")).expect("read");
+        let mut buf = [0u8; 4];
+        assert_eq!(handle.read(&mut buf).expect("bytes"), 4);
+        assert_eq!(&buf, b"here");
+
+        mounted.mkdir(&vp("/X/made")).expect("mkdir");
+        assert!(dir.path().join("made").is_dir());
+
+        let mut writer = mounted
+            .write(
+                &vp("/X/fresh.txt"),
+                crate::provider::WriteOptions::default(),
+            )
+            .expect("write");
+        writer.write_all(b"new").expect("bytes");
+        writer.finish().expect("publish");
+        assert_eq!(
+            std::fs::read(dir.path().join("fresh.txt")).expect("read"),
+            b"new"
+        );
+
+        mounted
+            .rename(
+                &vp("/X/fresh.txt"),
+                &vp("/X/renamed.txt"),
+                crate::provider::RenameOptions::default(),
+            )
+            .expect("same-mount rename");
+        assert!(dir.path().join("renamed.txt").is_file());
+
+        mounted
+            .delete(&vp("/X/renamed.txt"), crate::provider::DeleteMode::Single)
+            .expect("delete");
+        assert!(!dir.path().join("renamed.txt").exists());
+
+        // No artefact under this tag — discard is idempotent and must still
+        // route through the mount rather than looking under `/X` on disk.
+        mounted
+            .discard_incomplete(
+                &vp("/X/marker.txt"),
+                &crate::provider::StagingTag::new("unused").expect("tag"),
+            )
+            .expect("discard");
+
+        let _watch = mounted.watch(&vp("/X/sub")).expect("watch");
 
         match mounted.metadata(&vp("/Y/marker.txt")) {
             Err(VfsError::NoMount { .. }) => {}
@@ -555,5 +612,11 @@ mod tests {
             }
             other => panic!("cross-mount rename must be refused, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn an_empty_mounted_provider_reports_default_capabilities() {
+        let mounted = MountedProvider::new(MountTable::new());
+        assert_eq!(mounted.capabilities(), Capabilities::default());
     }
 }
