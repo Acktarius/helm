@@ -77,22 +77,22 @@ const HANDS_ON: &str = "resolves a provider and hands it on";
 ///
 /// "Names one" is the exact scope, and [`PROVIDER_HANDOFF`] argues for it:
 /// functions that merely receive a provider from a resolver listed here and
-/// forward it — `open_engine`, `run_bench` — are deliberately absent.
+/// forward it — `run_bench` — are deliberately absent. `open_engine` is
+/// listed because it *constructs* the [`MountedProvider`], which is the
+/// resolve-and-hand-on act.
 ///
 /// The reason each entry is here is on the line above it. A reason that has
 /// stopped being true is a bug in this list, not a detail.
 const ALLOWED: &[(&str, &str)] = &[
-    // Resolves the queue directory into a provider for the operation
-    // engine's journal-backed queue — the layered path itself, and the only
-    // one `mkdir`/`delete`/`rename` take. Bound to the queue's mount (not
-    // cwd) so a Windows `%TEMP%` queue on another drive than the checkout
-    // still sees the paths `wire_path` submits.
-    ("lib.rs::local_provider_for_path", HANDS_ON),
     // Names `VfsProvider` in its signature: `bench` measures the listing
     // engine's raw cost against a bare `ListingSession`, deliberately below
     // dispatch, and this is the frame that hands it over (`dev-fixtures`
     // only).
     ("lib.rs::measure_bench_sample", HANDS_ON),
+    // Hands the platform mount table to the operation engine as a
+    // `MountedProvider` — absolute VPaths (Windows drive segments included)
+    // route the same way a Workspace already does.
+    ("lib.rs::open_engine", HANDS_ON),
     // Builds the `MountTable` a `Workspace` needs; the workspace, not this
     // function, decides what is ever read.
     ("lib.rs::open_workspace_pair", HANDS_ON),
@@ -114,6 +114,9 @@ const ALLOWED: &[(&str, &str)] = &[
     // engine has a vocabulary for; see `--- the operation queue ---` in
     // src/lib.rs.
     ("lib.rs::run_write", CALLS),
+    // Absolute VPath for the wire (drive segment included), verified against
+    // the mount table so the engine's `MountedProvider` can route it.
+    ("lib.rs::wire_path", HANDS_ON),
 ];
 
 /// Methods on `VfsProvider` distinctive enough to recognise on sight,
@@ -166,11 +169,10 @@ const PROVIDER_VOCABULARY: &[&str] = &[
 ///
 /// This is the exact scope of the [`HANDS_ON`] half, and it is narrower than
 /// "every function that ever holds a provider": it pins the functions that
-/// **name a `helm-vfs` type**. A provider acquired from a CLI-local resolver
-/// instead — `open_engine` takes one from `local_provider_for_path` and gives
-/// it to `helm_ops::Engine::open`; `run_bench` takes one from
-/// `resolve_local_path` and gives it to `ListingSession::open` — names none
-/// of these tokens and is deliberately out of scope.
+/// **name a `helm-vfs` type**. A function that only forwards a provider it
+/// was given — `run_bench` takes one from `resolve_local_path` and gives it
+/// to `ListingSession::open` — names none of these tokens and is deliberately
+/// out of scope.
 ///
 /// That is a judgement, not an oversight. A function that only binds a
 /// provider and forwards it has no way to misuse it without *calling*
@@ -179,7 +181,7 @@ const PROVIDER_VOCABULARY: &[&str] = &[
 /// every frame a provider is passed through would grow with the call graph
 /// and say nothing about layering — an allow-list padded with innocents stops
 /// being read.
-const PROVIDER_HANDOFF: &[&str] = &["VfsProvider", "MountTable", "helm_vfs"];
+const PROVIDER_HANDOFF: &[&str] = &["VfsProvider", "MountTable", "MountedProvider", "helm_vfs"];
 
 /// Every place in `src/` where something is read from or written to, pinned
 /// receiver by receiver.
@@ -355,7 +357,7 @@ fn calls_something_named_provider(code: &str) -> bool {
     while let Some(at) = code[from..].find("provider") {
         let after = from + at + "provider".len();
         from = after;
-        // `local_provider_for_path(…)` is a function's name, not a receiver.
+        // `MountedProvider::platform_local(…)` is a function's name, not a receiver.
         if bytes
             .get(after)
             .is_some_and(|c| c.is_ascii_alphanumeric() || *c == b'_')

@@ -198,6 +198,113 @@ fn is_segment_prefix(prefix: &[crate::name::VfsName], segments: &[crate::name::V
     prefix.len() <= segments.len() && prefix == &segments[..prefix.len()]
 }
 
+/// A [`VfsProvider`] that routes every call through a [`MountTable`].
+///
+/// Absolute paths — including Windows drive segments (`/C/Users/…`) — stay
+/// absolute. Each method resolves the mount, strips the prefix, and forwards
+/// to the mounted provider. That is the vocabulary a [`Workspace`] already
+/// speaks, and the one the operation engine must speak when its jobs come
+/// from pane state rather than from `wire_path`-stripped CLI arguments.
+///
+/// Cross-mount [`Self::rename`] is refused: a rename that spans two
+/// `LocalProvider`s is a copy-then-delete at the engine layer, not a VFS
+/// rename, and pretending otherwise would leave half a tree on each side.
+pub struct MountedProvider {
+    table: MountTable,
+}
+
+impl MountedProvider {
+    /// Route every call through `table`.
+    pub fn new(table: MountTable) -> Self {
+        Self { table }
+    }
+
+    /// Route through [`MountTable::platform_local`].
+    pub fn platform_local() -> Self {
+        Self::new(MountTable::platform_local())
+    }
+
+    fn route(&self, path: &VPath) -> Result<(Arc<dyn VfsProvider + Send + Sync>, VPath)> {
+        self.table.resolve(path)
+    }
+}
+
+impl VfsProvider for MountedProvider {
+    fn capabilities(&self) -> crate::provider::Capabilities {
+        // Every platform-local mount is a `LocalProvider` with the same flags.
+        // A hand-built table could differ per mount; take the first one's
+        // report rather than inventing a merge the engine does not need yet.
+        self.table
+            .mounts
+            .first()
+            .map(|mount| mount.provider.capabilities())
+            .unwrap_or_default()
+    }
+
+    fn list(
+        &self,
+        path: &VPath,
+        opts: crate::provider::ListOptions,
+    ) -> Result<crate::provider::ListingStream> {
+        let (provider, relative) = self.route(path)?;
+        provider.list(&relative, opts)
+    }
+
+    fn metadata(&self, path: &VPath) -> Result<crate::provider::Metadata> {
+        let (provider, relative) = self.route(path)?;
+        provider.metadata(&relative)
+    }
+
+    fn read(&self, path: &VPath) -> Result<crate::provider::ReadHandle> {
+        let (provider, relative) = self.route(path)?;
+        provider.read(&relative)
+    }
+
+    fn write(
+        &self,
+        path: &VPath,
+        opts: crate::provider::WriteOptions,
+    ) -> Result<crate::provider::WriteHandle> {
+        let (provider, relative) = self.route(path)?;
+        provider.write(&relative, opts)
+    }
+
+    fn discard_incomplete(&self, dest: &VPath, tag: &crate::provider::StagingTag) -> Result<()> {
+        let (provider, relative) = self.route(dest)?;
+        provider.discard_incomplete(&relative, tag)
+    }
+
+    fn mkdir(&self, path: &VPath) -> Result<()> {
+        let (provider, relative) = self.route(path)?;
+        provider.mkdir(&relative)
+    }
+
+    fn delete(&self, path: &VPath, mode: crate::provider::DeleteMode) -> Result<()> {
+        let (provider, relative) = self.route(path)?;
+        provider.delete(&relative, mode)
+    }
+
+    fn rename(&self, from: &VPath, to: &VPath, opts: crate::provider::RenameOptions) -> Result<()> {
+        let (from_provider, from_relative) = self.route(from)?;
+        let (to_provider, to_relative) = self.route(to)?;
+        if !Arc::ptr_eq(&from_provider, &to_provider) {
+            return Err(VfsError::Other {
+                message: format!(
+                    "cannot rename across mounts: {} → {}",
+                    from.display(),
+                    to.display()
+                ),
+            });
+        }
+        from_provider.rename(&from_relative, &to_relative, opts)
+    }
+
+    fn watch(&self, path: &VPath) -> Result<crate::provider::WatchStream> {
+        let (provider, relative) = self.route(path)?;
+        provider.watch(&relative)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -389,5 +496,64 @@ mod tests {
             "platform_local must serve a process-wide mount table; rebuilding \
              per call re-probes the OS and constructs a fresh LocalProvider"
         );
+    }
+
+    /// Absolute paths with a drive-shaped mount prefix must reach the mounted
+    /// provider after the prefix is stripped — the contract `MountedProvider`
+    /// exists for. Without the strip, a `LocalProvider` rooted at `C:\` would
+    /// look for `C:\C\Users\…`.
+    #[test]
+    fn mounted_provider_strips_the_mount_prefix_before_forwarding() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("marker.txt"), b"here").expect("write");
+
+        let mut table = MountTable::new();
+        table.mount(
+            vp("/X"),
+            Arc::new(LocalProvider::new(dir.path().to_path_buf())),
+        );
+        let mounted = MountedProvider::new(table);
+
+        let meta = mounted
+            .metadata(&vp("/X/marker.txt"))
+            .expect("absolute path with mount prefix must resolve");
+        assert_eq!(meta.size, 4);
+
+        match mounted.metadata(&vp("/Y/marker.txt")) {
+            Err(VfsError::NoMount { .. }) => {}
+            other => panic!("unmounted drive letter must be NoMount, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn mounted_provider_refuses_a_rename_across_mounts() {
+        let left = tempfile::tempdir().expect("left");
+        let right = tempfile::tempdir().expect("right");
+        std::fs::write(left.path().join("a.txt"), b"a").expect("write");
+
+        let mut table = MountTable::new();
+        table.mount(
+            vp("/L"),
+            Arc::new(LocalProvider::new(left.path().to_path_buf())),
+        );
+        table.mount(
+            vp("/R"),
+            Arc::new(LocalProvider::new(right.path().to_path_buf())),
+        );
+        let mounted = MountedProvider::new(table);
+
+        match mounted.rename(
+            &vp("/L/a.txt"),
+            &vp("/R/a.txt"),
+            crate::provider::RenameOptions::default(),
+        ) {
+            Err(VfsError::Other { message }) => {
+                assert!(
+                    message.contains("across mounts"),
+                    "refusal must name the cross-mount rule, got {message}"
+                );
+            }
+            other => panic!("cross-mount rename must be refused, got {other:?}"),
+        }
     }
 }

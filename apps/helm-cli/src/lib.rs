@@ -67,7 +67,7 @@ use helm_core::{
     build_registry, default_keymap, handle_command, handle_query, to_api_event, Keymap, Registry,
     Workspace,
 };
-use helm_vfs::{MountTable, VPath, VfsError, VfsName, VfsProvider, WriteOptions};
+use helm_vfs::{MountTable, MountedProvider, VPath, VfsError, VfsName, VfsProvider, WriteOptions};
 use thiserror::Error;
 
 /// Errors from CLI argument handling and the ls stack.
@@ -2203,16 +2203,12 @@ fn open_engine(
 ) -> Result<helm_ops::Engine, CliError> {
     let journal = helm_ops::Journal::open(dir.join("queue.jsonl"))
         .map_err(|err| CliError::Msg(err.to_string()))?;
-    // The queue directory's mount, not the working directory's. On Windows the
-    // repo checkout and `%TEMP%` routinely sit on different drives (`D:\a\…`
-    // vs `C:\Users\…\AppData\Local\Temp\…` on GitHub Actions); wire paths are
-    // mount-relative to the drive that holds the sources and destination, and
-    // every `queue_ops` / `crash_recovery` fixture co-locates those with the
-    // queue. Binding the engine to cwd's drive made every job fail with
-    // "destination … must already exist" against a path the provider could
-    // not see. Cross-drive jobs (sources on one letter, queue on another)
-    // still need a mount-table-backed engine — recorded, not closed here.
-    let provider = local_provider_for_path(dir)?;
+    // Route absolute VPaths (including Windows drive segments) the same way
+    // a Workspace does. Binding a single LocalProvider to cwd — or even to
+    // the queue directory — left `file.*` jobs from pane state looking up
+    // `/C/Users/…` on a provider rooted at `C:\`, which resolves as
+    // `C:\C\Users\…`. `MountedProvider` strips the mount prefix per call.
+    let provider: Arc<dyn VfsProvider + Send + Sync> = Arc::new(MountedProvider::platform_local());
     helm_ops::Engine::open(provider, journal, sink).map_err(|err| CliError::Msg(err.to_string()))
 }
 
@@ -2437,9 +2433,10 @@ impl QueueSession {
         };
 
         // The working directory only seeds the workspace's listing panes —
-        // queue subcommands never read them. The engine's provider is resolved
-        // from `dir` (see `open_engine`), so a queue under `%TEMP%` on another
-        // Windows drive than cwd still sees the paths `wire_path` submits.
+        // queue subcommands never read them. The engine routes absolute
+        // paths through `MountedProvider` (see `open_engine`), so a queue
+        // under `%TEMP%` on another Windows drive than cwd still sees the
+        // paths `wire_path` submits.
         let cwd = std::env::current_dir()
             .map_err(|err| CliError::Msg(format!("cannot read the working directory: {err}")))?;
         let (mut ws, ctx) = open_workspace_pair(&cwd)?;
@@ -2953,16 +2950,43 @@ fn job_line(info: &JobInfo) -> String {
 
 /// The wire form of an OS path, whether or not it exists yet.
 ///
-/// Mount-relative, because that is the frame the engine's provider works in
-/// (see [`local_provider_for_path`] via [`open_engine`]) — the same `VPath`
-/// `mkdir`/`delete`/`rename` have always submitted, now spelled as the string
-/// [`helm_api::VPathRepr`] carries. Lossy for a path segment that is not UTF-8,
-/// which is a property of the wire itself rather than of this function:
-/// `VPathRepr` is a `String`, so a non-UTF-8 name cannot cross it faithfully in
-/// any frontend.
+/// Absolute in VPath space (Windows drive segment included), because that is
+/// the frame [`MountedProvider`] and a [`Workspace`]'s pane paths share —
+/// mount-relative paths would look up `/Users/…` with no drive mount to
+/// match. Lossy for a path segment that is not UTF-8, which is a property of
+/// the wire itself rather than of this function: `VPathRepr` is a `String`,
+/// so a non-UTF-8 name cannot cross it faithfully in any frontend.
 fn wire_path(os_path: &Path) -> Result<VPathRepr, CliError> {
-    let (_, vpath) = resolve_write_target(os_path)?;
-    Ok(VPathRepr::from(vpath.display()))
+    let absolute = match std::fs::canonicalize(os_path) {
+        Ok(canonical) => {
+            VPath::from_os_path(&canonical).map_err(|e| CliError::Path(e.to_string()))?
+        }
+        Err(_) => {
+            let name = os_path
+                .file_name()
+                .ok_or_else(|| CliError::Path(format!("{} names no entry", os_path.display())))?;
+            let parent = match os_path.parent() {
+                Some(parent) if !parent.as_os_str().is_empty() => parent,
+                _ => Path::new("."),
+            };
+            let canonical_parent = std::fs::canonicalize(parent).map_err(|e| {
+                CliError::Path(format!(
+                    "{}: {e} (the parent directory of {})",
+                    parent.display(),
+                    os_path.display()
+                ))
+            })?;
+            let mut vpath = VPath::from_os_path(&canonical_parent)
+                .map_err(|e| CliError::Path(e.to_string()))?;
+            vpath.push(VfsName::from(name.to_os_string()));
+            vpath
+        }
+    };
+    // Refuse a path no mount covers before the engine queues work against it.
+    MountTable::platform_local()
+        .resolve(&absolute)
+        .map_err(|e| CliError::Path(e.to_string()))?;
+    Ok(VPathRepr::from(absolute.display()))
 }
 
 /// [`wire_path`] for a list, failing on the first path that cannot be
@@ -3078,26 +3102,6 @@ pub fn run_queue(action: QueueAction) -> Result<String, CliError> {
         } => QueueSession::open(Some(&at.queue))?.resolve(JobId::new(job), decision.into(), all),
         QueueAction::Recover { resume, at } => QueueSession::open(Some(&at.queue))?.recover(resume),
     }
-}
-
-/// The `LocalProvider` that `MountTable::platform_local` mounts for `path`.
-///
-/// `path` must already exist (the queue directory does — [`Journal::open`]
-/// just wrote into it). Used by [`open_engine`] so the engine's single
-/// provider is the drive that holds the queue, matching the mount-relative
-/// [`wire_path`]s co-located fixtures submit.
-fn local_provider_for_path(path: &Path) -> Result<Arc<dyn VfsProvider + Send + Sync>, CliError> {
-    let canonical = std::fs::canonicalize(path).map_err(|err| {
-        CliError::Path(format!(
-            "{}: {err} (needed to pick the engine's mount)",
-            path.display()
-        ))
-    })?;
-    let vpath = VPath::from_os_path(&canonical).map_err(|err| CliError::Path(err.to_string()))?;
-    MountTable::platform_local()
-        .resolve(&vpath)
-        .map(|(provider, _)| provider)
-        .map_err(|err| CliError::Path(err.to_string()))
 }
 
 #[cfg(test)]

@@ -16,7 +16,7 @@ mod vpath;
 
 pub use error::{Result, VfsError};
 pub use local::LocalProvider;
-pub use mount::MountTable;
+pub use mount::{MountTable, MountedProvider};
 pub use name::VfsName;
 pub use provider::{
     unsupported, Capabilities, DeleteMode, DirEntry, FileType, ListOptions, ListingStream,
