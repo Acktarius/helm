@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex};
 use helm_testkit::conformance::{
     self, CaseSensitivity, Expectations, ProviderInstance, ProviderUnderTest,
 };
-use helm_vfs::{LocalProvider, VfsName};
+use helm_vfs::LocalProvider;
 
 /// What this OS's default filesystem actually does, declared rather than
 /// discovered.
@@ -42,26 +42,18 @@ fn local_expectations() -> Expectations {
         // `LocalProvider::rename` implements it on top of a `rename(2)` that
         // would otherwise clobber.
         rename_over_existing: conformance::RenameOverExisting::Refuse,
-        reserved_names: reserved_names(),
+        reserved_names: Vec::new(),
         // `LocalProvider::resolve` prefixes every Windows path with `\\?\`
         // unconditionally, so the legacy MAX_PATH limit does not apply and
         // there is no limit worth modelling on any supported platform.
+        //
+        // Reserved DOS device names (`con`/`prn`/…) are likewise empty: the
+        // same `\\?\` form bypasses that namespace, so creating `con`
+        // returns `Ok(())`. Declaring names the provider does not refuse
+        // fails the suite's declaration check. Soft refusal is a later
+        // product decision, not a claim while the medium accepts them.
         max_path_len: None,
     }
-}
-
-#[cfg(windows)]
-fn reserved_names() -> Vec<VfsName> {
-    // The DOS device names, which Win32 resolves as devices at any path.
-    ["con", "prn", "aux", "nul", "com1", "lpt1"]
-        .into_iter()
-        .map(|name| VfsName::from(std::ffi::OsString::from(name)))
-        .collect()
-}
-
-#[cfg(not(windows))]
-fn reserved_names() -> Vec<VfsName> {
-    Vec::new()
 }
 
 #[test]

@@ -372,6 +372,21 @@ impl VfsProvider for LocalProvider {
                 path: path.display(),
             });
         }
+        // Windows under `\\?\` reports `NotFound` when a path component is a
+        // *file* rather than a missing directory. Classify that case before
+        // `create_dir` so the typed contract (`NotADirectory`) stays the same
+        // on every OS — the conformance suite asserts the variant, not the
+        // OS errno.
+        if let Some(parent) = real.parent() {
+            match fs::symlink_metadata(parent) {
+                Ok(meta) if !meta.is_dir() => {
+                    return Err(VfsError::NotADirectory {
+                        path: path.display(),
+                    });
+                }
+                Ok(_) | Err(_) => {}
+            }
+        }
         // `create_dir`, never `create_dir_all`: the trait makes "I expected
         // the parent to be there" a distinct answer from "make it so", and
         // `create_dir_all` also returns `Ok` for an existing directory, which
