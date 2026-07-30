@@ -233,6 +233,12 @@ fn handle_command_core(
             engine(workspace)?.resume(job).map_err(from_ops)?;
             Ok(None)
         }
+        Command::ResumeRecovered { job } => {
+            engine(workspace)?
+                .resume_recovered_job(job)
+                .map_err(from_ops)?;
+            Ok(None)
+        }
         Command::CancelJob { job } => {
             engine(workspace)?.cancel(job).map_err(from_ops)?;
             Ok(None)

@@ -357,6 +357,33 @@ impl Engine {
         self.start_ready();
     }
 
+    /// Start one recovered job that reopened as [`JobState::Queued`].
+    ///
+    /// The per-job form of [`Self::resume_recovered`]: validates that `id`
+    /// names a queued recovered job, then starts **that** job when a
+    /// concurrency slot is free. Other queued siblings stay idle — unlike
+    /// [`Self::resume_recovered`], which hands every startable job to
+    /// [`Self::start_ready`]. Refuses unknown ids and non-queued states — a
+    /// paused live job still goes through [`Self::resume`], not this.
+    ///
+    /// # Errors
+    ///
+    /// [`OpsError::InvalidRequest`] if the job does not exist or is not
+    /// queued.
+    pub fn resume_recovered_job(&self, id: JobId) -> Result<()> {
+        {
+            let jobs = lock(&self.shared.jobs);
+            let record = jobs.get(&id.get()).ok_or_else(|| Self::unknown_job(id))?;
+            if record.state != JobState::Queued {
+                return Err(OpsError::InvalidRequest {
+                    message: format!("{id} is {:?}, not a recovered queued job", record.state),
+                });
+            }
+        }
+        self.start_job(id.get());
+        Ok(())
+    }
+
     /// How many jobs may run at once. Default 1 — see the module docs.
     pub fn with_max_concurrent(mut self, max: usize) -> Self {
         if let Some(shared) = Arc::get_mut(&mut self.shared) {
@@ -676,6 +703,41 @@ impl Engine {
             let shared = Arc::clone(&self.shared);
             thread::spawn(move || run_job(shared, id));
         }
+    }
+
+    /// Start the worker for one specific job when it is startable and under
+    /// the concurrency cap. Never selects a different queued sibling.
+    fn start_job(&self, id: u64) {
+        {
+            let jobs = lock(&self.shared.jobs);
+            let running = jobs.values().filter(|record| record.running).count();
+            if running >= self.shared.max_concurrent {
+                return;
+            }
+            match jobs.get(&id) {
+                Some(record) if startable(record) => {}
+                _ => return,
+            }
+        }
+
+        {
+            let mut jobs = lock(&self.shared.jobs);
+            let running = jobs.values().filter(|record| record.running).count();
+            if running >= self.shared.max_concurrent {
+                return;
+            }
+            match jobs.get_mut(&id) {
+                Some(record) if startable(record) => {
+                    record.running = true;
+                    record.state = JobState::Running;
+                }
+                // Somebody else claimed it between the two locks.
+                _ => return,
+            }
+        }
+
+        let shared = Arc::clone(&self.shared);
+        thread::spawn(move || run_job(shared, id));
     }
 }
 

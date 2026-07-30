@@ -249,6 +249,13 @@ pub enum Command {
     PauseJob { job: JobId },
     /// Let a paused job continue from where it stopped.
     ResumeJob { job: JobId },
+    /// Start a recovered job that reopened as queued.
+    ///
+    /// Distinct from [`Self::ResumeJob`]: a paused live worker and an
+    /// abandoned job reconstructed from the journal are different
+    /// preconditions. Recovery deliberately starts nothing until this
+    /// command names the job (FINDING-7).
+    ResumeRecovered { job: JobId },
     /// Stop a job for good. Items already completed stay completed.
     CancelJob { job: JobId },
     /// Settle the collision a job is parked on.

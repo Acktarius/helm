@@ -458,6 +458,27 @@ expression: rendered
     ]
   },
   {
+    "id": "queue.resume_recovered",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "Exactly one opaque job identifier — the argument for queue-control registry commands that name a job (today: `queue.resume_recovered`).\n\nField name matches the wire [`helm_api::Command::ResumeRecovered`] payload so a frontend that already holds a `JobId` from `Query::Jobs` can pass the same shape through `Command::Execute` without renaming.",
+      "properties": {
+        "job": {
+          "description": "The job to act on.",
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "job"
+      ],
+      "title": "JobIdArgs",
+      "type": "object"
+    },
+    "bindings": []
+  },
+  {
     "id": "select.all",
     "args_schema": {
       "$schema": "http://json-schema.org/draft-07/schema#",

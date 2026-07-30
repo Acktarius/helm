@@ -12,8 +12,8 @@ mod workspace;
 
 pub use clock::{Clock, SystemClock};
 pub use command::{
-    phase2a_commands, Category, CommandId, CommandMeta, CursorToArgs, HotlistTargetArgs, NoArgs,
-    PageArgs, PaneArgs, PaneSide, PatternArgs, Registry, SortArgs,
+    phase2a_commands, Category, CommandId, CommandMeta, CursorToArgs, HotlistTargetArgs, JobIdArgs,
+    NoArgs, PageArgs, PaneArgs, PaneSide, PatternArgs, Registry, SortArgs,
 };
 pub use dispatch::{handle_command, handle_query, to_api_event};
 pub use error::{CoreError, Result};

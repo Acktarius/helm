@@ -114,6 +114,7 @@ pub fn refuse_writes(registry: &Registry<Workspace>, command: &Command) -> Bridg
         Command::SubmitJob { .. }
         | Command::PauseJob { .. }
         | Command::ResumeJob { .. }
+        | Command::ResumeRecovered { .. }
         | Command::CancelJob { .. }
         | Command::ResolveConflict { .. } => true,
         Command::Execute { id, .. } => registry

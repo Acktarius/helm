@@ -275,10 +275,13 @@ impl Panel {
 ///
 /// [`Category::File`] is the registry's own answer to "does this go through the
 /// operation queue" — the same field the palette groups by, the API snapshot
-/// pins, and `helm-desktop`'s bridge refuses on. Deriving the set means a sixth
-/// file command registered tomorrow is dispatched by the loops below without
-/// anyone remembering to come back here, which is what the spec's "no file
-/// operation command lacks an implementation" is actually asking for.
+/// pins, and `helm-desktop`'s bridge refuses on. Queue-*control* ids that share
+/// that category (today: `queue.resume_recovered`) are excluded: they name an
+/// existing job rather than submitting a new file operation, and the loops
+/// below assert submit-and-complete semantics that do not apply to them.
+/// Deriving the set from `file.*` under `Category::File` means a sixth file
+/// command registered tomorrow is dispatched by the loops below without anyone
+/// remembering to come back here.
 /// The non-vacuity guard lives here rather than in the callers, because every
 /// test that loops over this set is vacuous without it: a `Category::File` that
 /// matched nothing would make each of them pass by iterating zero times. One
@@ -289,7 +292,7 @@ fn file_operation_ids() -> Vec<String> {
         .expect("registry must build")
         .enumerate()
         .iter()
-        .filter(|meta| meta.category == Category::File)
+        .filter(|meta| meta.category == Category::File && meta.id.as_str().starts_with("file."))
         .map(|meta| meta.id.as_str().to_owned())
         .collect();
     assert!(

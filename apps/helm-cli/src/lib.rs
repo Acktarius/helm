@@ -470,8 +470,8 @@ pub enum Commands {
 /// Every one of these drives the queue through `helm_core::handle_command` /
 /// `handle_query` — the surface a transport carries — never by calling
 /// `helm_ops::Engine` methods. See [`QueueSession`] for what that costs and
-/// what it buys, and for the one act (`recover`) that has no wire
-/// representation and why.
+/// what it buys (including `recover --resume`, which sends
+/// [`Command::ResumeRecovered`] per recovered Queued job).
 ///
 /// `--queue` is repeated on each variant rather than living on the `queue`
 /// group, so `helm-cli queue list --queue DIR` parses — a global argument on
@@ -2867,12 +2867,13 @@ impl QueueSession {
     /// time this runs there is nothing partial on disk to report. What is left
     /// is the jobs that came back unfinished, and this prints those.
     ///
-    /// `resume` reaches `Engine::resume_recovered` directly, and that is the
-    /// one act in this file with no wire representation. It is not a job
-    /// command — there is no `Command::` for "start what recovery put back",
-    /// because it is a property of *opening* a queue rather than of any job in
-    /// it, and `resume_recovered` is deliberately separate from `Engine::open`
-    /// precisely so a caller can look before work begins.
+    /// `--resume` dispatches [`Command::ResumeRecovered`] for each recovered
+    /// [`JobState::Queued`] job — the same wire path a desktop frontend uses
+    /// (FINDING-7). It does not call `Engine::resume_recovered` directly: that
+    /// bulk start has no shared representation, and frontends must not need an
+    /// engine handle. Recovery still stays separate from `Engine::open` so a
+    /// caller can look before work begins; this is merely how the restart is
+    /// asked for once they have looked.
     ///
     /// # Why `--resume` waits
     ///
@@ -2904,14 +2905,29 @@ impl QueueSession {
         if resume {
             // Guarded on there being an engine at all, so a session without one
             // cannot wait for work nothing will ever start.
-            if let Some(engine) = self.ws.engine() {
-                engine.resume_recovered();
+            if self.ws.engine().is_some() {
+                // Resume every recovered Queued job *before* waiting for any of
+                // them. `ResumeRecovered` names one id; under the concurrency
+                // cap a later call may leave its job Queued until an earlier
+                // worker parks and `start_next` picks it up — which only works
+                // if every id has already been asked to resume while still
+                // Queued. Settling between resumes would let `start_next` start
+                // a sibling, then `ResumeRecovered` for that sibling would
+                // refuse a non-Queued state.
+                let mut refusal = None;
+                for info in &interrupted {
+                    if info.state != JobState::Queued {
+                        continue;
+                    }
+                    if let Err(err) = self.send(Command::ResumeRecovered { job: info.id }) {
+                        refusal = refusal.or(Some(err));
+                    }
+                }
                 // Every one of them, before answering about any of them. A `?`
                 // here would return at the first job that ended badly and leave
                 // the ones behind it running in a process about to end — where
                 // `Engine::drop` cancels them, which is the same bug this
                 // waiting exists to fix, one job over.
-                let mut refusal = None;
                 for info in &interrupted {
                     if let Err(err) = self.settle(info.id) {
                         refusal = refusal.or(Some(err));

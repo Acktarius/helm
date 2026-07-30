@@ -265,9 +265,9 @@ fn the_shell_refuses_exactly_the_registry_commands_that_write() {
 /// that no longer deserialises is a contract change this file should notice.
 ///
 /// Exhaustiveness is the compiler's job, not this list's: `refuse_writes`
-/// matches every `Command` variant with no wildcard arm, so a sixth job
+/// matches every `Command` variant with no wildcard arm, so a new job
 /// command is a build error asking what to do about it. What this pins is the
-/// answer given to the five that exist.
+/// answer given to the job commands that exist.
 #[test]
 fn the_shell_refuses_every_job_surface_command() {
     let (state, _dir) = shell();
@@ -276,6 +276,7 @@ fn the_shell_refuses_every_job_surface_command() {
         r#"{"SubmitJob":{"submission":{"Mkdir":{"path":"/a"}},"conflict":"Fail"}}"#,
         r#"{"PauseJob":{"job":1}}"#,
         r#"{"ResumeJob":{"job":1}}"#,
+        r#"{"ResumeRecovered":{"job":1}}"#,
         r#"{"CancelJob":{"job":1}}"#,
         r#"{"ResolveConflict":{"job":1,"decision":"Skip"}}"#,
     ] {

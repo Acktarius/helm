@@ -52,7 +52,8 @@
 //! `command-registry` spec's "Phase-2A command coverage" requirement.
 
 use super::args::{
-    CursorToArgs, HotlistTargetArgs, NameArgs, NoArgs, PageArgs, PaneArgs, PatternArgs, SortArgs,
+    CursorToArgs, HotlistTargetArgs, JobIdArgs, NameArgs, NoArgs, PageArgs, PaneArgs, PatternArgs,
+    SortArgs,
 };
 use super::meta::{Category, CommandId, CommandMeta};
 
@@ -339,6 +340,16 @@ pub fn phase2a_commands() -> Vec<CommandMeta> {
             Category::File,
             Some("Shift+Delete"),
         ),
+        // Queue control reachable through the registry (job panel / palette).
+        // Unbound by default: the job panel supplies the job-specific
+        // control. `Category::File` keeps it behind the same "goes through
+        // the operation queue" gate the desktop shell uses for write refuse.
+        CommandMeta::new::<JobIdArgs>(
+            CommandId::new("queue.resume_recovered"),
+            "Resume Recovered Job",
+            Category::File,
+            None,
+        ),
     ]
 }
 
@@ -552,5 +563,38 @@ mod tests {
             .expect("nav.history_list missing from the catalog");
         assert_eq!(meta.category, Category::History);
         assert_eq!(meta.default_binding, Some("Alt+Down"));
+    }
+
+    /// command-registry spec (phase-3b): recovered-resume is enumerable with
+    /// title, category, and a job-id argument schema.
+    #[test]
+    fn recovered_resume_is_enumerable_with_job_id_schema() {
+        let registry = build_registry();
+        let meta = registry
+            .enumerate()
+            .into_iter()
+            .find(|m| m.id.as_str() == "queue.resume_recovered")
+            .expect("queue.resume_recovered missing from the catalog");
+        assert!(!meta.title.is_empty(), "title must be discoverable");
+        assert_eq!(meta.category, Category::File);
+        let job_args_schema =
+            schemars::gen::SchemaGenerator::default().into_root_schema_for::<JobIdArgs>();
+        assert_eq!(
+            meta.args_schema, job_args_schema,
+            "queue.resume_recovered must require exactly one opaque job id"
+        );
+    }
+
+    /// command-registry spec (phase-3b): no default chord — the job panel
+    /// invokes by id.
+    #[test]
+    fn recovered_resume_has_no_default_binding() {
+        let registry = build_registry();
+        let meta = registry
+            .enumerate()
+            .into_iter()
+            .find(|m| m.id.as_str() == "queue.resume_recovered")
+            .expect("queue.resume_recovered missing from the catalog");
+        assert_eq!(meta.default_binding, None);
     }
 }

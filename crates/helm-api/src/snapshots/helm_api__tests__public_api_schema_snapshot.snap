@@ -495,6 +495,29 @@ expression: rendered
           "additionalProperties": false
         },
         {
+          "description": "Start a recovered job that reopened as queued.\n\nDistinct from [`Self::ResumeJob`]: a paused live worker and an abandoned job reconstructed from the journal are different preconditions. Recovery deliberately starts nothing until this command names the job (FINDING-7).",
+          "type": "object",
+          "required": [
+            "ResumeRecovered"
+          ],
+          "properties": {
+            "ResumeRecovered": {
+              "type": "object",
+              "required": [
+                "job"
+              ],
+              "properties": {
+                "job": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
           "description": "Stop a job for good. Items already completed stay completed.",
           "type": "object",
           "required": [
