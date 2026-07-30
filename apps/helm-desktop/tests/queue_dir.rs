@@ -1,7 +1,7 @@
 //! Queue directory resolution at the desktop boundary (tasks 2.2 / 2.3).
 //!
-//! The operation engine is not attached here — that is group 3. These tests
-//! prove path policy and the failure-path hook on [`ShellState`].
+//! Attach behaviour is covered in `engine_attach.rs`. These tests prove path
+//! policy and the failure-path hook on [`ShellState`].
 
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 
@@ -94,6 +94,10 @@ fn desktop_honours_helm_queue_dir_override() {
         "override must not also open the platform default"
     );
     assert!(state.queue_error().is_none());
+    assert!(
+        state.writes_available(),
+        "a prepared override queue must attach an engine"
+    );
 }
 
 /// Scenario: an unusable queue directory does not crash the window.

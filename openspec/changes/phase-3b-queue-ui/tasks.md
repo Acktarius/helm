@@ -13,10 +13,10 @@
 
 ## 3. Attach engine and lift the refuse
 
-- [ ] 3.1 `ShellState::open` resolves the queue dir, opens/attaches the engine, recovers the journal without auto-resume
-- [ ] 3.2 Remove `bridge::refuse_writes`; file and job commands forward to core
-- [ ] 3.3 Re-anchor `no_write_path.rs` (and any sibling guards) to prove file.* submits a job when the engine is attached
-- [ ] 3.4 Drop statusbar / shell “navigator only” copy; update desktop-shell acceptance expectations
+- [x] 3.1 `ShellState::open` resolves the queue dir, opens/attaches the engine, recovers the journal without auto-resume
+- [x] 3.2 Remove `bridge::refuse_writes`; file and job commands forward to core
+- [x] 3.3 Re-anchor `no_write_path.rs` (and any sibling guards) to prove file.* submits a job when the engine is attached
+- [x] 3.4 Drop statusbar / shell “navigator only” copy; update desktop-shell acceptance expectations
 
 ## 4. Frontend: job event invalidation and progress strip
 

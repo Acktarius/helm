@@ -132,11 +132,10 @@ fn opening_a_workspace_produces_listing_events() {
     for event in &events {
         match event {
             Event::ListingUpdated { .. } | Event::ListingInvalidated { .. } => {}
-            // The shell has no engine behind it until Phase 3B, so a job
-            // event cannot reach here — matched rather than wildcarded so
-            // that when one can, this test has to say what it expects.
+            // No jobs were submitted during open; a JobUpdated here would mean
+            // something other than listing traffic is on the bus unexpectedly.
             Event::JobUpdated { .. } => {
-                panic!("a navigator shell has no jobs to report")
+                panic!("opening a workspace must not emit job events")
             }
         }
     }

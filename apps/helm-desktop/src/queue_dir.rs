@@ -27,19 +27,11 @@ pub fn resolve_queue_dir() -> Result<PathBuf, String> {
 
 /// Ensure `dir` exists and is writable; return an actionable error otherwise.
 pub fn ensure_queue_dir(dir: &Path) -> Result<(), String> {
-    std::fs::create_dir_all(dir).map_err(|err| {
-        format!(
-            "cannot create queue directory {}: {err}",
-            dir.display()
-        )
-    })?;
+    std::fs::create_dir_all(dir)
+        .map_err(|err| format!("cannot create queue directory {}: {err}", dir.display()))?;
 
-    let meta = std::fs::metadata(dir).map_err(|err| {
-        format!(
-            "cannot read queue directory {}: {err}",
-            dir.display()
-        )
-    })?;
+    let meta = std::fs::metadata(dir)
+        .map_err(|err| format!("cannot read queue directory {}: {err}", dir.display()))?;
     if !meta.is_dir() {
         return Err(format!(
             "queue path {} exists but is not a directory",
@@ -50,12 +42,8 @@ pub fn ensure_queue_dir(dir: &Path) -> Result<(), String> {
     // Prove writability with a short-lived probe rather than trusting mode bits
     // alone (they lie on some mounts).
     let probe = dir.join(".helm-queue-write-probe");
-    std::fs::write(&probe, b"").map_err(|err| {
-        format!(
-            "queue directory {} is not writable: {err}",
-            dir.display()
-        )
-    })?;
+    std::fs::write(&probe, b"")
+        .map_err(|err| format!("queue directory {} is not writable: {err}", dir.display()))?;
     if let Err(err) = std::fs::remove_file(&probe) {
         return Err(format!(
             "queue directory {} is not writable: could not remove probe: {err}",

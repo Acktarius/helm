@@ -2,23 +2,12 @@
 
 Helm's desktop shell: a Tauri window over the headless core.
 
-## What it is today: a navigator, not a file manager
+## What it is
 
-Everything you can do here **reads**. Navigate, sort, filter, select, open
-tabs, switch panes — all of it through `helm-api`, none of it touching a byte
-on disk.
-
-**There is no copy, move, delete or rename.** Those arrive with the operation
-engine in Phase 3A-ii. `F5`, `F6`, `F7`, `F8`, `Shift+F4`, `Shift+F6`,
-`Delete` and `Shift+Delete` are not bound to anything, and pressing them does
-nothing at all — the key falls through to the browser like any other unhandled
-key.
-
-That absence is deliberate and is enforced by tests (`tests/no_write_path.rs`),
-not just intended. Shipping controls that look live and aren't is worse than
-shipping none: a user who believes F5 copied something has lost data they
-think they have. The status bar says so in the window, too, rather than
-leaving it to this file.
+A dual-pane navigator that also attaches one operation engine at open, so
+`file.*` and job commands reach the same `helm-api` path as navigation. Queue
+progress strip, conflict card, and name prompts land in later Phase 3B task
+groups; until then jobs still run — they are just not yet drawn in the UI.
 
 ## Running it
 
@@ -39,7 +28,8 @@ telling you what to run — if you see it, the frontend was not built.
 
 | Path | Role |
 | ---- | ---- |
-| `src/state.rs` | the one `Workspace`, and the lock around it |
+| `src/state.rs` | the one `Workspace`, queue attach, and the lock around it |
+| `src/queue_dir.rs` | durable queue path (`HELM_QUEUE_DIR` / platform default) |
 | `src/bridge.rs` | the only place the renderer meets the core — forwards, never decides |
 | `src/events.rs` | pumping core's invalidation events to the webview |
 | `src/webkit.rs` | the Linux blank-window workaround |

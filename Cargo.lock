@@ -1494,6 +1494,7 @@ version = "0.1.0"
 dependencies = [
  "helm-api",
  "helm-core",
+ "helm-ops",
  "helm-platform",
  "helm-vfs",
  "serde",

@@ -7,22 +7,16 @@
 //! Cursor, selection, sort, filter, tabs, history and key bindings all live in
 //! `helm-core`; this crate renders them and nothing more.
 //!
-//! # What this is not, yet
-//!
-//! **A file manager.** Copy, move, delete and rename resolve as bindings and
-//! reach registered handlers over a real operation engine — and
-//! [`bridge::refuse_writes`] refuses every one of them until the queue UI
-//! exists (Phase 3B). What is missing is no longer the engine but the way to
-//! *show* it: there is no progress strip, and no way to display a job parked
-//! on a conflict it cannot ask about. This slice is a *navigator*, and it is
-//! written to make that obvious rather than to imply otherwise — a user who
-//! believes F5 copied something has lost data they think they have.
+//! At open it attaches one operation engine to a durable queue directory so
+//! file and job commands reach core the same way navigation does. Progress
+//! strip and conflict UI land in later task groups; the bridge itself no
+//! longer invents a write refusal.
 //!
 //! # Layout
 //!
 //! | Module | Role |
 //! | ------ | ---- |
-//! | [`state`] | the one `Workspace`, queue-dir prepare result, and the lock around it |
+//! | [`state`] | the one `Workspace`, queue attach, and the lock around it |
 //! | [`queue_dir`] | durable queue path policy (`HELM_QUEUE_DIR` / platform default) |
 //! | [`bridge`] | the only place the renderer meets `helm-api` — forwards, never decides |
 //! | [`events`] | forwarding core's invalidation events to the webview |
@@ -30,16 +24,7 @@
 //! | [`error`] | what a failure looks like on the wire |
 
 mod acceptance;
-/// Public only so its write guard can be driven from a test.
-///
-/// Everything here is a `#[tauri::command]` or the policy one of them
-/// applies, and none of it is meant to be called by another crate. It is
-/// exported because `bridge::refuse_writes` is the single thing standing
-/// between a keystroke and a copy, and while it was private the only test
-/// claiming to cover it was reaching `helm_core::handle_command` instead —
-/// so emptying the guard's body left the whole package green. A guard that
-/// nothing outside the module can invoke is a guard nothing can falsify.
-pub mod bridge;
+mod bridge;
 mod error;
 mod events;
 pub mod queue_dir;

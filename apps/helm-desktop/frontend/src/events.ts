@@ -26,9 +26,10 @@ const CHANNEL = "helm://listing";
  * believing in a two-variant union.
  *
  * A job event is *not* a listing event and must not be answered by refetching
- * a tab. It returns `null`, and the caller ignores it: this shell has no queue
- * UI until Phase 3B, and inventing one here would mean rendering state the
- * event stream is the only source of.
+ * a tab. It returns `null`, and the caller ignores it here: job invalidation
+ * for the progress strip lands in a later task group. Inventing listing
+ * refresh from `JobUpdated` would treat the wrong kind of event as a panel
+ * address.
  */
 export function affectedTab(event: CoreEvent): number | null {
   if ("ListingUpdated" in event) return event.ListingUpdated.tab;
