@@ -5,8 +5,9 @@
 //! unicode normalization ambiguity, OS-reserved names, case collisions…).
 //! Each [`HostileFixture`] is tagged with an [`Applicability`] describing on
 //! which of the three supported host OSes the *name itself can exist as a
-//! filesystem entry* — this is a statement about what the OS/filesystem
-//! allows, not about whether Helm handles it well.
+//! filesystem entry* — this is a statement about what Helm's local medium
+//! accepts (on Windows: always via `\\?\` extended paths), not about Win32
+//! without that prefix.
 //!
 //! Two ways to exercise the suite:
 //! - [`apply_to_fake`] adds every applicable-on-the-current-OS entry to a
@@ -172,30 +173,32 @@ pub fn fixtures() -> Vec<HostileFixture> {
     });
 
     // --- Trailing dot -----------------------------------------------------
-    // Windows silently strips (or rejects, depending on API) a trailing '.'
-    // in the final path component; POSIX filesystems keep it literally.
+    // Win32 without `\\?\` strips or rejects a trailing '.'; POSIX keeps it.
+    // Helm's LocalProvider (and this library's materialize) always uses the
+    // extended form on Windows, so the name round-trips everywhere.
     out.push(HostileFixture {
         name: VfsName::from("trailing_dot_name."),
-        description: "trailing '.' — not creatable on Windows, ordinary on Unix/macOS",
-        applicability: Applicability::UNIX,
+        description: "trailing '.' — ordinary under `\\?\\` (and on Unix/macOS); Win32 without the prefix strips or rejects it",
+        applicability: Applicability::ALL,
     });
 
     // --- Trailing space ---------------------------------------------------
-    // Same story as the trailing dot: Windows trims it, POSIX keeps it.
+    // Same story as the trailing dot once extended paths are in play.
     out.push(HostileFixture {
         name: VfsName::from("trailing_space_name "),
-        description: "trailing space — not creatable on Windows, ordinary on Unix/macOS",
-        applicability: Applicability::UNIX,
+        description: "trailing space — ordinary under `\\?\\` (and on Unix/macOS); Win32 without the prefix trims it",
+        applicability: Applicability::ALL,
     });
 
     // --- Windows reserved device name -------------------------------------
-    // CON (and PRN/AUX/NUL/COM#/LPT#) is a reserved device name on Windows —
-    // it cannot be created as a regular file there. Just a normal filename
-    // on Unix/macOS.
+    // CON (and PRN/AUX/NUL/COM#/LPT#) is a reserved Win32 device name, but
+    // `\\?\` bypasses that namespace — LocalProvider creates `CON` as a
+    // regular file. Soft refusal is a later product decision; declare what
+    // the medium actually accepts today (same honesty as conformance_local).
     out.push(HostileFixture {
         name: VfsName::from("CON"),
-        description: "Windows-reserved device name — not creatable as a file on Windows, ordinary on Unix/macOS",
-        applicability: Applicability::UNIX,
+        description: "Windows-reserved device name under Win32; creatable as a file under `\\?\\` and ordinary on Unix/macOS",
+        applicability: Applicability::ALL,
     });
 
     // --- Case-collision pair ----------------------------------------------
@@ -283,13 +286,18 @@ pub fn apply_to_fake(mut builder: FakeVfsBuilder) -> FakeVfsBuilder {
 /// applicability respected` scenario). A fixture the current OS *does*
 /// claim to support failing to create is a real error, surfaced as
 /// `io::Error`, not silently dropped.
+///
+/// On Windows, creates go through the same `\\?\` extended-length form
+/// [`helm_vfs::LocalProvider`] uses, so names that Win32 would strip or
+/// refuse (trailing dots/spaces, DOS device names) match what the provider
+/// actually accepts.
 pub fn materialize(dir: &Path) -> io::Result<Vec<AppliedFixture>> {
     let mut applied = Vec::new();
     for fixture in fixtures() {
         if !fixture.applicability.applies_now() {
             continue;
         }
-        let path = dir.join(fixture.name.as_os_str());
+        let path = extended_create_path(&dir.join(fixture.name.as_os_str()))?;
         std::fs::File::create(&path).map_err(|e| {
             io::Error::new(
                 e.kind(),
@@ -307,6 +315,44 @@ pub fn materialize(dir: &Path) -> io::Result<Vec<AppliedFixture>> {
         });
     }
     Ok(applied)
+}
+
+/// Absolute path suitable for creating a hostile name on the real FS.
+///
+/// Windows: lexical absolute + `\\?\` (mirrors `LocalProvider::resolve`), so
+/// materialize and the provider agree on which names exist. Other OSes: as-is.
+#[cfg(windows)]
+fn extended_create_path(path: &Path) -> io::Result<PathBuf> {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStrExt;
+
+    const VERBATIM_PREFIX: &str = r"\\?\";
+
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::path::absolute(path)?
+    };
+
+    let prefix_wide: Vec<u16> = VERBATIM_PREFIX.encode_utf16().collect();
+    let already_prefixed = absolute
+        .as_os_str()
+        .encode_wide()
+        .take(prefix_wide.len())
+        .eq(prefix_wide.iter().copied());
+
+    if already_prefixed {
+        Ok(absolute)
+    } else {
+        let mut prefixed = OsString::from(VERBATIM_PREFIX);
+        prefixed.push(absolute.as_os_str());
+        Ok(PathBuf::from(prefixed))
+    }
+}
+
+#[cfg(not(windows))]
+fn extended_create_path(path: &Path) -> io::Result<PathBuf> {
+    Ok(path.to_path_buf())
 }
 
 #[cfg(test)]
