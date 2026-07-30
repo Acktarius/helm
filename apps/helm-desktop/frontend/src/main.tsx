@@ -10,7 +10,7 @@ import { render } from "solid-js/web";
 import { createStore } from "solid-js/store";
 import { createResource, createSignal, ErrorBoundary, For, onMount, Show } from "solid-js";
 
-import { query } from "./api";
+import { dispatch, query } from "./api";
 import { autorunRequested, runAcceptance } from "./acceptance";
 import { onJobUpdated, onListingInvalidated } from "./events";
 import {
@@ -23,7 +23,8 @@ import {
 } from "./instrument";
 import { ChordResolver } from "./keys/resolver";
 import { FilePanel } from "./panel/FilePanel";
-import { JobPanelShell } from "./queue/JobPanelShell";
+import { ConflictCard } from "./queue/ConflictCard";
+import { JobPanel } from "./queue/JobPanel";
 import { ProgressStrip } from "./queue/ProgressStrip";
 import { createQueueStore } from "./queue/store";
 import type { PaneSnapshot, QueryResult, WorkspaceSnapshot } from "./generated/api";
@@ -100,7 +101,13 @@ function App() {
   // slow network share would be a real cost, not a theoretical one.
   const [revisions, setRevisions] = createStore<Record<number, number>>({});
   const resolver = new ChordResolver();
-  const queue = createQueueStore({ query });
+  const queue = createQueueStore({ query, dispatch });
+
+  const focusedConflictJob = () => {
+    const id = queue.focusedConflictId();
+    if (id == null) return null;
+    return queue.jobs().find((j) => j.id === id) ?? null;
+  };
 
   const setStale = (tab: number, next: (n: number) => number) =>
     setRevisions(tab, (current) => next(current ?? 0));
@@ -218,7 +225,24 @@ function App() {
           </div>
         )}
       </Show>
-      <JobPanelShell open={queue.panelOpen()} />
+      <ConflictCard
+        job={focusedConflictJob()}
+        onDismiss={() => queue.dismissConflict()}
+        onResolve={(decision, applyToAll) => {
+          const id = queue.focusedConflictId();
+          if (id == null) return;
+          void queue.resolveConflict(id, decision, applyToAll);
+        }}
+      />
+      <JobPanel
+        open={queue.panelOpen()}
+        jobs={queue.jobs()}
+        remainingParked={queue.remainingParked()}
+        errorsFor={(id) => queue.jobErrors(id)()}
+        onAction={(job, action) => {
+          void queue.runJobAction(job, action);
+        }}
+      />
       <ProgressStrip
         jobs={queue.jobs()}
         panelOpen={queue.panelOpen()}

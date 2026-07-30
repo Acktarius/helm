@@ -27,18 +27,18 @@
 
 ## 5. Job panel
 
-- [ ] 5.1 Expandable panel listing id, kind, state, progress, destination
-- [ ] 5.2 Pause / Resume / Cancel controls gated by state; recovered abandoned jobs dispatch `ResumeRecovered`
-- [ ] 5.3 `CompletedWithErrors` distinct from success; expose `JobErrors`
-- [ ] 5.4 Startup: abandoned jobs visible; no auto-resume until user acts
-- [ ] 5.5 Frontend tests for control dispatch mapping
+- [x] 5.1 Expandable panel listing id, kind, state, progress, destination
+- [x] 5.2 Pause / Resume / Cancel controls gated by state; recovered abandoned jobs dispatch `ResumeRecovered`
+- [x] 5.3 `CompletedWithErrors` distinct from success; expose `JobErrors`
+- [x] 5.4 Startup: abandoned jobs visible; no auto-resume until user acts
+- [x] 5.5 Frontend tests for control dispatch mapping
 
 ## 6. Hybrid conflict card
 
-- [ ] 6.1 Auto-open focused conflict card when a job enters `AwaitingDecision`
-- [ ] 6.2 Decisions Skip / Overwrite / Rename / Fail + apply-to-all → `ResolveConflict`
-- [ ] 6.3 Dismiss without deciding leaves job parked; panel can reopen; badge remaining parks
-- [ ] 6.4 Frontend tests for open / dismiss / resolve / apply-to-all
+- [x] 6.1 Auto-open focused conflict card when a job enters `AwaitingDecision`
+- [x] 6.2 Decisions Skip / Overwrite / Rename / Fail + apply-to-all → `ResolveConflict`
+- [x] 6.3 Dismiss without deciding leaves job parked; panel can reopen; badge remaining parks
+- [x] 6.4 Frontend tests for open / dismiss / resolve / apply-to-all
 
 ## 7. Name prompts and file.* dispatch
 

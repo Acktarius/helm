@@ -2,7 +2,7 @@
  * Always-on queue progress strip.
  *
  * Aggregate comes from {@link aggregateProgress} over `Query::Jobs` results.
- * Click opens the job panel shell (group 5 fills the list UI).
+ * Click opens the job panel (list + controls).
  */
 import { Show } from "solid-js";
 
