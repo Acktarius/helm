@@ -17,17 +17,19 @@ export type JobAction =
 
 /** Controls valid for this job's current state. */
 export function controlsFor(job: JobInfo): JobAction[] {
-  return controlsForState(job.state);
+  return controlsForState(job.state, job.awaiting_resume);
 }
 
-export function controlsForState(state: JobState): JobAction[] {
+export function controlsForState(state: JobState, awaitingResume = false): JobAction[] {
   switch (state) {
     case "Running":
       return ["pause", "cancel"];
     case "Paused":
       return ["resume", "cancel"];
     case "Queued":
-      return ["resumeRecovered", "cancel"];
+      // Fresh waiters under the concurrency cap stay Queued without a Resume
+      // control. Only journal recoveries (awaiting_resume) get ResumeRecovered.
+      return awaitingResume ? ["resumeRecovered", "cancel"] : ["cancel"];
     case "AwaitingDecision":
       return ["reopenConflict", "cancel"];
     case "CompletedWithErrors":

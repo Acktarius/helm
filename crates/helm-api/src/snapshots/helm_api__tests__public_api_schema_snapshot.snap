@@ -809,6 +809,13 @@ expression: rendered
           "format": "uint64",
           "minimum": 0.0
         },
+        "source": {
+          "description": "The plan item's source path, when the action has one (copy/move). Absent for mkdir-style parks that have no source.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "target": {
           "description": "Where the job wanted to write.",
           "type": "string"
@@ -856,6 +863,7 @@ expression: rendered
       "description": "Everything a caller can learn about one job in a bounded payload.\n\nBounded is the point (ADR-0002): a job over a hundred thousand entries answers this query with the same number of bytes as a job over one. The failures themselves come through [`Query::JobErrors`], which is windowed.",
       "type": "object",
       "required": [
+        "awaiting_resume",
         "failure_count",
         "generation",
         "id",
@@ -865,6 +873,10 @@ expression: rendered
         "verb"
       ],
       "properties": {
+        "awaiting_resume": {
+          "description": "True when the job reopened from a journal and still needs [`Command::ResumeRecovered`] before a worker may start it.",
+          "type": "boolean"
+        },
         "failure_count": {
           "type": "integer",
           "format": "uint64",

@@ -6,7 +6,7 @@
  */
 import { createSignal, type Accessor } from "solid-js";
 
-import type { Command, ConflictDecision, JobInfo, JobState } from "../generated/api";
+import type { Command, ConflictDecision, JobConflict, JobInfo, JobState } from "../generated/api";
 
 export interface ConflictFocus {
   focusedId: Accessor<number | null>;
@@ -16,6 +16,19 @@ export interface ConflictFocus {
   reopen: (jobId: number) => void;
   clearAfterResolve: (jobId: number) => void;
   canReopen: (jobId: number) => boolean;
+}
+
+/** Human-readable collision line for the Ask card (source + destination). */
+export function formatConflictBody(collision: JobConflict | null | undefined): string {
+  if (!collision) {
+    return "Destination already exists.";
+  }
+  const kind = collision.existing_is_dir ? " (directory)" : "";
+  const dest = `destination ${collision.target}${kind}`;
+  if (collision.source) {
+    return `Source ${collision.source} collides with ${dest} — ${collision.existing_size} bytes.`;
+  }
+  return `Destination ${collision.target}${kind} already exists — ${collision.existing_size} bytes.`;
 }
 
 export function createConflictFocus(): ConflictFocus {

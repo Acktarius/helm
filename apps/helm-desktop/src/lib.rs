@@ -91,6 +91,7 @@ pub fn run(root: Option<PathBuf>) -> Result<(), ShellError> {
         .invoke_handler(tauri::generate_handler![
             bridge::dispatch_command,
             bridge::run_query,
+            bridge::queue_status,
             acceptance::autorun_requested,
             acceptance::report_acceptance
         ])

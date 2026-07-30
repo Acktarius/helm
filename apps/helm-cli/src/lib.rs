@@ -2758,7 +2758,12 @@ impl QueueSession {
         let mut out = job_line(&info);
         if let Some(conflict) = &info.parked_on {
             out.push_str(&format!(
-                "conflict target={} existing_is_dir={} existing_size={}\n",
+                "conflict source={} target={} existing_is_dir={} existing_size={}\n",
+                conflict
+                    .source
+                    .as_ref()
+                    .map(|path| path.as_str())
+                    .unwrap_or(""),
                 conflict.target.as_str(),
                 conflict.existing_is_dir,
                 conflict.existing_size

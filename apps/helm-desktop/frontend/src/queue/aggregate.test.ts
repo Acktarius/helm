@@ -21,6 +21,7 @@ function job(partial: Partial<JobInfo> & Pick<JobInfo, "id" | "state">): JobInfo
     failure_count: 0,
     skipped: 0,
     parked_on: null,
+    awaiting_resume: false,
     ...partial,
   };
 }

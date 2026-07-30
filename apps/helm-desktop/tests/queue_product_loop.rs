@@ -66,7 +66,11 @@ fn jobs(state: &ShellState) -> Vec<helm_api::JobInfo> {
     }
 }
 
-fn wait_job(state: &ShellState, id: JobId, mut pred: impl FnMut(JobState) -> bool) -> helm_api::JobInfo {
+fn wait_job(
+    state: &ShellState,
+    id: JobId,
+    mut pred: impl FnMut(JobState) -> bool,
+) -> helm_api::JobInfo {
     let deadline = Instant::now() + Duration::from_secs(10);
     while Instant::now() < deadline {
         let info = match state.with_workspace(|ws, reg, km| {
@@ -86,12 +90,15 @@ fn wait_job(state: &ShellState, id: JobId, mut pred: impl FnMut(JobState) -> boo
 
 fn vpath_str(path: &Path) -> String {
     let canonical = std::fs::canonicalize(path).expect("canonicalize");
-    VPath::from_os_path(&canonical)
-        .expect("vpath")
-        .to_string()
+    VPath::from_os_path(&canonical).expect("vpath").to_string()
 }
 
-fn submit_copy(state: &ShellState, source: &Path, destination_dir: &Path, conflict: ConflictPolicy) -> JobId {
+fn submit_copy(
+    state: &ShellState,
+    source: &Path,
+    destination_dir: &Path,
+    conflict: ConflictPolicy,
+) -> JobId {
     let result = dispatch(
         state,
         Command::SubmitJob {
@@ -127,7 +134,10 @@ fn copy_settles_and_conflict_parks_then_resolves() {
     let conflict_id = submit_copy(&state, &src.join("conflict.txt"), &dst, ConflictPolicy::Ask);
     let parked = wait_job(&state, conflict_id, |s| s == JobState::AwaitingDecision);
     assert!(parked.parked_on.is_some());
-    assert_eq!(std::fs::read(dst.join("conflict.txt")).expect("read"), b"theirs");
+    assert_eq!(
+        std::fs::read(dst.join("conflict.txt")).expect("read"),
+        b"theirs"
+    );
 
     dispatch(
         &state,
@@ -140,7 +150,10 @@ fn copy_settles_and_conflict_parks_then_resolves() {
     .expect("resolve");
     let resolved = wait_job(&state, conflict_id, JobState::is_terminal);
     assert_eq!(resolved.state, JobState::Completed);
-    assert_eq!(std::fs::read(dst.join("conflict.txt")).expect("read"), b"mine");
+    assert_eq!(
+        std::fs::read(dst.join("conflict.txt")).expect("read"),
+        b"mine"
+    );
 }
 
 #[test]
@@ -169,12 +182,9 @@ fn restart_shows_parked_work_without_auto_resume() {
         jobs(&state)
     );
     assert!(
-        unfinished.iter().any(|j| {
-            matches!(
-                j.state,
-                JobState::Queued | JobState::AwaitingDecision
-            )
-        }),
+        unfinished
+            .iter()
+            .any(|j| { matches!(j.state, JobState::Queued | JobState::AwaitingDecision) }),
         "expected Queued or AwaitingDecision, got {unfinished:?}"
     );
 

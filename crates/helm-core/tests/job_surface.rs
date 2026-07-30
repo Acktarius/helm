@@ -917,6 +917,11 @@ fn a_parked_conflict_is_readable_and_resolvable_as_plain_data() {
         .parked_on
         .expect("a parked job says what it hit");
     assert_eq!(parked.target.as_str(), "/dst/a.txt");
+    assert_eq!(
+        parked.source.as_ref().map(|path| path.as_str()),
+        Some("/a.txt"),
+        "a parked conflict must name the colliding source"
+    );
     assert!(
         !parked.existing_is_dir,
         "a file is in the way, not a folder"

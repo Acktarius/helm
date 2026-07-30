@@ -18,8 +18,9 @@ function job(id: number, state: JobInfo["state"] = "Running"): JobInfo {
     skipped: 0,
     parked_on:
       state === "AwaitingDecision"
-        ? { target: "/dst/x", existing_is_dir: false, existing_size: 1 }
+        ? { source: "/src/x", target: "/dst/x", existing_is_dir: false, existing_size: 1 }
         : null,
+    awaiting_resume: false,
   };
 }
 

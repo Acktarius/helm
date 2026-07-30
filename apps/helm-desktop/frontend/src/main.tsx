@@ -10,7 +10,7 @@ import { render } from "solid-js/web";
 import { createStore } from "solid-js/store";
 import { createResource, createSignal, ErrorBoundary, For, onMount, Show } from "solid-js";
 
-import { dispatch, execute, query } from "./api";
+import { dispatch, execute, query, queueStatus } from "./api";
 import { autorunRequested, runAcceptance } from "./acceptance";
 import { onJobUpdated, onListingInvalidated } from "./events";
 import {
@@ -98,6 +98,9 @@ function App() {
   const [workspace, { refetch }] = createResource(loadWorkspace);
   const [pending, setPending] = createSignal<readonly string[]>([]);
   const [message, setMessage] = createSignal<string | null>(null);
+  // Shell queue attach status — surface prepare/attach failures in the statusbar.
+  const [queueError, setQueueError] = createSignal<string | null>(null);
+  const [writesAvailable, setWritesAvailable] = createSignal(true);
   // Pending mkdir/rename command id while the name modal is open; null = closed.
   const [namePromptId, setNamePromptId] = createSignal<string | null>(null);
   // Per-tab revision counter. Keyed by tab so an event for the left pane does
@@ -182,6 +185,16 @@ function App() {
       resolver.reset();
       setPending([]);
     });
+
+    void queueStatus()
+      .then((status) => {
+        setQueueError(status.queueError);
+        setWritesAvailable(status.writesAvailable);
+      })
+      .catch((err: unknown) => {
+        setQueueError(err instanceof Error ? err.message : String(err));
+        setWritesAvailable(false);
+      });
 
     // An acceptance run drives this same window: same assets, same code path,
     // measured. A separate build would measure something other than what
@@ -293,6 +306,18 @@ function App() {
       />
       <footer class="statusbar">
         <span>Helm</span>
+        <Show when={!writesAvailable() && !queueError()}>
+          <span class="statusbar__error" data-queue-status="unavailable">
+            File operations unavailable — no operation engine attached
+          </span>
+        </Show>
+        <Show when={queueError()}>
+          {(text) => (
+            <span class="statusbar__error" data-queue-status="error">
+              Queue: {text()}
+            </span>
+          )}
+        </Show>
         <Show when={pending().length > 0}>
           {/* A prefix chord is waiting for its second key — shown, because a
               silently-armed keymap looks like a frozen window. */}

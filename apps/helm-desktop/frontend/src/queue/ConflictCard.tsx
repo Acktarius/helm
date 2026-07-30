@@ -5,6 +5,7 @@
 import { For, Show, createSignal } from "solid-js";
 
 import type { ConflictDecision, JobInfo } from "../generated/api";
+import { formatConflictBody } from "./conflict";
 
 const DECISIONS: ConflictDecision[] = ["Skip", "Overwrite", "Rename", "Fail"];
 
@@ -40,20 +41,7 @@ export function ConflictCard(props: ConflictCardProps) {
                 Dismiss
               </button>
             </header>
-            <p class="conflict-card__body">
-              <Show
-                when={collision()}
-                fallback={<>Destination already exists.</>}
-              >
-                {(c) => (
-                  <>
-                    Destination <code>{c().target}</code> already exists
-                    {c().existing_is_dir ? " (directory)" : ""} —{" "}
-                    {c().existing_size} bytes.
-                  </>
-                )}
-              </Show>
-            </p>
+            <p class="conflict-card__body">{formatConflictBody(collision())}</p>
             <label class="conflict-card__apply">
               <input
                 type="checkbox"

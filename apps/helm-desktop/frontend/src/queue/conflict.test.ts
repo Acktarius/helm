@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { ConflictDecision, JobInfo, JobState } from "../generated/api";
 import {
   createConflictFocus,
+  formatConflictBody,
   remainingParkedCount,
   resolveConflictCommand,
 } from "./conflict";
@@ -17,10 +18,48 @@ function job(id: number, state: JobState, parked = false): JobInfo {
     failure_count: 0,
     skipped: 0,
     parked_on: parked
-      ? { target: `/dst/${id}.txt`, existing_is_dir: false, existing_size: 1 }
+      ? {
+          source: `/src/${id}.txt`,
+          target: `/dst/${id}.txt`,
+          existing_is_dir: false,
+          existing_size: 1,
+        }
       : null,
+    awaiting_resume: false,
   };
 }
+
+describe("formatConflictBody", () => {
+  it("names colliding source and destination", () => {
+    expect(
+      formatConflictBody({
+        source: "/src/a.txt",
+        target: "/dst/a.txt",
+        existing_is_dir: false,
+        existing_size: 9,
+      }),
+    ).toContain("/src/a.txt");
+    expect(
+      formatConflictBody({
+        source: "/src/a.txt",
+        target: "/dst/a.txt",
+        existing_is_dir: false,
+        existing_size: 9,
+      }),
+    ).toContain("/dst/a.txt");
+  });
+
+  it("still describes destination-only parks", () => {
+    expect(
+      formatConflictBody({
+        source: null,
+        target: "/dst/new",
+        existing_is_dir: true,
+        existing_size: 0,
+      }),
+    ).toContain("/dst/new");
+  });
+});
 
 describe("conflict focus — open / dismiss / resolve", () => {
   it("auto-opens the first job that newly enters AwaitingDecision", () => {

@@ -17,6 +17,7 @@ function job(id: number, state: JobInfo["state"] = "Running"): JobInfo {
     failure_count: 0,
     skipped: 0,
     parked_on: null,
+    awaiting_resume: false,
   };
 }
 

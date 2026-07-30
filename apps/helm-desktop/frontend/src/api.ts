@@ -68,6 +68,22 @@ export async function query(q: Query): Promise<QueryResult> {
 }
 
 /**
+ * Shell queue attach status — not a helm-api query.
+ *
+ * Queue-location policy lives in the desktop shell. When prepare/attach fails,
+ * `queueError` is the actionable message the statusbar must show.
+ */
+export interface QueueStatus {
+  queueDir: string | null;
+  queueError: string | null;
+  writesAvailable: boolean;
+}
+
+export async function queueStatus(): Promise<QueueStatus> {
+  return invoke<QueueStatus>("queue_status");
+}
+
+/**
  * Run a registered command by id — the shape the 33 §7.1 bindings use.
  *
  * `Command::Execute` is how core exposes its registry; the frontend never

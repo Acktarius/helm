@@ -90,8 +90,8 @@ fn run_full(app: &AppHandle) -> Result<&'static str, String> {
     if !src_file.is_file() {
         return Err(format!("expected source file at {}", src_file.display()));
     }
-    let expected = std::fs::read(&src_file)
-        .map_err(|err| format!("read {}: {err}", src_file.display()))?;
+    let expected =
+        std::fs::read(&src_file).map_err(|err| format!("read {}: {err}", src_file.display()))?;
 
     let copy_id = submit_copy(&state, &src_file, &dst, ConflictPolicy::Ask)?;
     let info = wait_job(&state, copy_id, |s| s.is_terminal())?;
@@ -120,12 +120,10 @@ fn run_full(app: &AppHandle) -> Result<&'static str, String> {
     let conflict_id = submit_copy(&state, &conflict_src, &dst, ConflictPolicy::Ask)?;
     let parked = wait_job(&state, conflict_id, |s| s == JobState::AwaitingDecision)?;
     if parked.parked_on.is_none() {
-        return Err(format!(
-            "parked job must expose parked_on, got {parked:?}"
-        ));
+        return Err(format!("parked job must expose parked_on, got {parked:?}"));
     }
-    let still_theirs = std::fs::read(&conflict_dst)
-        .map_err(|err| format!("read parked dest: {err}"))?;
+    let still_theirs =
+        std::fs::read(&conflict_dst).map_err(|err| format!("read parked dest: {err}"))?;
     if still_theirs != b"theirs" {
         return Err("a parked Ask copy must not overwrite before ResolveConflict".to_owned());
     }
@@ -142,8 +140,7 @@ fn run_full(app: &AppHandle) -> Result<&'static str, String> {
     if resolved.state != JobState::Completed {
         return Err(format!("resolved copy did not complete: {resolved:?}"));
     }
-    let after = std::fs::read(&conflict_dst)
-        .map_err(|err| format!("read after resolve: {err}"))?;
+    let after = std::fs::read(&conflict_dst).map_err(|err| format!("read after resolve: {err}"))?;
     if after != b"mine" {
         return Err(format!(
             "Overwrite must leave source bytes at destination, got {after:?}"
@@ -196,12 +193,10 @@ fn run_restart(app: &AppHandle) -> Result<&'static str, String> {
     }
     // Parked Ask work reopens as AwaitingDecision; abandoned Queued is the
     // other show-and-wait shape. Either must stay idle without user action.
-    if !unfinished.iter().any(|j| {
-        matches!(
-            j.state,
-            JobState::Queued | JobState::AwaitingDecision
-        )
-    }) {
+    if !unfinished
+        .iter()
+        .any(|j| matches!(j.state, JobState::Queued | JobState::AwaitingDecision))
+    {
         return Err(format!(
             "show-and-wait expects Queued or AwaitingDecision, got {unfinished:?}"
         ));
@@ -287,15 +282,17 @@ fn submit_copy(
     .map_err(|err| format!("{err:?}"))?;
     match result {
         Some(QueryResult::JobQueued(id)) => Ok(id),
-        other => Err(format!("SubmitJob copy must answer JobQueued, got {other:?}")),
+        other => Err(format!(
+            "SubmitJob copy must answer JobQueued, got {other:?}"
+        )),
     }
 }
 
 fn abs_vpath(path: &Path) -> Result<String, String> {
     let canonical = std::fs::canonicalize(path)
         .map_err(|err| format!("canonicalize {}: {err}", path.display()))?;
-    let vpath = VPath::from_os_path(&canonical)
-        .map_err(|err| format!("{}: {err}", canonical.display()))?;
+    let vpath =
+        VPath::from_os_path(&canonical).map_err(|err| format!("{}: {err}", canonical.display()))?;
     Ok(vpath.to_string())
 }
 
@@ -317,14 +314,14 @@ fn wait_job(
 ) -> Result<helm_api::JobInfo, String> {
     let deadline = Instant::now() + SETTLE_DEADLINE;
     while Instant::now() < deadline {
-        let info = match bridge::ask(state, Query::Job { job: id }).map_err(|err| format!("{err:?}"))?
-        {
-            QueryResult::Job(Some(info)) => info,
-            QueryResult::Job(None) => {
-                return Err(format!("job {id} vanished"));
-            }
-            other => return Err(format!("expected Job, got {other:?}")),
-        };
+        let info =
+            match bridge::ask(state, Query::Job { job: id }).map_err(|err| format!("{err:?}"))? {
+                QueryResult::Job(Some(info)) => info,
+                QueryResult::Job(None) => {
+                    return Err(format!("job {id} vanished"));
+                }
+                other => return Err(format!("expected Job, got {other:?}")),
+            };
         if pred(info.state) {
             return Ok(info);
         }

@@ -37,7 +37,7 @@ use helm_vfs::{StagingTag, VfsError, VfsProvider};
 use crate::error::{OpsError, Result};
 use helm_api::{ConflictDecision, ConflictPolicy, JobState};
 
-use crate::job::{Collision, JobSpec, PlanItem};
+use crate::job::{JobSpec, PlanItem};
 use crate::journal::{ItemOutcome, Journal};
 use crate::runner::{execute, Control, ControlState, Executed, ItemContext};
 
@@ -108,7 +108,12 @@ pub struct JobSummary {
     /// How many items the policy deliberately left alone.
     pub skipped: u64,
     /// The collision this job is parked on, if it is parked.
-    pub parked_on: Option<(String, Collision)>,
+    pub parked_on: Option<crate::ParkedConflict>,
+    /// True when this job reopened from the journal and still needs an
+    /// explicit [`Engine::resume_recovered_job`] (or bulk
+    /// [`Engine::resume_recovered`]) before [`start_next`] may pick it up.
+    /// Fresh submissions are never awaiting resume.
+    pub awaiting_resume: bool,
 }
 
 /// What the engine tells its caller. Identity and staleness, nothing more.
@@ -129,7 +134,7 @@ struct JobRecord {
     progress: Progress,
     failures: Vec<ItemFailure>,
     skipped: u64,
-    parked_on: Option<(String, Collision)>,
+    parked_on: Option<crate::ParkedConflict>,
     /// A decision that applies to the next item only, then clears.
     once: Option<ConflictDecision>,
     /// A decision that applies to every remaining collision in this job.
@@ -142,6 +147,13 @@ struct JobRecord {
     /// True while a worker thread is executing this job, so a resume does not
     /// start a second one.
     running: bool,
+    /// Recovered from the journal and not yet armed by ResumeRecovered.
+    ///
+    /// Without this, the first explicitly resumed sibling that parks would
+    /// let [`start_next`] start every other recovered Queued job — defeating
+    /// show-and-wait and racing CLI/`ResumeRecovered` loops that arm ids one
+    /// at a time while an earlier worker is already running.
+    awaiting_resume: bool,
 }
 
 impl JobRecord {
@@ -193,6 +205,8 @@ impl JobRecord {
             for_the_rest: job.for_the_rest,
             generation: 1,
             running: false,
+            // Non-terminal recoveries wait for an explicit resume command.
+            awaiting_resume: !state.is_terminal(),
         }
     }
 
@@ -206,6 +220,7 @@ impl JobRecord {
             failure_count: self.failures.len() as u64,
             skipped: self.skipped,
             parked_on: self.parked_on.clone(),
+            awaiting_resume: self.awaiting_resume,
         }
     }
 
@@ -354,17 +369,25 @@ impl Engine {
     /// restart that started copying before anyone could look would be a
     /// surprising thing for a file manager to do.
     pub fn resume_recovered(&self) {
+        {
+            let mut jobs = lock(&self.shared.jobs);
+            for record in jobs.values_mut() {
+                record.awaiting_resume = false;
+            }
+        }
         self.start_ready();
     }
 
     /// Start one recovered job that reopened as [`JobState::Queued`].
     ///
     /// The per-job form of [`Self::resume_recovered`]: validates that `id`
-    /// names a queued recovered job, then starts **that** job when a
-    /// concurrency slot is free. Other queued siblings stay idle — unlike
-    /// [`Self::resume_recovered`], which hands every startable job to
-    /// [`Self::start_ready`]. Refuses unknown ids and non-queued states — a
-    /// paused live job still goes through [`Self::resume`], not this.
+    /// names a queued recovered job, arms it (clears [`JobSummary::awaiting_resume`]),
+    /// then starts **that** job when a concurrency slot is free. Other
+    /// recovered siblings stay idle until they are armed too — unlike
+    /// [`Self::resume_recovered`], which arms every recovered job then hands
+    /// startable work to [`Self::start_ready`]. Refuses unknown ids and
+    /// non-queued states — a paused live job still goes through
+    /// [`Self::resume`], not this.
     ///
     /// # Errors
     ///
@@ -372,13 +395,16 @@ impl Engine {
     /// queued.
     pub fn resume_recovered_job(&self, id: JobId) -> Result<()> {
         {
-            let jobs = lock(&self.shared.jobs);
-            let record = jobs.get(&id.get()).ok_or_else(|| Self::unknown_job(id))?;
+            let mut jobs = lock(&self.shared.jobs);
+            let record = jobs
+                .get_mut(&id.get())
+                .ok_or_else(|| Self::unknown_job(id))?;
             if record.state != JobState::Queued {
                 return Err(OpsError::InvalidRequest {
                     message: format!("{id} is {:?}, not a recovered queued job", record.state),
                 });
             }
+            record.awaiting_resume = false;
         }
         self.start_job(id.get());
         Ok(())
@@ -432,6 +458,7 @@ impl Engine {
             for_the_rest: None,
             generation: 1,
             running: false,
+            awaiting_resume: false,
         };
 
         journal_write(&self.shared, |journal| {
@@ -922,7 +949,11 @@ fn run_job(shared: Arc<Shared>, id: u64) {
                     // `a_paused_job_that_is_unparked_is_still_started_…`).
                     record.running = false;
                     record.state = JobState::AwaitingDecision;
-                    record.parked_on = Some((item.target().display(), collision));
+                    record.parked_on = Some(crate::ParkedConflict {
+                        source: item.source().map(|path| path.display()),
+                        target: item.target().display(),
+                        collision,
+                    });
                     stop = true;
                 }
                 Executed::Expanded(items) => {
@@ -1099,6 +1130,7 @@ fn mark_stopped(shared: &Arc<Shared>, id: u64) {
 fn startable(record: &JobRecord) -> bool {
     record.state == JobState::Queued
         && !record.running
+        && !record.awaiting_resume
         && record.control.state() != ControlState::Abandoned
 }
 

@@ -606,10 +606,8 @@ fn to_api_job_info(summary: &helm_ops::JobSummary) -> JobInfo {
         generation: summary.generation,
         failure_count: summary.failure_count,
         skipped: summary.skipped,
-        parked_on: summary
-            .parked_on
-            .as_ref()
-            .map(|(target, collision)| to_api_job_conflict(target, collision)),
+        parked_on: summary.parked_on.as_ref().map(to_api_job_conflict),
+        awaiting_resume: summary.awaiting_resume,
     }
 }
 
@@ -623,8 +621,7 @@ fn to_api_job_progress(progress: helm_ops::Progress) -> JobProgress {
     }
 }
 
-/// Map the parked path plus the engine's [`helm_ops::Collision`] onto the
-/// wire's [`JobConflict`].
+/// Map the engine's [`helm_ops::ParkedConflict`] onto the wire's [`JobConflict`].
 ///
 /// The wire narrows [`FileType`] to one bool on purpose — replacing a file and
 /// replacing a directory are not the same decision, and that is the only
@@ -636,11 +633,12 @@ fn to_api_job_progress(progress: helm_ops::Progress) -> JobProgress {
 /// is not distinguishable on the wire from an ordinary file. Recorded here
 /// rather than fixed by inventing a third state: the wire shape is pinned by
 /// the v3 snapshot, and widening it is a change with its own argument to make.
-fn to_api_job_conflict(target: &str, collision: &helm_ops::Collision) -> JobConflict {
+fn to_api_job_conflict(parked: &helm_ops::ParkedConflict) -> JobConflict {
     JobConflict {
-        target: VPathRepr::from(target),
-        existing_is_dir: matches!(collision.existing, FileType::Dir),
-        existing_size: collision.size,
+        source: parked.source.as_deref().map(VPathRepr::from),
+        target: VPathRepr::from(parked.target.as_str()),
+        existing_is_dir: matches!(parked.collision.existing, FileType::Dir),
+        existing_size: parked.collision.size,
     }
 }
 

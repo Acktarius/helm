@@ -19,6 +19,7 @@ function job(state: JobState, extras: Partial<JobInfo> = {}): JobInfo {
     failure_count: 0,
     skipped: 0,
     parked_on: null,
+    awaiting_resume: false,
     ...extras,
   };
 }
@@ -32,8 +33,12 @@ describe("controlsFor — state-gated actions", () => {
     expect(controlsFor(job("Paused"))).toEqual(["resume", "cancel"]);
   });
 
-  it("offers ResumeRecovered and Cancel for Queued (recovered abandoned)", () => {
-    expect(controlsFor(job("Queued"))).toEqual(["resumeRecovered", "cancel"]);
+  it("offers ResumeRecovered only for Queued jobs awaiting resume", () => {
+    expect(controlsFor(job("Queued"))).toEqual(["cancel"]);
+    expect(controlsFor(job("Queued", { awaiting_resume: true }))).toEqual([
+      "resumeRecovered",
+      "cancel",
+    ]);
   });
 
   it("offers reopenConflict and Cancel while AwaitingDecision", () => {
@@ -70,7 +75,9 @@ describe("commandForAction — dispatch mapping", () => {
   });
 
   it("maps recovered Queued Resume to ResumeRecovered, not ResumeJob", () => {
-    const action = controlsFor(job("Queued")).find((a) => a === "resumeRecovered");
+    const action = controlsFor(job("Queued", { awaiting_resume: true })).find(
+      (a) => a === "resumeRecovered",
+    );
     expect(action).toBe("resumeRecovered");
     expect(commandForAction(3, action!)).toEqual({ ResumeRecovered: { job: 3 } });
     expect(commandForAction(3, "resume")).toEqual({ ResumeJob: { job: 3 } });
@@ -82,7 +89,12 @@ describe("row presentation helpers", () => {
     expect(
       destinationSummary(
         job("AwaitingDecision", {
-          parked_on: { target: "/dst/a.txt", existing_is_dir: false, existing_size: 9 },
+          parked_on: {
+            source: "/src/a.txt",
+            target: "/dst/a.txt",
+            existing_is_dir: false,
+            existing_size: 9,
+          },
         }),
       ),
     ).toBe("/dst/a.txt");

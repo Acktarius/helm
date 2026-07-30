@@ -64,7 +64,10 @@ fn linux_data_dir() -> Result<PathBuf> {
             reason: "HOME is empty and XDG_DATA_HOME is empty".to_owned(),
         });
     }
-    Ok(PathBuf::from(home).join(".local").join("share").join("helm"))
+    Ok(PathBuf::from(home)
+        .join(".local")
+        .join("share")
+        .join("helm"))
 }
 
 #[cfg(target_os = "macos")]

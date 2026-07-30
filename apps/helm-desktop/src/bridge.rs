@@ -26,6 +26,7 @@
 //! schema-guarded types a remote consumer would receive.
 
 use helm_api::{ApiError, Command, Query, QueryResult};
+use serde::Serialize;
 use tauri::State;
 
 use crate::state::ShellState;
@@ -37,6 +38,30 @@ use crate::state::ShellState;
 /// it must handle rather than as an empty success it might render — carrying
 /// `target`, `reason` and `action` intact.
 pub type BridgeResult<T> = Result<T, ApiError>;
+
+/// Shell-owned queue attach status — not a `helm-api` query.
+///
+/// Queue-location policy lives in the desktop shell (platform data dir /
+/// `HELM_QUEUE_DIR`). Surfacing prepare/attach failures here is what makes
+/// the "actionable error visible" requirement reachable from Solid without
+/// inventing product policy inside `dispatch_command`.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QueueStatus {
+    pub queue_dir: Option<String>,
+    pub queue_error: Option<String>,
+    pub writes_available: bool,
+}
+
+impl QueueStatus {
+    fn from_shell(state: &ShellState) -> Self {
+        Self {
+            queue_dir: state.queue_dir().map(|path| path.display().to_string()),
+            queue_error: state.queue_error().map(str::to_owned),
+            writes_available: state.writes_available(),
+        }
+    }
+}
 
 /// Dispatch one [`Command`] against the workspace.
 ///
@@ -73,6 +98,12 @@ pub fn dispatch_command(
 #[tauri::command]
 pub fn run_query(state: State<'_, ShellState>, query: Query) -> BridgeResult<QueryResult> {
     ask(&state, query)
+}
+
+/// Answer the shell's queue attach status for the statusbar / strip.
+#[tauri::command]
+pub fn queue_status(state: State<'_, ShellState>) -> QueueStatus {
+    QueueStatus::from_shell(&state)
 }
 
 #[cfg(test)]
@@ -140,19 +171,30 @@ mod tests {
         }
     }
 
-    /// Every entry point reaches core's dispatch, so none can quietly grow
-    /// into a second implementation of something core already does.
+    /// Every core-facing entry point reaches core's dispatch, so none can
+    /// quietly grow into a second implementation of something core already does.
+    ///
+    /// Shell-owned status (`queue_status`) is exempt: queue-location policy
+    /// lives in the desktop shell by design and has no `helm-api` query.
     #[test]
-    fn every_entry_point_forwards_to_core_dispatch() {
+    fn every_core_entry_point_forwards_to_core_dispatch() {
         let code = bridge_code();
-        let entry_points = code.matches("#[tauri::command]").count();
-        assert!(entry_points > 0, "the bridge must expose something");
-
-        let forwards = code.matches("helm_core::handle_").count();
+        assert!(
+            code.contains("helm_core::handle_command"),
+            "dispatch_command must forward to handle_command"
+        );
+        assert!(
+            code.contains("helm_core::handle_query"),
+            "run_query must forward to handle_query"
+        );
+        let core_forwards = code.matches("helm_core::handle_").count();
         assert_eq!(
-            forwards, entry_points,
-            "each of the {entry_points} bridge entry points must forward to exactly one \
-             helm_core::handle_* call; found {forwards}"
+            core_forwards, 2,
+            "exactly dispatch_command and run_query forward to helm_core; found {core_forwards}"
+        );
+        assert!(
+            code.contains("fn queue_status"),
+            "queue attach status must be exposed to the frontend"
         );
     }
 
@@ -263,5 +305,21 @@ mod tests {
             offenders.is_empty(),
             "only the bridge may reach core's command path: {offenders:?}"
         );
+    }
+
+    #[test]
+    fn queue_status_serialises_camel_case_for_the_frontend() {
+        let status = super::QueueStatus {
+            queue_dir: Some("/tmp/helm-queue".to_owned()),
+            queue_error: Some("cannot create /tmp/helm-queue: permission denied".to_owned()),
+            writes_available: false,
+        };
+        let json = serde_json::to_value(&status).expect("serialise");
+        assert_eq!(json["queueDir"], "/tmp/helm-queue");
+        assert_eq!(
+            json["queueError"],
+            "cannot create /tmp/helm-queue: permission denied"
+        );
+        assert_eq!(json["writesAvailable"], false);
     }
 }

@@ -148,6 +148,20 @@ pub struct Collision {
     pub size: u64,
 }
 
+/// The collision a job is parked on, with both sides of the conflict named.
+///
+/// `source` is absent for actions that have no source (mkdir). Frontends that
+/// show an Ask card need both paths when present — destination alone is not
+/// enough to confirm which entry is colliding.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParkedConflict {
+    /// The plan item's source path, when the action has one.
+    pub source: Option<String>,
+    /// Where the job wanted to write.
+    pub target: String,
+    pub collision: Collision,
+}
+
 /// One unit of work, and the unit at which progress and checkpoints happen.
 ///
 /// Constructed through the associated functions rather than field-by-field, so

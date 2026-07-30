@@ -208,6 +208,13 @@ fn failed_attach_leaves_navigation_without_write_claim() {
         "no engine may be attached after a failed open"
     );
 
+    // The same fields the Tauri `queue_status` command exposes to Solid —
+    // an attach failure that only lives on ShellState is invisible to the UI.
+    assert!(
+        state.queue_error().is_some() && !state.writes_available(),
+        "queue_status payload must carry the failure (error set, writes_available false)"
+    );
+
     // Typed unavailable-engine error — not false success.
     let outcome = state.with_workspace_mut(|ws, reg| {
         helm_core::handle_command(

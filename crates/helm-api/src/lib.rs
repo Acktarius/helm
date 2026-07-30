@@ -735,6 +735,9 @@ pub struct JobProgress {
 /// The collision a job is parked on.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct JobConflict {
+    /// The plan item's source path, when the action has one (copy/move).
+    /// Absent for mkdir-style parks that have no source.
+    pub source: Option<VPathRepr>,
     /// Where the job wanted to write.
     pub target: VPathRepr,
     /// Whether what is in the way is a directory — replacing a file and
@@ -763,6 +766,9 @@ pub struct JobInfo {
     pub failure_count: u64,
     pub skipped: u64,
     pub parked_on: Option<JobConflict>,
+    /// True when the job reopened from a journal and still needs
+    /// [`Command::ResumeRecovered`] before a worker may start it.
+    pub awaiting_resume: bool,
 }
 
 impl JobInfo {
@@ -1469,6 +1475,7 @@ mod tests {
                 failure_count: 0,
                 skipped: 0,
                 parked_on: None,
+                awaiting_resume: false,
             }]),
             query_result_job: QueryResult::Job(Some(JobInfo {
                 id: JobId::new(4),
@@ -1482,10 +1489,12 @@ mod tests {
                 // payload is easy to leave `None` in a fixture and therefore
                 // never round-tripped at all.
                 parked_on: Some(JobConflict {
+                    source: Some(VPathRepr::from("/src/a.txt")),
                     target: VPathRepr::from("/dst/a.txt"),
                     existing_is_dir: false,
                     existing_size: 12,
                 }),
+                awaiting_resume: false,
             })),
             query_result_job_errors: QueryResult::JobErrors(JobErrorWindow {
                 errors: vec![JobError {
@@ -1592,6 +1601,7 @@ mod tests {
             failure_count: 2,
             skipped: 1,
             parked_on: None,
+            awaiting_resume: false,
         };
         let text = serde_json::to_string(&info).expect("serialises");
         for expected in [
@@ -1623,6 +1633,7 @@ mod tests {
             failure_count,
             skipped,
             parked_on: None,
+            awaiting_resume: false,
         };
 
         let skipped_only = job(JobState::CompletedWithErrors, 0, 3);
@@ -1687,10 +1698,12 @@ mod tests {
             failure_count: 0,
             skipped: 0,
             parked_on: Some(JobConflict {
+                source: Some(VPathRepr::from("/src/a.txt")),
                 target: VPathRepr::from("/dst/a.txt"),
                 existing_is_dir: false,
                 existing_size: 9,
             }),
+            awaiting_resume: false,
         }));
         let answered = Command::ResolveConflict {
             job: JobId::new(1),
