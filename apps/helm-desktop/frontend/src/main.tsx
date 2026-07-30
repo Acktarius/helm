@@ -230,7 +230,7 @@ function App() {
     });
 
     void queue.refreshJobs().catch(() => {
-      // Engine may be absent in navigator-only fixtures; strip stays idle.
+      // Engine may be absent in some test fixtures; strip stays idle.
     });
   });
 

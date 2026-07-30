@@ -9,7 +9,7 @@
       "writes": "journal under platform data dir (or HELM_QUEUE_DIR); filesystem entries via the attached engine",
       "reads": "Query::Jobs / Job / JobErrors; Event::JobUpdated invalidation",
       "uiConsumer": "desktop progress strip, job panel, conflict card — the only GUI consumer of the job surface in this change",
-      "evidence": "planned: desktop acceptance / HELM_UI_AUTORUN extended for F5 settle, conflict resolve, restart show-and-wait; frontend unit tests for aggregate + invalidation; forge e2e.json steps"
+      "evidence": "HELM_UI_AUTORUN=queue → QUEUE_UI_OK; HELM_UI_AUTORUN=queue-restart → SHOW_AND_WAIT_OK (e2e steps desktop-acceptance-with-queue, restart-show-and-wait); cargo test -p helm-desktop --test queue_product_loop; frontend tests queue/*.test.ts, keys/namePrompt.test.ts"
     },
     {
       "capability": "ResumeRecovered wire command (FINDING-7)",
@@ -18,7 +18,7 @@
       "writes": "job state transition through the journal (same as Engine::resume_recovered)",
       "reads": "recovered abandoned job id",
       "uiConsumer": "desktop Resume control; helm-cli --resume",
-      "evidence": "planned: API snapshot + CLI recover --resume path; desktop panel dispatches the command rather than a bridge escape hatch"
+      "evidence": "e2e step resume-recovered-is-a-wire-command (cargo test -p helm-cli --test queue_ops resume_recovered → RESUME_WIRE_OK); frontend store.dispatch.test.ts / controls.test.ts ResumeRecovered mapping"
     },
     {
       "capability": "desktop-shell attach + lift refuse_writes",
@@ -27,7 +27,7 @@
       "writes": "N/A — wiring",
       "reads": "resolved queue directory",
       "uiConsumer": "Solid dispatch path; statusbar no longer claims navigator-only",
-      "evidence": "planned: re-anchored no_write_path / positive file.* submits job; desktop-shell acceptance"
+      "evidence": "cargo test -p helm-desktop --test no_write_path; cargo test -p helm-desktop --test engine_attach; bridge.rs structural test (!refuse_writes)"
     },
     {
       "capability": "file-panel unlock (file.* reachable once queue UI exists)",
@@ -36,7 +36,7 @@
       "writes": "jobs submitted to the attached engine",
       "reads": "active pane selection / cursor; other pane directory; name prompt for mkdir/rename",
       "uiConsumer": "progress strip / job panel observe the submitted jobs",
-      "evidence": "planned: e2e F5 copy; name-prompt unit tests; Ask policy assertion on desktop submit"
+      "evidence": "e2e desktop-acceptance-with-queue (SubmitJob copy settle + Ask conflict); no_write_path F7 chord; keys/namePrompt.test.ts Ask policy"
     }
   ]
 }

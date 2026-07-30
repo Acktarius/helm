@@ -49,13 +49,13 @@
 
 ## 8. Product loop and docs
 
-- [ ] 8.1 Author `spine.json` rows for queue-ui / desktop attach / ResumeRecovered (or fill after `forge spine init`)
-- [ ] 8.2 Author `e2e.json`: desktop F5 copy settles; conflict parks + resolve; restart shows abandoned without auto-resume
-- [ ] 8.3 Desktop acceptance / Playwright (or existing acceptance host) proves the e2e steps; `forge e2e run` green
-- [ ] 8.4 Update `docs/running-helm.md` and `docs/MVP-PLAN.md` Phase 3B status; note `HELM_QUEUE_DIR`
+- [x] 8.1 Author `spine.json` rows for queue-ui / desktop attach / ResumeRecovered (or fill after `forge spine init`)
+- [x] 8.2 Author `e2e.json`: desktop F5 copy settles; conflict parks + resolve; restart shows abandoned without auto-resume
+- [x] 8.3 Desktop acceptance / Playwright (or existing acceptance host) proves the e2e steps; `forge e2e run` green
+- [x] 8.4 Update `docs/running-helm.md` and `docs/MVP-PLAN.md` Phase 3B status; note `HELM_QUEUE_DIR`
 
 ## 9. Verify wiring (last implement group)
 
-- [ ] 9.1 Grep: no remaining `refuse_writes` / navigator-only claims in production desktop paths
-- [ ] 9.2 Narrow `cargo test` / frontend tests for touched crates; clippy clean on touched packages
-- [ ] 9.3 Product-loop acceptance task complete (green `forge e2e run` for this change)
+- [x] 9.1 Grep: no remaining `refuse_writes` / navigator-only claims in production desktop paths
+- [x] 9.2 Narrow `cargo test` / frontend tests for touched crates; clippy clean on touched packages
+- [x] 9.3 Product-loop acceptance task complete (green `forge e2e run` for this change)

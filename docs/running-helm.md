@@ -1,15 +1,13 @@
 # Running Helm
 
-> **Status as of Phase 3A-ii (2026-07-29).** There is a window now, and it is a **navigator,
-> not yet a file manager**: it browses real directories and refuses every file operation,
-> because the queue UI that would show you a running job is Phase 3B — see
-> [The desktop shell](#6-the-desktop-shell). `apps/helm-tui` is still an empty shell.
+> **Status as of Phase 3B (2026-07-30).** There is a window now, and it is a **file
+> manager**: it browses real directories, attaches an operation queue (default under the
+> platform data dir, or `HELM_QUEUE_DIR`), and dispatches `file.*` / job commands through
+> the same engine `helm-cli` uses — progress strip, job panel, and conflict card included.
+> `apps/helm-tui` is still an empty shell.
 >
-> So **`helm-cli` remains the complete client**, and it is the only way to drive Helm's file
-> operations today. It opens a real two-pane workspace, navigates, selects, sorts, filters,
-> resolves Total Commander keys, watches the filesystem live — and, since 3A-ii, submits
-> copies, moves, deletes, renames and mkdirs to the operation queue and controls them while
-> they run.
+> **`helm-cli` remains the complete headless client** for scripting and the product loop
+> without a display. The desktop is no longer navigator-only.
 >
 > That order — core and CLI first, pixels after — is by design, not by accident; see
 > [Why 2B was split from 2A](#why-2b-was-split-from-2a).
@@ -371,13 +369,12 @@ out of Phase 3A-ii deliberately, and not yet scheduled into a tracked change.
 `Shift+Delete` is bound, deletes permanently and recursively, and says "permanent" in both its id
 and its title so that neither the palette nor a keymap can offer it as the recoverable one.
 
-**The desktop shell does not dispatch them; `helm-cli workspace` does.** The shell resolves the
-chords and then refuses at its bridge (§6), and stays that way until the queue UI in Phase 3B.
-A scripted `workspace` session, though, attaches a queue of its own and dispatches all five — see
-§3's "Pressing F5 from a shell". That is the only driver of the path that turns *what the pane was
-showing* into *these files*, and P2 is why it exists: the `copy`/`move`/`queue` subcommands in §2
-reach the same engine, but they carry their sources and destination as arguments, so they never
-touch the selection, the cursor or the pane geometry.
+**The desktop shell and `helm-cli workspace` both dispatch them.** The shell resolves the
+chords and forwards file/job commands through the attached engine (§6). A scripted `workspace`
+session attaches a queue of its own the same way — see §3's "Pressing F5 from a shell". That is
+the path that turns *what the pane was showing* into *these files*, and P2 is why it exists: the
+`copy`/`move`/`queue` subcommands in §2 reach the same engine, but they carry their sources and
+destination as arguments, so they never touch the selection, the cursor or the pane geometry.
 
 ---
 
@@ -399,7 +396,7 @@ want re-verifying on an idle host.
 
 ## 6. The desktop shell
 
-There is a window now. It is a **navigator, not yet a file manager**.
+There is a window now. It is a **file manager** with a durable operation queue.
 
 ```bash
 # once, and whenever the frontend changes
@@ -409,6 +406,11 @@ cd apps/helm-desktop/frontend && npm ci && npm run build
 cargo run --release -p helm-desktop -- /some/directory   # defaults to the working directory
 ```
 
+Queue directory: platform data dir `…/queue` by default, or set `HELM_QUEUE_DIR` to a full
+override (see `apps/helm-desktop/.env.example`). Opening the shell attaches one engine,
+recovers the journal, and **does not** auto-resume abandoned work — show-and-wait until you
+Resume / Resolve in the job panel (or `helm-cli queue recover --resume`).
+
 ### What works
 
 - Two panes, each with its own tab strip, over real directories
@@ -417,21 +419,12 @@ cargo run --release -p helm-desktop -- /some/directory   # defaults to the worki
 - The §7.1 navigation and selection keys — every chord is resolved by `helm-core`, not by the
   frontend
 - Live refresh: change a directory underneath and the panel updates without being asked
+- **File operations and the queue UI:** `F5`/`F6`/`Shift+F6`/`F7`/`Shift+Delete` submit through
+  the attached engine (`ConflictPolicy::Ask`); progress strip, expandable job panel (pause /
+  resume / cancel / ResumeRecovered), and a focused conflict card for parked jobs
 
 ### What does not
 
-- **The window still writes nothing**, and the reason has changed. The operation engine exists
-  (Phase 3A-ii), the `file.*` commands are registered, and `F5`, `F6`, `Shift+F6`, `F7` and
-  `Shift+Delete` resolve in core — but the shell refuses to dispatch them, structurally, at its
-  bridge. Structurally is the operative word: the bridge asks the **registry** whether the
-  command it was handed is in the `File` category, rather than matching an `id` prefix, and it
-  refuses every job command on the wire as well; a crate-wide test asserts the bridge is the only
-  module in the shell that can reach core's command path at all. So this is a refusal, not a
-  frontend that merely never asks. What is missing
-  is the **queue UI**: there is no progress strip, and no way to show a job that has stopped to
-  ask about a conflict. A window that starts modifying your disk while displaying none of it is
-  worse than one that declines to start, and a parked job looks exactly like a finished one when
-  nothing draws either. That is Phase 3B; drive the queue with `helm-cli` until then.
 - **`F8` and `Delete` are unbound, and will stay that way for longer.** To a Total Commander user
   they mean *delete to the recycle bin* — recoverable, reflexive, pressed without looking — and
   Helm has no recycle bin yet. Binding them to an unrecoverable delete would satisfy the letter of
@@ -451,13 +444,25 @@ built.
 ### Measuring it
 
 ```bash
+# Phase 2B-i scroll / R2 / event-path acceptance
 HELM_UI_AUTORUN=1 cargo run --release -p helm-desktop -- /some/large/directory
+
+# Phase 3B queue product loop (copy settle + conflict resolve + restart handoff)
+HELM_QUEUE_DIR=$PWD/target/e2e-3b/queue HELM_UI_AUTORUN=queue \
+  ./target/release/helm-desktop target/e2e-3b/src
+# Second open against the same queue dir — abandoned / parked work idle:
+HELM_QUEUE_DIR=$PWD/target/e2e-3b/queue HELM_UI_AUTORUN=queue-restart \
+  ./target/release/helm-desktop target/e2e-3b/src
 ```
 
-Opens the window, times 60 windowed queries with the main thread idle, scrolls 600 frames at a
-fixed rate, prints one machine-readable `HELM_UI_RESULT` line, and exits non-zero if anything
-structural failed. Frame times are **only** enforced where `HELM_UI_TRUST_TIMING=1` says the host
-has trustworthy graphics — see [MVP-PLAN.md](MVP-PLAN.md) risk R9, which remains open.
+`HELM_UI_AUTORUN=1` opens the window, times 60 windowed queries with the main thread idle, scrolls
+600 frames at a fixed rate, prints one machine-readable `HELM_UI_RESULT` line, and exits non-zero
+if anything structural failed. Frame times are **only** enforced where `HELM_UI_TRUST_TIMING=1`
+says the host has trustworthy graphics — see [MVP-PLAN.md](MVP-PLAN.md) risk R9, which remains
+open.
+
+`HELM_UI_AUTORUN=queue` / `queue-restart` drive the attached engine through the same command path
+as the bridge and print `QUEUE_UI_OK` / `SHOW_AND_WAIT_OK` when the domain side effects hold.
 
 Measured so far (release build, VMware guest, software renderer): windowed query roundtrip **p50
 1 ms / p95 1–2 ms** against R2's 5 ms budget. Frame times from this host are not evidence.

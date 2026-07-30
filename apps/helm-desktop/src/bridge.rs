@@ -48,22 +48,31 @@ pub type BridgeResult<T> = Result<T, ApiError>;
 /// the job it queued ([`QueryResult::JobQueued`]) and every other command
 /// answers nothing. The value is forwarded rather than discarded: a bridge
 /// typed `BridgeResult<()>` would say the shell can never learn a job id.
-#[tauri::command]
-pub fn dispatch_command(
-    state: State<'_, ShellState>,
-    command: Command,
-) -> BridgeResult<Option<QueryResult>> {
+pub(crate) fn dispatch(state: &ShellState, command: Command) -> BridgeResult<Option<QueryResult>> {
     state.with_workspace_mut(|workspace, registry| {
         helm_core::handle_command(workspace, registry, command)
     })
 }
 
 /// Answer one [`Query`] against the workspace.
-#[tauri::command]
-pub fn run_query(state: State<'_, ShellState>, query: Query) -> BridgeResult<QueryResult> {
+pub(crate) fn ask(state: &ShellState, query: Query) -> BridgeResult<QueryResult> {
     state.with_workspace(|workspace, registry, keymap| {
         helm_core::handle_query(Some(workspace), registry, keymap, query)
     })
+}
+
+#[tauri::command]
+pub fn dispatch_command(
+    state: State<'_, ShellState>,
+    command: Command,
+) -> BridgeResult<Option<QueryResult>> {
+    dispatch(&state, command)
+}
+
+/// Answer one [`Query`] against the workspace.
+#[tauri::command]
+pub fn run_query(state: State<'_, ShellState>, query: Query) -> BridgeResult<QueryResult> {
+    ask(&state, query)
 }
 
 #[cfg(test)]

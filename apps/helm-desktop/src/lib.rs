@@ -28,6 +28,7 @@ mod bridge;
 mod error;
 mod events;
 pub mod queue_dir;
+mod queue_loop;
 mod state;
 mod webkit;
 
@@ -61,18 +62,29 @@ pub fn run(root: Option<PathBuf>) -> Result<(), ShellError> {
             .map_err(|err| ShellError::Startup(format!("no working directory: {err}")))?,
     };
     let state = ShellState::open(&root)?;
-    let autorun = acceptance::is_autorun();
+    let mode = acceptance::autorun_mode();
 
     tauri::Builder::default()
         .manage(state)
         .setup(move |app| {
             events::spawn_pump(app.handle().clone());
-            if autorun {
-                // The watchdog is what turns "rendered nothing" into a
-                // failure rather than a hang; the touch is what gives the
-                // event path something to carry.
-                acceptance::spawn_watchdog();
-                acceptance::touch_for_events(root.clone());
+            match mode {
+                acceptance::AutorunMode::Acceptance => {
+                    // The watchdog is what turns "rendered nothing" into a
+                    // failure rather than a hang; the touch is what gives the
+                    // event path something to carry.
+                    acceptance::spawn_watchdog();
+                    acceptance::touch_for_events(root.clone());
+                }
+                acceptance::AutorunMode::Queue => {
+                    acceptance::spawn_watchdog();
+                    queue_loop::spawn(app.handle().clone(), queue_loop::QueueScenario::Full);
+                }
+                acceptance::AutorunMode::QueueRestart => {
+                    acceptance::spawn_watchdog();
+                    queue_loop::spawn(app.handle().clone(), queue_loop::QueueScenario::Restart);
+                }
+                acceptance::AutorunMode::Off => {}
             }
             Ok(())
         })

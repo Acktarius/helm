@@ -29,14 +29,14 @@
     {
       "name": "desktop-acceptance-with-queue",
       "comment": "Extends HELM_UI_AUTORUN: attach engine under HELM_QUEUE_DIR, F5 copy settles, conflict parks+resolve, restart shows abandoned without auto-resume. Implement lands the autorun scenarios; this step fails until then.",
-      "cmd": "HELM_QUEUE_DIR=$PWD/target/e2e-3b/queue HELM_UI_AUTORUN=queue ./target/release/helm-desktop target/e2e-3b/src 2>&1 | tee /tmp/e2e-3b-ui.txt; rg -q 'QUEUE_UI_OK|ACCEPTANCE_OK' /tmp/e2e-3b-ui.txt && echo DESKTOP_QUEUE_OK",
+      "cmd": "DESKTOP=\"${CARGO_TARGET_DIR:-$PWD/target}/release/helm-desktop\"; HELM_QUEUE_DIR=$PWD/target/e2e-3b/queue HELM_UI_AUTORUN=queue \"$DESKTOP\" target/e2e-3b/src 2>&1 | tee /tmp/e2e-3b-ui.txt; rg -q 'QUEUE_UI_OK|ACCEPTANCE_OK' /tmp/e2e-3b-ui.txt && echo DESKTOP_QUEUE_OK",
       "expect": "DESKTOP_QUEUE_OK",
       "timeoutMs": 600000
     },
     {
       "name": "restart-show-and-wait",
       "comment": "Second open against the same HELM_QUEUE_DIR must list abandoned work and must not finish it without ResumeRecovered.",
-      "cmd": "HELM_QUEUE_DIR=$PWD/target/e2e-3b/queue HELM_UI_AUTORUN=queue-restart ./target/release/helm-desktop target/e2e-3b/src 2>&1 | tee /tmp/e2e-3b-restart.txt; rg -q 'SHOW_AND_WAIT_OK' /tmp/e2e-3b-restart.txt && echo RESTART_OK",
+      "cmd": "DESKTOP=\"${CARGO_TARGET_DIR:-$PWD/target}/release/helm-desktop\"; HELM_QUEUE_DIR=$PWD/target/e2e-3b/queue HELM_UI_AUTORUN=queue-restart \"$DESKTOP\" target/e2e-3b/src 2>&1 | tee /tmp/e2e-3b-restart.txt; rg -q 'SHOW_AND_WAIT_OK' /tmp/e2e-3b-restart.txt && echo RESTART_OK",
       "expect": "RESTART_OK",
       "timeoutMs": 600000
     }
