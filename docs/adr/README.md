@@ -23,3 +23,6 @@ Canonical index of ADRs for this project. See [decisions.md](../decisions.md) fo
 | 0017 | The shell renders; core decides. The bridge forwards and nothing more | Accepted | 2026-07-27 |
 | 0018 | Frontend types are generated from the API's schema snapshot, never hand-written | Accepted | 2026-07-27 |
 | 0019 | A GUI is gated by driving it; timing is enforced only where the host can answer | Accepted | 2026-07-27 |
+| 0020 | The operation engine never sees the workspace; one event bus carries both streams | Accepted | 2026-07-30 |
+| 0021 | A checkpoint is an item boundary; resume redoes the in-flight item | Accepted | 2026-07-30 |
+| 0022 | A conflict parks the job as data; the resolution arrives as a command | Accepted | 2026-07-30 |

@@ -119,3 +119,9 @@ premise is currently asserted as fact; each must be changed deliberately rather 
 **CI.** New gates: the fault matrix, the crash/restart suite, and a `helm-ops` coverage floor at
 the 90% that `helm-core`/`helm-vfs` already carry. The engine is the crate where a coverage gap
 means an unproven data-safety claim.
+
+## Decision record
+
+This change is recorded as ADR-0020 (`docs/adr/0020-engine-is-workspace-blind-one-event-bus.md`),
+ADR-0021 (`docs/adr/0021-checkpoint-is-the-item-boundary.md`), and ADR-0022
+(`docs/adr/0022-conflict-parks-as-data.md`).

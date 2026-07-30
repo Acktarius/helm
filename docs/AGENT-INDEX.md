@@ -63,5 +63,4 @@ OpenSpec workflow.
 
 | In flight / recent | Path | When to read |
 | ------------------ | ---- | ------------ |
-| Phase 3A-ii operation engine | [../openspec/changes/phase-3a-ii-operation-engine](../openspec/changes/phase-3a-ii-operation-engine) | Active implementation: `helm-ops`, the job surface on the wire, the CLI's queue subcommands |
-| Archived changes | [../openspec/changes/archive/](../openspec/changes/archive/) | Phase 0 bedrock, Phase 1 VFS + listing, Phase 2A core UI state, Phase 2B-i desktop shell, Phase 3A-i write path + harness |
+| Archived changes | [../openspec/changes/archive/](../openspec/changes/archive/) | Phase 0 bedrock through Phase 3A-ii operation engine (see `2026-07-30-phase-3a-ii-operation-engine`) |
