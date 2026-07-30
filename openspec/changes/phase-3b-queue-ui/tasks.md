@@ -20,10 +20,10 @@
 
 ## 4. Frontend: job event invalidation and progress strip
 
-- [ ] 4.1 `events.ts`: on `JobUpdated`, invalidate job queries (do not treat as listing invalidation)
-- [ ] 4.2 Job query hooks / stores for `Jobs` / `Job` / `JobErrors`
-- [ ] 4.3 Progress strip: client-side aggregate from active jobs; indeterminate when totals unknown; click expands panel
-- [ ] 4.4 Unit tests for aggregate math and invalidation routing
+- [x] 4.1 `events.ts`: on `JobUpdated`, invalidate job queries (do not treat as listing invalidation)
+- [x] 4.2 Job query hooks / stores for `Jobs` / `Job` / `JobErrors`
+- [x] 4.3 Progress strip: client-side aggregate from active jobs; indeterminate when totals unknown; click expands panel
+- [x] 4.4 Unit tests for aggregate math and invalidation routing
 
 ## 5. Job panel
 

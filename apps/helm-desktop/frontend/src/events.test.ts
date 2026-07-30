@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { affectedTab } from "./events";
+import { affectedJob, affectedTab, isJobUpdated, routeCoreEvent } from "./events";
 import type { Event as CoreEvent } from "./generated/api";
 
 describe("reading an invalidation event", () => {
@@ -55,5 +55,51 @@ describe("a job event is not a listing event", () => {
     forward({ ListingInvalidated: { pane: "right", tab: 2 } });
 
     expect(seen).toEqual([1, 2]);
+  });
+});
+
+describe("a job event invalidates job queries", () => {
+  it("recognises JobUpdated", () => {
+    expect(isJobUpdated({ JobUpdated: { job: 3, generation: 9 } })).toBe(true);
+    expect(isJobUpdated({ ListingInvalidated: { pane: "left", tab: 0 } })).toBe(false);
+  });
+
+  it("names the job, not a tab", () => {
+    expect(affectedJob({ JobUpdated: { job: 3, generation: 9 } })).toBe(3);
+    expect(affectedJob({ ListingUpdated: { pane: "left", tab: 7, generation: 1, total: 0 } })).toBeNull();
+  });
+
+  it("routes JobUpdated to the job path and listings to the listing path", () => {
+    const listings: number[] = [];
+    const jobs: number[] = [];
+
+    const events: CoreEvent[] = [
+      { ListingUpdated: { pane: "left", tab: 1, generation: 1, total: 4 } },
+      { JobUpdated: { job: 3, generation: 9 } },
+      { ListingInvalidated: { pane: "right", tab: 2 } },
+      { JobUpdated: { job: 8, generation: 2 } },
+    ];
+    for (const event of events) {
+      routeCoreEvent(event, {
+        onListing: (tab) => listings.push(tab),
+        onJob: (job) => jobs.push(job),
+      });
+    }
+
+    expect(listings).toEqual([1, 2]);
+    expect(jobs).toEqual([3, 8]);
+  });
+
+  it("does not invalidate listings solely from JobUpdated", () => {
+    const listings: number[] = [];
+    const jobs: number[] = [];
+
+    routeCoreEvent({ JobUpdated: { job: 11, generation: 4 } }, {
+      onListing: (tab) => listings.push(tab),
+      onJob: (job) => jobs.push(job),
+    });
+
+    expect(jobs).toEqual([11]);
+    expect(listings).toEqual([]);
   });
 });

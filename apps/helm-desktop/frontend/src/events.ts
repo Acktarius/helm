@@ -1,8 +1,8 @@
 /**
  * Listening to core's invalidation events.
  *
- * An event says *which tab is stale*, never what changed. The panel responds
- * by re-querying that tab — which is the only correct response, because a
+ * An event says *which tab or job is stale*, never what changed. The UI
+ * responds by re-querying that address — the only correct response, because a
  * missed event must be recoverable and therefore no event may be the sole
  * carrier of anything (ADR-0004, ADR-0010).
  *
@@ -26,10 +26,8 @@ const CHANNEL = "helm://listing";
  * believing in a two-variant union.
  *
  * A job event is *not* a listing event and must not be answered by refetching
- * a tab. It returns `null`, and the caller ignores it here: job invalidation
- * for the progress strip lands in a later task group. Inventing listing
- * refresh from `JobUpdated` would treat the wrong kind of event as a panel
- * address.
+ * a tab. It returns `null`; job invalidation goes through {@link affectedJob}
+ * / {@link onJobUpdated} instead.
  */
 export function affectedTab(event: CoreEvent): number | null {
   if ("ListingUpdated" in event) return event.ListingUpdated.tab;
@@ -37,8 +35,45 @@ export function affectedTab(event: CoreEvent): number | null {
   return null;
 }
 
+/** True when the event is a job-queue invalidation. */
+export function isJobUpdated(event: CoreEvent): boolean {
+  return "JobUpdated" in event;
+}
+
 /**
- * Call `onInvalidated` with the tab id of every event that arrives.
+ * The job an event concerns, or `null` when it is not a job event.
+ *
+ * Parallel to {@link affectedTab}: listing events name no job.
+ */
+export function affectedJob(event: CoreEvent): number | null {
+  if ("JobUpdated" in event) return event.JobUpdated.job;
+  return null;
+}
+
+export interface CoreEventHandlers {
+  onListing: (tab: number) => void;
+  onJob: (job: number) => void;
+}
+
+/**
+ * Split a core event onto the listing path or the job path — never both.
+ *
+ * `JobUpdated` must not refresh listings solely because a job moved.
+ */
+export function routeCoreEvent(event: CoreEvent, handlers: CoreEventHandlers): void {
+  const tab = affectedTab(event);
+  if (tab !== null) {
+    handlers.onListing(tab);
+    return;
+  }
+  const job = affectedJob(event);
+  if (job !== null) {
+    handlers.onJob(job);
+  }
+}
+
+/**
+ * Call `onInvalidated` with the tab id of every listing event that arrives.
  *
  * Deliberately hands over only the tab id: a caller that received the whole
  * event might start reading `total` from it and rendering that, which is
@@ -51,5 +86,20 @@ export async function onListingInvalidated(
   return listen<CoreEvent>(CHANNEL, (message) => {
     const tab = affectedTab(message.payload);
     if (tab !== null) onInvalidated(tab);
+  });
+}
+
+/**
+ * Call `onInvalidated` with the job id of every `JobUpdated` that arrives.
+ *
+ * Only the job id crosses — never generation or progress. Progress is
+ * re-queried by the queue store so a missed event remains recoverable.
+ */
+export async function onJobUpdated(
+  onInvalidated: (job: number) => void,
+): Promise<UnlistenFn> {
+  return listen<CoreEvent>(CHANNEL, (message) => {
+    const job = affectedJob(message.payload);
+    if (job !== null) onInvalidated(job);
   });
 }

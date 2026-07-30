@@ -12,7 +12,7 @@ import { createResource, createSignal, ErrorBoundary, For, onMount, Show } from 
 
 import { query } from "./api";
 import { autorunRequested, runAcceptance } from "./acceptance";
-import { onListingInvalidated } from "./events";
+import { onJobUpdated, onListingInvalidated } from "./events";
 import {
   enableInstrumentation,
   eventCount,
@@ -23,6 +23,9 @@ import {
 } from "./instrument";
 import { ChordResolver } from "./keys/resolver";
 import { FilePanel } from "./panel/FilePanel";
+import { JobPanelShell } from "./queue/JobPanelShell";
+import { ProgressStrip } from "./queue/ProgressStrip";
+import { createQueueStore } from "./queue/store";
 import type { PaneSnapshot, QueryResult, WorkspaceSnapshot } from "./generated/api";
 import "./styles/tokens.css";
 import "./styles/base.css";
@@ -97,6 +100,7 @@ function App() {
   // slow network share would be a real cost, not a theoretical one.
   const [revisions, setRevisions] = createStore<Record<number, number>>({});
   const resolver = new ChordResolver();
+  const queue = createQueueStore({ query });
 
   const setStale = (tab: number, next: (n: number) => number) =>
     setRevisions(tab, (current) => next(current ?? 0));
@@ -182,6 +186,16 @@ function App() {
       // directory grows), so the snapshot is re-read alongside.
       void refetch();
     });
+
+    // JobUpdated invalidates job queries only — never listings on its own.
+    void onJobUpdated((job) => {
+      recordEvent();
+      void queue.onJobUpdated(job);
+    });
+
+    void queue.refreshJobs().catch(() => {
+      // Engine may be absent in navigator-only fixtures; strip stays idle.
+    });
   });
 
   return (
@@ -204,6 +218,15 @@ function App() {
           </div>
         )}
       </Show>
+      <JobPanelShell open={queue.panelOpen()} />
+      <ProgressStrip
+        jobs={queue.jobs()}
+        panelOpen={queue.panelOpen()}
+        onTogglePanel={() => {
+          if (queue.panelOpen()) queue.closePanel();
+          else queue.openPanel();
+        }}
+      />
       <footer class="statusbar">
         <span>Helm</span>
         <Show when={pending().length > 0}>
