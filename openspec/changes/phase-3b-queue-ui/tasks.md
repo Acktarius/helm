@@ -42,10 +42,10 @@
 
 ## 7. Name prompts and file.* dispatch
 
-- [ ] 7.1 Name prompt modal for mkdir and rename; Esc / cancel dispatches nothing
-- [ ] 7.2 Wire F5/F6/Shift+Delete/F7/Shift+F6 through keymap → dispatch with `ConflictPolicy::Ask` (or registry equivalent)
-- [ ] 7.3 Copy/move/delete skip the name prompt
-- [ ] 7.4 Frontend tests for prompt confirm/cancel and Ask policy on submit
+- [x] 7.1 Name prompt modal for mkdir and rename; Esc / cancel dispatches nothing
+- [x] 7.2 Wire F5/F6/Shift+Delete/F7/Shift+F6 through keymap → dispatch with `ConflictPolicy::Ask` (or registry equivalent)
+- [x] 7.3 Copy/move/delete skip the name prompt
+- [x] 7.4 Frontend tests for prompt confirm/cancel and Ask policy on submit
 
 ## 8. Product loop and docs
 

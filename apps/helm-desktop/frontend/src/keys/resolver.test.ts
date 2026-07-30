@@ -157,3 +157,54 @@ describe("feeding chords to core", () => {
     expect(two.sequence).toEqual([]);
   });
 });
+
+describe("name-requiring file commands", () => {
+  it("returns needsName for file.mkdir without executing", async () => {
+    resolves({ Command: { id: "file.mkdir", args: {} } });
+    const resolver = new ChordResolver();
+
+    const outcome = await resolver.feed(press("F7"));
+
+    expect(outcome).toEqual({ kind: "needsName", id: "file.mkdir" });
+    expect(executeMock).not.toHaveBeenCalled();
+    expect(resolver.sequence).toEqual([]);
+  });
+
+  it("returns needsName for file.rename without executing", async () => {
+    resolves({ Command: { id: "file.rename", args: {} } });
+    const resolver = new ChordResolver();
+
+    const outcome = await resolver.feed(press("F6", { shiftKey: true }));
+
+    expect(outcome).toEqual({ kind: "needsName", id: "file.rename" });
+    expect(executeMock).not.toHaveBeenCalled();
+  });
+
+  it("executes file.copy immediately without a name prompt", async () => {
+    resolves({ Command: { id: "file.copy", args: {} } });
+    const resolver = new ChordResolver();
+
+    const outcome = await resolver.feed(press("F5"));
+
+    expect(executeMock).toHaveBeenCalledWith("file.copy", {});
+    expect(outcome).toEqual({ kind: "executed", id: "file.copy" });
+  });
+
+  it("executes file.move and file.delete_permanent without a name prompt", async () => {
+    const resolver = new ChordResolver();
+
+    resolves({ Command: { id: "file.move", args: {} } });
+    expect(await resolver.feed(press("F6"))).toEqual({
+      kind: "executed",
+      id: "file.move",
+    });
+    expect(executeMock).toHaveBeenCalledWith("file.move", {});
+
+    resolves({ Command: { id: "file.delete_permanent", args: {} } });
+    expect(await resolver.feed(press("Delete", { shiftKey: true }))).toEqual({
+      kind: "executed",
+      id: "file.delete_permanent",
+    });
+    expect(executeMock).toHaveBeenCalledWith("file.delete_permanent", {});
+  });
+});

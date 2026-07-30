@@ -10,7 +10,7 @@ import { render } from "solid-js/web";
 import { createStore } from "solid-js/store";
 import { createResource, createSignal, ErrorBoundary, For, onMount, Show } from "solid-js";
 
-import { dispatch, query } from "./api";
+import { dispatch, execute, query } from "./api";
 import { autorunRequested, runAcceptance } from "./acceptance";
 import { onJobUpdated, onListingInvalidated } from "./events";
 import {
@@ -21,6 +21,8 @@ import {
   renderedRowCount,
   roundtripSamples,
 } from "./instrument";
+import { NamePrompt } from "./keys/NamePrompt";
+import { confirmedNameArgs } from "./keys/namePrompt";
 import { ChordResolver } from "./keys/resolver";
 import { FilePanel } from "./panel/FilePanel";
 import { ConflictCard } from "./queue/ConflictCard";
@@ -96,6 +98,8 @@ function App() {
   const [workspace, { refetch }] = createResource(loadWorkspace);
   const [pending, setPending] = createSignal<readonly string[]>([]);
   const [message, setMessage] = createSignal<string | null>(null);
+  // Pending mkdir/rename command id while the name modal is open; null = closed.
+  const [namePromptId, setNamePromptId] = createSignal<string | null>(null);
   // Per-tab revision counter. Keyed by tab so an event for the left pane does
   // not make the right pane re-read a directory nothing touched — which on a
   // slow network share would be a real cost, not a theoretical one.
@@ -112,7 +116,28 @@ function App() {
   const setStale = (tab: number, next: (n: number) => number) =>
     setRevisions(tab, (current) => next(current ?? 0));
 
+  async function submitNamedCommand(commandId: string, rawName: string) {
+    const args = confirmedNameArgs(rawName);
+    if (args == null) {
+      return;
+    }
+    setNamePromptId(null);
+    try {
+      await execute(commandId, args);
+      setMessage(null);
+      void refetch();
+    } catch (err) {
+      setMessage(err instanceof Error ? err.message : String(err));
+    }
+  }
+
   async function onKeyDown(event: KeyboardEvent) {
+    // While the name prompt owns focus, do not feed chords (Esc/Enter belong
+    // to the modal — cancel must never dispatch a file command).
+    if (namePromptId() != null) {
+      return;
+    }
+
     const outcome = await resolver.feed(event);
     if (outcome.kind === "ignored") {
       return;
@@ -133,6 +158,10 @@ function App() {
         // the snapshot is re-read here rather than waiting for an event that
         // may never come.
         void refetch();
+        break;
+      case "needsName":
+        setMessage(null);
+        setNamePromptId(outcome.id);
         break;
       case "failed":
         setMessage(outcome.message);
@@ -234,6 +263,17 @@ function App() {
           void queue.resolveConflict(id, decision, applyToAll);
         }}
       />
+      <Show when={namePromptId()}>
+        {(id) => (
+          <NamePrompt
+            commandId={id()}
+            onConfirm={(name) => {
+              void submitNamedCommand(id(), name);
+            }}
+            onCancel={() => setNamePromptId(null)}
+          />
+        )}
+      </Show>
       <JobPanel
         open={queue.panelOpen()}
         jobs={queue.jobs()}
