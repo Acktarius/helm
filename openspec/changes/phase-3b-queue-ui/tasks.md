@@ -7,9 +7,9 @@
 
 ## 2. Queue directory resolution
 
-- [ ] 2.1 Add (or use) a portable Helm platform data-dir helper; default queue path = `<data>/queue`
-- [ ] 2.2 Honour `HELM_QUEUE_DIR` as a full override; document in `.env.example`
-- [ ] 2.3 Desktop tests: default path used; override wins; unreadable path opens shell with actionable error and no write claim
+- [x] 2.1 Add (or use) a portable Helm platform data-dir helper; default queue path = `<data>/queue`
+- [x] 2.2 Honour `HELM_QUEUE_DIR` as a full override; document in `.env.example`
+- [x] 2.3 Desktop tests: default path used; override wins; unreadable path opens shell with actionable error and no write claim
 
 ## 3. Attach engine and lift the refuse
 

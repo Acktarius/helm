@@ -6,6 +6,7 @@
 use thiserror::Error;
 
 pub mod drives;
+pub mod paths;
 
 /// Errors from platform (OS) integration.
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
@@ -13,6 +14,14 @@ pub enum PlatformError {
     /// Placeholder until OS-specific backends are implemented.
     #[error("platform integration is not implemented yet")]
     Unimplemented,
+
+    /// Helm's durable data directory could not be resolved from the OS
+    /// environment (missing home / app-data base, empty override, …).
+    #[error("cannot resolve Helm data directory: {reason}")]
+    DataDirUnavailable {
+        /// Human-readable reason naming what was missing or empty.
+        reason: String,
+    },
 
     /// A candidate drive/mount could not be queried during enumeration.
     ///
