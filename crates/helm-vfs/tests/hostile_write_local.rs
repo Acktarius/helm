@@ -123,8 +123,7 @@ fn every_hostile_name_either_round_trips_exactly_or_is_refused() {
                     );
                     // Keep exactly one expected name for the pair: prefer the
                     // spelling the listing now shows.
-                    expected_present
-                        .retain(|name| name.display().to_lowercase() != lower);
+                    expected_present.retain(|name| name.display().to_lowercase() != lower);
                     if let Some(surviving) = listed
                         .iter()
                         .find(|name| name.display().to_lowercase() == lower)
