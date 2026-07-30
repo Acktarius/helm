@@ -53,24 +53,22 @@ The panel SHALL render cursor position and per-entry selection from the state co
 - **WHEN** the sort order changes
 - **THEN** the cursor still marks the same entry, as core reports it
 
-### Requirement: The panel is a navigator, not yet a file manager
-Write operations SHALL NOT be reachable from this shell. The bindings for copy, move, rename and make-directory now resolve in core and an operation engine now stands behind them, so the blocker is no longer a missing engine — it is the missing queue UI, which arrives in Phase 3B.
+### Requirement: The panel dispatches implemented file operations
+The file panel SHALL dispatch copy, move, rename, make-directory, and permanent-delete commands through the shell bridge to the attached operation engine. The bridge MUST NOT retain the former structural refusal for file or job commands once the queue UI and engine are attached.
 
-The shell SHALL refuse to dispatch a file operation command, and the refusal SHALL be structural rather than a matter of the frontend choosing not to send one.
+The reachable desktop bindings SHALL be F5 for copy, F6 for move, Shift+F6 for rename, F7 for make-directory, and Shift+Delete for permanent delete. Trash is not implemented, so F8 and Delete MUST remain unbound and MUST NOT alias permanent deletion.
 
-Shipping inert buttons that look live is worse than shipping none: a user who believes F5 copied something has lost data they think they have. The inverse is now equally true. A shell that *starts* a job it cannot show progress for, and that parks on a conflict it cannot display, has begun modifying the filesystem behind a window that shows none of it — and a parked job is indistinguishable from a finished one when nothing renders either.
+#### Scenario: A write binding submits work
+- **WHEN** a valid file-operation binding is pressed while the engine is attached
+- **THEN** the registered command reaches the engine and submits a job whose state is visible through the queue UI
 
-#### Scenario: A write binding does not silently appear to work
-- **WHEN** a write-operation binding is pressed
-- **THEN** nothing is modified on disk, and the shell does not present the action as having succeeded
+#### Scenario: Dispatch is no longer structurally refused
+- **WHEN** a file operation command is dispatched through the shell's bridge while the engine is attached
+- **THEN** the command reaches normal command validation and engine dispatch rather than a category-based refusal
 
-#### Scenario: The refusal is enforced, not merely intended
-- **WHEN** a file operation command is dispatched through the shell's bridge by any route
-- **THEN** it is refused before reaching the engine, and no job is submitted
-
-#### Scenario: The condition that lifts the restriction is recorded
-- **WHEN** the guard is inspected
-- **THEN** it names the queue UI in Phase 3B as what must exist first, rather than leaving the restriction unexplained
+#### Scenario: Trash-shaped bindings remain absent
+- **WHEN** the desktop key bindings are inspected
+- **THEN** Shift+Delete names permanent deletion, while F8 and Delete dispatch no delete command
 
 ### Requirement: The shell consumes events by subscription, not by polling
 The shell SHALL obtain its events through an owned subscription that it pumps on its own thread, and SHALL NOT poll the workspace on a timer to drain them.

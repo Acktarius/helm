@@ -74,3 +74,8 @@ engine under a long-lived session.
   file-panel / desktop-shell specs that currently require refusal, keymap/
   registry / API snapshots if the new command lands.
 - **Docs:** `docs/running-helm.md`, `docs/MVP-PLAN.md` status for 3B.
+
+## Decision record
+
+This change is recorded as ADR-0023 (`docs/adr/0023-desktop-owns-queue-location-and-attaches-engine.md`)
+and ADR-0024 (`docs/adr/0024-recovered-jobs-show-and-wait-resume-recovered.md`).
