@@ -89,8 +89,49 @@ fn every_hostile_name_either_round_trips_exactly_or_is_refused() {
                 // collision on macOS/Windows). That fold is why the fixture is
                 // marked inapplicable: a success that does not add a second
                 // name is the contract, not a silent rename to something else.
+                //
+                // The surviving *spelling* may be either sibling (NTFS/APFS
+                // case preservation varies), so a listing that contains this
+                // fixture's name is still a fold when an earlier case-sibling
+                // already exists — not a second creatable entry.
                 let listed = listed_names(&provider);
-                if listed.contains(&fixture.name) {
+                let folds = folds_onto_an_earlier_fixture(fixture, &all)
+                    && !fixture.applicability.applies_now();
+
+                if folds {
+                    let lower = fixture.name.display().to_lowercase();
+                    let same_case_entry = listed
+                        .iter()
+                        .any(|name| name.display().to_lowercase() == lower);
+                    assert!(
+                        same_case_entry,
+                        "writing {:?} ({}) reported success but no case-equivalent name is in \
+                         the listing — it was silently altered. Listing: {:?}",
+                        fixture.name, fixture.description, listed
+                    );
+                    // Content must be reachable under the spelling we just wrote
+                    // (and under the earlier sibling, on a folding FS).
+                    let read_back = provider
+                        .read(&path)
+                        .expect("a folded write must still be readable under the spelling written")
+                        .read_to_end()
+                        .expect("read to end");
+                    assert_eq!(
+                        read_back, payload,
+                        "content written to {:?} came back different after a case fold",
+                        fixture.name
+                    );
+                    // Keep exactly one expected name for the pair: prefer the
+                    // spelling the listing now shows.
+                    expected_present
+                        .retain(|name| name.display().to_lowercase() != lower);
+                    if let Some(surviving) = listed
+                        .iter()
+                        .find(|name| name.display().to_lowercase() == lower)
+                    {
+                        expected_present.push(surviving.clone());
+                    }
+                } else if listed.contains(&fixture.name) {
                     let read_back = provider
                         .read(&path)
                         .expect("a name that listed must be readable")
@@ -116,11 +157,6 @@ fn every_hostile_name_either_round_trips_exactly_or_is_refused() {
                         fixture.name,
                         fixture.description
                     );
-                } else if folds_onto_an_earlier_fixture(fixture, &all)
-                    && !fixture.applicability.applies_now()
-                {
-                    // Wrote onto the case-folded sibling already in the listing.
-                    // Do not push this name: the directory still holds one entry.
                 } else {
                     panic!(
                         "writing {:?} ({}) reported success but the name is not in the listing — \
