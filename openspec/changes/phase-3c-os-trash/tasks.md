@@ -26,5 +26,5 @@
 
 ## 5. Specs / e2e / verify wiring
 
-- [ ] 5.1 Align e2e.json + spine.json with CLI trash + binding presence
-- [ ] 5.2 Operator brief stamped; forge e2e green for trash steps
+- [x] 5.1 Align e2e.json + spine.json with CLI trash + binding presence
+- [x] 5.2 Operator brief stamped; forge e2e green for trash steps
