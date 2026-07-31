@@ -1,0 +1,35 @@
+<!-- forge-brief-specs-hash:62b93f1e6c54addc -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Helm — Phase 3C OS trash (operator brief)</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 52rem; margin: 2rem auto; line-height: 1.45; padding: 0 1rem; }
+    h1 { font-size: 1.4rem; }
+    code { background: #f4f4f4; padding: 0.1em 0.35em; }
+    ul { padding-left: 1.2rem; }
+    .meta { color: #555; font-size: 0.9rem; }
+  </style>
+</head>
+<body>
+  <p class="meta">Forge session <code>phase-3c-os-trash</code> · pace standard</p>
+  <h1>Phase 3C — OS trash + F8/Delete</h1>
+  <p>
+    Ship recoverable delete through the OS trash. F8 and Delete bind to
+    <code>file.trash</code>; Shift+Delete stays permanent. Thin queued job;
+    fail closed — never fall through to permanent delete. CLI
+    <code>helm-cli trash</code> for P2. No in-Helm trash pane.
+  </p>
+  <h2>Approve to implement when</h2>
+  <ul>
+    <li>Proposal / design / specs / tasks look right</li>
+    <li>Spine + e2e steps match the product loop you want</li>
+  </ul>
+  <h2>Out of scope</h2>
+  <ul>
+    <li>Trash-as-directory / restore UI</li>
+    <li>Fast paths; Shift+F4</li>
+  </ul>
+</body>
+</html>

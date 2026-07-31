@@ -1,0 +1,15 @@
+{
+  "change": "phase-3c-os-trash",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "os-trash (platform port + thin job + file.trash + F8/Delete + CLI)",
+      "library": "crates/helm-platform (Trash/FakeTrash) + crates/helm-ops JobRequest::Trash + crates/helm-core file.trash",
+      "runtimeOwner": "helm-cli trash; desktop keymap F8/Delete → file.trash → attached engine",
+      "writes": "OS trash / FakeTrash recorded moves — never VfsProvider::delete on the trash path",
+      "reads": "selection paths; Query::Jobs for trash verb/progress",
+      "uiConsumer": "existing queue strip/panel; no new trash pane",
+      "evidence": "e2e trash-command-is-registered, f8-and-delete-bind-trash, cli-trash-settles; FakeTrash restore unit tests"
+    }
+  ]
+}
