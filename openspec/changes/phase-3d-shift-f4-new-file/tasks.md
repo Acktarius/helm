@@ -6,10 +6,10 @@
 
 ## 2. Command, keymap, workspace, desktop
 
-- [ ] 2.1 Register `file.create` (NameArgs); update registry snapshot / catalog
-- [ ] 2.2 Bind `Shift+F4` in default keymap; update keymap snapshot and resolve tests
-- [ ] 2.3 Workspace handler submits `CreateFile` with `ConflictPolicy::Fail` (parity with mkdir path building)
-- [ ] 2.4 Desktop: `requiresNamePrompt` + title for `file.create`; tests for Shift+F4 / prompt path
+- [x] 2.1 Register `file.create` (NameArgs); update registry snapshot / catalog
+- [x] 2.2 Bind `Shift+F4` in default keymap; update keymap snapshot and resolve tests
+- [x] 2.3 Workspace handler submits `CreateFile` with `ConflictPolicy::Fail` (parity with mkdir path building)
+- [x] 2.4 Desktop: `requiresNamePrompt` + title for `file.create`; tests for Shift+F4 / prompt path
 
 ## 3. CLI + docs
 

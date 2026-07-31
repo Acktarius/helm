@@ -316,6 +316,7 @@ mod tests {
             ("F6", "file.move"),
             ("Shift+F6", "file.rename"),
             ("F7", "file.mkdir"),
+            ("Shift+F4", "file.create"),
             ("F8", "file.trash"),
             ("Delete", "file.trash"),
             ("Shift+Delete", "file.delete_permanent"),
