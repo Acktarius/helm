@@ -6,9 +6,9 @@
 //! contract: a file command submits a real job through the shell's command
 //! path.
 //!
-//! `F8` and `Delete` stay unbound for an unrelated reason that outlives the
-//! queue UI: to a TC user they mean *delete to the recycle bin*, and there
-//! is no recycle bin.
+//! `F8` and `Delete` resolve to `file.trash` (recoverable OS trash). To a
+//! TC user they mean *delete to the recycle bin* — never permanent delete,
+//! which stays on `Shift+Delete` only.
 
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 
@@ -106,18 +106,20 @@ fn wait_job_terminal(state: &ShellState, id: helm_api::JobId) -> helm_api::JobIn
     panic!("job {id} never reached a terminal state");
 }
 
-/// Recycle-bin chords stay unbound; the write chords that exist resolve in core.
+/// Write chords resolve in core, including F8/Delete → `file.trash`.
 #[test]
-fn write_chords_resolve_and_recycle_bin_chords_stay_unbound() {
+fn write_chords_including_trash_resolve() {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
     let (state, _dir, _queue) = shell_with_queue();
 
     for chord in ["F8", "Delete"] {
+        let ChordResolution::Command { id, .. } = resolve(&state, chord) else {
+            panic!("{chord} must resolve to file.trash, got unbound/pending");
+        };
         assert_eq!(
-            resolve(&state, chord),
-            ChordResolution::Unbound,
-            "{chord} means *delete to the recycle bin* to a TC user, and there \
-             is none"
+            id, "file.trash",
+            "{chord} means *delete to the recycle bin* to a TC user — \
+             recoverable trash, never permanent"
         );
     }
 

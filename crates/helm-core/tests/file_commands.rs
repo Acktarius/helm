@@ -1,4 +1,4 @@
-//! The five `file.*` commands, dispatched the way a keystroke dispatches them.
+//! The six `file.*` commands, dispatched the way a keystroke dispatches them.
 //!
 //! `job_surface.rs` next door proves the *wire* job commands (`SubmitJob`,
 //! `PauseJob`, …), which carry their own paths and never touch the registry,
@@ -39,8 +39,9 @@ use helm_core::{
     build_registry, default_keymap, handle_command, handle_query, Category, Keymap, Registry,
     Workspace,
 };
+use helm_platform::trash::FakeTrash;
 use helm_testkit::FakeVfs;
-use helm_vfs::{ListOptions, MountTable, VPath, VfsProvider};
+use helm_vfs::{ListOptions, LocalProvider, MountTable, VPath, VfsProvider};
 use serde_json::{json, Value};
 
 // ------------------------------------------------------------- fixtures ---
@@ -536,6 +537,212 @@ fn delete_permanent_removes_exactly_the_chosen_entries() {
     );
 }
 
+/// Workspace over a real temp tree with FakeTrash injected — the settle path
+/// FakeVfs cannot exercise.
+struct LocalTrashPanel {
+    ws: Workspace,
+    registry: Registry<Workspace>,
+    keymap: Keymap,
+    provider: Arc<LocalProvider>,
+    trash: Arc<FakeTrash>,
+    /// Kept so the LocalProvider root stays alive for the test.
+    _dir: tempfile::TempDir,
+}
+
+impl LocalTrashPanel {
+    fn open() -> Self {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let left_os = dir.path().join("left");
+        let right_os = dir.path().join("right");
+        std::fs::create_dir(&left_os).expect("left pane dir");
+        std::fs::create_dir(&right_os).expect("right pane dir");
+        std::fs::write(left_os.join("alpha.txt"), b"alpha").expect("seed alpha");
+        std::fs::write(left_os.join("beta.txt"), b"beta").expect("seed beta");
+        std::fs::write(left_os.join("gamma.log"), b"gamma").expect("seed gamma");
+        std::fs::write(right_os.join("delta.dat"), b"delta").expect("seed delta");
+
+        let provider = Arc::new(LocalProvider::new(dir.path().to_path_buf()));
+        let provider_dyn = Arc::clone(&provider) as Arc<dyn VfsProvider + Send + Sync>;
+        let mut table = MountTable::new();
+        table.mount(VPath::from_segments(Vec::new()), Arc::clone(&provider_dyn));
+
+        let mut ws = Workspace::new(table, vp("/left"), vp("/right")).expect("workspace must open");
+        let trash = Arc::new(FakeTrash::new());
+        let engine = helm_ops::Engine::new(provider_dyn, ws.job_event_sink())
+            .with_trash(Arc::clone(&trash) as Arc<_>);
+        ws.attach_engine(Arc::new(engine));
+
+        let panel = Self {
+            ws,
+            registry: build_registry().expect("registry must build"),
+            keymap: default_keymap().expect("shipped default keymap must load"),
+            provider,
+            trash,
+            _dir: dir,
+        };
+        panel.wait_listed();
+        panel
+    }
+
+    fn ask(&self, query: Query) -> QueryResult {
+        handle_query(Some(&self.ws), &self.registry, &self.keymap, query)
+            .expect("query must answer")
+    }
+
+    fn exec(&mut self, id: &str, args: Value) -> Result<(), ApiError> {
+        handle_command(
+            &mut self.ws,
+            &self.registry,
+            Command::Execute {
+                id: id.to_owned(),
+                args,
+            },
+        )
+        .map(|_| ())
+    }
+
+    fn tab(&self, pane: PaneSide) -> TabId {
+        match self.ask(Query::Workspace) {
+            QueryResult::Workspace(snapshot) => match pane {
+                PaneSide::Left => snapshot.left.active_tab,
+                PaneSide::Right => snapshot.right.active_tab,
+            },
+            other => panic!("expected QueryResult::Workspace, got {other:?}"),
+        }
+    }
+
+    fn window(&self, pane: PaneSide) -> WindowResult {
+        let tab = self.tab(pane);
+        match self.ask(Query::ListWindow {
+            tab,
+            offset: 0,
+            len: u32::MAX,
+        }) {
+            QueryResult::Window(window) => window,
+            other => panic!("expected QueryResult::Window, got {other:?}"),
+        }
+    }
+
+    fn wait_listed(&self) {
+        until("both local panes to finish enumerating", || {
+            self.window(PaneSide::Left).complete && self.window(PaneSide::Right).complete
+        });
+    }
+
+    fn select(&mut self, pattern: &str) {
+        self.exec("select.pattern", json!({ "pattern": pattern }))
+            .expect("select.pattern must succeed");
+    }
+
+    fn jobs(&self) -> Vec<JobInfo> {
+        match self.ask(Query::Jobs) {
+            QueryResult::Jobs(jobs) => jobs,
+            other => panic!("expected QueryResult::Jobs, got {other:?}"),
+        }
+    }
+
+    fn settle(&self) -> Vec<JobInfo> {
+        until("every queued job to stop moving on its own", || {
+            self.jobs().iter().all(settled)
+        });
+        self.jobs()
+    }
+
+    fn one_completed_job(&self, verb: &str) -> JobInfo {
+        let jobs = self.settle();
+        assert_eq!(
+            jobs.len(),
+            1,
+            "the dispatch must queue exactly one job, got {jobs:?}"
+        );
+        let job = jobs.into_iter().next().expect("exactly one job");
+        assert_eq!(job.verb, verb, "the queued job must be a {verb}");
+        assert_eq!(
+            job.state,
+            JobState::Completed,
+            "the {verb} job must finish cleanly; got {:?}",
+            job.state
+        );
+        job
+    }
+
+    fn names_in(&self, dir: &str) -> BTreeSet<String> {
+        self.provider
+            .list(&vp(dir), ListOptions::default())
+            .expect("list")
+            .map(|entry| entry.expect("entry").name.display())
+            .collect()
+    }
+
+    fn os_path(&self, vpath: &str) -> std::path::PathBuf {
+        self.provider
+            .to_os_path(&vp(vpath))
+            .expect("LocalProvider resolves OS paths")
+    }
+}
+
+/// `F8` / `file.trash` removes exactly what was chosen — selection parity with
+/// permanent delete — settling cleanly through LocalProvider + FakeTrash.
+///
+/// FakeVfs cannot resolve OS paths, so the FakeVfs panel above can only prove
+/// the handler submits a trash job (and fails closed). This fixture is the
+/// real settle path: the same `Engine::with_trash` inject seam ops tests use,
+/// attached to a workspace so `chosen_paths()` still drives the targets.
+#[test]
+fn trash_removes_exactly_the_chosen_entries_via_fake_trash() {
+    let mut panel = LocalTrashPanel::open();
+
+    // Discriminating fixture from LocalTrashPanel::open: two `.txt` files and
+    // one unchosen sibling on the left; other pane holds `delta.dat`. Expected
+    // survivors and FakeTrash paths are derived from that layout.
+    let chosen = ["/left/alpha.txt", "/left/beta.txt"];
+    let chosen_os: Vec<std::path::PathBuf> =
+        chosen.iter().map(|p| panel.os_path(p)).collect();
+    let expected_moved = chosen_os.len() as u64;
+
+    panel.select("*.txt");
+    panel
+        .exec("file.trash", Value::Null)
+        .expect("file.trash must dispatch");
+    panel.one_completed_job("trash");
+
+    assert_eq!(
+        panel.names_in("/left"),
+        set(&["gamma.log"]),
+        "only the unchosen left entry must remain after trash"
+    );
+    for path in &chosen_os {
+        assert!(
+            !path.exists(),
+            "chosen original must be gone: {}",
+            path.display()
+        );
+    }
+    assert!(
+        panel.os_path("/left/gamma.log").exists(),
+        "unchosen left entry must still be on disk"
+    );
+    assert_eq!(
+        panel.names_in("/right"),
+        set(&["delta.dat"]),
+        "nothing may be trashed from the other pane"
+    );
+
+    let mut moved = panel.trash.moved_paths();
+    moved.sort();
+    let mut expected_sorted = chosen_os.clone();
+    expected_sorted.sort();
+    assert_eq!(
+        moved, expected_sorted,
+        "FakeTrash must record exactly the chosen OS paths — proves \
+         Engine::with_trash ran for the selection, not a no-op"
+    );
+    assert_eq!(
+        moved.len() as u64, expected_moved,
+        "moved count must match the fixture's chosen set"
+    );
+}
+
 // --------------------------------------------------- the spec scenarios ---
 
 /// command-registry spec, "File operation commands are present and dispatch to
@@ -554,7 +761,7 @@ fn delete_permanent_removes_exactly_the_chosen_entries() {
 #[test]
 fn no_file_operation_command_lacks_an_implementation() {
     let ids = file_operation_ids();
-    // The five the scenario names, checked against the DERIVED set: this is a
+    // The six the scenario names, checked against the DERIVED set: this is a
     // non-vacuity guard on the `Category::File` filter, not the list the loop
     // iterates.
     for expected in [
@@ -563,6 +770,7 @@ fn no_file_operation_command_lacks_an_implementation() {
         "file.rename",
         "file.mkdir",
         "file.delete_permanent",
+        "file.trash",
     ] {
         assert!(
             ids.iter().any(|id| id == expected),
@@ -598,6 +806,22 @@ fn no_file_operation_command_lacks_an_implementation() {
             !job.verb.is_empty(),
             "`{id}`'s job must name the operation it performs"
         );
+        // FakeVfs cannot resolve OS paths, so trash execute fails closed with
+        // CompletedWithErrors. That still proves the handler submitted a real
+        // trash job (not a no-op / CommandNotWired). Clean settle against
+        // LocalProvider + FakeTrash is
+        // `trash_removes_exactly_the_chosen_entries_via_fake_trash` above.
+        if id == "file.trash" {
+            assert_eq!(job.verb, "trash", "`file.trash` must submit a trash job");
+            assert_eq!(
+                job.state,
+                JobState::CompletedWithErrors,
+                "`file.trash` over FakeVfs must fail closed at OS-path resolve \
+                 (CompletedWithErrors), got {:?}",
+                job.state
+            );
+            continue;
+        }
         assert_eq!(
             job.state,
             JobState::Completed,
@@ -669,6 +893,7 @@ fn a_dispatch_with_nothing_chosen_is_refused_and_queues_nothing() {
         ("file.copy", Value::Null),
         ("file.move", Value::Null),
         ("file.delete_permanent", Value::Null),
+        ("file.trash", Value::Null),
         ("file.rename", json!({ "name": "whatever" })),
     ] {
         let err = panel

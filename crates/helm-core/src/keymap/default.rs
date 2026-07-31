@@ -316,30 +316,28 @@ mod tests {
             ("F6", "file.move"),
             ("Shift+F6", "file.rename"),
             ("F7", "file.mkdir"),
+            ("F8", "file.trash"),
+            ("Delete", "file.trash"),
             ("Shift+Delete", "file.delete_permanent"),
         ] {
             assert_eq!(command_id(&resolve_one(&keymap, chord)), id, "{chord}");
         }
     }
 
-    /// `F8` and `Delete` stay unbound while there is no recycle bin.
+    /// `F8` and `Delete` both resolve to recoverable trash — never permanent.
     ///
-    /// The one decision in this phase that cannot be taken back after a user
-    /// has made it. To a Total Commander user these two keys mean *delete to
-    /// the recycle bin* — recoverable, reflexive, pressed without looking —
-    /// and binding them to an unrecoverable delete would meet the letter of
-    /// §7.1 and invert its meaning. This test is what stops a later change
-    /// "completing the keymap" without noticing.
+    /// To a Total Commander user these two keys mean *delete to the recycle
+    /// bin* — recoverable, reflexive, pressed without looking. Binding them
+    /// to an unrecoverable delete would meet the letter of §7.1 and invert
+    /// its meaning. Permanent delete stays at `Shift+Delete` only.
     #[test]
-    fn the_delete_to_trash_chords_stay_unbound_until_trash_exists() {
+    fn f8_and_delete_resolve_to_file_trash() {
         let keymap = default_keymap().expect("load");
         for chord in ["F8", "Delete"] {
             assert_eq!(
-                resolve_one(&keymap, chord),
-                Resolution::Unbound,
-                "{chord} means *delete to the recycle bin* to a TC user, and \
-                 there is no recycle bin — an unbound key does nothing, which \
-                 is the honest outcome"
+                command_id(&resolve_one(&keymap, chord)),
+                "file.trash",
+                "{chord} means *delete to the recycle bin* to a TC user"
             );
         }
     }

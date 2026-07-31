@@ -13,10 +13,10 @@
 
 ## 3. Command, keymap, desktop
 
-- [ ] 3.1 Register `file.trash`; remove “no trash command” catalog guards; update registry snapshot
-- [ ] 3.2 Bind F8 and Delete in default keymap; flip unbound tests; update keymap snapshot
-- [ ] 3.3 Workspace handler submits trash job from selection (parity with permanent delete)
-- [ ] 3.4 Update file-panel / desktop tests that asserted F8/Delete unbound
+- [x] 3.1 Register `file.trash`; remove “no trash command” catalog guards; update registry snapshot
+- [x] 3.2 Bind F8 and Delete in default keymap; flip unbound tests; update keymap snapshot
+- [x] 3.3 Workspace handler submits trash job from selection (parity with permanent delete)
+- [x] 3.4 Update file-panel / desktop tests that asserted F8/Delete unbound
 
 ## 4. CLI product loop
 

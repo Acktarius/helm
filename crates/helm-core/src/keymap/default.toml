@@ -214,12 +214,10 @@ command = "select.all"
 
 # ------------------------------------------------------------- file ops ---
 #
-# `F8` and `Delete` are deliberately absent, and their absence is a contract
-# rather than an oversight. To a Total Commander user they mean *delete to the
-# recycle bin* — recoverable, reflexive, pressed without looking — and there is
-# no recycle bin yet (that is `helm-platform`'s work, across three operating
-# systems). Binding them to an unrecoverable delete would satisfy the letter of
-# ARCHITECTURE.md §7.1 and invert its meaning.
+# `F8` and `Delete` bind to `file.trash` (recoverable). To a Total Commander
+# user they mean *delete to the recycle bin* — recoverable, reflexive, pressed
+# without looking. Permanent delete is `Shift+Delete` → `file.delete_permanent`
+# only; never F8 or Delete.
 #
 # `Shift+Delete`, not `Shift+Del`: §7.1 writes the short form informally, and
 # the chord grammar names that key `Delete`. The short form is rejected as an
@@ -241,6 +239,14 @@ command = "file.rename"
 [[binding]]
 chord = "F7"
 command = "file.mkdir"
+
+[[binding]]
+chord = "F8"
+command = "file.trash"
+
+[[binding]]
+chord = "Delete"
+command = "file.trash"
 
 [[binding]]
 chord = "Shift+Delete"

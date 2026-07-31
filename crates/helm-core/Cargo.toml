@@ -22,6 +22,7 @@ toml = "0.8"
 
 [dev-dependencies]
 helm-testkit = { path = "../helm-testkit" }
+helm-platform = { path = "../helm-platform" }
 proptest = "1.6"
 criterion = "0.5"
 tempfile = "3"
