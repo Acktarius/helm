@@ -58,25 +58,27 @@ convenience default.
 | `helm-cli write <PATH> [--fail-after-bytes N]` | Write stdin to `PATH`, replacing it atomically |
 | `helm-cli read <PATH>` | Print `PATH`'s bytes to stdout |
 | `helm-cli mkdir <PATH>` | Create **one** directory; the parent must exist |
-| `helm-cli delete <PATH> [--recursive]` | Delete a file, symlink, or directory |
+| `helm-cli delete <PATH> [--recursive]` | Delete a file, symlink, or directory permanently |
+| `helm-cli trash <PATH>` | Move a path to the OS trash / recycle bin (recoverable) |
 | `helm-cli rename <FROM> <TO> [--overwrite]` | Move an entry within one provider |
 
 ```bash
 printf 'hello helm' | helm-cli write /tmp/demo/a.txt
 helm-cli read /tmp/demo/a.txt            # hello helm
 helm-cli rename /tmp/demo/a.txt /tmp/demo/b.txt
+helm-cli trash /tmp/demo/b.txt           # recoverable via the OS trash
 helm-cli delete /tmp/demo --recursive
 ```
 
-**Three of these five now go through the operation queue.** `mkdir`, `delete` and `rename` are
-submitted as jobs — same conflict policy, same journal, same recovery as anything else — and their
-surface did not change, which was the test of whether the temporary layering exception they used
-to sit behind had been scoped correctly.
+**Four of these six now go through the operation queue.** `mkdir`, `delete`, `trash` and `rename`
+are submitted as jobs — same conflict policy, same journal, same recovery as anything else — and
+their surface did not change, which was the test of whether the temporary layering exception they
+used to sit behind had been scoped correctly.
 
 `write` and `read` still reach the provider directly, and that is deliberate rather than
-unfinished. The queue's vocabulary is copy, move, delete, rename and mkdir; "take bytes from stdin
-and put them in a file" is none of those. These two exist to exercise the *provider's* streaming
-write contract from a shell — which is what `--fail-after-bytes` is for — and adding a
+unfinished. The queue's vocabulary is copy, move, delete, trash, rename and mkdir; "take bytes
+from stdin and put them in a file" is none of those. These two exist to exercise the *provider's*
+streaming write contract from a shell — which is what `--fail-after-bytes` is for — and adding a
 byte-writing job kind to satisfy a comment would put a test affordance into the operation
 vocabulary permanently.
 
@@ -117,9 +119,9 @@ binary. It simulates a process that gave up partway, **not** an I/O error from t
 | `helm-cli queue resolve <JOB> --decision D [--all] --queue DIR` | Settle a parked collision |
 | `helm-cli queue recover [--resume] --queue DIR` | Report what a killed run left; `--resume` restarts it |
 
-`mkdir`, `delete` and `rename` take `--queue`/`--wait` too. Every invocation that worked before
-still works and still behaves identically: without `--queue`, the job runs on a queue that lives
-only for that command, and is always waited for.
+`mkdir`, `delete`, `trash` and `rename` take `--queue`/`--wait` too. Every invocation that worked
+before still works and still behaves identically: without `--queue`, the job runs on a queue that
+lives only for that command, and is always waited for.
 
 ```bash
 mkdir -p /tmp/demo-queue
@@ -268,7 +270,7 @@ printf 'exec palette.open\n'    | ./target/release/helm-cli workspace --root /tm
 
 ### Pressing F5 from a shell
 
-The session attaches an operation queue of its own, so the five `file.*` commands (§4) dispatch
+The session attaches an operation queue of its own, so the six `file.*` commands (§4) dispatch
 here like any other. This is the only place the *keystroke* path runs end to end: `helm-cli copy`
 (§2) reaches the same engine, but it is handed its sources and its destination, whereas `F5`
 works out both from the selection and from where the other pane is standing.
@@ -338,6 +340,7 @@ Total Commander keymap and are snapshot-guarded in CI (ADR-0009).
 | `file.copy` / `file.move` | `F5` / `F6` | Submit the chosen paths to the other pane, as a job |
 | `file.rename` | `Shift+F6` | `{"name":"…"}`; renames the cursor entry in place |
 | `file.mkdir` | `F7` | `{"name":"…"}` |
+| `file.trash` | `F8` / `Delete` | Move chosen paths to the OS trash (recoverable) |
 | `file.delete_permanent` | `Shift+Delete` | Recursive and unrecoverable, which is why the id says so |
 | `hotlist.add` / `hotlist.go` | — / `Ctrl+D` | In-memory only; not persisted yet |
 | `palette.open` | `Ctrl+P` | **Not wired** — needs a frontend overlay |
@@ -347,33 +350,33 @@ Total Commander keymap and are snapshot-guarded in CI (ADR-0009).
 core-side action to perform. They are registered so a frontend can *discover* them; inventing
 handlers that returned success would be worse than leaving them honest.
 
-**The five `file.*` commands are registered, bound and wired** as of Phase 3A-ii, and they do not
+**The six `file.*` commands are registered, bound and wired** (trash in Phase 3C), and they do not
 all read the same thing. `file.copy` and `file.move` act on the *chosen paths* — everything
 selected, or the entry under the cursor when nothing is — and take the **other** pane's directory
-as the destination. `file.delete_permanent` takes the same chosen paths and has no destination at
-all. `file.rename` and `file.mkdir` take a `{"name":"…"}` argument and act in the **active** pane:
-`rename` moves the entry under the cursor to that name beside itself, ignoring the selection
-entirely, and `mkdir` reads neither cursor nor selection. So `Shift+F6` renames in place; it does
-not rename into the other pane, which would be a move.
+as the destination. `file.trash` and `file.delete_permanent` take the same chosen paths and have
+no destination at all. `file.rename` and `file.mkdir` take a `{"name":"…"}` argument and act in
+the **active** pane: `rename` moves the entry under the cursor to that name beside itself,
+ignoring the selection entirely, and `mkdir` reads neither cursor nor selection. So `Shift+F6`
+renames in place; it does not rename into the other pane, which would be a move.
 
-A copy, move or delete dispatched with nothing chosen is refused rather than treated as
+A copy, move, trash or delete dispatched with nothing chosen is refused rather than treated as
 "everything in this directory" — a `copy` that read an empty selection as "the whole directory"
-is a mistake nobody recovers from. All five submit under the `ask` conflict policy, because a
+is a mistake nobody recovers from. All six submit under the `ask` conflict policy, because a
 keystroke has no place to carry one and the frontend that pressed the key is exactly the caller
 that can answer a parked job; a non-interactive caller sends `SubmitJob` and states its own
 policy.
 
-`F8` and `Delete` stay **unbound**, and a test fails if either becomes bound. To a Total
-Commander user they mean *delete to the recycle bin*, and Helm has no trash yet — it is deferred
-out of Phase 3A-ii deliberately, and not yet scheduled into a tracked change.
-`Shift+Delete` is bound, deletes permanently and recursively, and says "permanent" in both its id
-and its title so that neither the palette nor a keymap can offer it as the recoverable one.
+`F8` and `Delete` bind to `file.trash` (Phase 3C): recoverable delete through the OS trash /
+recycle bin. `Shift+Delete` stays on `file.delete_permanent` — permanent and recursive — and
+says "permanent" in both its id and its title so neither the palette nor a keymap can offer it as
+the recoverable one. Trash that the OS refuses fails the item closed (no fall-through to
+permanent delete).
 
 **The desktop shell and `helm-cli workspace` both dispatch them.** The shell resolves the
 chords and forwards file/job commands through the attached engine (§6). A scripted `workspace`
 session attaches a queue of its own the same way — see §3's "Pressing F5 from a shell". That is
 the path that turns *what the pane was showing* into *these files*, and P2 is why it exists: the
-`copy`/`move`/`queue` subcommands in §2 reach the same engine, but they carry their sources and
+`copy`/`move`/`trash`/`queue` subcommands in §2 reach the same engine, but they carry their sources and
 destination as arguments, so they never touch the selection, the cursor or the pane geometry.
 
 ---
@@ -419,20 +422,16 @@ Resume / Resolve in the job panel (or `helm-cli queue recover --resume`).
 - The §7.1 navigation and selection keys — every chord is resolved by `helm-core`, not by the
   frontend
 - Live refresh: change a directory underneath and the panel updates without being asked
-- **File operations and the queue UI:** `F5`/`F6`/`Shift+F6`/`F7`/`Shift+Delete` submit through
-  the attached engine (`ConflictPolicy::Ask`); progress strip, expandable job panel (pause /
-  resume / cancel / ResumeRecovered), and a focused conflict card for parked jobs
+- **File operations and the queue UI:** `F5`/`F6`/`Shift+F6`/`F7`/`F8`/`Delete`/`Shift+Delete`
+  submit through the attached engine (`ConflictPolicy::Ask`); `F8`/`Delete` trash, `Shift+Delete`
+  deletes permanently. Progress strip, expandable job panel (pause / resume / cancel /
+  ResumeRecovered), and a focused conflict card for parked jobs
 
 ### What does not
 
-- **`F8` and `Delete` are unbound, and will stay that way for longer.** To a Total Commander user
-  they mean *delete to the recycle bin* — recoverable, reflexive, pressed without looking — and
-  Helm has no recycle bin yet. Binding them to an unrecoverable delete would satisfy the letter of
-  §7.1 and invert its meaning. `Shift+Delete` is bound, deletes permanently, and says so in its
-  own name.
 - Command palette, directory hotlist, per-pane history UI and finished light/dark themes are
   deferred to a 2B-ii. The design-token layer is in place so those are additions rather than a
-  retrofit.
+  retrofit. There is no in-Helm trash pane — recoverability is the OS trash / recycle bin.
 
 ### Building without Node
 

@@ -20,9 +20,9 @@
 
 ## 4. CLI product loop
 
-- [ ] 4.1 Add `helm-cli trash` (+ wait/queue flags consistent with delete)
-- [ ] 4.2 Integration test: trash settles and path is gone via FakeTrash/engine wiring
-- [ ] 4.3 Docs: `docs/running-helm.md`, MVP-PLAN Phase 3 trash status
+- [x] 4.1 Add `helm-cli trash` (+ wait/queue flags consistent with delete)
+- [x] 4.2 Integration test: trash settles and path is gone via FakeTrash/engine wiring
+- [x] 4.3 Docs: `docs/running-helm.md`, MVP-PLAN Phase 3 trash status
 
 ## 5. Specs / e2e / verify wiring
 

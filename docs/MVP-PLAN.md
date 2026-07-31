@@ -150,12 +150,10 @@ Solid UI carries the progress strip, job panel, conflict card, and name prompts.
 evidence is `HELM_UI_AUTORUN=queue` / `queue-restart` plus `helm-cli` ResumeRecovered wiring.
 
 Still open in 3A-ii: the three-OS verification run and the closing self-audit.
-**Trash and the provider-negotiated fast paths were deliberately deferred out of 3A-ii and are
-not yet scheduled into a tracked change of their own** — trash is a
-three-OS platform matrix orthogonal to whether the engine is correct, and the fast paths are
-optimisations under an interface this change exists to define. `F8`/`Delete` stay unbound until
-trash lands, since to a TC user they mean *delete to the recycle bin* and binding them to an
-unrecoverable delete is the one mistake here that cannot be taken back.
+**Phase 3C (`phase-3c-os-trash`)** landed OS trash via `helm-platform` (freedesktop / Recycle Bin
+/ macOS Trash), `file.trash` on `F8`/`Delete`, and `helm-cli trash` on the same queued path;
+`Shift+Delete` stays permanent. **Provider-negotiated fast paths remain deferred** — they are
+optimisations under an interface 3A-ii exists to define.
 
 Sequenced this way so the engine is never written against a harness incapable of falsifying it.
 Phase 2A's recurring defect was tests asserting the right property about the wrong subject; here

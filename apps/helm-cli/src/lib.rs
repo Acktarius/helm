@@ -27,15 +27,16 @@
 //! predates `helm-api` entirely) — see their `run_*` functions' doc
 //! comments for exactly what they call instead and why.
 //!
-//! `copy`/`move` and the `queue` subcommands (Tasks 10.5-10.8) are this
-//! phase's only driver for the operation queue: the desktop shell refuses
-//! every file operation until the queue UI lands in Phase 3B, so anything not
-//! drivable from here is not drivable at all (P2). They construct an engine
-//! — sanctioned, and the only sanctioned half — attach it to a [`Workspace`],
-//! and then drive it exclusively through `handle_command`/`handle_query`. See
-//! [`QueueSession`] for what that costs and why nothing cheaper is honest, and
-//! its `wait_for_settled` for why the foreground wait blocks on the event
-//! stream and re-queries rather than calling `helm_ops::Engine::wait`.
+//! `copy`/`move`/`trash` and the `queue` subcommands (Tasks 10.5-10.8, Phase
+//! 3C trash) are this phase's only driver for the operation queue: the
+//! desktop shell refuses every file operation until the queue UI lands in
+//! Phase 3B, so anything not drivable from here is not drivable at all (P2).
+//! They construct an engine — sanctioned, and the only sanctioned half —
+//! attach it to a [`Workspace`], and then drive it exclusively through
+//! `handle_command`/`handle_query`. See [`QueueSession`] for what that costs
+//! and why nothing cheaper is honest, and its `wait_for_settled` for why the
+//! foreground wait blocks on the event stream and re-queries rather than
+//! calling `helm_ops::Engine::wait`.
 //!
 //! `bench` (Task 6.4) runs the Phase-1 budget-enforcement suite
 //! (`enumerate`/`re-sort`/`filter-keystroke`, docs/ARCHITECTURE.md §3)
@@ -443,6 +444,15 @@ pub enum Commands {
         #[command(flatten)]
         queue: QueueArgs,
     },
+    /// Move a path to the OS trash / recycle bin (recoverable).
+    ///
+    /// Thin and non-recursive at the engine: one target, no `--recursive`.
+    Trash {
+        /// Path to move to trash.
+        path: PathBuf,
+        #[command(flatten)]
+        queue: QueueArgs,
+    },
     /// Move `from` to `to` within the same provider.
     Rename {
         /// Source path, which must exist.
@@ -655,6 +665,11 @@ pub fn run_main() -> Result<(), CliError> {
             print!("{out}");
             Ok(())
         }
+        Commands::Trash { path, queue } => {
+            let out = run_trash_queued(&path, queue.options())?;
+            print!("{out}");
+            Ok(())
+        }
         Commands::Rename {
             from,
             to,
@@ -695,11 +710,11 @@ pub fn run_main() -> Result<(), CliError> {
 
 // ------------------------------------------------------- the write side ---
 //
-// `mkdir`, `delete` and `rename` are jobs: they resolve a path and hand it to
-// the operation engine (`QueueSession`). `write` and `read` are not, and stay
-// on the provider — see the `--- the operation queue ---` section below for
-// why that is the shape of the thing rather than unfinished work, and
-// `tests/layering.rs` for the test that stops it spreading.
+// `mkdir`, `delete`, `trash` and `rename` are jobs: they resolve a path and
+// hand it to the operation engine (`QueueSession`). `write` and `read` are
+// not, and stay on the provider — see the `--- the operation queue ---`
+// section below for why that is the shape of the thing rather than unfinished
+// work, and `tests/layering.rs` for the test that stops it spreading.
 
 /// Resolve an OS path that **may not exist yet** to its provider and
 /// mount-relative [`VPath`].
@@ -1588,8 +1603,9 @@ fn window_for_pane(
 ///
 /// # Why this session has a queue (FINDING-11)
 ///
-/// The five `file.*` commands — `F5`, `F6`, `Shift+F6`, `F7`, `Shift+Delete` —
-/// are registered, bound, and dispatch through this exact `exec` grammar like
+/// The six `file.*` commands — `F5`, `F6`, `Shift+F6`, `F7`, `F8`/`Delete`
+/// (`file.trash`), and `Shift+Delete` (`file.delete_permanent`) — are
+/// registered, bound, and dispatch through this exact `exec` grammar like
 /// every other command. They submit to the workspace's attached engine, and
 /// this session used to attach none, so every one of them failed with
 /// `NoEngine`: the one code path that decides *which files a keystroke acts on*
@@ -1618,7 +1634,7 @@ pub fn run_workspace(root: &Path, input: impl BufRead) -> Result<(), CliError> {
     // `_ephemeral` last).
     let queue_dir = ephemeral_queue_dir()?;
     let (mut ws, ctx) = open_workspace_pair(root)?;
-    let engine = open_engine(queue_dir.path(), ws.job_event_sink())?;
+    let engine = open_engine(queue_dir.path(), ws.job_event_sink(), None)?;
     ws.attach_engine(Arc::new(engine));
     wait_workspace_ready(&ws, &ctx)?;
     // The watermark [`settle_workspace_queue`] carries across directives, so a
@@ -2200,6 +2216,7 @@ fn ephemeral_queue_dir() -> Result<tempfile::TempDir, CliError> {
 fn open_engine(
     dir: &Path,
     sink: impl Fn(helm_ops::JobEvent) + Send + Sync + 'static,
+    trash: Option<Arc<dyn helm_platform::trash::Trash>>,
 ) -> Result<helm_ops::Engine, CliError> {
     let journal = helm_ops::Journal::open(dir.join("queue.jsonl"))
         .map_err(|err| CliError::Msg(err.to_string()))?;
@@ -2209,7 +2226,14 @@ fn open_engine(
     // `/C/Users/…` on a provider rooted at `C:\`, which resolves as
     // `C:\C\Users\…`. `MountedProvider` strips the mount prefix per call.
     let provider: Arc<dyn VfsProvider + Send + Sync> = Arc::new(MountedProvider::platform_local());
-    helm_ops::Engine::open(provider, journal, sink).map_err(|err| CliError::Msg(err.to_string()))
+    // Default trash is OsTrash inside Engine::open; tests inject FakeTrash via
+    // `QueueSession::open_with_trash` so 4.2 can settle without a real bin.
+    let engine = helm_ops::Engine::open(provider, journal, sink)
+        .map_err(|err| CliError::Msg(err.to_string()))?;
+    Ok(match trash {
+        Some(trash) => engine.with_trash(trash),
+        None => engine,
+    })
 }
 
 /// Where a job subcommand's queue lives, and whether it waits for the outcome.
@@ -2414,6 +2438,26 @@ impl QueueSession {
     /// mean guessing that a mistyped path was meant as a new queue, and the
     /// journal's own error names the path it could not open.
     pub fn open(location: Option<&Path>) -> Result<Self, CliError> {
+        Self::open_inner(location, None)
+    }
+
+    /// Like [`Self::open`], but inject a trash backend.
+    ///
+    /// Production paths leave this unset so [`helm_ops::Engine::open`] keeps
+    /// its default [`helm_platform::trash::OsTrash`]. Integration tests (task
+    /// 4.2) pass [`helm_platform::trash::FakeTrash`] here so trash settle can
+    /// be proven without touching a real recycle bin.
+    pub fn open_with_trash(
+        location: Option<&Path>,
+        trash: Arc<dyn helm_platform::trash::Trash>,
+    ) -> Result<Self, CliError> {
+        Self::open_inner(location, Some(trash))
+    }
+
+    fn open_inner(
+        location: Option<&Path>,
+        trash: Option<Arc<dyn helm_platform::trash::Trash>>,
+    ) -> Result<Self, CliError> {
         // Before anything is opened or queued: a mistyped crash threshold is a
         // crash that will never come, and the caller would read the clean exit
         // that follows as proof of an invariant nobody tested.
@@ -2440,7 +2484,7 @@ impl QueueSession {
         let cwd = std::env::current_dir()
             .map_err(|err| CliError::Msg(format!("cannot read the working directory: {err}")))?;
         let (mut ws, ctx) = open_workspace_pair(&cwd)?;
-        let engine = open_engine(dir, ws.job_event_sink())?;
+        let engine = open_engine(dir, ws.job_event_sink(), trash)?;
         ws.attach_engine(Arc::new(engine));
         Ok(Self {
             ws,
@@ -2711,6 +2755,14 @@ impl QueueSession {
                     err
                 }
             })
+    }
+
+    /// Move one path to the OS trash, as a job.
+    pub fn submit_trash(&mut self, path: &Path, wait: bool) -> Result<JobId, CliError> {
+        let submission = JobSubmission::Trash {
+            targets: vec![wire_path(path)?],
+        };
+        self.run(submission, ConflictPolicy::Fail, wait)
     }
 
     /// Move `from` to `to` within one provider, as a job.
@@ -3088,6 +3140,19 @@ pub fn run_delete_queued(
     Ok(queued_line(id, wait))
 }
 
+/// Move one path to trash (`helm-cli trash`), on the queue `queue` names.
+pub fn run_trash_queued(path: &Path, queue: QueueOptions<'_>) -> Result<String, CliError> {
+    let mut session = QueueSession::open(queue.location)?;
+    let wait = queue.waits();
+    let id = session.submit_trash(path, wait)?;
+    Ok(queued_line(id, wait))
+}
+
+/// Move one path to trash, waiting on an ephemeral queue.
+pub fn run_trash(path: &Path) -> Result<(), CliError> {
+    run_trash_queued(path, QueueOptions::default()).map(drop)
+}
+
 /// Move `from` to `to` (`helm-cli rename`), on the queue `queue` names.
 pub fn run_rename_queued(
     from: &Path,
@@ -3209,5 +3274,134 @@ mod tests {
             } => assert_eq!(at.queue, PathBuf::from("/tmp/q")),
             other => panic!("parsed as {other:?}"),
         }
+    }
+
+    /// Task 4.1: `trash` mirrors `delete`'s path + `--queue`/`--wait`, without
+    /// `--recursive` (trash is thin/non-recursive at the engine).
+    #[test]
+    fn trash_parses_path_and_queue_flags_without_recursive() {
+        let cli = Cli::try_parse_from([
+            "helm-cli", "trash", "gone.txt", "--queue", "/tmp/q", "--wait",
+        ])
+        .expect("`trash PATH --queue DIR --wait` must parse");
+        match cli.command {
+            Commands::Trash { path, queue } => {
+                assert_eq!(path, PathBuf::from("gone.txt"));
+                assert_eq!(queue.queue.as_deref(), Some(Path::new("/tmp/q")));
+                assert!(queue.wait);
+                assert!(
+                    queue.options().waits(),
+                    "--wait must ask the session to settle"
+                );
+            }
+            other => panic!("parsed as {other:?}"),
+        }
+
+        let bare = Cli::try_parse_from(["helm-cli", "trash", "gone.txt"])
+            .expect("`trash PATH` must parse");
+        match bare.command {
+            Commands::Trash { path, queue } => {
+                assert_eq!(path, PathBuf::from("gone.txt"));
+                assert!(queue.queue.is_none());
+                assert!(!queue.wait);
+                assert!(
+                    queue.options().waits(),
+                    "ephemeral trash queue must wait, like delete"
+                );
+            }
+            other => panic!("parsed as {other:?}"),
+        }
+
+        let rejected = Cli::try_parse_from(["helm-cli", "trash", "--recursive", "gone.txt"]);
+        assert!(
+            rejected.is_err(),
+            "`trash` must not accept --recursive (got {rejected:?})"
+        );
+    }
+
+    /// Submit smoke (task 4.1): `submit_trash` goes through the queue wire as
+    /// a trash job. Full FakeTrash path-gone settle is task 4.2; this only
+    /// proves the CLI inject seam + `JobSubmission::Trash` verb.
+    #[test]
+    fn submit_trash_queues_a_trash_job_over_fake_trash() {
+        let root = tempfile::tempdir().expect("fixture root");
+        let file = root.path().join("gone.txt");
+        std::fs::write(&file, b"x").expect("write fixture");
+        let queue = tempfile::tempdir().expect("queue dir");
+        let fake: Arc<dyn helm_platform::trash::Trash> =
+            Arc::new(helm_platform::trash::FakeTrash::new());
+        let mut session = QueueSession::open_with_trash(Some(queue.path()), Arc::clone(&fake))
+            .expect("queue must open with injected trash");
+        let id = session
+            .submit_trash(&file, true)
+            .expect("submit_trash must queue through handle_command");
+        let info = session.job(id).expect("queued trash job must be queryable");
+        assert_eq!(
+            info.verb, "trash",
+            "CLI trash must submit JobSubmission::Trash, not delete"
+        );
+    }
+
+    /// Task 4.2: helm-cli trash settles through FakeTrash/engine wiring —
+    /// original path is gone, FakeTrash recorded the move, verb is trash
+    /// (not permanent delete). Sibling stays so delete-everything is not a
+    /// silent pass.
+    #[test]
+    fn trash_settles_via_fake_trash_and_path_is_gone() {
+        let root = tempfile::tempdir().expect("fixture root");
+        let target = root.path().join("gone.txt");
+        let sibling = root.path().join("kept.txt");
+        std::fs::write(&target, b"trash-me").expect("write target");
+        std::fs::write(&sibling, b"keep-me").expect("write sibling");
+        assert!(target.is_file(), "precondition: target must exist");
+        assert!(sibling.is_file(), "precondition: sibling must exist");
+
+        let queue = tempfile::tempdir().expect("queue dir");
+        let fake = Arc::new(helm_platform::trash::FakeTrash::new());
+        let mut session = QueueSession::open_with_trash(
+            Some(queue.path()),
+            Arc::clone(&fake) as Arc<dyn helm_platform::trash::Trash>,
+        )
+        .expect("queue must open with injected FakeTrash");
+
+        let id = session
+            .submit_trash(&target, true)
+            .expect("submit_trash --wait must settle");
+        let info = session.job(id).expect("settled trash job must be queryable");
+
+        assert_eq!(
+            info.verb, "trash",
+            "CLI trash must submit JobSubmission::Trash, not delete"
+        );
+        assert!(
+            info.is_clean_outcome(),
+            "trash job must settle cleanly, got state={:?} failures={}",
+            info.state,
+            info.failure_count
+        );
+        assert!(
+            !target.exists(),
+            "original path must be gone after settle: {}",
+            target.display()
+        );
+        assert!(
+            sibling.exists(),
+            "unchosen sibling must remain (not permanent wipe): {}",
+            sibling.display()
+        );
+
+        let moved = fake.moved_paths();
+        assert_eq!(
+            moved,
+            vec![target.clone()],
+            "FakeTrash must record exactly the trashed OS path — proves \
+             open_with_trash wired the port, not OsTrash or a no-op"
+        );
+        // Expected count derived from the fixture (one target), not the brief.
+        assert_eq!(
+            moved.len(),
+            1,
+            "moved count must match the single fixture target"
+        );
     }
 }
