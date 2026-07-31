@@ -1510,6 +1510,7 @@ name = "helm-ops"
 version = "0.1.0"
 dependencies = [
  "helm-api",
+ "helm-platform",
  "helm-testkit",
  "helm-vfs",
  "serde",

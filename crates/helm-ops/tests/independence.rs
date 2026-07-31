@@ -92,10 +92,18 @@ fn the_engine_depends_on_the_wire_types_and_the_filesystem_trait_and_nothing_els
 
     assert_eq!(
         deps,
-        vec!["helm-api", "helm-vfs", "serde", "serde_json", "thiserror"],
+        vec![
+            "helm-api",
+            "helm-platform",
+            "helm-vfs",
+            "serde",
+            "serde_json",
+            "thiserror"
+        ],
         "the engine's reach is part of its design: `helm-api` for the opaque \
-         ids the wire carries, `helm-vfs` for the filesystem trait, serde for \
-         the queue journal, and nothing that knows what a pane is"
+         ids the wire carries, `helm-vfs` for the filesystem trait, \
+         `helm-platform` for the OS trash port, serde for the queue journal, \
+         and nothing that knows what a pane is"
     );
 }
 

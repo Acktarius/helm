@@ -7,23 +7,27 @@
 
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 
+use std::sync::Arc;
+
 use helm_ops::{
     scan, ConflictPolicy, Control, Executed, ItemContext, JobRequest, JobSpec, PlanItem, RunReport,
 };
+use helm_platform::trash::{FakeTrash, Trash};
 use helm_testkit::{FakeVfs, FaultRule, OpKind};
-use helm_vfs::{ListOptions, StagingTag, VPath, VfsError, VfsProvider};
+use helm_vfs::{ListOptions, LocalProvider, StagingTag, VPath, VfsError, VfsProvider};
 
 fn vp(path: &str) -> VPath {
     VPath::parse(path).expect("valid test path")
 }
 
-fn ctx<'a>(vfs: &'a FakeVfs, policy: ConflictPolicy) -> ItemContext<'a> {
+fn ctx<'a>(vfs: &'a FakeVfs, policy: ConflictPolicy, trash: &'a dyn Trash) -> ItemContext<'a> {
     ItemContext {
         provider: vfs,
         policy,
         control: Control::default(),
         progress: None,
         staging_tag: None,
+        trash,
     }
 }
 
@@ -50,9 +54,10 @@ fn exists(vfs: &FakeVfs, path: &str) -> bool {
 
 /// Run a whole request end to end and hand back what happened.
 fn run(vfs: &FakeVfs, request: JobRequest, policy: ConflictPolicy) -> RunReport {
+    let trash = FakeTrash::new();
     let spec = JobSpec::new(request, policy);
     let plan = scan(vfs, &spec).expect("scan");
-    helm_ops::run_plan(plan.items(), &ctx(vfs, policy))
+    helm_ops::run_plan(plan.items(), &ctx(vfs, policy, &trash))
 }
 
 /// A payload that is neither all-zero nor one repeated byte, so a provider
@@ -216,7 +221,8 @@ fn a_destination_that_appears_after_the_scan_is_still_caught() {
     handle.write_all(b"theirs").expect("bytes");
     handle.finish().expect("publish");
 
-    let report = helm_ops::run_plan(plan.items(), &ctx(&vfs, ConflictPolicy::Fail));
+    let trash = FakeTrash::new();
+    let report = helm_ops::run_plan(plan.items(), &ctx(&vfs, ConflictPolicy::Fail, &trash));
     assert_eq!(report.failures.len(), 1, "{report:?}");
     assert_eq!(
         read(&vfs, "/dst/a.txt"),
@@ -224,6 +230,226 @@ fn a_destination_that_appears_after_the_scan_is_still_caught() {
         "the file that appeared must be intact — the scan's snapshot does not \
          license an overwrite"
     );
+}
+
+// ----------------------------------------------------------------- trash ---
+
+/// Task 2.2: trash execute resolves a local OS path and invokes the injected
+/// platform trash port. Success is proved by FakeTrash recording the move and
+/// the original path being gone — not by `VfsProvider::delete`.
+#[test]
+fn trash_execute_moves_via_platform_port_without_vfs_delete() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let payload = b"trash-me-via-port";
+    let file_name = "victim.txt";
+    std::fs::write(dir.path().join(file_name), payload).expect("seed file");
+    let expected_os = dir.path().join(file_name);
+
+    let provider = LocalProvider::new(dir.path().to_path_buf());
+    let trash = FakeTrash::new();
+    let target = vp(&format!("/{file_name}"));
+
+    // If execute ever called delete, this rule would see it.
+    let counting = DeleteCounter::new(Arc::new(provider));
+    let report = {
+        let spec = JobSpec::new(
+            JobRequest::Trash {
+                targets: vec![target.clone()],
+            },
+            ConflictPolicy::Fail,
+        );
+        let plan = scan(&counting, &spec).expect("scan");
+        helm_ops::run_plan(
+            plan.items(),
+            &ItemContext {
+                provider: &counting,
+                policy: ConflictPolicy::Fail,
+                control: Control::default(),
+                progress: None,
+                staging_tag: None,
+                trash: &trash,
+            },
+        )
+    };
+
+    assert!(report.is_clean(), "{report:?}");
+    assert!(
+        !expected_os.exists(),
+        "original path must be gone after a successful trash"
+    );
+    let moved = trash.moved_paths();
+    assert_eq!(
+        moved,
+        vec![expected_os.clone()],
+        "FakeTrash must record the OS path — proves the port ran, not a no-op"
+    );
+    assert_eq!(
+        counting.delete_calls(),
+        0,
+        "trash MUST NOT call VfsProvider::delete"
+    );
+}
+
+/// A path the platform refuses stays put; trash still never falls through to
+/// permanent delete.
+#[test]
+fn refused_trash_leaves_the_path_and_never_calls_delete() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let file_name = "keep.txt";
+    std::fs::write(dir.path().join(file_name), b"stay").expect("seed file");
+    let expected_os = dir.path().join(file_name);
+
+    let provider = LocalProvider::new(dir.path().to_path_buf());
+    let trash = FakeTrash::new();
+    trash.refuse_path(&expected_os);
+    let counting = DeleteCounter::new(Arc::new(provider));
+    let target = vp(&format!("/{file_name}"));
+
+    let report = {
+        let spec = JobSpec::new(
+            JobRequest::Trash {
+                targets: vec![target],
+            },
+            ConflictPolicy::Fail,
+        );
+        let plan = scan(&counting, &spec).expect("scan");
+        helm_ops::run_plan(
+            plan.items(),
+            &ItemContext {
+                provider: &counting,
+                policy: ConflictPolicy::Fail,
+                control: Control::default(),
+                progress: None,
+                staging_tag: None,
+                trash: &trash,
+            },
+        )
+    };
+
+    assert_eq!(report.failures.len(), 1, "{report:?}");
+    let rendered = report.failures[0].1.to_string();
+    assert!(
+        rendered.to_ascii_lowercase().contains("trash")
+            || rendered.to_ascii_lowercase().contains("refuse"),
+        "failure must be actionable, got: {rendered}"
+    );
+    assert!(
+        expected_os.exists(),
+        "refused trash must leave the original path alone"
+    );
+    assert!(
+        trash.moved_paths().is_empty(),
+        "refusal must not record a successful move"
+    );
+    assert_eq!(counting.delete_calls(), 0);
+}
+
+/// Non-local providers cannot resolve an OS path: trash fails closed without
+/// calling delete (FakeVfs has no `to_os_path`).
+#[test]
+fn unresolvable_trash_target_fails_closed_without_delete() {
+    let vfs = tree();
+    vfs.schedule(FaultRule::fail(
+        OpKind::Delete,
+        VfsError::Other {
+            message: "delete must not run for trash".into(),
+        },
+    ));
+    let trash = FakeTrash::new();
+    let report = {
+        let spec = JobSpec::new(
+            JobRequest::Trash {
+                targets: vec![vp("/src/a.txt")],
+            },
+            ConflictPolicy::Fail,
+        );
+        let plan = scan(&vfs, &spec).expect("scan");
+        helm_ops::run_plan(plan.items(), &ctx(&vfs, ConflictPolicy::Fail, &trash))
+    };
+
+    assert_eq!(report.failures.len(), 1, "{report:?}");
+    assert!(exists(&vfs, "/src/a.txt"), "path must remain");
+    assert!(trash.moved_paths().is_empty());
+    let reports = vfs.fault_reports();
+    assert_eq!(reports.len(), 1);
+    assert_eq!(
+        reports[0].calls_seen, 0,
+        "trash must not touch VfsProvider::delete, saw {}",
+        reports[0]
+    );
+}
+
+/// Counting wrapper: every `delete` increments a counter so trash tests can
+/// prove the permanent-delete path was never taken.
+struct DeleteCounter {
+    inner: Arc<LocalProvider>,
+    deletes: std::sync::atomic::AtomicU64,
+}
+
+impl DeleteCounter {
+    fn new(inner: Arc<LocalProvider>) -> Self {
+        Self {
+            inner,
+            deletes: std::sync::atomic::AtomicU64::new(0),
+        }
+    }
+
+    fn delete_calls(&self) -> u64 {
+        self.deletes.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
+impl VfsProvider for DeleteCounter {
+    fn capabilities(&self) -> helm_vfs::Capabilities {
+        self.inner.capabilities()
+    }
+
+    fn list(&self, path: &VPath, opts: ListOptions) -> Result<helm_vfs::ListingStream, VfsError> {
+        self.inner.list(path, opts)
+    }
+
+    fn metadata(&self, path: &VPath) -> Result<helm_vfs::Metadata, VfsError> {
+        self.inner.metadata(path)
+    }
+
+    fn read(&self, path: &VPath) -> Result<helm_vfs::ReadHandle, VfsError> {
+        self.inner.read(path)
+    }
+
+    fn write(
+        &self,
+        path: &VPath,
+        opts: helm_vfs::WriteOptions,
+    ) -> Result<helm_vfs::WriteHandle, VfsError> {
+        self.inner.write(path, opts)
+    }
+
+    fn discard_incomplete(&self, dest: &VPath, tag: &StagingTag) -> Result<(), VfsError> {
+        self.inner.discard_incomplete(dest, tag)
+    }
+
+    fn mkdir(&self, path: &VPath) -> Result<(), VfsError> {
+        self.inner.mkdir(path)
+    }
+
+    fn delete(&self, path: &VPath, mode: helm_vfs::DeleteMode) -> Result<(), VfsError> {
+        self.deletes
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.inner.delete(path, mode)
+    }
+
+    fn rename(
+        &self,
+        from: &VPath,
+        to: &VPath,
+        opts: helm_vfs::RenameOptions,
+    ) -> Result<(), VfsError> {
+        self.inner.rename(from, to, opts)
+    }
+
+    fn to_os_path(&self, path: &VPath) -> Result<std::path::PathBuf, VfsError> {
+        self.inner.to_os_path(path)
+    }
 }
 
 // ---------------------------------------------------------------- delete ---
@@ -442,9 +668,10 @@ fn a_failed_fallback_copy_leaves_the_source_intact() {
 #[test]
 fn a_single_item_can_be_executed_on_its_own() {
     let vfs = tree();
+    let trash = FakeTrash::new();
     let outcome = helm_ops::execute(
         &PlanItem::ensure_dir(vp("/dst/made")),
-        &ctx(&vfs, ConflictPolicy::Fail),
+        &ctx(&vfs, ConflictPolicy::Fail, &trash),
     );
     assert!(matches!(outcome, Executed::Done { bytes: 0 }));
     assert!(exists(&vfs, "/dst/made"));
@@ -457,7 +684,8 @@ fn an_item_whose_action_needs_a_source_but_has_none_fails_rather_than_panics() {
     // this unrepresentable, so the guard exists for a future caller that
     // finds another way.
     let bogus = PlanItem::remove(vp("/src/a.txt"), 0);
-    let outcome = helm_ops::execute(&bogus, &ctx(&vfs, ConflictPolicy::Fail));
+    let trash = FakeTrash::new();
+    let outcome = helm_ops::execute(&bogus, &ctx(&vfs, ConflictPolicy::Fail, &trash));
     assert!(matches!(outcome, Executed::Done { .. }));
 }
 
@@ -466,12 +694,14 @@ fn an_item_whose_action_needs_a_source_but_has_none_fails_rather_than_panics() {
 #[test]
 fn a_copy_stages_under_the_tag_it_was_given() {
     let vfs = tree();
+    let trash = FakeTrash::new();
     let tagged = ItemContext {
         provider: &vfs,
         policy: ConflictPolicy::Fail,
         control: Control::default(),
         progress: None,
         staging_tag: Some(StagingTag::new("job1-item0").expect("tag")),
+        trash: &trash,
     };
     let outcome = helm_ops::execute(
         &PlanItem::copy_file(vp("/src/a.txt"), vp("/dst/a.txt"), 120),

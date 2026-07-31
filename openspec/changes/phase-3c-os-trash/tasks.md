@@ -7,9 +7,9 @@
 
 ## 2. Engine thin trash job
 
-- [ ] 2.1 Add `JobRequest::Trash` (and API `JobSubmission` / wire mapping) — snapshot update
-- [ ] 2.2 Plan one item per target; execute via injected/platform trash, never `VfsProvider::delete`
-- [ ] 2.3 Tests: clean settle on FakeTrash; refused path → item failure, path remains; no delete calls
+- [x] 2.1 Add `JobRequest::Trash` (and API `JobSubmission` / wire mapping) — snapshot update
+- [x] 2.2 Plan one item per target; execute via injected/platform trash, never `VfsProvider::delete`
+- [x] 2.3 Tests: clean settle on FakeTrash; refused path → item failure, path remains; no delete calls
 
 ## 3. Command, keymap, desktop
 

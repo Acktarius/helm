@@ -1053,6 +1053,29 @@ expression: rendered
         {
           "type": "object",
           "required": [
+            "Trash"
+          ],
+          "properties": {
+            "Trash": {
+              "type": "object",
+              "required": [
+                "targets"
+              ],
+              "properties": {
+                "targets": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
             "Rename"
           ],
           "properties": {

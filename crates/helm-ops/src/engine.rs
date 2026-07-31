@@ -32,6 +32,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 
 use helm_api::JobId;
+use helm_platform::trash::{OsTrash, Trash};
 use helm_vfs::{StagingTag, VfsError, VfsProvider};
 
 use crate::error::{OpsError, Result};
@@ -236,6 +237,8 @@ impl JobRecord {
 
 struct Shared {
     provider: Arc<dyn VfsProvider + Send + Sync>,
+    /// Platform trash port for [`crate::ItemAction::Trash`] items.
+    trash: Arc<dyn Trash>,
     jobs: Mutex<BTreeMap<u64, JobRecord>>,
     /// Signalled whenever any job changes state, so [`Engine::wait`] does not
     /// have to poll.
@@ -295,6 +298,9 @@ impl std::fmt::Debug for Engine {
 
 impl Engine {
     /// Build an engine over `provider`, reporting changes to `sink`.
+    ///
+    /// Trash items use [`OsTrash`] by default; tests substitute with
+    /// [`Self::with_trash`].
     pub fn new(
         provider: Arc<dyn VfsProvider + Send + Sync>,
         sink: impl Fn(JobEvent) + Send + Sync + 'static,
@@ -302,6 +308,7 @@ impl Engine {
         Self {
             shared: Arc::new(Shared {
                 provider,
+                trash: Arc::new(OsTrash::new()),
                 jobs: Mutex::new(BTreeMap::new()),
                 changed: Condvar::new(),
                 next_id: AtomicU64::new(1),
@@ -351,6 +358,7 @@ impl Engine {
         let engine = Self {
             shared: Arc::new(Shared {
                 provider,
+                trash: Arc::new(OsTrash::new()),
                 jobs: Mutex::new(jobs),
                 changed: Condvar::new(),
                 next_id: AtomicU64::new(recovered.last_id + 1),
@@ -414,6 +422,15 @@ impl Engine {
     pub fn with_max_concurrent(mut self, max: usize) -> Self {
         if let Some(shared) = Arc::get_mut(&mut self.shared) {
             shared.max_concurrent = max.max(1);
+        }
+        self
+    }
+
+    /// Replace the trash port (default [`OsTrash`]). Tests inject
+    /// [`helm_platform::trash::FakeTrash`].
+    pub fn with_trash(mut self, trash: Arc<dyn Trash>) -> Self {
+        if let Some(shared) = Arc::get_mut(&mut self.shared) {
+            shared.trash = trash;
         }
         self
     }
@@ -886,6 +903,7 @@ fn run_job(shared: Arc<Shared>, id: u64) {
                     control,
                     progress: Some(&sink),
                     staging_tag: tag,
+                    trash: &*shared.trash,
                 },
             )
         };

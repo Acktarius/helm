@@ -67,6 +67,12 @@ pub fn scan(provider: &dyn VfsProvider, spec: &JobSpec) -> Result<Plan> {
                 scan_delete(provider, target, *recursive, &mut items, &mut errors);
             }
         }
+        JobRequest::Trash { targets } => {
+            require_sources(targets)?;
+            for target in targets {
+                scan_trash(provider, target, &mut items, &mut errors);
+            }
+        }
         JobRequest::Rename { from, to } => match provider.metadata(from) {
             Ok(meta) => {
                 let mut item = PlanItem::move_entry(from.clone(), to.clone(), meta.size);
@@ -354,6 +360,23 @@ fn scan_delete(
     }
     pre_order.reverse();
     items.append(&mut pre_order);
+}
+
+/// One trash item per listed target. No recursion — the OS trash takes a
+/// directory as a unit. Missing paths become scan errors (same as delete).
+fn scan_trash(
+    provider: &dyn VfsProvider,
+    target: &VPath,
+    items: &mut Vec<PlanItem>,
+    errors: &mut Vec<ScanError>,
+) {
+    match provider.metadata(target) {
+        Ok(_) => items.push(PlanItem::trash(target.clone())),
+        Err(error) => errors.push(ScanError {
+            path: target.clone(),
+            error,
+        }),
+    }
 }
 
 /// Children of `dir`, with per-entry failures recorded rather than raised.

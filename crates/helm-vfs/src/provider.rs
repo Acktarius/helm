@@ -1,5 +1,6 @@
 //! [`VfsProvider`] trait and supporting types (ARCHITECTURE §5.2).
 
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::sync::Arc;
@@ -1114,6 +1115,24 @@ pub trait VfsProvider {
     fn watch(&self, path: &VPath) -> Result<WatchStream> {
         let _ = path;
         unsupported("watch")
+    }
+
+    /// Resolve `path` to a real OS filesystem path for the platform trash port.
+    ///
+    /// Default fails closed: only providers that own a local disk tree (e.g.
+    /// [`crate::LocalProvider`]) override this. Trash execution MUST use this
+    /// seam rather than branching on provider type or calling
+    /// [`Self::delete`].
+    ///
+    /// # Errors
+    ///
+    /// - [`VfsError::Unsupported`] — this provider has no OS path (in-memory,
+    ///   archive, remote, …).
+    /// - Other variants the concrete provider uses when resolution fails
+    ///   (traversal rejected, staging name, IO).
+    fn to_os_path(&self, path: &VPath) -> Result<PathBuf> {
+        let _ = path;
+        unsupported("to_os_path")
     }
 
     /// Declare which operations this provider supports.

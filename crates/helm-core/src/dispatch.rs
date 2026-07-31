@@ -572,6 +572,9 @@ fn to_job_request(submission: JobSubmission) -> Result<helm_ops::JobRequest> {
             targets: to_vpaths(&targets)?,
             recursive,
         },
+        JobSubmission::Trash { targets } => helm_ops::JobRequest::Trash {
+            targets: to_vpaths(&targets)?,
+        },
         JobSubmission::Rename { from, to } => helm_ops::JobRequest::Rename {
             from: VPath::parse(from.as_str())?,
             to: VPath::parse(to.as_str())?,
@@ -1471,6 +1474,29 @@ mod dispatch_tests {
             let err = handle_query(None, &registry, &keymap, query.clone())
                 .expect_err("a job query must require a live workspace");
             assert_eq!(err.kind, ApiErrorKind::NoWorkspace, "for {query:?}");
+        }
+    }
+
+    /// Wire `JobSubmission::Trash` becomes engine `JobRequest::Trash` with
+    /// the same targets — the only mapping work is path parsing.
+    #[test]
+    fn trash_submission_maps_to_a_trash_request() {
+        let request = to_job_request(JobSubmission::Trash {
+            targets: vec![
+                helm_api::VPathRepr::from("/a.txt"),
+                helm_api::VPathRepr::from("/nested/b"),
+            ],
+        })
+        .expect("valid paths must map");
+        assert_eq!(request.verb(), "trash");
+        match request {
+            helm_ops::JobRequest::Trash { targets } => {
+                assert_eq!(
+                    targets.iter().map(|p| p.display()).collect::<Vec<_>>(),
+                    vec!["/a.txt".to_owned(), "/nested/b".to_owned()]
+                );
+            }
+            other => panic!("expected Trash, got {other:?}"),
         }
     }
 

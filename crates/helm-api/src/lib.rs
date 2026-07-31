@@ -712,6 +712,9 @@ pub enum JobSubmission {
         targets: Vec<VPathRepr>,
         recursive: bool,
     },
+    Trash {
+        targets: Vec<VPathRepr>,
+    },
     Rename {
         from: VPathRepr,
         to: VPathRepr,
@@ -1781,6 +1784,26 @@ mod tests {
             "a submission with no conflict policy must be refused, not \
              defaulted into one"
         );
+    }
+
+    #[test]
+    fn trash_job_submission_round_trips() {
+        let submission = JobSubmission::Trash {
+            targets: vec![VPathRepr::from("/a.txt"), VPathRepr::from("/b")],
+        };
+        let value = serde_json::to_value(&submission).expect("Trash should serialize");
+        assert!(
+            value.get("Trash").is_some(),
+            "expected externally-tagged Trash variant, got {value}"
+        );
+        let targets = value
+            .pointer("/Trash/targets")
+            .and_then(|v| v.as_array())
+            .expect("Trash.targets array");
+        assert_eq!(targets.len(), 2);
+        let round_tripped: JobSubmission =
+            serde_json::from_value(value).expect("Trash should deserialize");
+        assert_eq!(round_tripped, submission);
     }
 
     #[test]
