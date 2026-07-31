@@ -19,7 +19,7 @@
 use std::fs;
 use std::path::Path;
 
-use helm_cli::{run_delete, run_mkdir, run_read, run_rename, run_write};
+use helm_cli::{run_delete, run_mkdir, run_new_file, run_read, run_rename, run_write};
 use tempfile::TempDir;
 
 fn workspace() -> TempDir {
@@ -125,6 +125,35 @@ fn mkdir_is_not_mkdir_p() {
         "the message must name the missing parent, got {err}"
     );
     assert!(!dir.path().join("missing").exists());
+}
+
+// ----------------------------------------------------- 3.2 new-file ---
+
+#[test]
+fn new_file_creates_a_zero_byte_file_and_refuses_an_existing_path() {
+    let dir = workspace();
+    let path = dir.path().join("fresh.txt");
+
+    run_new_file(&path).expect("new-file must succeed on a missing path");
+    assert!(path.is_file(), "new-file must create a regular file");
+    let bytes = fs::read(&path).expect("read created file");
+    assert!(
+        bytes.is_empty(),
+        "new-file must publish zero bytes, got {} byte(s)",
+        bytes.len()
+    );
+
+    fs::write(&path, b"occupant").expect("seed existing content");
+    let err = run_new_file(&path).expect_err("new-file must refuse an occupied path");
+    assert!(
+        err.to_string().contains("fresh.txt"),
+        "the message must name the path, got {err}"
+    );
+    assert_eq!(
+        fs::read(&path).expect("re-read after refusal"),
+        b"occupant",
+        "Fail policy must leave the existing content unchanged"
+    );
 }
 
 // ----------------------------------------------------------- 8.2 delete ---

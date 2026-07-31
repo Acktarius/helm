@@ -1,10 +1,11 @@
 # Running Helm
 
-> **Status as of Phase 3C (2026-07-31).** There is a window now, and it is a **file
+> **Status as of Phase 3D (2026-07-31).** There is a window now, and it is a **file
 > manager**: it browses real directories, attaches an operation queue (default under the
 > platform data dir, or `HELM_QUEUE_DIR`), and dispatches `file.*` / job commands through
 > the same engine `helm-cli` uses — progress strip, job panel, and conflict card included.
 > `F8` / `Delete` trash via the OS recycle bin; `Shift+Delete` deletes permanently.
+> `Shift+F4` creates an empty file (`file.create`; editor open still deferred).
 > `apps/helm-tui` is still an empty shell.
 >
 > **`helm-cli` remains the complete headless client** for scripting and the product loop
@@ -31,8 +32,8 @@ cargo run --release -p helm-desktop -- /some/directory
 ```
 
 You should get dual-pane browse of real dirs, F5–F8 / Delete (trash) / Shift+Delete
-(permanent), plus the progress strip, job panel, and conflict UI. Queue storage defaults to
-the platform data dir; override with `HELM_QUEUE_DIR` (see
+(permanent) / Shift+F4 (new empty file), plus the progress strip, job panel, and conflict UI.
+Queue storage defaults to the platform data dir; override with `HELM_QUEUE_DIR` (see
 `apps/helm-desktop/.env.example`).
 
 If the window says the frontend was not built, re-run the `npm` steps above. More detail:
@@ -42,6 +43,8 @@ If the window says the frontend was not built, re-run the `npm` steps above. Mor
 
 ```bash
 cargo run --release -p helm-cli -- ls .
+cargo run --release -p helm-cli -- keymap resolve Shift+F4   # → file.create
+cargo run --release -p helm-cli -- new-file /tmp/demo/a.txt --wait
 cargo run --release -p helm-cli -- keymap resolve F8   # → file.trash
 cargo run --release -p helm-cli -- trash /path/to/file --wait
 ```
@@ -94,6 +97,7 @@ convenience default.
 | `helm-cli write <PATH> [--fail-after-bytes N]` | Write stdin to `PATH`, replacing it atomically |
 | `helm-cli read <PATH>` | Print `PATH`'s bytes to stdout |
 | `helm-cli mkdir <PATH>` | Create **one** directory; the parent must exist |
+| `helm-cli new-file <PATH>` | Create **one** empty file; the parent must exist; refuses if occupied |
 | `helm-cli delete <PATH> [--recursive]` | Delete a file, symlink, or directory permanently |
 | `helm-cli trash <PATH>` | Move a path to the OS trash / recycle bin (recoverable) |
 | `helm-cli rename <FROM> <TO> [--overwrite]` | Move an entry within one provider |
@@ -101,22 +105,23 @@ convenience default.
 ```bash
 printf 'hello helm' | helm-cli write /tmp/demo/a.txt
 helm-cli read /tmp/demo/a.txt            # hello helm
+helm-cli new-file /tmp/demo/empty.txt    # zero-byte create; fails if present
 helm-cli rename /tmp/demo/a.txt /tmp/demo/b.txt
 helm-cli trash /tmp/demo/b.txt           # recoverable via the OS trash
 helm-cli delete /tmp/demo --recursive
 ```
 
-**Four of these six now go through the operation queue.** `mkdir`, `delete`, `trash` and `rename`
-are submitted as jobs — same conflict policy, same journal, same recovery as anything else — and
-their surface did not change, which was the test of whether the temporary layering exception they
-used to sit behind had been scoped correctly.
+**Five of these seven now go through the operation queue.** `mkdir`, `new-file`, `delete`,
+`trash` and `rename` are submitted as jobs — same conflict policy, same journal, same recovery
+as anything else — and their surface did not change, which was the test of whether the temporary
+layering exception they used to sit behind had been scoped correctly.
 
 `write` and `read` still reach the provider directly, and that is deliberate rather than
-unfinished. The queue's vocabulary is copy, move, delete, trash, rename and mkdir; "take bytes
-from stdin and put them in a file" is none of those. These two exist to exercise the *provider's*
-streaming write contract from a shell — which is what `--fail-after-bytes` is for — and adding a
-byte-writing job kind to satisfy a comment would put a test affordance into the operation
-vocabulary permanently.
+unfinished. The queue's vocabulary is copy, move, delete, trash, rename, mkdir and create-file;
+"take bytes from stdin and put them in a file" is none of those. These two exist to exercise the
+*provider's* streaming write contract from a shell — which is what `--fail-after-bytes` is for —
+and adding a byte-writing job kind to satisfy a comment would put a test affordance into the
+operation vocabulary permanently.
 
 Semantics worth knowing before you rely on them:
 
@@ -129,6 +134,8 @@ Semantics worth knowing before you rely on them:
   path exists to prevent.
 - **`mkdir` is not `mkdir -p`.** A missing parent is an error, so "I expected that directory to
   be there" stays distinguishable from "make it so".
+- **`new-file` creates a zero-byte file** and refuses an occupied path (`ConflictPolicy::Fail`).
+  It is not `touch`: timestamps are not updated and existing content is never replaced.
 - **`delete` without `--recursive` refuses a populated directory** rather than emptying it, and
   says so.
 - **`rename` refuses an existing destination** unless `--overwrite`, and never replaces a
@@ -155,9 +162,9 @@ binary. It simulates a process that gave up partway, **not** an I/O error from t
 | `helm-cli queue resolve <JOB> --decision D [--all] --queue DIR` | Settle a parked collision |
 | `helm-cli queue recover [--resume] --queue DIR` | Report what a killed run left; `--resume` restarts it |
 
-`mkdir`, `delete`, `trash` and `rename` take `--queue`/`--wait` too. Every invocation that worked
-before still works and still behaves identically: without `--queue`, the job runs on a queue that
-lives only for that command, and is always waited for.
+`mkdir`, `new-file`, `delete`, `trash` and `rename` take `--queue`/`--wait` too. Every invocation
+that worked before still works and still behaves identically: without `--queue`, the job runs on
+a queue that lives only for that command, and is always waited for.
 
 ```bash
 mkdir -p /tmp/demo-queue
@@ -376,6 +383,7 @@ Total Commander keymap and are snapshot-guarded in CI (ADR-0009).
 | `file.copy` / `file.move` | `F5` / `F6` | Submit the chosen paths to the other pane, as a job |
 | `file.rename` | `Shift+F6` | `{"name":"…"}`; renames the cursor entry in place |
 | `file.mkdir` | `F7` | `{"name":"…"}` |
+| `file.create` | `Shift+F4` | `{"name":"…"}`; empty file in the active pane (create-only; no editor) |
 | `file.trash` | `F8` / `Delete` | Move chosen paths to the OS trash (recoverable) |
 | `file.delete_permanent` | `Shift+Delete` | Recursive and unrecoverable, which is why the id says so |
 | `hotlist.add` / `hotlist.go` | — / `Ctrl+D` | In-memory only; not persisted yet |
@@ -386,14 +394,15 @@ Total Commander keymap and are snapshot-guarded in CI (ADR-0009).
 core-side action to perform. They are registered so a frontend can *discover* them; inventing
 handlers that returned success would be worse than leaving them honest.
 
-**The six `file.*` commands are registered, bound and wired** (trash in Phase 3C), and they do not
-all read the same thing. `file.copy` and `file.move` act on the *chosen paths* — everything
-selected, or the entry under the cursor when nothing is — and take the **other** pane's directory
-as the destination. `file.trash` and `file.delete_permanent` take the same chosen paths and have
-no destination at all. `file.rename` and `file.mkdir` take a `{"name":"…"}` argument and act in
-the **active** pane: `rename` moves the entry under the cursor to that name beside itself,
-ignoring the selection entirely, and `mkdir` reads neither cursor nor selection. So `Shift+F6`
-renames in place; it does not rename into the other pane, which would be a move.
+**The `file.*` commands are registered, bound and wired** (trash in Phase 3C; create in Phase 3D),
+and they do not all read the same thing. `file.copy` and `file.move` act on the *chosen paths* —
+everything selected, or the entry under the cursor when nothing is — and take the **other** pane's
+directory as the destination. `file.trash` and `file.delete_permanent` take the same chosen paths
+and have no destination at all. `file.rename`, `file.mkdir` and `file.create` take a
+`{"name":"…"}` argument and act in the **active** pane: `rename` moves the entry under the cursor
+to that name beside itself, ignoring the selection entirely, and `mkdir` / `create` read neither
+cursor nor selection. So `Shift+F6` renames in place; it does not rename into the other pane,
+which would be a move. `Shift+F4` creates an empty file only — opening an editor remains deferred.
 
 A copy, move, trash or delete dispatched with nothing chosen is refused rather than treated as
 "everything in this directory" — a `copy` that read an empty selection as "the whole directory"
@@ -459,10 +468,11 @@ Resume / Resolve in the job panel (or `helm-cli queue recover --resume`).
 - The §7.1 navigation and selection keys — every chord is resolved by `helm-core`, not by the
   frontend
 - Live refresh: change a directory underneath and the panel updates without being asked
-- **File operations and the queue UI:** `F5`/`F6`/`Shift+F6`/`F7`/`F8`/`Delete`/`Shift+Delete`
-  submit through the attached engine (`ConflictPolicy::Ask`); `F8`/`Delete` trash, `Shift+Delete`
-  deletes permanently. Progress strip, expandable job panel (pause / resume / cancel /
-  ResumeRecovered), and a focused conflict card for parked jobs
+- **File operations and the queue UI:** `F5`/`F6`/`Shift+F6`/`F7`/`Shift+F4`/`F8`/`Delete`/`Shift+Delete`
+  submit through the attached engine; `F8`/`Delete` trash, `Shift+Delete` deletes permanently,
+  `Shift+F4` creates an empty file (`file.create`, Fail on collide). Progress strip, expandable
+  job panel (pause / resume / cancel / ResumeRecovered), and a focused conflict card for parked
+  jobs
 
 ### What does not
 

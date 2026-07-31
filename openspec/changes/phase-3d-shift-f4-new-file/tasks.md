@@ -13,9 +13,9 @@
 
 ## 3. CLI + docs
 
-- [ ] 3.1 Add `helm-cli new-file` (+ queue/wait flags consistent with mkdir)
-- [ ] 3.2 Integration test: new-file settles empty; existing path fails
-- [ ] 3.3 Docs: `docs/running-helm.md`, MVP-PLAN Phase 3 Shift+F4 status
+- [x] 3.1 Add `helm-cli new-file` (+ queue/wait flags consistent with mkdir)
+- [x] 3.2 Integration test: new-file settles empty; existing path fails
+- [x] 3.3 Docs: `docs/running-helm.md`, MVP-PLAN Phase 3 Shift+F4 status
 
 ## 4. Product loop / verify wiring
 
