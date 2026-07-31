@@ -93,6 +93,13 @@ pub fn scan(provider: &dyn VfsProvider, spec: &JobSpec) -> Result<Plan> {
             }
             items.push(item);
         }
+        JobRequest::CreateFile { path } => {
+            let mut item = PlanItem::create_file(path.clone());
+            if let Some(collision) = look_for_collision(provider, path) {
+                item = item.with_collision(collision);
+            }
+            items.push(item);
+        }
     }
 
     Ok(Plan::new(items, errors))

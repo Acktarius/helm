@@ -494,6 +494,57 @@ fn a_non_recursive_delete_of_a_populated_directory_removes_nothing() {
     assert!(exists(&vfs, "/src/a.txt"), "the tree must be untouched");
 }
 
+// ----------------------------------------------------------- create-file ---
+
+/// A free path under Fail publishes a zero-byte file through the VFS write
+/// path — the domain side effect create-file exists for.
+#[test]
+fn create_file_publishes_an_empty_file_at_a_free_path() {
+    let vfs = tree();
+    let report = run(
+        &vfs,
+        JobRequest::CreateFile {
+            path: vp("/dst/fresh.txt"),
+        },
+        ConflictPolicy::Fail,
+    );
+    assert!(report.is_clean(), "{report:?}");
+    assert_eq!(report.bytes, 0);
+    assert!(exists(&vfs, "/dst/fresh.txt"));
+    assert_eq!(
+        read(&vfs, "/dst/fresh.txt"),
+        Vec::<u8>::new(),
+        "create-file must publish zero bytes, not fabricated content"
+    );
+}
+
+/// Fail policy must refuse an occupied path without replacing it. The failure
+/// shape is AlreadyExists (same as mkdir), not a generic "not wired" stub —
+/// otherwise a fail-closed placeholder would satisfy this test forever.
+#[test]
+fn create_file_refuses_an_existing_path_under_fail_without_replacing() {
+    let vfs = tree();
+    let before = read(&vfs, "/src/a.txt");
+    let report = run(
+        &vfs,
+        JobRequest::CreateFile {
+            path: vp("/src/a.txt"),
+        },
+        ConflictPolicy::Fail,
+    );
+    assert_eq!(report.failures.len(), 1, "{report:?}");
+    assert!(
+        matches!(report.failures[0].1, VfsError::AlreadyExists { .. }),
+        "occupied create-file under Fail must be AlreadyExists, got {:?}",
+        report.failures[0].1
+    );
+    assert_eq!(
+        read(&vfs, "/src/a.txt"),
+        before,
+        "Fail refusal must leave the occupant byte-identical"
+    );
+}
+
 // ----------------------------------------------------------- mkdir/rename ---
 
 #[test]

@@ -1,0 +1,81 @@
+<!-- forge-brief-specs-hash:efb2ef1c57b41676 -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Helm — Phase 3D Shift+F4 new file (operator brief)</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 48rem; margin: 2rem auto; line-height: 1.5; padding: 0 1rem; color: #111; }
+    h1 { font-size: 1.5rem; }
+    h2 { font-size: 1.15rem; margin-top: 1.6rem; }
+    code { background: #f4f4f4; padding: 0.1em 0.35em; border-radius: 3px; }
+    ul { padding-left: 1.2rem; }
+    .meta { color: #555; font-size: 0.9rem; }
+    pre.mermaid { background: #fafafa; padding: 1rem; overflow-x: auto; }
+  </style>
+</head>
+<body>
+  <p class="meta">Change <code>phase-3d-shift-f4-new-file</code> · Forge pace standard</p>
+  <h1>Shift+F4 — create empty file</h1>
+
+  <h2>TL;DR</h2>
+  <p>
+    After this change, Shift+F4 asks for a name and creates an empty file in the
+    active pane — the last Total Commander file-op gap on the Phase 3 exit list.
+    No editor opens yet; that waits on F4.
+  </p>
+
+  <h2>What you'll get</h2>
+  <ul>
+    <li>Shift+F4 → name prompt → empty file appears in the list</li>
+    <li>If that name already exists, the create fails and nothing is overwritten</li>
+    <li><code>helm-cli new-file /path/to/file</code> does the same through the queue</li>
+    <li>The job shows up in the ordinary progress strip / job panel</li>
+  </ul>
+
+  <h2>How it works</h2>
+  <p>
+    Same shape as F7 (new folder): a small queued job writes a zero-byte file
+    through the VFS. Desktop and CLI share that path.
+  </p>
+  <pre class="mermaid">
+flowchart LR
+  A[Shift+F4 / new-file] --> B[Name + path]
+  B --> C[CreateFile job]
+  C --> D{Path free?}
+  D -->|yes| E[Empty file via VFS]
+  D -->|no| F[Fail — leave occupant]
+  </pre>
+
+  <h2>What changes for you</h2>
+  <ul>
+    <li>New chord: <strong>Shift+F4</strong> (name prompt like F7)</li>
+    <li>New CLI: <code>helm-cli new-file &lt;PATH&gt; [--wait]</code></li>
+    <li>Command id: <code>file.create</code></li>
+  </ul>
+
+  <h2>Risks and open questions</h2>
+  <ul>
+    <li>TC muscle memory expects “create and edit” — this change is create-only by design</li>
+    <li>Collisions always fail (no overwrite / rename dialog for create)</li>
+  </ul>
+
+  <h2>Out of scope</h2>
+  <ul>
+    <li>Opening an external editor (F4)</li>
+    <li>Ask / overwrite conflict UI for create</li>
+    <li>Provider fast paths; TUI</li>
+  </ul>
+
+  <h2>Work overview</h2>
+  <ul>
+    <li>Engine create-file job — 3 tasks</li>
+    <li>Command, keymap, workspace, desktop — 4 tasks</li>
+    <li>CLI + docs — 3 tasks</li>
+    <li>Product loop / verify wiring — 2 tasks</li>
+  </ul>
+
+  <script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+  <script>mermaid.initialize({ startOnLoad: true });</script>
+</body>
+</html>

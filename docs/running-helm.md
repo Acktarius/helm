@@ -1,9 +1,10 @@
 # Running Helm
 
-> **Status as of Phase 3B (2026-07-30).** There is a window now, and it is a **file
+> **Status as of Phase 3C (2026-07-31).** There is a window now, and it is a **file
 > manager**: it browses real directories, attaches an operation queue (default under the
 > platform data dir, or `HELM_QUEUE_DIR`), and dispatches `file.*` / job commands through
 > the same engine `helm-cli` uses — progress strip, job panel, and conflict card included.
+> `F8` / `Delete` trash via the OS recycle bin; `Shift+Delete` deletes permanently.
 > `apps/helm-tui` is still an empty shell.
 >
 > **`helm-cli` remains the complete headless client** for scripting and the product loop
@@ -11,6 +12,41 @@
 >
 > That order — core and CLI first, pixels after — is by design, not by accident; see
 > [Why 2B was split from 2A](#why-2b-was-split-from-2a).
+
+---
+
+## Quick start — see the current product
+
+### Desktop window
+
+From the repo root:
+
+```bash
+# once, and whenever the frontend changes
+cd apps/helm-desktop/frontend && npm ci && npm run build
+cd ../../..
+
+# open a directory (omit the path to use the working directory)
+cargo run --release -p helm-desktop -- /some/directory
+```
+
+You should get dual-pane browse of real dirs, F5–F8 / Delete (trash) / Shift+Delete
+(permanent), plus the progress strip, job panel, and conflict UI. Queue storage defaults to
+the platform data dir; override with `HELM_QUEUE_DIR` (see
+`apps/helm-desktop/.env.example`).
+
+If the window says the frontend was not built, re-run the `npm` steps above. More detail:
+[§6 The desktop shell](#6-the-desktop-shell).
+
+### Headless (no GUI)
+
+```bash
+cargo run --release -p helm-cli -- ls .
+cargo run --release -p helm-cli -- keymap resolve F8   # → file.trash
+cargo run --release -p helm-cli -- trash /path/to/file --wait
+```
+
+Full CLI reference follows in the sections below.
 
 ---
 
@@ -400,6 +436,7 @@ want re-verifying on an idle host.
 ## 6. The desktop shell
 
 There is a window now. It is a **file manager** with a durable operation queue.
+For the shortest path to open it, see [Quick start](#quick-start--see-the-current-product).
 
 ```bash
 # once, and whenever the frontend changes

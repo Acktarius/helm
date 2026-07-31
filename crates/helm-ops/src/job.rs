@@ -49,6 +49,12 @@ pub enum JobRequest {
     /// Create one directory. Not recursive: the parent must exist, matching
     /// [`helm_vfs::VfsProvider::mkdir`].
     Mkdir { path: VPath },
+    /// Create one empty regular file at `path`.
+    ///
+    /// Parent must already exist. Execution publishes through
+    /// [`helm_vfs::VfsProvider::write`] (task 1.2); until then the runner
+    /// fails the item closed so a submitted job cannot silently succeed.
+    CreateFile { path: VPath },
 }
 
 impl JobRequest {
@@ -61,6 +67,7 @@ impl JobRequest {
             Self::Trash { .. } => "trash",
             Self::Rename { .. } => "rename",
             Self::Mkdir { .. } => "mkdir",
+            Self::CreateFile { .. } => "create-file",
         }
     }
 }
@@ -134,6 +141,10 @@ pub enum ItemAction {
     /// drive the strip. Distinct from [`Self::Remove`]: trash must never
     /// call [`helm_vfs::VfsProvider::delete`].
     Trash,
+    /// Create an empty regular file at the target, which must not already
+    /// exist under Fail policy. Eventual execute publishes via
+    /// [`helm_vfs::VfsProvider::write`] (task 1.2).
+    CreateFile,
 }
 
 impl ItemAction {
@@ -261,6 +272,19 @@ impl PlanItem {
     pub fn trash(target: VPath) -> Self {
         Self {
             action: ItemAction::Trash,
+            source: None,
+            target,
+            bytes: 0,
+            collision: None,
+            guarded: false,
+        }
+    }
+
+    /// Create an empty regular file at `target`. Always zero bytes — the
+    /// published file has no content to report as progress.
+    pub fn create_file(target: VPath) -> Self {
+        Self {
+            action: ItemAction::CreateFile,
             source: None,
             target,
             bytes: 0,
@@ -436,6 +460,7 @@ mod tests {
                 to: vp("/b"),
             },
             JobRequest::Mkdir { path: vp("/a") },
+            JobRequest::CreateFile { path: vp("/a") },
             JobRequest::Trash {
                 targets: vec![vp("/a")],
             },
@@ -443,7 +468,15 @@ mod tests {
         let verbs: Vec<_> = requests.iter().map(JobRequest::verb).collect();
         assert_eq!(
             verbs,
-            vec!["copy", "move", "delete", "rename", "mkdir", "trash"]
+            vec![
+                "copy",
+                "move",
+                "delete",
+                "rename",
+                "mkdir",
+                "create-file",
+                "trash"
+            ]
         );
     }
 
@@ -451,6 +484,7 @@ mod tests {
     fn only_source_bearing_actions_report_a_source() {
         assert!(!ItemAction::CreateDir.has_source());
         assert!(!ItemAction::EnsureDir.has_source());
+        assert!(!ItemAction::CreateFile.has_source());
         assert!(ItemAction::CopyFile.has_source());
         assert!(ItemAction::MoveEntry.has_source());
         assert!(!ItemAction::Remove.has_source());
@@ -466,6 +500,16 @@ mod tests {
         assert_eq!(item.target().display(), "/a");
     }
 
+    #[test]
+    fn a_create_file_plan_item_carries_no_byte_progress() {
+        let item = PlanItem::create_file(vp("/a.txt"));
+        assert_eq!(item.action(), ItemAction::CreateFile);
+        assert_eq!(item.bytes(), 0);
+        assert!(item.source().is_none());
+        assert_eq!(item.target().display(), "/a.txt");
+        assert!(!item.action().makes_directory());
+    }
+
     /// The constructors are the only way to build an item, so this holds by
     /// construction — which is the point of asserting it once here rather than
     /// trusting every future call site.
@@ -474,6 +518,7 @@ mod tests {
         let items = [
             PlanItem::create_dir(vp("/d")),
             PlanItem::ensure_dir(vp("/d")),
+            PlanItem::create_file(vp("/a.txt")),
             PlanItem::copy_file(vp("/a"), vp("/b"), 10),
             PlanItem::move_entry(vp("/a"), vp("/b"), 10),
             PlanItem::remove(vp("/a"), 10),

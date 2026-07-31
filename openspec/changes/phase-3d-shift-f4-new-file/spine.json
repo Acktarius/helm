@@ -1,0 +1,15 @@
+{
+  "change": "phase-3d-shift-f4-new-file",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "create-file (JobRequest::CreateFile + file.create + Shift+F4 + CLI new-file)",
+      "library": "crates/helm-ops CreateFile job/plan/runner + crates/helm-core file.create + keymap",
+      "runtimeOwner": "helm-cli new-file; desktop Shift+F4 → name prompt → file.create → attached engine",
+      "writes": "empty regular file via VfsProvider::write; Fail on existing path",
+      "reads": "active pane path / CLI path; Query::Jobs for create verb",
+      "uiConsumer": "existing NamePrompt + queue strip/panel",
+      "evidence": "e2e create-command-is-registered; shift-f4-binds-create; cli-new-file-settles"
+    }
+  ]
+}
