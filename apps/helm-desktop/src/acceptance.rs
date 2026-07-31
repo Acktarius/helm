@@ -36,14 +36,32 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-/// Set to `1` to run the acceptance scenario instead of an interactive
-/// window.
+/// Set to `1` / `queue` / `queue-restart` to run a non-interactive scenario.
 pub(crate) const AUTORUN_VAR: &str = "HELM_UI_AUTORUN";
+
+/// Machine-readable success token for `HELM_UI_AUTORUN=queue`.
+pub(crate) const QUEUE_UI_OK: &str = "QUEUE_UI_OK";
+
+/// Machine-readable success token for `HELM_UI_AUTORUN=queue-restart`.
+pub(crate) const SHOW_AND_WAIT_OK: &str = "SHOW_AND_WAIT_OK";
 
 /// Set to `1` on a host whose graphics can be trusted to time a frame — bare
 /// metal with real acceleration. Absent means "measure and report, do not
 /// enforce".
 pub(crate) const TRUST_TIMING_VAR: &str = "HELM_UI_TRUST_TIMING";
+
+/// Which non-interactive scenario, if any, the shell should run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AutorunMode {
+    /// Interactive window.
+    Off,
+    /// Phase 2B-i scroll / R2 / event-path acceptance (`HELM_UI_AUTORUN=1`).
+    Acceptance,
+    /// Phase 3B queue product loop: copy settle + conflict resolve + handoff.
+    Queue,
+    /// Phase 3B restart: abandoned work visible, idle without ResumeRecovered.
+    QueueRestart,
+}
 
 /// How long the shell waits for the frontend's report before giving up.
 ///
@@ -100,9 +118,20 @@ pub(crate) struct Verdict {
     pub failures: Vec<String>,
 }
 
-/// Is this an acceptance run?
+/// Parse [`AUTORUN_VAR`] into a mode.
+pub(crate) fn autorun_mode() -> AutorunMode {
+    match std::env::var(AUTORUN_VAR) {
+        Ok(value) if value == "1" => AutorunMode::Acceptance,
+        Ok(value) if value == "queue" => AutorunMode::Queue,
+        Ok(value) if value == "queue-restart" => AutorunMode::QueueRestart,
+        _ => AutorunMode::Off,
+    }
+}
+
+/// Is any non-interactive autorun requested?
+#[allow(dead_code)] // kept for callers that only need the boolean
 pub(crate) fn is_autorun() -> bool {
-    std::env::var(AUTORUN_VAR).is_ok_and(|v| v == "1")
+    !matches!(autorun_mode(), AutorunMode::Off)
 }
 
 /// May frame timings fail the run on this host?
@@ -248,7 +277,9 @@ pub(crate) fn render(verdict: &Verdict) -> String {
 /// there. A shell concern belongs beside the shell concern it serves.
 #[tauri::command]
 pub(crate) fn autorun_requested() -> bool {
-    is_autorun()
+    // Only the scroll/R2 acceptance is driven from the frontend. Queue modes
+    // run entirely on the Rust side against managed `ShellState`.
+    matches!(autorun_mode(), AutorunMode::Acceptance)
 }
 
 /// Receive the frontend's measurements, judge them, print, and exit.
@@ -332,6 +363,32 @@ mod tests {
     fn a_healthy_run_passes() {
         let verdict = judge(&good(), true);
         assert!(verdict.passed, "{:?}", verdict.failures);
+    }
+
+    #[test]
+    fn autorun_mode_parses_known_values() {
+        // Isolate from the ambient process env used by other tests / e2e.
+        let previous = std::env::var_os(AUTORUN_VAR);
+        std::env::remove_var(AUTORUN_VAR);
+        assert_eq!(autorun_mode(), AutorunMode::Off);
+
+        std::env::set_var(AUTORUN_VAR, "1");
+        assert_eq!(autorun_mode(), AutorunMode::Acceptance);
+        assert!(matches!(autorun_mode(), AutorunMode::Acceptance));
+
+        std::env::set_var(AUTORUN_VAR, "queue");
+        assert_eq!(autorun_mode(), AutorunMode::Queue);
+
+        std::env::set_var(AUTORUN_VAR, "queue-restart");
+        assert_eq!(autorun_mode(), AutorunMode::QueueRestart);
+
+        std::env::set_var(AUTORUN_VAR, "nope");
+        assert_eq!(autorun_mode(), AutorunMode::Off);
+
+        match previous {
+            Some(value) => std::env::set_var(AUTORUN_VAR, value),
+            None => std::env::remove_var(AUTORUN_VAR),
+        }
     }
 
     /// Task 8.5, and the WebKitGTK failure this whole module exists for.

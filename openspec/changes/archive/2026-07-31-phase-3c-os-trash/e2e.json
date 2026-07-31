@@ -1,0 +1,25 @@
+{
+  "change": "phase-3c-os-trash",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "trash-command-is-registered",
+      "cmd": "cargo run -q -p helm-cli -- commands list 2>/dev/null | tee /tmp/e2e-3c-reg.txt; rg -q '^file\\.trash\\b' /tmp/e2e-3c-reg.txt && echo TRASH_REGISTERED",
+      "expect": "TRASH_REGISTERED",
+      "timeoutMs": 600000
+    },
+    {
+      "name": "f8-and-delete-bind-trash",
+      "cmd": "cargo run -q -p helm-cli -- keymap resolve F8 2>/dev/null | tee /tmp/e2e-3c-f8.txt; cargo run -q -p helm-cli -- keymap resolve Delete 2>/dev/null | tee /tmp/e2e-3c-del.txt; rg -q '^file\\.trash$' /tmp/e2e-3c-f8.txt && rg -q '^file\\.trash$' /tmp/e2e-3c-del.txt && echo TRASH_BOUND",
+      "expect": "TRASH_BOUND",
+      "timeoutMs": 120000
+    },
+    {
+      "name": "cli-trash-settles",
+      "comment": "Settle coverage is a helm-cli lib test (FakeTrash + path gone), not an integration binary named trash_ops.",
+      "cmd": "cargo test -p helm-cli --lib trash_settles_via_fake_trash_and_path_is_gone -- --nocapture 2>&1 | tee /tmp/e2e-3c-trash.txt; rg -q 'test result: ok\\. 1 passed' /tmp/e2e-3c-trash.txt && ! rg -q FAILED /tmp/e2e-3c-trash.txt && echo TRASH_CLI_OK",
+      "expect": "TRASH_CLI_OK",
+      "timeoutMs": 600000
+    }
+  ]
+}

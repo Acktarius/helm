@@ -10,12 +10,15 @@
 import { execute, query } from "../api";
 import type { ChordResolution, QueryResult } from "../generated/api";
 import { chordFromEvent, type KeyEventLike } from "./chord";
+import { requiresNamePrompt } from "./namePrompt";
 
 /** What happened to a key press, for a caller that wants to show something. */
 export type FeedOutcome =
   | { kind: "ignored" }
   | { kind: "pending"; sequence: readonly string[] }
   | { kind: "executed"; id: string }
+  /** mkdir / rename — collect a name in the UI before Execute. */
+  | { kind: "needsName"; id: string }
   | { kind: "unbound"; sequence: readonly string[] }
   | { kind: "failed"; message: string };
 
@@ -77,6 +80,10 @@ export class ChordResolver {
 
     this.#sequence = [];
     const { id, args } = resolution.Command;
+    // Chord bindings for mkdir/rename omit the name; the shell prompts first.
+    if (requiresNamePrompt(id)) {
+      return { kind: "needsName", id };
+    }
     try {
       await execute(id, isRecord(args) ? args : undefined);
       return { kind: "executed", id };

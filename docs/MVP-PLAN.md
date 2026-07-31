@@ -86,8 +86,8 @@ command palette, directory hotlist, per-pane history UI, finished light/dark the
 the Playwright suite. Two exit criteria are **not** met and are held by 2B-ii: session
 state does not yet restore on restart, and the scrolling budget is measured but
 unenforced until R9 has a host worth believing (see the risk register). The shell is a
-navigator — and it still is: Phase 3A-ii built the operation engine, but the shell refuses to
-dispatch a file operation until 3B gives it a queue UI to show one with.
+navigator — and after Phase 3B it is also a file manager: the desktop attaches the operation
+queue and shows progress / conflicts instead of refusing writes at the bridge.
 
 - Tauri 2 shell; SolidJS app skeleton; design tokens + light/dark themes from the start (retrofitting theming is misery).
 - Virtualized file panel over windowed queries: 60 fps scrolling on the 100k fixture is the acceptance test, measured, on all three OSes.
@@ -144,15 +144,16 @@ running, and `queue recover --resume` waits for what it restarted.
 
 The `file.*` commands are now dispatched as well as registered: `helm-cli workspace` attaches a
 queue of its own, so a script can press `F5` and see the selection land in the other pane's
-directory. The desktop still refuses them, by design, until Phase 3B's queue UI.
+directory. **Phase 3B (2026-07-30)** lifts the desktop refusal: `ShellState::open` resolves the
+queue dir (`HELM_QUEUE_DIR` or platform default), attaches the engine without auto-resume, and the
+Solid UI carries the progress strip, job panel, conflict card, and name prompts. Product-loop
+evidence is `HELM_UI_AUTORUN=queue` / `queue-restart` plus `helm-cli` ResumeRecovered wiring.
 
 Still open in 3A-ii: the three-OS verification run and the closing self-audit.
-**Trash and the provider-negotiated fast paths were deliberately deferred out of 3A-ii and are
-not yet scheduled into a tracked change of their own** — trash is a
-three-OS platform matrix orthogonal to whether the engine is correct, and the fast paths are
-optimisations under an interface this change exists to define. `F8`/`Delete` stay unbound until
-trash lands, since to a TC user they mean *delete to the recycle bin* and binding them to an
-unrecoverable delete is the one mistake here that cannot be taken back.
+**Phase 3C (`phase-3c-os-trash`)** landed OS trash via `helm-platform` (freedesktop / Recycle Bin
+/ macOS Trash), `file.trash` on `F8`/`Delete`, and `helm-cli trash` on the same queued path;
+`Shift+Delete` stays permanent. **Provider-negotiated fast paths remain deferred** — they are
+optimisations under an interface 3A-ii exists to define.
 
 Sequenced this way so the engine is never written against a harness incapable of falsifying it.
 Phase 2A's recurring defect was tests asserting the right property about the wrong subject; here

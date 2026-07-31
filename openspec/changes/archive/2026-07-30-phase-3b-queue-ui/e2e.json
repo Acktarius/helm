@@ -1,0 +1,44 @@
+{
+  "change": "phase-3b-queue-ui",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "build-frontend",
+      "cmd": "cd apps/helm-desktop/frontend && npm ci && npm run build && test -f dist/index.html && echo FRONTEND_BUILT",
+      "expect": "FRONTEND_BUILT",
+      "timeoutMs": 900000
+    },
+    {
+      "name": "build-release-shell",
+      "cmd": "cargo build --release -p helm-desktop && cargo build --release -p helm-cli",
+      "timeoutMs": 1800000
+    },
+    {
+      "name": "clean-slate",
+      "cmd": "rm -rf target/e2e-3b && mkdir -p target/e2e-3b/src target/e2e-3b/dst target/e2e-3b/queue && printf 'alpha' > target/e2e-3b/src/a.txt && echo CLEAN",
+      "expect": "CLEAN",
+      "timeoutMs": 60000
+    },
+    {
+      "name": "resume-recovered-is-a-wire-command",
+      "comment": "FINDING-7: recover --resume must go through Command::ResumeRecovered, not a direct engine call. Implement fills the assertion script/test.",
+      "cmd": "bash -c 'cargo test -p helm-cli --test queue_ops resume_recovered -- --nocapture 2>&1 | tee /tmp/e2e-3b-resume.txt; rg -q \"test result: ok\\\\.\" /tmp/e2e-3b-resume.txt && ! rg -q FAILED /tmp/e2e-3b-resume.txt && echo RESUME_WIRE_OK'",
+      "expect": "RESUME_WIRE_OK",
+      "timeoutMs": 600000
+    },
+    {
+      "name": "desktop-acceptance-with-queue",
+      "comment": "Extends HELM_UI_AUTORUN: attach engine under HELM_QUEUE_DIR, F5 copy settles, conflict parks+resolve, restart shows abandoned without auto-resume. Implement lands the autorun scenarios; this step fails until then.",
+      "cmd": "bash -c 'DESKTOP=\"${CARGO_TARGET_DIR:-$PWD/target}/release/helm-desktop\"; set -o pipefail; HELM_QUEUE_DIR=$PWD/target/e2e-3b/queue HELM_UI_AUTORUN=queue \"$DESKTOP\" target/e2e-3b/src 2>&1 | tee /tmp/e2e-3b-ui.txt; rg -q QUEUE_UI_OK /tmp/e2e-3b-ui.txt && ! rg -q \"queue-autorun: FAIL|ACCEPTANCE: FAIL\" /tmp/e2e-3b-ui.txt && echo DESKTOP_QUEUE_OK'",
+      "expect": "DESKTOP_QUEUE_OK",
+      "timeoutMs": 600000
+    },
+    {
+      "name": "restart-show-and-wait",
+      "comment": "Second open against the same HELM_QUEUE_DIR must list abandoned work and must not finish it without ResumeRecovered.",
+      "cmd": "bash -c 'DESKTOP=\"${CARGO_TARGET_DIR:-$PWD/target}/release/helm-desktop\"; set -o pipefail; HELM_QUEUE_DIR=$PWD/target/e2e-3b/queue HELM_UI_AUTORUN=queue-restart \"$DESKTOP\" target/e2e-3b/src 2>&1 | tee /tmp/e2e-3b-restart.txt; rg -q SHOW_AND_WAIT_OK /tmp/e2e-3b-restart.txt && ! rg -q \"queue-autorun: FAIL|ACCEPTANCE: FAIL\" /tmp/e2e-3b-restart.txt && echo RESTART_OK'",
+      "expect": "RESTART_OK",
+      "timeoutMs": 600000
+    }
+  ]
+}

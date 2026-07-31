@@ -45,14 +45,10 @@
 //! `hotlist.add` has no default binding: TC's `Ctrl+D` opens the hotlist
 //! popup as a whole (`hotlist.go` below); adding an entry happens from
 //! inside that popup rather than via its own top-level chord.
-//!
-//! File operations (copy/move/delete/rename/mkdir) are out of scope for
-//! this change and MUST NOT appear here — see
-//! `no_file_operation_command_is_registered` below, and the
-//! `command-registry` spec's "Phase-2A command coverage" requirement.
 
 use super::args::{
-    CursorToArgs, HotlistTargetArgs, NameArgs, NoArgs, PageArgs, PaneArgs, PatternArgs, SortArgs,
+    CursorToArgs, HotlistTargetArgs, JobIdArgs, NameArgs, NoArgs, PageArgs, PaneArgs, PatternArgs,
+    SortArgs,
 };
 use super::meta::{Category, CommandId, CommandMeta};
 
@@ -302,13 +298,9 @@ pub fn phase2a_commands() -> Vec<CommandMeta> {
         ),
         // ------------------------------------------------------ file ops ---
         //
-        // `F8` and `Delete` are deliberately absent. To a Total Commander
-        // user they mean *delete to the recycle bin* — recoverable,
-        // reflexive, pressed without looking — and there is no recycle bin
-        // yet. Binding them to an unrecoverable delete would meet the letter
-        // of §7.1 and invert its meaning. The one delete that exists says
-        // "permanent" in its own id and title, so neither a palette entry nor
-        // a keymap binding can be mistaken for the recoverable one.
+        // `file.trash` is the recoverable delete (catalog hint: F8). Default
+        // keymap binds F8 and Delete to it; permanent delete stays on
+        // Shift+Delete only, and keeps saying "permanent" in id and title.
         CommandMeta::new::<NoArgs>(
             CommandId::new("file.copy"),
             "Copy to Other Pane",
@@ -334,10 +326,26 @@ pub fn phase2a_commands() -> Vec<CommandMeta> {
             Some("F7"),
         ),
         CommandMeta::new::<NoArgs>(
+            CommandId::new("file.trash"),
+            "Delete to Trash",
+            Category::File,
+            Some("F8"),
+        ),
+        CommandMeta::new::<NoArgs>(
             CommandId::new("file.delete_permanent"),
             "Delete Permanently",
             Category::File,
             Some("Shift+Delete"),
+        ),
+        // Queue control reachable through the registry (job panel / palette).
+        // Unbound by default: the job panel supplies the job-specific
+        // control. `Category::File` keeps it behind the same "goes through
+        // the operation queue" gate the desktop shell uses for write refuse.
+        CommandMeta::new::<JobIdArgs>(
+            CommandId::new("queue.resume_recovered"),
+            "Resume Recovered Job",
+            Category::File,
+            None,
         ),
     ]
 }
@@ -421,6 +429,7 @@ mod tests {
             "file.rename",
             "file.mkdir",
             "file.delete_permanent",
+            "file.trash",
         ] {
             assert!(
                 ids.contains(&expected),
@@ -429,36 +438,47 @@ mod tests {
         }
     }
 
-    /// No command may be discoverable that sounds like the recoverable
-    /// delete, because there is no recycle bin behind it.
-    ///
-    /// `Query::Commands` enumerates the registry verbatim, so a plausible
-    /// `file.trash` would be offered by the palette and would permanently
-    /// delete — wrong in the direction that destroys data.
+    /// command-registry: trash is discoverable; its identity must not claim
+    /// permanence. `Query::Commands` enumerates the registry verbatim.
     #[test]
-    fn nothing_offers_a_delete_that_sounds_recoverable() {
+    fn file_trash_is_registered_and_does_not_claim_permanence() {
         let registry = build_registry();
-        for meta in registry.enumerate() {
-            let id = meta.id.as_str().to_ascii_lowercase();
-            let title = meta.title.to_ascii_lowercase();
-            assert!(
-                !id.contains("trash") && !title.contains("trash"),
-                "`{}` offers a trash operation, and no trash exists",
-                meta.id.as_str()
-            );
-            assert!(
-                !id.contains("recycle") && !title.contains("recycle"),
-                "`{}` offers a recycle-bin operation, and none exists",
-                meta.id.as_str()
-            );
-            if id.contains("delete") {
-                assert!(
-                    id.contains("permanent") && title.contains("permanent"),
-                    "`{}` deletes without saying it is permanent",
-                    meta.id.as_str()
-                );
-            }
-        }
+        let meta = registry
+            .enumerate()
+            .into_iter()
+            .find(|m| m.id.as_str() == "file.trash")
+            .expect("file.trash must be in the catalog");
+        let title = meta.title.to_ascii_lowercase();
+        assert!(
+            !title.contains("permanent"),
+            "file.trash title must not claim permanence, got {:?}",
+            meta.title
+        );
+        assert!(
+            title.contains("trash"),
+            "file.trash title should name trash so the palette is honest, got {:?}",
+            meta.title
+        );
+    }
+
+    /// Permanent delete stays explicitly permanent in id and title — the
+    /// companion of `file.trash`, so neither can be mistaken for the other.
+    #[test]
+    fn permanent_delete_still_names_permanence() {
+        let registry = build_registry();
+        let meta = registry
+            .enumerate()
+            .into_iter()
+            .find(|m| m.id.as_str() == "file.delete_permanent")
+            .expect("file.delete_permanent must stay registered");
+        let id = meta.id.as_str().to_ascii_lowercase();
+        let title = meta.title.to_ascii_lowercase();
+        assert!(
+            id.contains("permanent") && title.contains("permanent"),
+            "`{}` must keep saying it is permanent (title {:?})",
+            meta.id.as_str(),
+            meta.title
+        );
     }
 
     #[test]
@@ -552,5 +572,38 @@ mod tests {
             .expect("nav.history_list missing from the catalog");
         assert_eq!(meta.category, Category::History);
         assert_eq!(meta.default_binding, Some("Alt+Down"));
+    }
+
+    /// command-registry spec (phase-3b): recovered-resume is enumerable with
+    /// title, category, and a job-id argument schema.
+    #[test]
+    fn recovered_resume_is_enumerable_with_job_id_schema() {
+        let registry = build_registry();
+        let meta = registry
+            .enumerate()
+            .into_iter()
+            .find(|m| m.id.as_str() == "queue.resume_recovered")
+            .expect("queue.resume_recovered missing from the catalog");
+        assert!(!meta.title.is_empty(), "title must be discoverable");
+        assert_eq!(meta.category, Category::File);
+        let job_args_schema =
+            schemars::gen::SchemaGenerator::default().into_root_schema_for::<JobIdArgs>();
+        assert_eq!(
+            meta.args_schema, job_args_schema,
+            "queue.resume_recovered must require exactly one opaque job id"
+        );
+    }
+
+    /// command-registry spec (phase-3b): no default chord — the job panel
+    /// invokes by id.
+    #[test]
+    fn recovered_resume_has_no_default_binding() {
+        let registry = build_registry();
+        let meta = registry
+            .enumerate()
+            .into_iter()
+            .find(|m| m.id.as_str() == "queue.resume_recovered")
+            .expect("queue.resume_recovered missing from the catalog");
+        assert_eq!(meta.default_binding, None);
     }
 }

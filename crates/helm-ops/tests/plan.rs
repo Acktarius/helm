@@ -276,6 +276,60 @@ fn a_non_recursive_delete_plans_a_single_item_even_for_a_populated_directory() {
     assert_eq!(plan.items()[0].target().display(), "/src");
 }
 
+// ----------------------------------------------------------------- trash ---
+
+/// Trash is thin: one plan item per listed target, never a recursive walk.
+/// Byte progress is zero — item counts drive the strip.
+#[test]
+fn a_trash_job_plans_one_item_per_target_with_no_byte_progress() {
+    let plan = plan_for(
+        &tree(),
+        JobRequest::Trash {
+            targets: vec![vp("/src/a.txt"), vp("/src/nested")],
+        },
+    );
+
+    assert_eq!(plan.item_count(), 2);
+    assert_eq!(plan.total_bytes(), 0);
+    assert_eq!(
+        targets(&plan),
+        vec!["/src/a.txt".to_owned(), "/src/nested".to_owned()]
+    );
+    assert!(plan
+        .items()
+        .iter()
+        .all(|item| item.action() == ItemAction::Trash && item.bytes() == 0));
+}
+
+/// Unlike Delete, a directory target is still one item — the OS trash takes
+/// the whole tree as a unit.
+#[test]
+fn a_trash_of_a_directory_does_not_recurse_into_children() {
+    let plan = plan_for(
+        &tree(),
+        JobRequest::Trash {
+            targets: vec![vp("/src")],
+        },
+    );
+
+    assert_eq!(plan.item_count(), 1);
+    assert_eq!(plan.items()[0].target().display(), "/src");
+    assert_eq!(plan.items()[0].action(), ItemAction::Trash);
+}
+
+#[test]
+fn a_missing_trash_target_is_a_scan_error_not_a_plan_item() {
+    let plan = plan_for(
+        &tree(),
+        JobRequest::Trash {
+            targets: vec![vp("/no-such")],
+        },
+    );
+    assert_eq!(plan.item_count(), 0);
+    assert_eq!(plan.scan_errors().len(), 1);
+    assert_eq!(plan.scan_errors()[0].path.display(), "/no-such");
+}
+
 // ------------------------------------------------------------------ move ---
 
 /// A move may well be a rename, so the scan does not walk the tree it is
@@ -367,6 +421,9 @@ fn a_request_with_no_sources_is_refused_before_anything_is_queued() {
         JobRequest::Delete {
             targets: Vec::new(),
             recursive: true,
+        },
+        JobRequest::Trash {
+            targets: Vec::new(),
         },
     ] {
         let verb = request.verb();

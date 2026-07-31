@@ -728,6 +728,12 @@ fn every_request_kind_survives_a_reopen_as_itself() {
         JobRequest::Mkdir {
             path: vp("/dst/made"),
         },
+        // Trash execute resolves via the platform port (task 2.2); with FakeVfs
+        // there is no OS path, so the item fails closed. The journal still
+        // round-trips the request shape. Target must exist for the scan.
+        JobRequest::Trash {
+            targets: vec![vp("/src")],
+        },
     ];
     let expected: Vec<&str> = requests.iter().map(JobRequest::verb).collect();
 

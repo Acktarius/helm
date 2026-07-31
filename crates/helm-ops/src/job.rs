@@ -38,6 +38,12 @@ pub enum JobRequest {
         targets: Vec<VPath>,
         recursive: bool,
     },
+    /// Move each target into the OS trash / recycle facility.
+    ///
+    /// Thin: one plan item per listed target — the platform trash port takes
+    /// a directory as a unit, so the engine does not recurse. Execution goes
+    /// through `helm-platform`'s trash port, never [`helm_vfs::VfsProvider::delete`].
+    Trash { targets: Vec<VPath> },
     /// Rename one entry in place, to a full destination path.
     Rename { from: VPath, to: VPath },
     /// Create one directory. Not recursive: the parent must exist, matching
@@ -52,6 +58,7 @@ impl JobRequest {
             Self::Copy { .. } => "copy",
             Self::Move { .. } => "move",
             Self::Delete { .. } => "delete",
+            Self::Trash { .. } => "trash",
             Self::Rename { .. } => "rename",
             Self::Mkdir { .. } => "mkdir",
         }
@@ -123,6 +130,10 @@ pub enum ItemAction {
     /// Remove the target. Emitted after everything beneath it, so a directory
     /// is always empty by the time its own item runs.
     Remove,
+    /// Move the target into the OS trash. No byte progress — item counts
+    /// drive the strip. Distinct from [`Self::Remove`]: trash must never
+    /// call [`helm_vfs::VfsProvider::delete`].
+    Trash,
 }
 
 impl ItemAction {
@@ -146,6 +157,20 @@ pub struct Collision {
     pub existing: FileType,
     /// Its size, for a frontend that wants to show what is about to be lost.
     pub size: u64,
+}
+
+/// The collision a job is parked on, with both sides of the conflict named.
+///
+/// `source` is absent for actions that have no source (mkdir). Frontends that
+/// show an Ask card need both paths when present — destination alone is not
+/// enough to confirm which entry is colliding.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParkedConflict {
+    /// The plan item's source path, when the action has one.
+    pub source: Option<String>,
+    /// Where the job wanted to write.
+    pub target: String,
+    pub collision: Collision,
 }
 
 /// One unit of work, and the unit at which progress and checkpoints happen.
@@ -226,6 +251,19 @@ impl PlanItem {
             source: None,
             target,
             bytes,
+            collision: None,
+            guarded: false,
+        }
+    }
+
+    /// Move `target` into the OS trash. Always zero bytes — trash has no
+    /// byte progress.
+    pub fn trash(target: VPath) -> Self {
+        Self {
+            action: ItemAction::Trash,
+            source: None,
+            target,
+            bytes: 0,
             collision: None,
             guarded: false,
         }
@@ -398,9 +436,15 @@ mod tests {
                 to: vp("/b"),
             },
             JobRequest::Mkdir { path: vp("/a") },
+            JobRequest::Trash {
+                targets: vec![vp("/a")],
+            },
         ];
         let verbs: Vec<_> = requests.iter().map(JobRequest::verb).collect();
-        assert_eq!(verbs, vec!["copy", "move", "delete", "rename", "mkdir"]);
+        assert_eq!(
+            verbs,
+            vec!["copy", "move", "delete", "rename", "mkdir", "trash"]
+        );
     }
 
     #[test]
@@ -410,6 +454,16 @@ mod tests {
         assert!(ItemAction::CopyFile.has_source());
         assert!(ItemAction::MoveEntry.has_source());
         assert!(!ItemAction::Remove.has_source());
+        assert!(!ItemAction::Trash.has_source());
+    }
+
+    #[test]
+    fn a_trash_plan_item_carries_no_byte_progress() {
+        let item = PlanItem::trash(vp("/a"));
+        assert_eq!(item.action(), ItemAction::Trash);
+        assert_eq!(item.bytes(), 0);
+        assert!(item.source().is_none());
+        assert_eq!(item.target().display(), "/a");
     }
 
     /// The constructors are the only way to build an item, so this holds by
@@ -423,6 +477,7 @@ mod tests {
             PlanItem::copy_file(vp("/a"), vp("/b"), 10),
             PlanItem::move_entry(vp("/a"), vp("/b"), 10),
             PlanItem::remove(vp("/a"), 10),
+            PlanItem::trash(vp("/a")),
         ];
         for item in &items {
             assert_eq!(

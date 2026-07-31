@@ -2,11 +2,12 @@
 //!
 //! # What this crate is
 //!
-//! Copy, move, delete, rename and mkdir, executed against a
-//! [`helm_vfs::VfsProvider`] and reported as jobs a caller can pause, cancel
-//! and inspect. `ARCHITECTURE.md` §3 makes that a budget rather than a
-//! preference — "the UI must never block on I/O" — and a blocking copy call is
-//! a frozen pane the first time a network mount is slow.
+//! Copy, move, delete, rename, mkdir and trash, executed against a
+//! [`helm_vfs::VfsProvider`] (and the platform trash port for recoverable
+//! delete) and reported as jobs a caller can pause, cancel and inspect.
+//! `ARCHITECTURE.md` §3 makes that a budget rather than a preference — "the
+//! UI must never block on I/O" — and a blocking copy call is a frozen pane the
+//! first time a network mount is slow.
 //!
 //! # What this crate is not, and why that matters
 //!
@@ -17,18 +18,17 @@
 //! never the other way round.
 //!
 //! That separation is load-bearing twice over. It keeps the dependency graph
-//! acyclic (`helm-ops → {helm-api, helm-vfs}`, `helm-core → helm-ops`), and it
-//! means the engine can be tested against a `FakeVfs` with no workspace in
-//! sight — which is the only way the fault matrix stays fast enough to run on
-//! every push. `tests/independence.rs` enforces it by reading this crate's own
-//! source, because a rule that is only documented lasts until the first
-//! convenient import.
+//! acyclic (`helm-ops → {helm-api, helm-vfs, helm-platform}`, `helm-core →
+//! helm-ops`), and it means the engine can be tested against a `FakeVfs` with
+//! no workspace in sight — which is the only way the fault matrix stays fast
+//! enough to run on every push. `tests/independence.rs` enforces it by reading
+//! this crate's own source, because a rule that is only documented lasts until
+//! the first convenient import.
 //!
-//! Every filesystem operation goes through the provider trait, and nothing
-//! here branches on which provider it holds. That is what will make copying
-//! out of an archive into a remote mount the same code path as disk-to-disk,
-//! in the phase that adds those providers rather than in a rewrite of this
-//! one.
+//! Every permanent filesystem operation goes through the provider trait, and
+//! nothing here branches on which provider it holds. Trash is the one
+//! exception: it resolves a VPath to an OS path and calls the injected
+//! `helm-platform` trash port, never [`VfsProvider::delete`].
 
 mod engine;
 mod error;
@@ -40,7 +40,9 @@ mod runner;
 pub use engine::{Engine, FailureWindow, ItemFailure, JobEvent, JobSummary, Progress};
 pub use error::{OpsError, Result};
 pub use helm_api::{ConflictDecision, ConflictPolicy, ErrorPolicy, JobState};
-pub use job::{Collision, ItemAction, Job, JobRequest, JobSpec, Plan, PlanItem, ScanError};
+pub use job::{
+    Collision, ItemAction, Job, JobRequest, JobSpec, ParkedConflict, Plan, PlanItem, ScanError,
+};
 pub use journal::{replay, Journal, Recovered, RecoveredJob};
 pub use plan::scan;
 pub use runner::{

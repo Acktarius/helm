@@ -1,11 +1,30 @@
 //! Helm platform integration.
 //!
 //! `helm-platform` is the only crate allowed `#[cfg(target_os)]` branching.
-//! Drive/mount enumeration (see [`drives`]) is its first real capability.
+//! Its portable OS seams today:
+//!
+//! - [`drives`] — drive / mount enumeration (`DriveCache`, `DriveProbe`, …)
+//! - [`trash`] — OS trash / recycle-bin port (`Trash`, `OsTrash`, `FakeTrash`)
+//! - [`paths`] — Helm data-directory resolution
+//!
+//! # Consuming the trash port
+//!
+//! Import through the module path (same style as drives):
+//!
+//! ```ignore
+//! use helm_platform::trash::{FakeTrash, OsTrash, Trash, TrashError};
+//! ```
+//!
+//! Production injects [`trash::OsTrash`]; tests inject [`trash::FakeTrash`].
+//! The port is **fail-closed**: a trash error means the path was not removed
+//! permanently. Permanent delete stays on `VfsProvider::delete` — never a
+//! fallback inside this crate. No Helm env knobs configure trash behavior.
 
 use thiserror::Error;
 
 pub mod drives;
+pub mod paths;
+pub mod trash;
 
 /// Errors from platform (OS) integration.
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
@@ -13,6 +32,14 @@ pub enum PlatformError {
     /// Placeholder until OS-specific backends are implemented.
     #[error("platform integration is not implemented yet")]
     Unimplemented,
+
+    /// Helm's durable data directory could not be resolved from the OS
+    /// environment (missing home / app-data base, empty override, …).
+    #[error("cannot resolve Helm data directory: {reason}")]
+    DataDirUnavailable {
+        /// Human-readable reason naming what was missing or empty.
+        reason: String,
+    },
 
     /// A candidate drive/mount could not be queried during enumeration.
     ///

@@ -154,7 +154,8 @@ impl LocalProvider {
     }
 
     /// Resolve a [`VPath`] to a real filesystem path under `root`, in a form
-    /// safe to pass directly to `std::fs` calls regardless of path length.
+    /// safe to pass directly to `std::fs` / platform trash calls regardless of
+    /// path length.
     fn resolve(&self, path: &VPath) -> Result<PathBuf> {
         let mut real = self.root.clone();
         for segment in path.segments() {
@@ -536,6 +537,10 @@ impl VfsProvider for LocalProvider {
         guard.set_cleanup(move || drop(handle));
 
         Ok(stream.with_guard(guard))
+    }
+
+    fn to_os_path(&self, path: &VPath) -> Result<PathBuf> {
+        self.resolve(path)
     }
 }
 

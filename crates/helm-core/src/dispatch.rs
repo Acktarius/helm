@@ -233,6 +233,12 @@ fn handle_command_core(
             engine(workspace)?.resume(job).map_err(from_ops)?;
             Ok(None)
         }
+        Command::ResumeRecovered { job } => {
+            engine(workspace)?
+                .resume_recovered_job(job)
+                .map_err(from_ops)?;
+            Ok(None)
+        }
         Command::CancelJob { job } => {
             engine(workspace)?.cancel(job).map_err(from_ops)?;
             Ok(None)
@@ -566,6 +572,9 @@ fn to_job_request(submission: JobSubmission) -> Result<helm_ops::JobRequest> {
             targets: to_vpaths(&targets)?,
             recursive,
         },
+        JobSubmission::Trash { targets } => helm_ops::JobRequest::Trash {
+            targets: to_vpaths(&targets)?,
+        },
         JobSubmission::Rename { from, to } => helm_ops::JobRequest::Rename {
             from: VPath::parse(from.as_str())?,
             to: VPath::parse(to.as_str())?,
@@ -600,10 +609,8 @@ fn to_api_job_info(summary: &helm_ops::JobSummary) -> JobInfo {
         generation: summary.generation,
         failure_count: summary.failure_count,
         skipped: summary.skipped,
-        parked_on: summary
-            .parked_on
-            .as_ref()
-            .map(|(target, collision)| to_api_job_conflict(target, collision)),
+        parked_on: summary.parked_on.as_ref().map(to_api_job_conflict),
+        awaiting_resume: summary.awaiting_resume,
     }
 }
 
@@ -617,8 +624,7 @@ fn to_api_job_progress(progress: helm_ops::Progress) -> JobProgress {
     }
 }
 
-/// Map the parked path plus the engine's [`helm_ops::Collision`] onto the
-/// wire's [`JobConflict`].
+/// Map the engine's [`helm_ops::ParkedConflict`] onto the wire's [`JobConflict`].
 ///
 /// The wire narrows [`FileType`] to one bool on purpose — replacing a file and
 /// replacing a directory are not the same decision, and that is the only
@@ -630,11 +636,12 @@ fn to_api_job_progress(progress: helm_ops::Progress) -> JobProgress {
 /// is not distinguishable on the wire from an ordinary file. Recorded here
 /// rather than fixed by inventing a third state: the wire shape is pinned by
 /// the v3 snapshot, and widening it is a change with its own argument to make.
-fn to_api_job_conflict(target: &str, collision: &helm_ops::Collision) -> JobConflict {
+fn to_api_job_conflict(parked: &helm_ops::ParkedConflict) -> JobConflict {
     JobConflict {
-        target: VPathRepr::from(target),
-        existing_is_dir: matches!(collision.existing, FileType::Dir),
-        existing_size: collision.size,
+        source: parked.source.as_deref().map(VPathRepr::from),
+        target: VPathRepr::from(parked.target.as_str()),
+        existing_is_dir: matches!(parked.collision.existing, FileType::Dir),
+        existing_size: parked.collision.size,
     }
 }
 
@@ -1467,6 +1474,29 @@ mod dispatch_tests {
             let err = handle_query(None, &registry, &keymap, query.clone())
                 .expect_err("a job query must require a live workspace");
             assert_eq!(err.kind, ApiErrorKind::NoWorkspace, "for {query:?}");
+        }
+    }
+
+    /// Wire `JobSubmission::Trash` becomes engine `JobRequest::Trash` with
+    /// the same targets — the only mapping work is path parsing.
+    #[test]
+    fn trash_submission_maps_to_a_trash_request() {
+        let request = to_job_request(JobSubmission::Trash {
+            targets: vec![
+                helm_api::VPathRepr::from("/a.txt"),
+                helm_api::VPathRepr::from("/nested/b"),
+            ],
+        })
+        .expect("valid paths must map");
+        assert_eq!(request.verb(), "trash");
+        match request {
+            helm_ops::JobRequest::Trash { targets } => {
+                assert_eq!(
+                    targets.iter().map(|p| p.display()).collect::<Vec<_>>(),
+                    vec!["/a.txt".to_owned(), "/nested/b".to_owned()]
+                );
+            }
+            other => panic!("expected Trash, got {other:?}"),
         }
     }
 

@@ -6,18 +6,17 @@
 //! selection, sort, filter, tabs and history all live below this line.
 //!
 //! That is not tidiness. Two sources of truth for a selection is a display bug
-//! only for as long as this shell refuses to write; the operation engine has
-//! landed and the selection is what an operation acts on, so the same
-//! divergence becomes a delete aimed at the wrong file the moment Phase 3B
-//! lifts the refusal.
+//! that becomes a delete aimed at the wrong file once write commands reach the
+//! attached operation engine.
 
-use std::path::Path;
-use std::sync::Mutex;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use helm_core::{build_registry, default_keymap, EventSubscription, Keymap, Registry, Workspace};
-use helm_vfs::{MountTable, VPath};
+use helm_vfs::{MountTable, MountedProvider, VPath, VfsProvider};
 
 use crate::error::ShellError;
+use crate::queue_dir::prepare_queue_dir;
 
 /// Everything the shell owns, behind one lock.
 ///
@@ -28,6 +27,13 @@ use crate::error::ShellError;
 /// already runs on `helm-core`'s own workers.
 pub struct ShellState {
     inner: Mutex<Inner>,
+    /// Resolved queue directory after a successful prepare, if any.
+    queue_dir: Option<PathBuf>,
+    /// Actionable reason the queue could not be resolved, prepared, or attached.
+    ///
+    /// Non-fatal: the navigation shell still opens. Write commands stay
+    /// unavailable until an engine is attached.
+    queue_error: Option<String>,
 }
 
 struct Inner {
@@ -43,20 +49,56 @@ impl ShellState {
     /// single-pane constructor — "exactly two columns" is a workspace-session
     /// invariant, not a default. A user moving one pane elsewhere is an
     /// ordinary navigation command afterwards.
+    ///
+    /// Also resolves and prepares the durable queue directory, then opens and
+    /// attaches one operation engine. Failure there does **not** abort
+    /// startup: [`Self::queue_error`] carries the reason, navigation stays up,
+    /// and write commands stay unavailable (typed `NoEngine`, not false success).
+    ///
+    /// [`helm_ops::Engine::open`] recovers the journal; this path does **not**
+    /// call `resume_recovered` — show-and-wait until the user acts.
     pub fn open(root: &Path) -> Result<Self, ShellError> {
         let canonical = std::fs::canonicalize(root)
             .map_err(|err| ShellError::Startup(format!("{}: {err}", root.display())))?;
         let vpath = VPath::from_os_path(&canonical)
             .map_err(|err| ShellError::Startup(format!("{}: {err}", canonical.display())))?;
-        let workspace = Workspace::new(MountTable::platform_local(), vpath.clone(), vpath)
+        let mut workspace = Workspace::new(MountTable::platform_local(), vpath.clone(), vpath)
             .map_err(|err| ShellError::Startup(err.to_string()))?;
+
+        let (queue_dir, queue_error) = match prepare_queue_dir() {
+            Ok(dir) => match attach_queue_engine(&mut workspace, &dir) {
+                Ok(()) => (Some(dir), None),
+                Err(reason) => (Some(dir), Some(reason)),
+            },
+            Err(reason) => (None, Some(reason)),
+        };
+
         Ok(Self {
             inner: Mutex::new(Inner {
                 workspace,
                 registry: build_registry().map_err(|err| ShellError::Startup(err.to_string()))?,
                 keymap: default_keymap().map_err(|err| ShellError::Startup(err.to_string()))?,
             }),
+            queue_dir,
+            queue_error,
         })
+    }
+
+    /// The durable queue directory prepared at open, if preparation succeeded.
+    pub fn queue_dir(&self) -> Option<&Path> {
+        self.queue_dir.as_deref()
+    }
+
+    /// Actionable queue-location failure from open, if any.
+    pub fn queue_error(&self) -> Option<&str> {
+        self.queue_error.as_deref()
+    }
+
+    /// Whether the shell claims file / job commands are available.
+    ///
+    /// True only when an operation engine is attached to the workspace.
+    pub fn writes_available(&self) -> bool {
+        self.with_workspace(|ws, _, _| ws.engine().is_some())
     }
 
     /// Run `f` against the workspace mutably — the command path.
@@ -100,6 +142,21 @@ impl ShellState {
     pub fn subscribe(&self) -> EventSubscription {
         lock(&self.inner).workspace.subscribe()
     }
+}
+
+/// Open the durable journal at `dir`, build one engine, attach it.
+///
+/// Matches `helm-cli`'s `open_engine`: [`MountedProvider::platform_local`] so
+/// absolute drive-prefixed VPaths resolve correctly, and the workspace's
+/// [`Workspace::job_event_sink`] so `JobUpdated` reaches the existing pump.
+fn attach_queue_engine(workspace: &mut Workspace, dir: &Path) -> Result<(), String> {
+    let journal =
+        helm_ops::Journal::open(dir.join("queue.jsonl")).map_err(|err| err.to_string())?;
+    let provider: Arc<dyn VfsProvider + Send + Sync> = Arc::new(MountedProvider::platform_local());
+    let sink = workspace.job_event_sink();
+    let engine = helm_ops::Engine::open(provider, journal, sink).map_err(|err| err.to_string())?;
+    workspace.attach_engine(Arc::new(engine));
+    Ok(())
 }
 
 /// Lock, recovering from a poisoned mutex rather than propagating a panic.

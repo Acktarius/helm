@@ -48,9 +48,7 @@ function asCoreError(err: unknown): CoreError {
  * Answers `null` for every command but `SubmitJob`, which names the job it
  * queued (`QueryResult::JobQueued`) — a command that produces a value is
  * deliberate there: a caller that could not learn the id would have to guess
- * which of the queue's jobs was its own. This shell cannot reach that path yet
- * (the bridge refuses write commands until the queue UI exists), so today the
- * answer is always `null`.
+ * which of the queue's jobs was its own.
  */
 export async function dispatch(command: Command): Promise<QueryResult | null> {
   try {
@@ -67,6 +65,22 @@ export async function query(q: Query): Promise<QueryResult> {
   } catch (err) {
     throw asCoreError(err);
   }
+}
+
+/**
+ * Shell queue attach status — not a helm-api query.
+ *
+ * Queue-location policy lives in the desktop shell. When prepare/attach fails,
+ * `queueError` is the actionable message the statusbar must show.
+ */
+export interface QueueStatus {
+  queueDir: string | null;
+  queueError: string | null;
+  writesAvailable: boolean;
+}
+
+export async function queueStatus(): Promise<QueueStatus> {
+  return invoke<QueueStatus>("queue_status");
 }
 
 /**

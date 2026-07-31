@@ -239,6 +239,30 @@ mod tests {
             serde_json::from_value(value).expect("CursorToArgs should deserialize");
         assert_eq!(round_tripped, args);
     }
+
+    #[test]
+    fn job_id_args_round_trips_through_json() {
+        let args = JobIdArgs {
+            job: helm_api::JobId::new(7),
+        };
+        let value = serde_json::to_value(args).expect("JobIdArgs should serialize");
+        assert_eq!(value, serde_json::json!({ "job": 7 }));
+        let round_tripped: JobIdArgs =
+            serde_json::from_value(value).expect("JobIdArgs should deserialize");
+        assert_eq!(round_tripped, args);
+    }
+
+    #[test]
+    fn job_id_args_rejects_a_missing_job_field() {
+        assert!(
+            serde_json::from_value::<JobIdArgs>(serde_json::json!({})).is_err(),
+            "an empty object must not deserialize into JobIdArgs"
+        );
+        assert!(
+            serde_json::from_value::<JobIdArgs>(serde_json::Value::Null).is_err(),
+            "null must not deserialize into JobIdArgs"
+        );
+    }
 }
 
 /// A single name — the new name for a rename, or the name of a directory to
@@ -251,4 +275,16 @@ mod tests {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct NameArgs {
     pub name: String,
+}
+
+/// Exactly one opaque job identifier — the argument for queue-control
+/// registry commands that name a job (today: `queue.resume_recovered`).
+///
+/// Field name matches the wire [`helm_api::Command::ResumeRecovered`] payload
+/// so a frontend that already holds a `JobId` from `Query::Jobs` can pass the
+/// same shape through `Command::Execute` without renaming.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct JobIdArgs {
+    /// The job to act on.
+    pub job: helm_api::JobId,
 }

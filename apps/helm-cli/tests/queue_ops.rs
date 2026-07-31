@@ -740,10 +740,10 @@ fn the_queue_subcommands_dispatch_and_cancel_outlives_the_invocation() {
 /// killed process leaves behind, reached deterministically.
 ///
 /// The "did not restart" assertion is exact rather than hopeful:
-/// `Engine::resume_recovered` sets a started job's state to `Running`
-/// *synchronously*, before its worker thread is spawned, so a job still
-/// reporting `Queued` when `recover` returns is proof that nothing was started
-/// — not merely that nothing had happened yet.
+/// `Command::ResumeRecovered` (via `Engine::resume_recovered_job`) sets a
+/// started job's state to `Running` *synchronously*, before its worker thread
+/// is spawned, so a job still reporting `Queued` when `recover` returns is
+/// proof that nothing was started — not merely that nothing had happened yet.
 #[test]
 fn recover_reports_an_unfinished_job_without_restarting_it() {
     let dir = workspace();
@@ -837,6 +837,39 @@ fn recover_reports_an_unfinished_job_without_restarting_it() {
         read(&dir.path().join("dst/a.txt")),
         b"theirs-a",
         "while the collision it was told to skip is still untouched"
+    );
+}
+
+/// FINDING-7: `queue recover --resume` must reach recovered work through
+/// `Command::ResumeRecovered`, not `Engine::resume_recovered`.
+///
+/// Public CLI behaviour alone cannot tell the bulk engine call from the wire
+/// command — both eventually start the same Queued jobs. This pin is the
+/// same family as `layering.rs`: walk the production source with comments
+/// stripped so prose about the hole cannot satisfy or defeat it, and require
+/// the command path while forbidding the direct engine call.
+#[test]
+fn recover_resume_dispatches_resume_recovered_via_command() {
+    let src = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/lib.rs"))
+        .expect("helm-cli src/lib.rs must be readable");
+    let code: String = src
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    assert!(
+        !code.contains("resume_recovered()"),
+        "FINDING-7: `QueueSession::recover` must not call Engine::resume_recovered \
+         — that is the CLI-only hole. Dispatch Command::ResumeRecovered for each \
+         recovered Queued job instead. Found a direct resume_recovered() call in \
+         src/lib.rs (comments stripped)."
+    );
+    assert!(
+        code.contains("Command::ResumeRecovered"),
+        "FINDING-7: `queue recover --resume` must send Command::ResumeRecovered \
+         through the ordinary command path. No such dispatch in src/lib.rs \
+         (comments stripped)."
     );
 }
 

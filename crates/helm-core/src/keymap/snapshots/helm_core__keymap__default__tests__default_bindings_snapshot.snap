@@ -13,6 +13,8 @@ file.delete_permanent -> Shift+Delete
 file.mkdir -> F7
 file.move -> F6
 file.rename -> Shift+F6
+file.trash -> Delete
+file.trash -> F8
 hotlist.go -> Ctrl+D
 nav.enter -> Ctrl+PgDn
 nav.enter -> Enter

@@ -249,6 +249,13 @@ pub enum Command {
     PauseJob { job: JobId },
     /// Let a paused job continue from where it stopped.
     ResumeJob { job: JobId },
+    /// Start a recovered job that reopened as queued.
+    ///
+    /// Distinct from [`Self::ResumeJob`]: a paused live worker and an
+    /// abandoned job reconstructed from the journal are different
+    /// preconditions. Recovery deliberately starts nothing until this
+    /// command names the job (FINDING-7).
+    ResumeRecovered { job: JobId },
     /// Stop a job for good. Items already completed stay completed.
     CancelJob { job: JobId },
     /// Settle the collision a job is parked on.
@@ -705,6 +712,9 @@ pub enum JobSubmission {
         targets: Vec<VPathRepr>,
         recursive: bool,
     },
+    Trash {
+        targets: Vec<VPathRepr>,
+    },
     Rename {
         from: VPathRepr,
         to: VPathRepr,
@@ -728,6 +738,9 @@ pub struct JobProgress {
 /// The collision a job is parked on.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct JobConflict {
+    /// The plan item's source path, when the action has one (copy/move).
+    /// Absent for mkdir-style parks that have no source.
+    pub source: Option<VPathRepr>,
     /// Where the job wanted to write.
     pub target: VPathRepr,
     /// Whether what is in the way is a directory — replacing a file and
@@ -756,6 +769,9 @@ pub struct JobInfo {
     pub failure_count: u64,
     pub skipped: u64,
     pub parked_on: Option<JobConflict>,
+    /// True when the job reopened from a journal and still needs
+    /// [`Command::ResumeRecovered`] before a worker may start it.
+    pub awaiting_resume: bool,
 }
 
 impl JobInfo {
@@ -1462,6 +1478,7 @@ mod tests {
                 failure_count: 0,
                 skipped: 0,
                 parked_on: None,
+                awaiting_resume: false,
             }]),
             query_result_job: QueryResult::Job(Some(JobInfo {
                 id: JobId::new(4),
@@ -1475,10 +1492,12 @@ mod tests {
                 // payload is easy to leave `None` in a fixture and therefore
                 // never round-tripped at all.
                 parked_on: Some(JobConflict {
+                    source: Some(VPathRepr::from("/src/a.txt")),
                     target: VPathRepr::from("/dst/a.txt"),
                     existing_is_dir: false,
                     existing_size: 12,
                 }),
+                awaiting_resume: false,
             })),
             query_result_job_errors: QueryResult::JobErrors(JobErrorWindow {
                 errors: vec![JobError {
@@ -1585,6 +1604,7 @@ mod tests {
             failure_count: 2,
             skipped: 1,
             parked_on: None,
+            awaiting_resume: false,
         };
         let text = serde_json::to_string(&info).expect("serialises");
         for expected in [
@@ -1616,6 +1636,7 @@ mod tests {
             failure_count,
             skipped,
             parked_on: None,
+            awaiting_resume: false,
         };
 
         let skipped_only = job(JobState::CompletedWithErrors, 0, 3);
@@ -1680,10 +1701,12 @@ mod tests {
             failure_count: 0,
             skipped: 0,
             parked_on: Some(JobConflict {
+                source: Some(VPathRepr::from("/src/a.txt")),
                 target: VPathRepr::from("/dst/a.txt"),
                 existing_is_dir: false,
                 existing_size: 9,
             }),
+            awaiting_resume: false,
         }));
         let answered = Command::ResolveConflict {
             job: JobId::new(1),
@@ -1761,6 +1784,26 @@ mod tests {
             "a submission with no conflict policy must be refused, not \
              defaulted into one"
         );
+    }
+
+    #[test]
+    fn trash_job_submission_round_trips() {
+        let submission = JobSubmission::Trash {
+            targets: vec![VPathRepr::from("/a.txt"), VPathRepr::from("/b")],
+        };
+        let value = serde_json::to_value(&submission).expect("Trash should serialize");
+        assert!(
+            value.get("Trash").is_some(),
+            "expected externally-tagged Trash variant, got {value}"
+        );
+        let targets = value
+            .pointer("/Trash/targets")
+            .and_then(|v| v.as_array())
+            .expect("Trash.targets array");
+        assert_eq!(targets.len(), 2);
+        let round_tripped: JobSubmission =
+            serde_json::from_value(value).expect("Trash should deserialize");
+        assert_eq!(round_tripped, submission);
     }
 
     #[test]

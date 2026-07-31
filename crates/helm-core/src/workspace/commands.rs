@@ -20,7 +20,8 @@
 //! Phase 3A-ii added the file operations, wired by [`attach_file_handlers`]
 //! rather than in the block below because each one turns pane state into a
 //! list of paths before it submits: `file.copy`, `file.move`,
-//! `file.rename`, `file.mkdir`, `file.delete_permanent` — 5 ids.
+//! `file.rename`, `file.mkdir`, `file.trash`, `file.delete_permanent` — 6 ids.
+//! Phase 3B adds `queue.resume_recovered` beside them (job-id arg, unbound).
 //!
 //! # Deliberately left unwired (fail closed)
 //! - `panel.drive_menu` / `nav.history_list` — both surface a menu, a
@@ -29,8 +30,9 @@
 //!   stub-with-success this project's runtime-integrity rule forbids.
 //! - `palette.open` — the command palette itself is a frontend concern.
 //!
-//! 30 + 5 wired + 3 explicitly deferred above (`drive_menu` +
-//! `history_list` + `palette.open`) accounts for all 38 catalog entries.
+//! 30 + 6 file + 1 queue-control wired + 3 explicitly deferred above
+//! (`drive_menu` + `history_list` + `palette.open`) accounts for all 40
+//! catalog entries.
 //!
 //! # `view.sort`'s direction (Task 5.10 follow-up)
 //! [`crate::SortArgs::direction`] is `Option`-al: an explicit direction is
@@ -52,8 +54,8 @@
 use helm_vfs::{VPath, VfsName};
 
 use crate::command::{
-    phase2a_commands, CommandId, CursorToArgs, HotlistTargetArgs, NameArgs, NoArgs, PageArgs,
-    PaneArgs, PatternArgs, Registry, SortArgs,
+    phase2a_commands, CommandId, CursorToArgs, HotlistTargetArgs, JobIdArgs, NameArgs, NoArgs,
+    PageArgs, PaneArgs, PatternArgs, Registry, SortArgs,
 };
 use crate::error::{CoreError, Result};
 
@@ -78,7 +80,7 @@ pub fn build_registry() -> Result<Registry<Workspace>> {
 /// knows nothing about panes; this is the layer that turns "what the user was
 /// looking at" into "these files".
 ///
-/// All five submit with [`ConflictPolicy::Ask`]. A keystroke has no place to
+/// All six submit with [`ConflictPolicy::Ask`]. A keystroke has no place to
 /// carry a policy, and an interactive frontend is exactly the caller that can
 /// answer a parked job. A non-interactive caller uses `Command::SubmitJob`,
 /// which states its own policy.
@@ -107,6 +109,12 @@ fn attach_file_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
             ws.submit_job(request)
         },
     )?;
+    registry.attach_handler::<NoArgs, _>(CommandId::new("file.trash"), |ws, NoArgs| {
+        let request = helm_ops::JobRequest::Trash {
+            targets: ws.chosen_paths()?,
+        };
+        ws.submit_job(request)
+    })?;
     registry.attach_handler::<NameArgs, _>(
         CommandId::new("file.rename"),
         |ws, args: NameArgs| {
@@ -123,6 +131,10 @@ fn attach_file_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
             path.push(VfsName::from(args.name.as_str()));
             ws.submit_job(helm_ops::JobRequest::Mkdir { path })
         },
+    )?;
+    registry.attach_handler::<JobIdArgs, _>(
+        CommandId::new("queue.resume_recovered"),
+        |ws, args: JobIdArgs| ws.resume_recovered_job(args.job),
     )?;
     Ok(())
 }
@@ -315,6 +327,15 @@ impl Workspace {
                 helm_ops::ConflictPolicy::Ask,
             ))
             .map(|_| ())
+            .map_err(crate::dispatch::from_ops)
+    }
+
+    /// Start one recovered queued job — the registry path onto the same
+    /// engine entry [`crate::dispatch`] uses for [`helm_api::Command::ResumeRecovered`].
+    pub(crate) fn resume_recovered_job(&mut self, job: helm_api::JobId) -> Result<()> {
+        let engine = self.engine().ok_or(CoreError::NoEngine)?;
+        engine
+            .resume_recovered_job(job)
             .map_err(crate::dispatch::from_ops)
     }
 }

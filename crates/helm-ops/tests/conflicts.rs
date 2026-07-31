@@ -85,9 +85,14 @@ fn a_job_that_asks_parks_on_its_first_collision_and_writes_nothing() {
     assert_eq!(engine.wait(id), Some(JobState::AwaitingDecision));
 
     let summary = engine.job(id).expect("job");
-    let (path, collision) = summary.parked_on.expect("the job must say what it hit");
-    assert_eq!(path, "/dst/a.txt");
-    assert_eq!(collision.size, 8);
+    let parked = summary.parked_on.expect("the job must say what it hit");
+    assert_eq!(parked.target, "/dst/a.txt");
+    assert_eq!(
+        parked.source.as_deref(),
+        Some("/a.txt"),
+        "Ask parks must name the colliding source"
+    );
+    assert_eq!(parked.collision.size, 8);
     assert_eq!(read(&vfs, "/dst/a.txt"), b"theirs-a");
     assert_eq!(summary.progress.items_done, 0);
 }
@@ -118,7 +123,12 @@ fn a_parked_job_continues_once_a_decision_arrives() {
         "a decision about one file must not settle the next"
     );
     assert_eq!(
-        engine.job(id).expect("job").parked_on.expect("parked").0,
+        engine
+            .job(id)
+            .expect("job")
+            .parked_on
+            .expect("parked")
+            .target,
         "/dst/b.txt"
     );
 }

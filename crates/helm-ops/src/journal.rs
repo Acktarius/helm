@@ -194,6 +194,9 @@ enum RequestRecord {
         targets: Vec<PathRecord>,
         recursive: bool,
     },
+    Trash {
+        targets: Vec<PathRecord>,
+    },
     Rename {
         from: PathRecord,
         to: PathRecord,
@@ -224,6 +227,9 @@ impl RequestRecord {
             JobRequest::Delete { targets, recursive } => Self::Delete {
                 targets: many(targets),
                 recursive: *recursive,
+            },
+            JobRequest::Trash { targets } => Self::Trash {
+                targets: many(targets),
             },
             JobRequest::Rename { from, to } => Self::Rename {
                 from: PathRecord::of(from),
@@ -256,6 +262,9 @@ impl RequestRecord {
                 targets: many(targets),
                 recursive: *recursive,
             },
+            Self::Trash { targets } => JobRequest::Trash {
+                targets: many(targets),
+            },
             Self::Rename { from, to } => JobRequest::Rename {
                 from: from.to_vpath(),
                 to: to.to_vpath(),
@@ -277,7 +286,7 @@ impl RequestRecord {
                 sources,
                 destination,
             } => all(sources) && destination.exact,
-            Self::Delete { targets, .. } => all(targets),
+            Self::Delete { targets, .. } | Self::Trash { targets } => all(targets),
             Self::Rename { from, to } => from.exact && to.exact,
             Self::Mkdir { path } => path.exact,
         }
@@ -705,6 +714,7 @@ fn rebuild(
             bytes,
         ),
         ItemAction::Remove => PlanItem::remove(target, bytes),
+        ItemAction::Trash => PlanItem::trash(target),
     };
     if guarded {
         item.guarded()

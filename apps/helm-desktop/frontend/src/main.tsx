@@ -10,9 +10,9 @@ import { render } from "solid-js/web";
 import { createStore } from "solid-js/store";
 import { createResource, createSignal, ErrorBoundary, For, onMount, Show } from "solid-js";
 
-import { query } from "./api";
+import { dispatch, execute, query, queueStatus } from "./api";
 import { autorunRequested, runAcceptance } from "./acceptance";
-import { onListingInvalidated } from "./events";
+import { onJobUpdated, onListingInvalidated } from "./events";
 import {
   enableInstrumentation,
   eventCount,
@@ -21,8 +21,14 @@ import {
   renderedRowCount,
   roundtripSamples,
 } from "./instrument";
+import { NamePrompt } from "./keys/NamePrompt";
+import { confirmedNameArgs } from "./keys/namePrompt";
 import { ChordResolver } from "./keys/resolver";
 import { FilePanel } from "./panel/FilePanel";
+import { ConflictCard } from "./queue/ConflictCard";
+import { JobPanel } from "./queue/JobPanel";
+import { ProgressStrip } from "./queue/ProgressStrip";
+import { createQueueStore } from "./queue/store";
 import type { PaneSnapshot, QueryResult, WorkspaceSnapshot } from "./generated/api";
 import "./styles/tokens.css";
 import "./styles/base.css";
@@ -92,16 +98,49 @@ function App() {
   const [workspace, { refetch }] = createResource(loadWorkspace);
   const [pending, setPending] = createSignal<readonly string[]>([]);
   const [message, setMessage] = createSignal<string | null>(null);
+  // Shell queue attach status — surface prepare/attach failures in the statusbar.
+  const [queueError, setQueueError] = createSignal<string | null>(null);
+  const [writesAvailable, setWritesAvailable] = createSignal(true);
+  // Pending mkdir/rename command id while the name modal is open; null = closed.
+  const [namePromptId, setNamePromptId] = createSignal<string | null>(null);
   // Per-tab revision counter. Keyed by tab so an event for the left pane does
   // not make the right pane re-read a directory nothing touched — which on a
   // slow network share would be a real cost, not a theoretical one.
   const [revisions, setRevisions] = createStore<Record<number, number>>({});
   const resolver = new ChordResolver();
+  const queue = createQueueStore({ query, dispatch });
+
+  const focusedConflictJob = () => {
+    const id = queue.focusedConflictId();
+    if (id == null) return null;
+    return queue.jobs().find((j) => j.id === id) ?? null;
+  };
 
   const setStale = (tab: number, next: (n: number) => number) =>
     setRevisions(tab, (current) => next(current ?? 0));
 
+  async function submitNamedCommand(commandId: string, rawName: string) {
+    const args = confirmedNameArgs(rawName);
+    if (args == null) {
+      return;
+    }
+    setNamePromptId(null);
+    try {
+      await execute(commandId, args);
+      setMessage(null);
+      void refetch();
+    } catch (err) {
+      setMessage(err instanceof Error ? err.message : String(err));
+    }
+  }
+
   async function onKeyDown(event: KeyboardEvent) {
+    // While the name prompt owns focus, do not feed chords (Esc/Enter belong
+    // to the modal — cancel must never dispatch a file command).
+    if (namePromptId() != null) {
+      return;
+    }
+
     const outcome = await resolver.feed(event);
     if (outcome.kind === "ignored") {
       return;
@@ -123,6 +162,10 @@ function App() {
         // may never come.
         void refetch();
         break;
+      case "needsName":
+        setMessage(null);
+        setNamePromptId(outcome.id);
+        break;
       case "failed":
         setMessage(outcome.message);
         break;
@@ -142,6 +185,16 @@ function App() {
       resolver.reset();
       setPending([]);
     });
+
+    void queueStatus()
+      .then((status) => {
+        setQueueError(status.queueError);
+        setWritesAvailable(status.writesAvailable);
+      })
+      .catch((err: unknown) => {
+        setQueueError(err instanceof Error ? err.message : String(err));
+        setWritesAvailable(false);
+      });
 
     // An acceptance run drives this same window: same assets, same code path,
     // measured. A separate build would measure something other than what
@@ -182,6 +235,16 @@ function App() {
       // directory grows), so the snapshot is re-read alongside.
       void refetch();
     });
+
+    // JobUpdated invalidates job queries only — never listings on its own.
+    void onJobUpdated((job) => {
+      recordEvent();
+      void queue.onJobUpdated(job);
+    });
+
+    void queue.refreshJobs().catch(() => {
+      // Engine may be absent in some test fixtures; strip stays idle.
+    });
   });
 
   return (
@@ -204,19 +267,63 @@ function App() {
           </div>
         )}
       </Show>
+      <ConflictCard
+        job={focusedConflictJob()}
+        onDismiss={() => queue.dismissConflict()}
+        onResolve={(decision, applyToAll) => {
+          const id = queue.focusedConflictId();
+          if (id == null) return;
+          void queue.resolveConflict(id, decision, applyToAll);
+        }}
+      />
+      <Show when={namePromptId()}>
+        {(id) => (
+          <NamePrompt
+            commandId={id()}
+            onConfirm={(name) => {
+              void submitNamedCommand(id(), name);
+            }}
+            onCancel={() => setNamePromptId(null)}
+          />
+        )}
+      </Show>
+      <JobPanel
+        open={queue.panelOpen()}
+        jobs={queue.jobs()}
+        remainingParked={queue.remainingParked()}
+        errorsFor={(id) => queue.jobErrors(id)()}
+        onAction={(job, action) => {
+          void queue.runJobAction(job, action);
+        }}
+      />
+      <ProgressStrip
+        jobs={queue.jobs()}
+        panelOpen={queue.panelOpen()}
+        onTogglePanel={() => {
+          if (queue.panelOpen()) queue.closePanel();
+          else queue.openPanel();
+        }}
+      />
       <footer class="statusbar">
         <span>Helm</span>
+        <Show when={!writesAvailable() && !queueError()}>
+          <span class="statusbar__error" data-queue-status="unavailable">
+            File operations unavailable — no operation engine attached
+          </span>
+        </Show>
+        <Show when={queueError()}>
+          {(text) => (
+            <span class="statusbar__error" data-queue-status="error">
+              Queue: {text()}
+            </span>
+          )}
+        </Show>
         <Show when={pending().length > 0}>
           {/* A prefix chord is waiting for its second key — shown, because a
               silently-armed keymap looks like a frozen window. */}
           <span class="statusbar__pending">{pending().join(", ")}, …</span>
         </Show>
         <Show when={message()}>{(text) => <span class="statusbar__error">{text()}</span>}</Show>
-        {/* Stated in the UI, not only in the docs: a user who believes F5
-            copied something has lost data they think they have. */}
-        <span class="statusbar__note">
-          navigator only — file operations arrive with the queue UI in Phase 3B
-        </span>
       </footer>
     </div>
   );

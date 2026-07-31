@@ -19,6 +19,8 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "2", features = [] }
 helm-api = { path = "../../crates/helm-api" }
 helm-core = { path = "../../crates/helm-core" }
+helm-ops = { path = "../../crates/helm-ops" }
+helm-platform = { path = "../../crates/helm-platform" }
 helm-vfs = { path = "../../crates/helm-vfs" }
 serde = { workspace = true }
 serde_json = { workspace = true }

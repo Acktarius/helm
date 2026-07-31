@@ -148,6 +148,22 @@ impl Wire {
         wire
     }
 
+    /// A workspace whose engine was reopened over `journal_dir` — recovered
+    /// jobs sit `Queued` until something asks them to start.
+    fn with_reopened_engine(
+        vfs: &Arc<FakeVfs>,
+        engine_provider: Arc<dyn VfsProvider + Send + Sync>,
+        journal_dir: &std::path::Path,
+    ) -> Self {
+        let mut wire = Self::without_engine(vfs);
+        let journal =
+            helm_ops::Journal::open(journal_dir.join("queue.jsonl")).expect("journal must open");
+        let engine = helm_ops::Engine::open(engine_provider, journal, wire.ws.job_event_sink())
+            .expect("engine must reopen");
+        wire.ws.attach_engine(Arc::new(engine));
+        wire
+    }
+
     /// The same workspace with no engine — what 8.7's refusal is about.
     fn without_engine(vfs: &Arc<FakeVfs>) -> Self {
         let ws = Workspace::new(
@@ -426,7 +442,7 @@ fn submit_answers_with_an_id_that_names_the_job_it_queued() {
     );
 }
 
-/// 8.7's refusal, still bought: with no engine attached, every one of the five
+/// 8.7's refusal, still bought: with no engine attached, every one of the job
 /// commands and three queries is refused explicitly rather than accepted and
 /// dropped.
 #[test]
@@ -443,6 +459,7 @@ fn the_whole_job_surface_still_refuses_a_workspace_with_no_engine() {
         },
         Command::PauseJob { job },
         Command::ResumeJob { job },
+        Command::ResumeRecovered { job },
         Command::CancelJob { job },
         Command::ResolveConflict {
             job,
@@ -520,6 +537,7 @@ fn an_unknown_job_id_answers_none_for_the_query_and_fails_for_the_commands() {
     for command in [
         Command::PauseJob { job },
         Command::ResumeJob { job },
+        Command::ResumeRecovered { job },
         Command::CancelJob { job },
         Command::ResolveConflict {
             job,
@@ -537,6 +555,348 @@ fn an_unknown_job_id_answers_none_for_the_query_and_fails_for_the_commands() {
             err.reason
         );
     }
+}
+
+/// Recovered work is `Queued`, not `Paused`: `ResumeJob` must refuse it, and
+/// only `ResumeRecovered` may start it — the frontend-api / FINDING-7 wire.
+///
+/// The fixture is a real journal reopen (not an in-memory pause): recovery
+/// puts the unfinished job back and starts nothing until the command asks.
+#[test]
+fn a_recovered_queued_job_resumes_only_via_resume_recovered() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let vfs = Arc::new(
+        FakeVfs::builder()
+            .dir("/panes")
+            .file_with_content("/a.txt", b"mine".to_vec())
+            .dir("/dst")
+            .file_with_content("/dst/a.txt", b"theirs".to_vec())
+            .build(),
+    );
+    let provider = Arc::clone(&vfs) as Arc<dyn VfsProvider + Send + Sync>;
+
+    let id = {
+        let journal = helm_ops::Journal::open(dir.path().join("queue.jsonl")).expect("journal");
+        let engine =
+            helm_ops::Engine::open(Arc::clone(&provider), journal, |_| {}).expect("engine");
+        let id = engine
+            .submit(helm_ops::JobSpec::new(
+                helm_ops::JobRequest::Copy {
+                    sources: vec![vp("/a.txt")],
+                    destination: vp("/dst"),
+                },
+                ConflictPolicy::Ask,
+            ))
+            .expect("submit");
+        assert_eq!(
+            engine.wait(id),
+            Some(JobState::AwaitingDecision),
+            "the first process parks so the journal holds unfinished work"
+        );
+        id
+    };
+
+    let mut wire = Wire::with_reopened_engine(&vfs, provider, dir.path());
+    assert_eq!(
+        wire.state(id),
+        JobState::Queued,
+        "recovery puts unfinished work back and starts nothing"
+    );
+
+    let refused = wire
+        .send(Command::ResumeJob { job: id })
+        .expect_err("ResumeJob must refuse a recovered Queued job");
+    assert_eq!(refused.kind, ApiErrorKind::Ops);
+    assert!(
+        refused.reason.contains("not paused") || refused.reason.contains("Queued"),
+        "the refusal must say why ResumeJob cannot start it, got: {}",
+        refused.reason
+    );
+    assert_eq!(
+        wire.state(id),
+        JobState::Queued,
+        "a refused ResumeJob must leave the recovered job idle"
+    );
+    assert_eq!(
+        read(&vfs, "/dst/a.txt"),
+        b"theirs",
+        "nothing may land until ResumeRecovered starts the job"
+    );
+
+    wire.send(Command::ResumeRecovered { job: id })
+        .expect("ResumeRecovered must be accepted for a recovered Queued job");
+    until("the resumed recovered job to park again", || {
+        wire.state(id) == JobState::AwaitingDecision
+    });
+
+    wire.send(Command::ResolveConflict {
+        job: id,
+        decision: ConflictDecision::Overwrite,
+        apply_to_all: false,
+    })
+    .expect("ResolveConflict must be accepted");
+    until("the recovered job to finish after resolve", || {
+        wire.state(id).is_terminal()
+    });
+    assert_eq!(
+        read(&vfs, "/dst/a.txt"),
+        b"mine",
+        "ResumeRecovered must have started real work, not merely returned Ok"
+    );
+}
+
+/// command-registry spec (phase-3b): `queue.resume_recovered` via
+/// `Command::Execute` reaches the same resume path as `Command::ResumeRecovered`.
+#[test]
+fn execute_queue_resume_recovered_starts_the_named_recovered_job() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let vfs = Arc::new(
+        FakeVfs::builder()
+            .dir("/panes")
+            .file_with_content("/a.txt", b"mine".to_vec())
+            .dir("/dst")
+            .file_with_content("/dst/a.txt", b"theirs".to_vec())
+            .build(),
+    );
+    let provider = Arc::clone(&vfs) as Arc<dyn VfsProvider + Send + Sync>;
+
+    let id = {
+        let journal = helm_ops::Journal::open(dir.path().join("queue.jsonl")).expect("journal");
+        let engine =
+            helm_ops::Engine::open(Arc::clone(&provider), journal, |_| {}).expect("engine");
+        let id = engine
+            .submit(helm_ops::JobSpec::new(
+                helm_ops::JobRequest::Copy {
+                    sources: vec![vp("/a.txt")],
+                    destination: vp("/dst"),
+                },
+                ConflictPolicy::Ask,
+            ))
+            .expect("submit");
+        assert_eq!(
+            engine.wait(id),
+            Some(JobState::AwaitingDecision),
+            "the first process parks so the journal holds unfinished work"
+        );
+        id
+    };
+
+    let mut wire = Wire::with_reopened_engine(&vfs, provider, dir.path());
+    assert_eq!(wire.state(id), JobState::Queued);
+
+    wire.send(Command::Execute {
+        id: "queue.resume_recovered".into(),
+        args: serde_json::json!({ "job": id.get() }),
+    })
+    .expect("Execute queue.resume_recovered must be accepted");
+    until("the registry-resumed recovered job to park again", || {
+        wire.state(id) == JobState::AwaitingDecision
+    });
+
+    wire.send(Command::ResolveConflict {
+        job: id,
+        decision: ConflictDecision::Overwrite,
+        apply_to_all: false,
+    })
+    .expect("ResolveConflict must be accepted");
+    until("the recovered job to finish after registry resume", || {
+        wire.state(id).is_terminal()
+    });
+    assert_eq!(
+        read(&vfs, "/dst/a.txt"),
+        b"mine",
+        "Execute queue.resume_recovered must have started real work"
+    );
+}
+
+/// command-registry spec (phase-3b): missing job id is a typed argument error
+/// and leaves recovered work idle.
+#[test]
+fn execute_queue_resume_recovered_without_job_id_is_refused() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let vfs = Arc::new(
+        FakeVfs::builder()
+            .dir("/panes")
+            .file_with_content("/a.txt", b"mine".to_vec())
+            .dir("/dst")
+            .file_with_content("/dst/a.txt", b"theirs".to_vec())
+            .build(),
+    );
+    let provider = Arc::clone(&vfs) as Arc<dyn VfsProvider + Send + Sync>;
+
+    let id = {
+        let journal = helm_ops::Journal::open(dir.path().join("queue.jsonl")).expect("journal");
+        let engine =
+            helm_ops::Engine::open(Arc::clone(&provider), journal, |_| {}).expect("engine");
+        let id = engine
+            .submit(helm_ops::JobSpec::new(
+                helm_ops::JobRequest::Copy {
+                    sources: vec![vp("/a.txt")],
+                    destination: vp("/dst"),
+                },
+                ConflictPolicy::Ask,
+            ))
+            .expect("submit");
+        assert_eq!(engine.wait(id), Some(JobState::AwaitingDecision));
+        id
+    };
+
+    let mut wire = Wire::with_reopened_engine(&vfs, provider, dir.path());
+    assert_eq!(wire.state(id), JobState::Queued);
+
+    for bad in [
+        serde_json::Value::Null,
+        serde_json::json!({}),
+        serde_json::json!({ "name": "nope" }),
+    ] {
+        let err = wire
+            .send(Command::Execute {
+                id: "queue.resume_recovered".into(),
+                args: bad.clone(),
+            })
+            .expect_err("missing job id must be refused");
+        assert_eq!(
+            err.kind,
+            ApiErrorKind::InvalidArguments,
+            "refusal must be typed InvalidArguments for {bad}, got {err:?}"
+        );
+        assert_eq!(
+            wire.state(id),
+            JobState::Queued,
+            "a refused Execute must leave the recovered job idle for {bad}"
+        );
+        assert_eq!(
+            read(&vfs, "/dst/a.txt"),
+            b"theirs",
+            "nothing may land after a refused Execute for {bad}"
+        );
+    }
+}
+
+/// `ResumeRecovered` names one job: with two recovered Queued siblings, naming
+/// the higher id must start that job and leave the lower-id sibling idle.
+///
+/// A naive `start_ready()` after validating the id would start the lowest
+/// startable Queued job instead — which this fixture makes distinguishable by
+/// holding the first write so the wrongly-chosen sibling would be the one
+/// observed Running.
+#[test]
+fn resume_recovered_starts_the_named_job_not_a_lower_queued_sibling() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let vfs = Arc::new(
+        FakeVfs::builder()
+            .dir("/panes")
+            .file_with_content("/low.txt", b"low-src".to_vec())
+            .file_with_content("/high.txt", b"high-src".to_vec())
+            .dir("/dst")
+            .build(),
+    );
+
+    let (lower, higher) = {
+        struct Tombstone(Arc<std::sync::atomic::AtomicBool>);
+        impl Drop for Tombstone {
+            fn drop(&mut self) {
+                self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+
+        let (provider, gate) = gated(&vfs, 0);
+        let stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let journal = helm_ops::Journal::open(dir.path().join("queue.jsonl")).expect("journal");
+        let tombstone = Tombstone(Arc::clone(&stopped));
+        let engine = helm_ops::Engine::open(provider, journal, move |_| {
+            let _ = &tombstone;
+        })
+        .expect("engine");
+
+        let lower = engine
+            .submit(helm_ops::JobSpec::new(
+                helm_ops::JobRequest::Copy {
+                    sources: vec![vp("/low.txt")],
+                    destination: vp("/dst"),
+                },
+                ConflictPolicy::Fail,
+            ))
+            .expect("submit lower");
+        until("the lower job to block on its first write", || {
+            gate.arrivals() == 1
+        });
+        assert_eq!(
+            engine.job(lower).map(|j| j.state),
+            Some(JobState::Running),
+            "the lower job must be held mid-write so capacity stays full"
+        );
+
+        let higher = engine
+            .submit(helm_ops::JobSpec::new(
+                helm_ops::JobRequest::Copy {
+                    sources: vec![vp("/high.txt")],
+                    destination: vp("/dst"),
+                },
+                ConflictPolicy::Fail,
+            ))
+            .expect("submit higher");
+        assert!(
+            higher.get() > lower.get(),
+            "the fixture needs a higher id to name; got lower={lower:?} higher={higher:?}"
+        );
+        assert_eq!(
+            engine.job(higher).map(|j| j.state),
+            Some(JobState::Queued),
+            "capacity is full, so the higher job must stay Queued until named"
+        );
+
+        drop(engine);
+        gate.open();
+        until("the first engine's workers to exit", || {
+            stopped.load(std::sync::atomic::Ordering::SeqCst)
+        });
+        (lower, higher)
+    };
+
+    let (provider, gate) = gated(&vfs, 0);
+    let mut wire = Wire::with_reopened_engine(&vfs, provider, dir.path());
+    assert_eq!(wire.state(lower), JobState::Queued);
+    assert_eq!(wire.state(higher), JobState::Queued);
+    assert!(
+        higher.get() > lower.get(),
+        "naming the higher id is what discriminates start_ready from start-this-id"
+    );
+
+    wire.send(Command::ResumeRecovered { job: higher })
+        .expect("ResumeRecovered must accept the named recovered job");
+
+    until("either recovered job to leave Queued", || {
+        wire.state(higher) != JobState::Queued || wire.state(lower) != JobState::Queued
+    });
+    assert_eq!(
+        wire.state(higher),
+        JobState::Running,
+        "ResumeRecovered must start the named job, not a lower-id Queued sibling"
+    );
+    assert_eq!(
+        wire.state(lower),
+        JobState::Queued,
+        "a sibling recovered job must stay Queued until capacity allows or it is also resumed"
+    );
+    assert!(
+        vfs.metadata(&vp("/dst/high.txt")).is_err(),
+        "nothing from the named job may land while its write is held"
+    );
+    assert!(
+        vfs.metadata(&vp("/dst/low.txt")).is_err(),
+        "the unnamed sibling must not have copied"
+    );
+
+    gate.open();
+    until("the named job to finish after the gate opens", || {
+        wire.state(higher).is_terminal()
+    });
+    assert_eq!(
+        read(&vfs, "/dst/high.txt"),
+        b"high-src",
+        "the named job must be the one whose bytes land"
+    );
 }
 
 /// The conflict-policy spec's boundary scenario: the collision is readable as
@@ -557,6 +917,11 @@ fn a_parked_conflict_is_readable_and_resolvable_as_plain_data() {
         .parked_on
         .expect("a parked job says what it hit");
     assert_eq!(parked.target.as_str(), "/dst/a.txt");
+    assert_eq!(
+        parked.source.as_ref().map(|path| path.as_str()),
+        Some("/a.txt"),
+        "a parked conflict must name the colliding source"
+    );
     assert!(
         !parked.existing_is_dir,
         "a file is in the way, not a folder"

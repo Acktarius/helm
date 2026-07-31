@@ -17,6 +17,7 @@
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Arc;
 
+use helm_platform::trash::Trash;
 use helm_vfs::{
     DeleteMode, FileType, RenameOptions, StagingTag, VPath, VfsError, VfsProvider, WriteOptions,
 };
@@ -213,6 +214,10 @@ pub struct ItemContext<'a> {
     /// leaves something recovery can find (see `vfs-write`). `None` for a
     /// caller that will survive to run its own cleanup.
     pub staging_tag: Option<StagingTag>,
+    /// Platform trash port for [`ItemAction::Trash`]. Production injects
+    /// [`helm_platform::trash::OsTrash`]; tests inject
+    /// [`helm_platform::trash::FakeTrash`].
+    pub trash: &'a dyn Trash,
 }
 
 /// Do one item's work.
@@ -228,6 +233,38 @@ pub fn execute(item: &PlanItem, ctx: &ItemContext<'_>) -> Executed {
             },
             Err(err) => Executed::Failed(err),
         },
+        ItemAction::Trash => execute_trash(item, ctx),
+    }
+}
+
+/// Resolve the target to an OS path and invoke the injected trash port.
+///
+/// Never calls [`VfsProvider::delete`]: a refuse / unsupported / IO failure
+/// leaves the path alone; permanent delete stays on the delete job path.
+fn execute_trash(item: &PlanItem, ctx: &ItemContext<'_>) -> Executed {
+    let os_path = match ctx.provider.to_os_path(item.target()) {
+        Ok(path) => path,
+        Err(VfsError::Unsupported { .. }) => {
+            return Executed::Failed(VfsError::Other {
+                message: format!(
+                    "cannot trash {}: path is not on a local filesystem that can \
+                     resolve an OS path; use Shift+Delete for permanent delete",
+                    item.target().display()
+                ),
+            });
+        }
+        Err(err) => return Executed::Failed(err),
+    };
+
+    match ctx.trash.move_to_trash(&os_path) {
+        Ok(()) => Executed::Done {
+            bytes: item.bytes(),
+        },
+        Err(err) => Executed::Failed(VfsError::Other {
+            message: format!(
+                "{err}; use Shift+Delete for permanent delete if trash is unavailable"
+            ),
+        }),
     }
 }
 

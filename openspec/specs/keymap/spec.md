@@ -88,22 +88,14 @@ The default keymap SHALL be covered by a committed snapshot of command ids and t
 - **WHEN** a default binding is changed and the snapshot is updated in the same change
 - **THEN** the snapshot test passes
 
-### Requirement: Delete-to-trash chords stay unbound while trash is unimplemented
-`F8` and `Delete` SHALL remain unbound in the default keymap for as long as the platform layer implements no trash, and SHALL NOT be bound to permanent deletion in the interim. The omission SHALL be recorded as a deliberate contract, with the condition that ends it.
+### Requirement: Delete-to-trash chords bind recoverable delete
+The default keymap SHALL bind `F8` and `Delete` to `file.trash`. Those chords MUST NOT bind to `file.delete_permanent`. Permanent deletion SHALL remain on `Shift+Delete` only.
 
-To every Total Commander user these two keys mean *delete to trash* — recoverable, reflexive, pressed without looking. Binding them to an unrecoverable delete would meet the letter of §7.1's compatibility table and invert its meaning, and it is the one decision in this phase that cannot be taken back after a user has made it.
-
-An unbound chord is honest: it does nothing, and the frontend does not swallow it.
-
-#### Scenario: The delete-to-trash chords resolve to nothing
+#### Scenario: F8 and Delete resolve to trash
 - **WHEN** `F8` and `Delete` are resolved against the default map
-- **THEN** both are unbound
+- **THEN** both name `file.trash`
 
-#### Scenario: Neither is bound to permanent deletion
+#### Scenario: Permanent delete is not on F8 or Delete
 - **WHEN** the default map is enumerated
-- **THEN** the permanent-delete command's only binding is `Shift+Delete`
-
-#### Scenario: The deviation is recorded with its expiry
-- **WHEN** the keymap's documented deviations are consulted
-- **THEN** they state that `F8` and `Delete` are unbound pending trash support, rather than leaving the gap unexplained
+- **THEN** neither `F8` nor `Delete` names `file.delete_permanent`
 
