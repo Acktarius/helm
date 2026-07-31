@@ -32,4 +32,4 @@ Phase 3½ proves P2 with a second real frontend: `helm-tui` must browse and driv
 
 ## Decision record
 
-- **ADR-0026** — Second frontend is in-process `helm-tui` over the same core (terminal keymap variant as data; desktop-parity queue attach; no auto-resume).
+- **ADR-0027** — Second frontend is in-process `helm-tui` over the same core (terminal keymap variant as data; desktop-parity queue attach; no auto-resume).

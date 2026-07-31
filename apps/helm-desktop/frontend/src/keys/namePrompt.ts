@@ -1,15 +1,15 @@
 /**
  * Gate for file commands that need a UI-collected name before Execute.
  *
- * Core's `file.mkdir` / `file.rename` take `NameArgs { name }`. Chord bindings
- * omit the name — the shell must prompt. Copy / move / delete_permanent are
- * selection-based and must not open this prompt.
+ * Core's `file.mkdir` / `file.rename` / `file.create` take `NameArgs { name }`.
+ * Chord bindings omit the name — the shell must prompt. Copy / move /
+ * delete_permanent are selection-based and must not open this prompt.
  *
- * ConflictPolicy::Ask is applied in core for all five file.* handlers; this
- * module never carries a policy field.
+ * Conflict policy stays in core (Ask for mkdir/rename; Fail for create).
+ * This module never carries a policy field.
  */
 
-const NAME_REQUIRING = new Set(["file.mkdir", "file.rename"]);
+const NAME_REQUIRING = new Set(["file.mkdir", "file.rename", "file.create"]);
 
 /** True when the resolved command id must collect a name before Execute. */
 export function requiresNamePrompt(id: string): boolean {
@@ -30,5 +30,12 @@ export function confirmedNameArgs(raw: string): { name: string } | null {
 
 /** Dialog title for a name-requiring command. */
 export function namePromptTitle(commandId: string): string {
-  return commandId === "file.mkdir" ? "New folder" : "Rename";
+  switch (commandId) {
+    case "file.mkdir":
+      return "New folder";
+    case "file.create":
+      return "New file";
+    default:
+      return "Rename";
+  }
 }

@@ -4,7 +4,7 @@
 TBD - created by archiving change phase-3a-ii-operation-engine. Update Purpose after archive.
 ## Requirements
 ### Requirement: File operations are jobs, never blocking calls
-Copy, move, delete, rename and mkdir SHALL be submitted to a queue and executed on worker threads, returning a job identifier immediately. No caller SHALL block for the duration of a filesystem operation.
+Copy, move, delete, rename, mkdir, trash, and create-file SHALL be submitted to a queue and executed on worker threads, returning a job identifier immediately. No caller SHALL block for the duration of a filesystem operation.
 
 `ARCHITECTURE.md` §3 makes this a budget, not a preference: "the UI must never block on I/O". A blocking copy call is a frozen pane the first time a network mount is slow, and no amount of care at the call site fixes it afterwards.
 
@@ -145,4 +145,15 @@ A recursive copy SHALL create each destination directory before writing entries 
 #### Scenario: A nested tree deletes in a valid order
 - **WHEN** a populated tree is deleted
 - **THEN** the tree is gone and no step attempted to remove a directory that still held entries
+
+### Requirement: Create-file publishes an empty file through VFS
+The operation engine SHALL accept a create-file job naming one target path. Execution MUST publish an empty regular file through `VfsProvider::write` (or an equivalent VFS create that yields a zero-byte file) and MUST NOT call platform filesystem APIs outside the provider. If the path already exists, the item MUST fail without replacing the occupant when the job uses `ConflictPolicy::Fail`.
+
+#### Scenario: Empty file appears after a clean create
+- **WHEN** a create-file job targets a missing path under Fail policy
+- **THEN** the job completes and the path exists as a zero-byte file
+
+#### Scenario: Existing path fails without replacement
+- **WHEN** a create-file job targets a path that already exists under Fail policy
+- **THEN** the item fails, the existing content is unchanged, and no staging artefact remains
 

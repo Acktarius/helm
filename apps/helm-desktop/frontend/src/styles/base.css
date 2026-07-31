@@ -176,8 +176,8 @@ body {
 }
 
 .row--cursor {
-  outline: 1px solid var(--cursor-outline);
-  outline-offset: -1px;
+  outline: 2px solid var(--cursor-outline);
+  outline-offset: -2px;
 }
 
 .panel__error {

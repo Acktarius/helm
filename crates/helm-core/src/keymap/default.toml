@@ -241,6 +241,10 @@ chord = "F7"
 command = "file.mkdir"
 
 [[binding]]
+chord = "Shift+F4"
+command = "file.create"
+
+[[binding]]
 chord = "F8"
 command = "file.trash"
 

@@ -2,19 +2,27 @@ import { describe, expect, it } from "vitest";
 
 import {
   confirmedNameArgs,
+  namePromptTitle,
   requiresNamePrompt,
 } from "./namePrompt";
 
 describe("name prompt gate", () => {
-  it("requires a name before dispatching mkdir and rename", () => {
+  it("requires a name before dispatching mkdir, rename, and create", () => {
     expect(requiresNamePrompt("file.mkdir")).toBe(true);
     expect(requiresNamePrompt("file.rename")).toBe(true);
+    expect(requiresNamePrompt("file.create")).toBe(true);
   });
 
   it("does not require a name for copy, move, or permanent delete", () => {
     expect(requiresNamePrompt("file.copy")).toBe(false);
     expect(requiresNamePrompt("file.move")).toBe(false);
     expect(requiresNamePrompt("file.delete_permanent")).toBe(false);
+  });
+
+  it("titles mkdir / create / rename distinctly", () => {
+    expect(namePromptTitle("file.mkdir")).toBe("New folder");
+    expect(namePromptTitle("file.create")).toBe("New file");
+    expect(namePromptTitle("file.rename")).toBe("Rename");
   });
 
   it("builds Execute args from a confirmed non-empty name", () => {
@@ -28,11 +36,11 @@ describe("name prompt gate", () => {
   });
 
   /**
-   * ConflictPolicy::Ask is applied in core for all five file.* commands
-   * (workspace/commands.rs). The frontend must not invent a policy field —
-   * mkdir/rename Execute carries `{ name }` only.
+   * ConflictPolicy for mkdir/rename is Ask in core; file.create uses Fail
+   * (design exception). The frontend must not invent a policy field —
+   * name-prompt Execute carries `{ name }` only.
    */
-  it("supplies only { name } on submit — Ask policy stays in core", () => {
+  it("supplies only { name } on submit — policy stays in core", () => {
     const args = confirmedNameArgs("docs");
     expect(args).toEqual({ name: "docs" });
     expect(Object.keys(args!)).toEqual(["name"]);

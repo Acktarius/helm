@@ -728,6 +728,11 @@ fn every_request_kind_survives_a_reopen_as_itself() {
         JobRequest::Mkdir {
             path: vp("/dst/made"),
         },
+        // Create-file publishes an empty file via VFS write; journal still
+        // round-trips the request shape regardless of execute outcome.
+        JobRequest::CreateFile {
+            path: vp("/dst/new.txt"),
+        },
         // Trash execute resolves via the platform port (task 2.2); with FakeVfs
         // there is no OS path, so the item fails closed. The journal still
         // round-trips the request shape. Target must exist for the scan.

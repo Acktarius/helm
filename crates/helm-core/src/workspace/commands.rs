@@ -20,7 +20,8 @@
 //! Phase 3A-ii added the file operations, wired by [`attach_file_handlers`]
 //! rather than in the block below because each one turns pane state into a
 //! list of paths before it submits: `file.copy`, `file.move`,
-//! `file.rename`, `file.mkdir`, `file.trash`, `file.delete_permanent` — 6 ids.
+//! `file.rename`, `file.mkdir`, `file.create`, `file.trash`,
+//! `file.delete_permanent` — 7 ids.
 //! Phase 3B adds `queue.resume_recovered` beside them (job-id arg, unbound).
 //!
 //! # Deliberately left unwired (fail closed)
@@ -30,9 +31,9 @@
 //!   stub-with-success this project's runtime-integrity rule forbids.
 //! - `palette.open` — the command palette itself is a frontend concern.
 //!
-//! 30 + 6 file + 1 queue-control wired + 3 explicitly deferred above
-//! (`drive_menu` + `history_list` + `palette.open`) accounts for all 40
-//! catalog entries.
+//! 30 + 7 file + 1 queue-control wired + 3 explicitly deferred above
+//! (`drive_menu` + `history_list` + `palette.open`) accounts
+//! for all 41 catalog entries.
 //!
 //! # `view.sort`'s direction (Task 5.10 follow-up)
 //! [`crate::SortArgs::direction`] is `Option`-al: an explicit direction is
@@ -80,10 +81,12 @@ pub fn build_registry() -> Result<Registry<Workspace>> {
 /// knows nothing about panes; this is the layer that turns "what the user was
 /// looking at" into "these files".
 ///
-/// All six submit with [`ConflictPolicy::Ask`]. A keystroke has no place to
+/// Most submit with [`ConflictPolicy::Ask`]: a keystroke has no place to
 /// carry a policy, and an interactive frontend is exactly the caller that can
-/// answer a parked job. A non-interactive caller uses `Command::SubmitJob`,
-/// which states its own policy.
+/// answer a parked job. **Exception — `file.create`:** submits
+/// [`ConflictPolicy::Fail`] so an existing name never opens the conflict
+/// card (queue-ui / design exception). A non-interactive caller uses
+/// `Command::SubmitJob`, which states its own policy.
 fn attach_file_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
     registry.attach_handler::<NoArgs, _>(CommandId::new("file.copy"), |ws, NoArgs| {
         let request = helm_ops::JobRequest::Copy {
@@ -130,6 +133,17 @@ fn attach_file_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
             let mut path = ws.active_tab_path();
             path.push(VfsName::from(args.name.as_str()));
             ws.submit_job(helm_ops::JobRequest::Mkdir { path })
+        },
+    )?;
+    registry.attach_handler::<NameArgs, _>(
+        CommandId::new("file.create"),
+        |ws, args: NameArgs| {
+            let mut path = ws.active_tab_path();
+            path.push(VfsName::from(args.name.as_str()));
+            ws.submit_job_with_policy(
+                helm_ops::JobRequest::CreateFile { path },
+                helm_ops::ConflictPolicy::Fail,
+            )
         },
     )?;
     registry.attach_handler::<JobIdArgs, _>(
@@ -307,12 +321,13 @@ impl Workspace {
             .clone()
     }
 
-    /// Hand a request to the attached queue.
+    /// Hand a request to the attached queue under [`ConflictPolicy::Ask`].
     ///
-    /// [`ConflictPolicy::Ask`] because a keystroke carries no policy and an
-    /// interactive frontend is exactly the caller that can answer a parked
-    /// job. A caller that cannot answer uses `Command::SubmitJob` and states
-    /// its own.
+    /// Ask is the default for keystroke file ops: a keystroke carries no
+    /// policy and an interactive frontend is exactly the caller that can
+    /// answer a parked job. Callers that need a different policy use
+    /// [`Self::submit_job_with_policy`] (`file.create` → Fail). A caller that
+    /// cannot answer uses `Command::SubmitJob` and states its own.
     ///
     /// Failures are mapped by [`crate::dispatch::from_ops`], the same function
     /// `Command::SubmitJob` uses, so a refused copy looks the same whether it
@@ -320,12 +335,21 @@ impl Workspace {
     /// failure stays `ApiErrorKind::Vfs` with its path, rather than being
     /// flattened into a stringly `Ops`.
     pub(crate) fn submit_job(&mut self, request: helm_ops::JobRequest) -> Result<()> {
+        self.submit_job_with_policy(request, helm_ops::ConflictPolicy::Ask)
+    }
+
+    /// Hand a request to the attached queue under an explicit conflict policy.
+    ///
+    /// Used by `file.create` (`ConflictPolicy::Fail`). Other keystroke file
+    /// ops go through [`Self::submit_job`] (Ask).
+    pub(crate) fn submit_job_with_policy(
+        &mut self,
+        request: helm_ops::JobRequest,
+        conflict: helm_ops::ConflictPolicy,
+    ) -> Result<()> {
         let engine = self.engine().ok_or(CoreError::NoEngine)?;
         engine
-            .submit(helm_ops::JobSpec::new(
-                request,
-                helm_ops::ConflictPolicy::Ask,
-            ))
+            .submit(helm_ops::JobSpec::new(request, conflict))
             .map(|_| ())
             .map_err(crate::dispatch::from_ops)
     }

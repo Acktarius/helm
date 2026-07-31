@@ -21,7 +21,7 @@ import { createEffect, createSignal, For, on, onMount, Show } from "solid-js";
 import { query } from "../api";
 import { recordRoundtrip, registerPanel } from "../instrument";
 import type { QueryResult, Row, WindowResult } from "../generated/api";
-import { needsRefetch, placeRows, windowFor, type WindowRequest } from "./window";
+import { needsRefetch, placeRows, scrollTopToRevealCursor, windowFor, type WindowRequest } from "./window";
 
 /** Row height in CSS pixels — must match the `--row-height` token. */
 const ROW_HEIGHT = 22;
@@ -126,6 +126,25 @@ export function FilePanel(props: FilePanelProps) {
     on(
       () => [props.tab, props.revision, props.total],
       () => void fetchWindow(true),
+    ),
+  );
+
+  // Keep the core-reported cursor on screen. Adjust scrollTop only when the
+  // cursor leaves the viewport; then fetch if the held window no longer covers.
+  createEffect(
+    on(
+      () => window_()?.cursor_index,
+      (cursorIndex) => {
+        if (cursorIndex == null || scroller == null) {
+          return;
+        }
+        const viewport = currentViewport();
+        const next = scrollTopToRevealCursor(cursorIndex, viewport, props.total);
+        if (next !== viewport.scrollTopPx) {
+          scroller.scrollTop = next;
+          void fetchWindow();
+        }
+      },
     ),
   );
 

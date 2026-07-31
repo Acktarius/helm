@@ -1,0 +1,25 @@
+{
+  "change": "phase-3d-shift-f4-new-file",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "create-command-is-registered",
+      "cmd": "cargo run -q -p helm-cli -- commands list 2>/dev/null | tee /tmp/e2e-3d-reg.txt; rg -q '^file\\.create\\b' /tmp/e2e-3d-reg.txt && echo CREATE_REGISTERED",
+      "expect": "CREATE_REGISTERED",
+      "timeoutMs": 600000
+    },
+    {
+      "name": "shift-f4-binds-create",
+      "cmd": "cargo run -q -p helm-cli -- keymap resolve Shift+F4 2>/dev/null | tee /tmp/e2e-3d-sf4.txt; rg -q '^file\\.create$' /tmp/e2e-3d-sf4.txt && echo CREATE_BOUND",
+      "expect": "CREATE_BOUND",
+      "timeoutMs": 120000
+    },
+    {
+      "name": "cli-new-file-settles",
+      "comment": "Settle coverage is a helm-cli lib or integration test asserting zero-byte create + collide fail.",
+      "cmd": "cargo test -p helm-cli new_file -- --nocapture 2>&1 | tee /tmp/e2e-3d-new-file.txt; rg -q 'test result: ok' /tmp/e2e-3d-new-file.txt && ! rg -q 'FAILED' /tmp/e2e-3d-new-file.txt && echo CREATE_CLI_OK",
+      "expect": "CREATE_CLI_OK",
+      "timeoutMs": 600000
+    }
+  ]
+}

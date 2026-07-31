@@ -180,6 +180,17 @@ describe("name-requiring file commands", () => {
     expect(executeMock).not.toHaveBeenCalled();
   });
 
+  it("returns needsName for file.create without executing", async () => {
+    resolves({ Command: { id: "file.create", args: {} } });
+    const resolver = new ChordResolver();
+
+    const outcome = await resolver.feed(press("F4", { shiftKey: true }));
+
+    expect(outcome).toEqual({ kind: "needsName", id: "file.create" });
+    expect(executeMock).not.toHaveBeenCalled();
+    expect(resolver.sequence).toEqual([]);
+  });
+
   it("executes file.copy immediately without a name prompt", async () => {
     resolves({ Command: { id: "file.copy", args: {} } });
     const resolver = new ChordResolver();

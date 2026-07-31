@@ -54,9 +54,11 @@ The panel SHALL render cursor position and per-entry selection from the state co
 - **THEN** the cursor still marks the same entry, as core reports it
 
 ### Requirement: The panel dispatches implemented file operations
-The file panel SHALL dispatch copy, move, rename, make-directory, permanent-delete, and trash commands through the shell bridge to the attached operation engine.
+The file panel SHALL dispatch copy, move, rename, make-directory, create-file, permanent-delete, and trash commands through the shell bridge to the attached operation engine.
 
-The reachable desktop bindings SHALL be F5 for copy, F6 for move, Shift+F6 for rename, F7 for make-directory, F8 and Delete for trash, and Shift+Delete for permanent delete.
+The reachable desktop bindings SHALL be F5 for copy, F6 for move, Shift+F6 for rename, F7 for make-directory, Shift+F4 for create-file, F8 and Delete for trash, and Shift+Delete for permanent delete.
+
+Create-file SHALL collect a name through the same name-prompt path as make-directory before dispatch.
 
 #### Scenario: A write binding submits work
 - **WHEN** a valid file-operation binding is pressed while the engine is attached
@@ -69,6 +71,10 @@ The reachable desktop bindings SHALL be F5 for copy, F6 for move, Shift+F6 for r
 #### Scenario: Permanent delete remains Shift+Delete
 - **WHEN** Shift+Delete is pressed
 - **THEN** `file.delete_permanent` is dispatched
+
+#### Scenario: Shift+F4 prompts then creates
+- **WHEN** Shift+F4 is pressed, a name is supplied, and the engine is attached
+- **THEN** `file.create` submits a create-file job for that name under the active pane path
 
 ### Requirement: The shell consumes events by subscription, not by polling
 The shell SHALL obtain its events through an owned subscription that it pumps on its own thread, and SHALL NOT poll the workspace on a timer to drain them.
@@ -86,4 +92,22 @@ The polling loop it previously ran existed only because the event channel could 
 #### Scenario: Events and commands do not block each other
 - **WHEN** the shell is waiting for its next event
 - **THEN** a command or query dispatched from the UI still runs without waiting for an event to arrive
+
+### Requirement: The panel keeps the cursor in view
+When the core-reported cursor index moves outside the visible viewport, the file panel SHALL adjust its scroll position so that cursor row is visible (reveal), without inventing a local cursor. Scrolling that stays within the already-visible range MUST NOT force a jump.
+
+#### Scenario: Cursor below the viewport scrolls down
+- **WHEN** the cursor index advances past the last fully visible row
+- **THEN** the scroller's scrollTop increases so that row is within the viewport
+
+#### Scenario: Cursor already visible leaves scrollTop alone
+- **WHEN** the cursor moves between two rows that are both fully visible
+- **THEN** scrollTop is unchanged by that cursor move
+
+### Requirement: Cursor-only updates do not remount the panel from a workspace refetch
+Moving the cursor or toggling selection SHALL update the rendered window without requiring a full workspace resource remount. Path-changing and listing-mutating commands MAY still refresh the workspace snapshot.
+
+#### Scenario: Arrow-key cursor move refreshes rows without remounting the shell layout
+- **WHEN** the user presses Down and core advances the cursor
+- **THEN** the panel shows the new cursor row and does not recreate the pane chrome solely to apply that update
 

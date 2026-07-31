@@ -1,4 +1,4 @@
-# 0026. Second frontend is in-process helm-tui over the same core
+# 0027. Second frontend is in-process helm-tui over the same core
 
 - **Status**: Accepted
 - **Date**: 2026-07-31

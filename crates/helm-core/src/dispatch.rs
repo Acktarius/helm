@@ -582,6 +582,9 @@ fn to_job_request(submission: JobSubmission) -> Result<helm_ops::JobRequest> {
         JobSubmission::Mkdir { path } => helm_ops::JobRequest::Mkdir {
             path: VPath::parse(path.as_str())?,
         },
+        JobSubmission::CreateFile { path } => helm_ops::JobRequest::CreateFile {
+            path: VPath::parse(path.as_str())?,
+        },
     })
 }
 
@@ -1497,6 +1500,22 @@ mod dispatch_tests {
                 );
             }
             other => panic!("expected Trash, got {other:?}"),
+        }
+    }
+
+    /// Wire `JobSubmission::CreateFile` becomes engine `JobRequest::CreateFile`.
+    #[test]
+    fn create_file_submission_maps_to_a_create_file_request() {
+        let request = to_job_request(JobSubmission::CreateFile {
+            path: helm_api::VPathRepr::from("/pane/new.txt"),
+        })
+        .expect("valid path must map");
+        assert_eq!(request.verb(), "create-file");
+        match request {
+            helm_ops::JobRequest::CreateFile { path } => {
+                assert_eq!(path.display(), "/pane/new.txt");
+            }
+            other => panic!("expected CreateFile, got {other:?}"),
         }
     }
 

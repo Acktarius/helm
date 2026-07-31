@@ -280,7 +280,7 @@ impl Panel {
 /// that category (today: `queue.resume_recovered`) are excluded: they name an
 /// existing job rather than submitting a new file operation, and the loops
 /// below assert submit-and-complete semantics that do not apply to them.
-/// Deriving the set from `file.*` under `Category::File` means a sixth file
+/// Deriving the set from `file.*` under `Category::File` means a new file
 /// command registered tomorrow is dispatched by the loops below without anyone
 /// remembering to come back here.
 /// The non-vacuity guard lives here rather than in the callers, because every
@@ -491,6 +491,76 @@ fn mkdir_creates_the_directory_in_the_active_pane() {
         names(&panel.vfs, RIGHT),
         set(&["delta.dat"]),
         "the directory belongs to the active pane, not the other one"
+    );
+}
+
+/// `Shift+F4` creates an empty file beside the active pane's listing — named
+/// by the argument, placed by the pane (mkdir-shaped; file not directory).
+#[test]
+fn create_creates_an_empty_file_in_the_active_pane() {
+    let mut panel = Panel::open();
+
+    panel
+        .exec("file.create", json!({ "name": "fresh.txt" }))
+        .expect("file.create must dispatch");
+    panel.one_completed_job("create-file");
+
+    assert_eq!(
+        names(&panel.vfs, LEFT),
+        set(&[
+            "alpha.txt",
+            "beta.txt",
+            "gamma.log",
+            NESTED,
+            "fresh.txt"
+        ])
+    );
+    let meta = panel
+        .vfs
+        .metadata(&vp("/left/fresh.txt"))
+        .expect("the new entry must exist");
+    assert!(
+        !meta.is_dir(),
+        "create must publish a file, not a directory of that name"
+    );
+    assert_eq!(
+        read(&panel.vfs, "/left/fresh.txt"),
+        Vec::<u8>::new(),
+        "create must publish zero bytes"
+    );
+    assert_eq!(
+        names(&panel.vfs, RIGHT),
+        set(&["delta.dat"]),
+        "the file belongs to the active pane, not the other one"
+    );
+}
+
+/// Desktop create-file submits under `ConflictPolicy::Fail`: an occupied name
+/// ends the job with errors and leaves the occupant untouched — never parks
+/// on `AwaitingDecision` the way Ask would.
+#[test]
+fn create_refuses_an_occupied_name_under_fail_without_replacing() {
+    let mut panel = Panel::open();
+    let before = read(&panel.vfs, "/left/alpha.txt");
+
+    panel
+        .exec("file.create", json!({ "name": "alpha.txt" }))
+        .expect("file.create must dispatch even when the name is taken");
+    let jobs = panel.settle();
+    assert_eq!(jobs.len(), 1, "create must submit exactly one job, got {jobs:?}");
+    let job = &jobs[0];
+    assert_eq!(job.verb, "create-file");
+    assert_eq!(
+        job.state,
+        JobState::CompletedWithErrors,
+        "Fail policy must refuse the collision without opening Ask \
+         (AwaitingDecision); got {:?}",
+        job.state
+    );
+    assert_eq!(
+        read(&panel.vfs, "/left/alpha.txt"),
+        before,
+        "Fail refusal must leave the occupant byte-identical"
     );
 }
 
@@ -761,7 +831,7 @@ fn trash_removes_exactly_the_chosen_entries_via_fake_trash() {
 #[test]
 fn no_file_operation_command_lacks_an_implementation() {
     let ids = file_operation_ids();
-    // The six the scenario names, checked against the DERIVED set: this is a
+    // The seven the scenario names, checked against the DERIVED set: this is a
     // non-vacuity guard on the `Category::File` filter, not the list the loop
     // iterates.
     for expected in [
@@ -769,6 +839,7 @@ fn no_file_operation_command_lacks_an_implementation() {
         "file.move",
         "file.rename",
         "file.mkdir",
+        "file.create",
         "file.delete_permanent",
         "file.trash",
     ] {
@@ -886,9 +957,9 @@ fn bad_arguments_are_refused_with_a_typed_error_and_submit_nothing() {
 fn a_dispatch_with_nothing_chosen_is_refused_and_queues_nothing() {
     let mut panel = Panel::open();
 
-    // `file.mkdir` is deliberately absent: its target comes from its argument,
-    // not from the pane's selection, so it has nothing to refuse. That
-    // exclusion is checked at the bottom rather than assumed.
+    // `file.mkdir` / `file.create` are deliberately absent: their target comes
+    // from the argument, not from the pane's selection, so they have nothing
+    // to refuse. That exclusion is checked at the bottom rather than assumed.
     for (id, args) in [
         ("file.copy", Value::Null),
         ("file.move", Value::Null),
@@ -916,11 +987,21 @@ fn a_dispatch_with_nothing_chosen_is_refused_and_queues_nothing() {
         "and nothing moved on the filesystem either"
     );
 
-    // The exclusion, made real: `file.mkdir` on the very same workspace — same
-    // empty selection, same absent cursor — succeeds.
+    // The exclusion, made real: `file.mkdir` / `file.create` on the very same
+    // workspace — same empty selection, same absent cursor — succeed.
     panel
         .exec("file.mkdir", json!({ "name": "made" }))
         .expect("file.mkdir takes its target from its argument, not the selection");
     panel.one_completed_job("mkdir");
     assert!(names(&panel.vfs, LEFT).contains("made"));
+
+    panel
+        .exec("file.create", json!({ "name": "fresh.txt" }))
+        .expect("file.create takes its target from its argument, not the selection");
+    let jobs = panel.settle();
+    assert!(
+        jobs.iter().any(|j| j.verb == "create-file" && j.state == JobState::Completed),
+        "file.create must complete a create-file job, got {jobs:?}"
+    );
+    assert!(names(&panel.vfs, LEFT).contains("fresh.txt"));
 }

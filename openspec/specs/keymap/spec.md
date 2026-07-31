@@ -57,7 +57,7 @@ The keymap system SHALL support layering a variant map over a base map, where th
 ### Requirement: Total Commander default map ships as the default
 The shipped default keymap SHALL implement the Total Commander bindings for the navigation and selection commands, together with the documented deviations for quick filter and the command palette.
 
-It SHALL additionally bind the file operations the engine backs, at the chords `ARCHITECTURE.md` §7.1 names: `F5` copy, `F6` move, `Shift+F6` rename in place, `F7` new directory, and `Shift+Delete` permanent delete.
+It SHALL additionally bind the file operations the engine backs, at the chords `ARCHITECTURE.md` §7.1 names: `F5` copy, `F6` move, `Shift+F6` rename in place, `F7` new directory, `Shift+F4` create new file, and `Shift+Delete` permanent delete.
 
 The permanent-delete chord SHALL be spelled `Shift+Delete`. §7.1 writes it informally as `Shift+Del`, and the chord grammar names that key `Delete`; the short form is rejected as an unrecognised key name and the binding would fail to load rather than fail loudly.
 
@@ -70,7 +70,7 @@ The permanent-delete chord SHALL be spelled `Shift+Delete`. §7.1 writes it info
 - **THEN** each yields its corresponding selection command
 
 #### Scenario: TC file operation bindings resolve
-- **WHEN** `F5`, `F6`, `Shift+F6`, `F7`, and `Shift+Delete` are resolved against the default map
+- **WHEN** `F5`, `F6`, `Shift+F6`, `F7`, `Shift+F4`, and `Shift+Delete` are resolved against the default map
 - **THEN** each yields its corresponding file operation command
 
 #### Scenario: The default map loads without an unrecognised chord
@@ -98,6 +98,13 @@ The default keymap SHALL bind `F8` and `Delete` to `file.trash`. Those chords MU
 #### Scenario: Permanent delete is not on F8 or Delete
 - **WHEN** the default map is enumerated
 - **THEN** neither `F8` nor `Delete` names `file.delete_permanent`
+
+### Requirement: Shift+F4 binds create file
+The default keymap SHALL bind `Shift+F4` to `file.create`. That chord MUST NOT bind to an editor or permanent-delete command in this change.
+
+#### Scenario: Shift+F4 resolves to create
+- **WHEN** `Shift+F4` is resolved against the default map
+- **THEN** it yields `file.create`
 
 ### Requirement: A terminal keymap variant ships as data
 `helm-core` SHALL ship a terminal keymap variant that layers over the default Total Commander map, adding or overriding chords that terminals commonly cannot deliver, without redefining the whole base map. F3–F8, Tab, Enter, and Backspace MUST remain bound to their default commands on the layered map.

@@ -1,0 +1,43 @@
+<!-- forge-brief-specs-hash:32aec2d326a986a2 -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Helm — Desktop panel nav polish</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 48rem; margin: 2rem auto; line-height: 1.5; padding: 0 1rem; }
+    h1 { font-size: 1.4rem; }
+    code { background: #f4f4f4; padding: 0.1em 0.35em; }
+    ul { padding-left: 1.2rem; }
+    .meta { color: #555; font-size: 0.9rem; }
+  </style>
+</head>
+<body>
+  <p class="meta">Change <code>desktop-panel-nav-polish</code> · pace brisk</p>
+  <h1>Desktop panel — usable keyboard navigation</h1>
+  <h2>TL;DR</h2>
+  <p>
+    Make arrow-key browsing usable: the list follows the cursor, selection is easier to see,
+    cursor moves stop flashing the whole window, and parent directory stays on Backspace / Ctrl+PgUp.
+  </p>
+  <h2>What you'll get</h2>
+  <ul>
+    <li>Cursor stays on screen while moving with keys</li>
+    <li>Stronger selected-row / cursor contrast</li>
+    <li>Less flicker when only the cursor or selection changes</li>
+    <li>Parent: Backspace or Ctrl+PgUp (documented)</li>
+  </ul>
+  <h2>Out of scope</h2>
+  <ul>
+    <li>60 fps / R9 timing gate</li>
+    <li>Clickable <code>..</code> row</li>
+    <li>Command palette, hotlist, Playwright (2B-ii)</li>
+  </ul>
+  <h2>Work overview</h2>
+  <ul>
+    <li>Scroll-follow + contrast — 3 tasks</li>
+    <li>Refresh path + parent docs — 3 tasks</li>
+    <li>Product loop — 2 tasks</li>
+  </ul>
+</body>
+</html>

@@ -123,7 +123,7 @@ fn write_chords_including_trash_resolve() {
         );
     }
 
-    for chord in ["F5", "F6", "Shift+F6", "F7", "Shift+Delete"] {
+    for chord in ["F5", "F6", "Shift+F6", "F7", "Shift+F4", "Shift+Delete"] {
         assert!(
             matches!(resolve(&state, chord), ChordResolution::Command { .. }),
             "{chord} must resolve in core now that the engine exists"
@@ -171,6 +171,54 @@ fn file_mkdir_submits_a_job_when_the_engine_is_attached() {
         created.is_dir(),
         "the job must create {} on disk",
         created.display()
+    );
+}
+
+/// Positive proof: `file.create` through the shell path submits a job and
+/// publishes an empty file when the engine is attached.
+#[test]
+fn file_create_submits_a_job_when_the_engine_is_attached() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let (state, dir, _queue) = shell_with_queue();
+    assert!(
+        state.writes_available(),
+        "fixture must open with an attached engine"
+    );
+
+    let before = jobs(&state).len();
+    dispatch(
+        &state,
+        Command::Execute {
+            id: "file.create".to_owned(),
+            args: serde_json::json!({ "name": "made-by-shell.txt" }),
+        },
+    )
+    .expect("file.create must reach the engine");
+
+    let after = jobs(&state);
+    assert_eq!(
+        after.len(),
+        before + 1,
+        "file.create must submit exactly one job, got {after:?}"
+    );
+    let id = after.last().expect("new job").id;
+    let info = wait_job_terminal(&state, id);
+    assert_eq!(
+        info.state,
+        JobState::Completed,
+        "create-file must complete cleanly, got {info:?}"
+    );
+
+    let created = dir.path().join("made-by-shell.txt");
+    assert!(
+        created.is_file(),
+        "the job must create {} on disk",
+        created.display()
+    );
+    assert_eq!(
+        std::fs::read(&created).expect("read created file"),
+        Vec::<u8>::new(),
+        "create must publish zero bytes"
     );
 }
 
@@ -234,6 +282,40 @@ fn f7_chord_reaches_the_engine_via_resolved_command() {
     }
     panic!(
         "{} was never created — F7 did not reach the engine",
+        created.display()
+    );
+}
+
+/// Shift+F4 resolves to `file.create` and that path is live — not structurally refused.
+#[test]
+fn shift_f4_chord_reaches_the_engine_via_resolved_command() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let (state, dir, _queue) = shell_with_queue();
+
+    let ChordResolution::Command { id, .. } = resolve(&state, "Shift+F4") else {
+        panic!("Shift+F4 must resolve to file.create");
+    };
+    assert_eq!(id, "file.create");
+
+    dispatch(
+        &state,
+        Command::Execute {
+            id,
+            args: serde_json::json!({ "name": "from-shift-f4.txt" }),
+        },
+    )
+    .expect("resolved Shift+F4 command must dispatch");
+
+    let created = dir.path().join("from-shift-f4.txt");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline {
+        if created.is_file() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!(
+        "{} was never created — Shift+F4 did not reach the engine",
         created.display()
     );
 }

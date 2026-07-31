@@ -234,7 +234,61 @@ pub fn execute(item: &PlanItem, ctx: &ItemContext<'_>) -> Executed {
             Err(err) => Executed::Failed(err),
         },
         ItemAction::Trash => execute_trash(item, ctx),
+        ItemAction::CreateFile => execute_create_file(item, ctx),
     }
+}
+
+/// Publish an empty regular file at the item target through [`VfsProvider::write`].
+///
+/// Collision handling mirrors [`execute_create_dir`]: Fail refuses without
+/// replacing; Overwrite may replace a *file* but never a directory; Skip /
+/// Ask / Rename follow the shared policy table. Desktop create-file submits
+/// with Fail; the other arms keep the runner exhaustive.
+fn execute_create_file(item: &PlanItem, ctx: &ItemContext<'_>) -> Executed {
+    let mut target = item.target().clone();
+
+    if let Some(found) = occupant(ctx.provider, &target) {
+        let occupied_by_directory = matches!(found.existing, FileType::Dir);
+        match resolve(ctx, &target, found) {
+            Resolution::Skip => return Executed::Skipped,
+            Resolution::Park(found) => return Executed::Parked(found),
+            Resolution::Refuse => {
+                return Executed::Failed(VfsError::AlreadyExists {
+                    path: target.display(),
+                });
+            }
+            Resolution::Beside(alternative) => target = alternative,
+            Resolution::Proceed => {
+                // Same position as mkdir: Overwrite may replace a file, never
+                // a directory's contents. `write` already refuses directories
+                // at open; fail loudly here so the policy decision is visible
+                // before a VFS call.
+                if occupied_by_directory {
+                    return Executed::Failed(VfsError::AlreadyExists {
+                        path: target.display(),
+                    });
+                }
+                // An existing file is replaced by a successful empty publish
+                // below — that is what Overwrite asked for.
+            }
+        }
+    }
+
+    match publish_empty_file(ctx, &target) {
+        Ok(()) => Executed::Done { bytes: 0 },
+        Err(err) => Executed::Failed(err),
+    }
+}
+
+/// Open a VFS write, write nothing, and finish — the atomic empty-file publish.
+fn publish_empty_file(ctx: &ItemContext<'_>, target: &VPath) -> Result<(), VfsError> {
+    let writer = ctx.provider.write(
+        target,
+        WriteOptions {
+            staging_tag: ctx.staging_tag.clone(),
+        },
+    )?;
+    writer.finish()
 }
 
 /// Resolve the target to an OS path and invoke the injected trash port.
