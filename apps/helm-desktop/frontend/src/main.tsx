@@ -23,6 +23,7 @@ import {
 } from "./instrument";
 import { NamePrompt } from "./keys/NamePrompt";
 import { confirmedNameArgs } from "./keys/namePrompt";
+import { isCursorOrSelectionOnly } from "./keys/refreshClass";
 import { ChordResolver } from "./keys/resolver";
 import { FilePanel } from "./panel/FilePanel";
 import { ConflictCard } from "./queue/ConflictCard";
@@ -156,11 +157,19 @@ function App() {
     switch (outcome.kind) {
       case "executed":
         setMessage(null);
-        // A command that changed a listing also emits an invalidation, but a
-        // command that only moved the cursor or switched panes does not — so
-        // the snapshot is re-read here rather than waiting for an event that
-        // may never come.
-        void refetch();
+        // Cursor / selection only change marks inside an unchanged directory —
+        // re-query the active tab window instead of remounting both panes via
+        // a full Workspace reload (that was the Up/Down flicker).
+        if (isCursorOrSelectionOnly(outcome.id)) {
+          const ws = workspace();
+          if (ws) {
+            const pane = ws.active_side === "left" ? ws.left : ws.right;
+            setStale(pane.active_tab, (n) => n + 1);
+          }
+        } else {
+          // Path, tabs, file ops, pane switch: snapshot must catch up.
+          void refetch();
+        }
         break;
       case "needsName":
         setMessage(null);

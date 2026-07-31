@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vitest";
 
-import { needsRefetch, OVERSCAN_ROWS, placeRows, visibleRowCount, windowFor } from "./window";
+import {
+  needsRefetch,
+  OVERSCAN_ROWS,
+  placeRows,
+  scrollTopToRevealCursor,
+  visibleRowCount,
+  windowFor,
+} from "./window";
 
 const ROW = 22;
 
@@ -132,5 +139,28 @@ describe("the cursor comes from core", () => {
   /** Index 0 must not be confused with "no cursor" — a classic falsy bug. */
   it("treats a cursor at index zero as a cursor", () => {
     expect(placeRows(rows, 0, 0).find((p) => p.isCursor)?.row).toBe("a");
+  });
+});
+
+describe("scroll follows the cursor", () => {
+  it("leaves scrollTop alone when the cursor is already fully visible", () => {
+    const view = viewport(800, 10 * ROW);
+    // Rows 10..~46 visible; cursor 20 is inside.
+    expect(scrollTopToRevealCursor(20, view, 1000)).toBe(view.scrollTopPx);
+  });
+
+  it("scrolls down when the cursor is below the viewport", () => {
+    const view = viewport(800, 0);
+    const next = scrollTopToRevealCursor(50, view, 1000);
+    expect(next).toBeGreaterThan(view.scrollTopPx);
+    // Cursor row bottom sits at or above the new viewport bottom.
+    expect(50 * ROW + ROW).toBeLessThanOrEqual(next + view.heightPx);
+  });
+
+  it("scrolls up when the cursor is above the viewport", () => {
+    const view = viewport(800, 100 * ROW);
+    const next = scrollTopToRevealCursor(5, view, 1000);
+    expect(next).toBeLessThan(view.scrollTopPx);
+    expect(next).toBe(5 * ROW);
   });
 });

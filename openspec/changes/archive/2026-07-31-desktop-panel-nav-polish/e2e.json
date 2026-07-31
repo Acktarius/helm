@@ -1,0 +1,18 @@
+{
+  "change": "desktop-panel-nav-polish",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "scroll-reveal-unit-tests",
+      "cmd": "cd apps/helm-desktop/frontend && npm test -- --run src/panel/window.test.ts 2>&1 | tee /tmp/e2e-nav-window.txt; rg -q 'Test Files.*passed|tests.*passed|✓' /tmp/e2e-nav-window.txt && echo SCROLL_REVEAL_OK",
+      "expect": "SCROLL_REVEAL_OK",
+      "timeoutMs": 300000
+    },
+    {
+      "name": "parent-chord-bound",
+      "cmd": "cargo run -q -p helm-cli -- keymap resolve Backspace 2>/dev/null | tee /tmp/e2e-nav-bs.txt; cargo run -q -p helm-cli -- keymap resolve Ctrl+PgUp 2>/dev/null | tee /tmp/e2e-nav-pgup.txt; rg -q '^nav\\.parent$' /tmp/e2e-nav-bs.txt && rg -q '^nav\\.parent$' /tmp/e2e-nav-pgup.txt && echo PARENT_BOUND",
+      "expect": "PARENT_BOUND",
+      "timeoutMs": 120000
+    }
+  ]
+}

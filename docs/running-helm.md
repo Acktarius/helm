@@ -467,7 +467,8 @@ Resume / Resolve in the job panel (or `helm-cli queue recover --resume`).
 - A virtualized file list: a 100k-entry directory costs the frontend the same as a 10-entry one
 - Directories first, in their own colour; cursor and selection rendered from core
 - The §7.1 navigation and selection keys — every chord is resolved by `helm-core`, not by the
-  frontend
+  frontend. **Parent directory:** `Backspace` or `Ctrl+PgUp` (there is no clickable `..` row yet)
+- The list scrolls to keep the cursor visible when you move with the keys
 - Live refresh: change a directory underneath and the panel updates without being asked
 - **File operations and the queue UI:** `F5`/`F6`/`Shift+F6`/`F7`/`Shift+F4`/`F8`/`Delete`/`Shift+Delete`
   submit through the attached engine; `F8`/`Delete` trash, `Shift+Delete` deletes permanently,
