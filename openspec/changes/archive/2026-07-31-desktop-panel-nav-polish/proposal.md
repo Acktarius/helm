@@ -28,3 +28,7 @@ _(none)_
 - **Apps:** `apps/helm-desktop/frontend` (FilePanel, window math, main key handler, tokens/CSS).
 - **Tests:** pure scroll-follow unit tests; frontend/resolver regression for parent; optional desktop Rust smoke.
 - **Docs:** light note in `docs/running-helm.md` for Backspace / Ctrl+PgUp.
+
+## Decision record
+
+No ADR — non-architectural change
