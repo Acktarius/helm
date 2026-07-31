@@ -28,3 +28,4 @@ Canonical index of ADRs for this project. See [decisions.md](../decisions.md) fo
 | 0022 | A conflict parks the job as data; the resolution arrives as a command | Accepted | 2026-07-30 |
 | 0023 | The desktop owns queue location and attaches one engine at open | Accepted | 2026-07-30 |
 | 0024 | Recovered jobs show-and-wait; ResumeRecovered arms them | Accepted | 2026-07-30 |
+| 0025 | Recoverable delete is OS trash via platform; never VFS delete | Accepted | 2026-07-31 |

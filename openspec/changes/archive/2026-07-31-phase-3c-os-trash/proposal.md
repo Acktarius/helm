@@ -47,3 +47,7 @@ delete.
 - **Apps:** `helm-cli trash`; desktop inherits F8/Delete via keymap (no new chrome).
 - **Tests:** FakeTrash recoverability; registry/keymap flips; CLI product loop.
 - **Docs:** `docs/running-helm.md`, `docs/MVP-PLAN.md` Phase 3 trash status.
+
+## Decision record
+
+This change is recorded as ADR-0025 (docs/adr/0025-recoverable-delete-is-os-trash-via-platform.md).

@@ -67,17 +67,21 @@ Latency is bounded by the chunk boundary deliberately: interrupting a write mid-
 - **THEN** it proceeds from the fifth item and does not rewrite the first four
 
 ### Requirement: Every operation goes through the VFS
-The engine SHALL perform all filesystem work through `VfsProvider`, and SHALL NOT call platform filesystem APIs directly or branch on which provider it holds.
+The engine SHALL perform permanent filesystem create/read/write/delete/rename work through `VfsProvider`, and SHALL NOT call platform filesystem APIs for those operations or branch on which provider it holds.
 
-This is what makes copying out of an archive into a remote mount the same code path as disk-to-disk, in the phase that adds those providers rather than a rewrite of this one.
+**Exception — trash:** moving a path into the OS trash SHALL go through the `helm-platform` trash port, not through `VfsProvider::delete`. The engine MAY resolve VPaths to OS paths for that call but MUST NOT permanently delete on the trash path.
 
 #### Scenario: The engine runs against an in-memory provider
-- **WHEN** the engine executes jobs against `FakeVfs`
-- **THEN** every operation succeeds through the trait with no real filesystem involved
+- **WHEN** the engine executes non-trash jobs against `FakeVfs`
+- **THEN** every such operation succeeds through the trait with no real filesystem involved
 
-#### Scenario: No provider-specific branching
-- **WHEN** the engine source is inspected
-- **THEN** it contains no branch on concrete provider type and no direct `std::fs` call on an operation path
+#### Scenario: No provider-specific branching for VFS work
+- **WHEN** the engine source is inspected for permanent file operations
+- **THEN** it contains no branch on concrete provider type and no direct `std::fs` call on those operation paths
+
+#### Scenario: Trash does not use VFS delete
+- **WHEN** a trash job item executes
+- **THEN** the platform trash port is invoked and `VfsProvider::delete` is not
 
 ### Requirement: Progress is reported per job and in aggregate
 A job SHALL report items completed against items total and bytes transferred against bytes total, and the queue SHALL report an aggregate across running jobs.

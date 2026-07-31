@@ -72,19 +72,6 @@ The coverage bar is **drivability, not a checklist**: every piece of state a pha
 - **WHEN** a file operation command is dispatched with arguments that do not fit its registered schema
 - **THEN** it is refused with a typed error and no job is submitted
 
-### Requirement: A trash command is absent until trash exists
-No command SHALL be registered for deleting to trash while the platform layer implements no trash. Delete SHALL be available only as an explicitly permanent operation, named so that neither a palette entry nor a keymap binding can be mistaken for the recoverable one.
-
-The command palette enumerates the registry verbatim (`Query::Commands`). A `file.trash` id that quietly performed a permanent delete would be discoverable, plausible, and wrong in the direction that destroys data.
-
-#### Scenario: No trash command is discoverable
-- **WHEN** the registry is enumerated and fuzzy-searched for trash
-- **THEN** no command is offered, rather than one that permanently deletes
-
-#### Scenario: Permanent delete says so in its identity
-- **WHEN** the delete command's id and title are inspected
-- **THEN** both state that the deletion is permanent
-
 ### Requirement: Recovered-job resume has a stable registered command
 The command registry SHALL contain a stable command id for resuming a recovered job. Its argument schema MUST require exactly one opaque job identifier, and dispatch SHALL route to `Command::ResumeRecovered` through the ordinary command path.
 
@@ -105,4 +92,15 @@ The command SHALL be enumerable for frontend discovery but MAY remain unbound by
 #### Scenario: No default chord is required
 - **WHEN** the recovered-resume registry entry has no key binding
 - **THEN** enumeration reports it as unbound and the job panel can still invoke it by id
+
+### Requirement: Trash is a registered recoverable-delete command
+The command registry SHALL contain a stable `file.trash` command that submits a trash job for the current selection. Its identity (id and title) MUST NOT claim the deletion is permanent.
+
+#### Scenario: Trash is discoverable
+- **WHEN** the registry is enumerated and searched for trash
+- **THEN** `file.trash` is offered
+
+#### Scenario: Permanent delete remains explicitly permanent
+- **WHEN** `file.delete_permanent` is inspected
+- **THEN** its id and title still state that the deletion is permanent
 

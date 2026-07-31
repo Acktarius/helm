@@ -113,12 +113,13 @@ The desktop frontend SHALL treat `JobUpdated` as invalidation. On receipt it SHA
 - **THEN** job queries are invalidated and list-window queries are not invalidated by that event
 
 ### Requirement: Desktop file operations use Ask
-The desktop SHALL submit copy, move, rename, make-directory, and permanent-delete jobs with `ConflictPolicy::Ask`. It MUST NOT silently substitute Overwrite, Skip, Rename, or Fail as the desktop default.
+Desktop-submitted copy, move, rename, make-directory, permanent-delete, and trash jobs that collide or need conflict policy SHALL use `ConflictPolicy::Ask` where the operation engine applies conflict policy. Trash items that cannot be accepted by the OS trash fail as item errors rather than conflict parks.
 
-#### Scenario: A desktop collision parks
-- **WHEN** a desktop-submitted file operation meets an existing destination
-- **THEN** the job enters `AwaitingDecision` without modifying that destination
+#### Scenario: A copy still parks under Ask
+- **WHEN** the desktop submits a copy that hits an unpredicted collision
+- **THEN** the job reaches `AwaitingDecision` and the hybrid conflict card can open
 
-#### Scenario: Permanent delete does not imply trash
-- **WHEN** the desktop exposes destructive deletion in this phase
-- **THEN** only the explicitly permanent command is reachable through Shift+Delete, while F8 and Delete remain unbound
+#### Scenario: Trash refusal is an item failure
+- **WHEN** the desktop submits trash for a path the platform refuses
+- **THEN** the job records a failure for that path and does not open a conflict card for it
+
