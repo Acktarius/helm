@@ -1,0 +1,15 @@
+{
+  "change": "phase-3-5-helm-tui-skeleton",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "helm-tui skeleton (browse + F5-F8 + terminal keymap)",
+      "library": "apps/helm-tui + helm-core terminal keymap variant",
+      "runtimeOwner": "helm-tui binary (in-process Workspace/engine)",
+      "writes": "file ops via attached helm-ops engine / OS trash as today",
+      "reads": "ListWindow / Workspace queries",
+      "uiConsumer": "ratatui dual panes + name/conflict overlays",
+      "evidence": "e2e terminal-variant-keeps-f8; tui f5_copy_settles + mkdir settle; unit keymap layer tests"
+    }
+  ]
+}

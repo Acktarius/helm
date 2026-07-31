@@ -170,13 +170,13 @@ is far more expensive to discover late.
 
 **Exit:** full F5/F6/F7/F8 workflows via UI *and* `helm-cli`; entire fault-injection matrix (ENOSPC, EACCES, torn writes, mid-job kill) green; copy throughput budget green.
 
-#### Phase 3½ — `helm-tui` skeleton (1–2 weeks, can run in parallel)
+#### Phase 3½ — `helm-tui` skeleton (1–2 weeks, can run in parallel) — **done (2026-07-31)**
 
 The second frontend starts here, deliberately minimal: dual-pane browsing, TC navigation and selection, F5/F6/F7/F8 driving the Phase-3 operation queue — rendered with ratatui, consuming core in-process, using the terminal keymap variant. No viewer, no config UI, no polish.
 
 This is cheap *because* of P2 — panes, cursor, selection, sorting, and the queue all live in core; the TUI only renders windows of rows and forwards keys — and that is exactly the point: it is the living proof that the frontend is genuinely swappable, and it becomes a daily debugging tool (run Helm over ssh against the real core on any box). If the skeleton is *not* cheap to build, that is a P2 violation to fix in core, caught months before it calcifies.
 
-**Exit:** browse + copy/move/delete on a remote server over plain ssh; every capability shared with the desktop frontend exercised through identical core code paths.
+**Exit:** browse + copy/move/delete on a remote server over plain ssh; every capability shared with the desktop frontend exercised through identical core code paths. **Delivered:** dual-pane ratatui shell, terminal keymap variant, F5/F7 settle tests, name prompt, conflict banner; job panel/progress strip deferred.
 
 ### Phase 4 — Archives as directories (2–3 weeks)
 

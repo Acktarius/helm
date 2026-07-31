@@ -1,0 +1,162 @@
+//! ShellState attaches one operation engine at open — same policy as desktop.
+//!
+//! Path policy lives in `queue_dir.rs`; this file proves attach, browse-on-failure,
+//! and write-availability claims.
+
+#![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
+
+use std::path::Path;
+use std::sync::Mutex;
+
+use helm_api::{Query, QueryResult};
+use helm_tui::queue_dir::QUEUE_DIR_ENV;
+use helm_tui::ShellState;
+use tempfile::TempDir;
+
+/// Env mutations are process-global; serialize every test in this file.
+static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+fn restore(key: &str, previous: Option<std::ffi::OsString>) {
+    match previous {
+        Some(value) => std::env::set_var(key, value),
+        None => std::env::remove_var(key),
+    }
+}
+
+fn workspace_fixture() -> TempDir {
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(dir.path().join("a.txt"), b"a").expect("write");
+    dir
+}
+
+fn open_with_queue(root: &Path, queue: &Path) -> ShellState {
+    let previous = std::env::var_os(QUEUE_DIR_ENV);
+    std::env::set_var(QUEUE_DIR_ENV, queue);
+    let state = ShellState::open(root).expect("shell must open");
+    restore(QUEUE_DIR_ENV, previous);
+    state
+}
+
+/// Scenario: open against a fixture dir — both panes live, writes when queue works.
+#[test]
+fn open_gives_dual_pane_workspace_and_claims_writes() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let fixture = workspace_fixture();
+    let queue = tempfile::tempdir().expect("queue");
+
+    let state = open_with_queue(fixture.path(), queue.path());
+
+    let snapshot = state.with_workspace(|ws, reg, km| {
+        helm_core::handle_query(Some(ws), reg, km, Query::Workspace).expect("query")
+    });
+    match snapshot {
+        QueryResult::Workspace(ws) => {
+            assert!(!ws.left.tabs.is_empty(), "left pane must open with a tab");
+            assert!(!ws.right.tabs.is_empty(), "right pane must open with a tab");
+            assert!(
+                ws.left.tabs.iter().any(|tab| tab.tab == ws.left.active_tab),
+                "active left tab must belong to the pane"
+            );
+            assert!(
+                ws.right
+                    .tabs
+                    .iter()
+                    .any(|tab| tab.tab == ws.right.active_tab),
+                "active right tab must belong to the pane"
+            );
+        }
+        other => panic!("expected workspace snapshot, got {other:?}"),
+    }
+
+    assert!(
+        state.queue_error().is_none(),
+        "writable queue must not surface an error, got {:?}",
+        state.queue_error()
+    );
+    assert_eq!(
+        state.queue_dir().map(Path::to_path_buf),
+        Some(queue.path().to_path_buf())
+    );
+    assert!(
+        state.writes_available(),
+        "writes must be available once the engine is attached"
+    );
+}
+
+/// Scenario: journal open failure leaves navigation up and does not claim writes.
+#[test]
+fn failed_attach_leaves_navigation_without_write_claim() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let fixture = workspace_fixture();
+    let queue = tempfile::tempdir().expect("queue");
+    let blocking = queue.path().join("queue.jsonl");
+    std::fs::create_dir_all(&blocking).expect("block journal path");
+
+    let state = open_with_queue(fixture.path(), queue.path());
+
+    let snapshot = state.with_workspace(|ws, reg, km| {
+        helm_core::handle_query(Some(ws), reg, km, Query::Workspace).expect("query")
+    });
+    match snapshot {
+        QueryResult::Workspace(ws) => {
+            assert!(!ws.left.tabs.is_empty(), "navigation must remain");
+            assert!(!ws.right.tabs.is_empty(), "navigation must remain");
+        }
+        other => panic!("expected workspace snapshot, got {other:?}"),
+    }
+
+    let err = state
+        .queue_error()
+        .expect("attach failure must surface an actionable queue error");
+    assert!(
+        err.contains("queue.jsonl") || err.contains(&blocking.display().to_string()),
+        "error must identify the journal path, got: {err}"
+    );
+    assert!(
+        !state.writes_available(),
+        "shell must not claim writes when attach failed"
+    );
+    assert!(
+        state.with_workspace(|ws, _, _| ws.engine().is_none()),
+        "no engine may be attached after a failed open"
+    );
+}
+
+/// Scenario: an unusable `HELM_QUEUE_DIR` still opens for browse with writes off.
+#[test]
+fn bad_queue_dir_still_opens_for_browse() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let fixture = workspace_fixture();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let bad_queue = dir.path().join("not-a-directory");
+    std::fs::write(&bad_queue, b"x").expect("write file");
+
+    let previous = std::env::var_os(QUEUE_DIR_ENV);
+    std::env::set_var(QUEUE_DIR_ENV, &bad_queue);
+    let state = ShellState::open(fixture.path()).expect("shell must open despite queue failure");
+    restore(QUEUE_DIR_ENV, previous);
+
+    assert!(
+        state.queue_error().is_some(),
+        "bad queue dir must surface queue_error"
+    );
+    assert!(
+        !state.writes_available(),
+        "writes must stay unavailable when queue prep fails"
+    );
+    assert!(
+        state.queue_dir().is_none(),
+        "queue dir must be unset when preparation failed"
+    );
+
+    let snapshot = state.with_workspace(|ws, reg, km| {
+        helm_core::handle_query(Some(ws), reg, km, Query::Workspace).expect("query")
+    });
+    match snapshot {
+        QueryResult::Workspace(ws) => {
+            assert!(!ws.left.tabs.is_empty());
+            assert!(!ws.right.tabs.is_empty());
+        }
+        other => panic!("expected workspace snapshot, got {other:?}"),
+    }
+}

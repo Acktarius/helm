@@ -1,0 +1,53 @@
+<!-- forge-brief-specs-hash:217ced0215bca5b3 -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Helm — Phase 3½ helm-tui skeleton</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 48rem; margin: 2rem auto; line-height: 1.5; padding: 0 1rem; }
+    h1 { font-size: 1.4rem; }
+    code { background: #f4f4f4; padding: 0.1em 0.35em; }
+    ul { padding-left: 1.2rem; }
+    .meta { color: #555; font-size: 0.9rem; }
+    pre.mermaid { background: #fafafa; padding: 1rem; overflow-x: auto; }
+  </style>
+</head>
+<body>
+  <p class="meta">Change <code>phase-3-5-helm-tui-skeleton</code> · pace standard</p>
+  <h1>Phase 3½ — Terminal Helm (skeleton)</h1>
+  <h2>TL;DR</h2>
+  <p>
+    Ship a real <code>helm-tui</code>: dual-pane browse and F5–F8 over the same core as the desktop,
+    runnable in a normal terminal or over ssh. Name prompt + conflict banner included; no viewer yet.
+  </p>
+  <h2>What you'll get</h2>
+  <ul>
+    <li><code>cargo run -p helm-tui -- /some/dir</code> dual panes</li>
+    <li>TC navigation / selection; terminal-safe key alternates</li>
+    <li>Copy/move/mkdir/trash/delete through the operation queue</li>
+    <li>Bottom name line; conflict resolve banner</li>
+  </ul>
+  <h2>How it works</h2>
+  <pre class="mermaid">
+flowchart LR
+  Keys[Terminal keys] --> Map[TC map + terminal variant]
+  Map --> Core[Workspace + engine]
+  Core --> Draw[ratatui panes]
+  Core --> Queue[Durable queue]
+  </pre>
+  <h2>Out of scope</h2>
+  <ul>
+    <li>Internal viewer, palette, hotlist, polish themes</li>
+    <li>In-app SFTP/SMB (Phase 5)</li>
+  </ul>
+  <h2>Work overview</h2>
+  <ul>
+    <li>Terminal keymap + crate wiring — 3 tasks</li>
+    <li>Browse UI + key loop — 4 tasks</li>
+    <li>File ops proof + docs/e2e — 3 tasks</li>
+  </ul>
+  <script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+  <script>mermaid.initialize({ startOnLoad: true });</script>
+</body>
+</html>

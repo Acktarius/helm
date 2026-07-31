@@ -1,0 +1,17 @@
+//! Helm's TUI shell: ratatui over the headless core.
+//!
+//! Owns one [`Workspace`](helm_core::Workspace), opens against a caller-supplied
+//! root, and attaches one operation engine with the same queue-dir policy as desktop.
+
+mod app;
+mod chord;
+mod error;
+mod mode;
+pub mod queue_dir;
+mod state;
+mod window;
+
+pub use app::{App, FeedOutcome};
+pub use error::ShellError;
+pub use mode::UiMode;
+pub use state::ShellState;

@@ -1,0 +1,1587 @@
+//! Dual-pane TUI: draw loop state and key/command dispatch.
+
+use helm_api::{
+    ApiError, ChordResolution, Command, ConflictDecision, JobId, JobInfo, JobState, PaneSide,
+    Query, QueryResult, Row, TabSnapshot, WindowResult, WorkspaceSnapshot,
+};
+use helm_core::{handle_command, handle_query, Chord};
+use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::style::{Color, Modifier, Style, Stylize};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, Borders, List, ListItem, Paragraph};
+use ratatui::Frame;
+
+use std::collections::HashSet;
+
+use crate::mode::{
+    confirmed_name_args, conflict_key_hints, format_conflict_body, name_prompt_label,
+    requires_name_prompt, UiMode,
+};
+use crate::state::ShellState;
+use crate::window::{scroll_to_show_cursor, window_for, Viewport, WindowRequest};
+
+/// Outcome of feeding one chord — surfaced for tests and the live loop.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FeedOutcome {
+    Ignored,
+    Pending,
+    Unbound,
+    Executed { id: String },
+    NeedsName { id: String },
+    NameCancelled,
+    ConflictResolved { job: JobId },
+    ConflictDismissed { job: JobId },
+    Quit,
+    Failed { message: String },
+}
+
+/// Per-pane scroll + last window request (for overscan reuse later).
+#[derive(Debug, Clone, Copy, Default)]
+struct PaneScroll {
+    top: u64,
+}
+
+/// The TUI application shell: owns [`ShellState`], mode, and viewport scroll.
+pub struct App {
+    shell: ShellState,
+    mode: UiMode,
+    pending_chords: Vec<String>,
+    name_prompt_input: String,
+    conflict_dismissed: HashSet<JobId>,
+    left_scroll: PaneScroll,
+    right_scroll: PaneScroll,
+    pub should_quit: bool,
+    last_error: Option<String>,
+}
+
+/// Fetched pane data for one draw pass.
+struct PaneRender {
+    path: String,
+    active: bool,
+    window: WindowResult,
+    request: WindowRequest,
+    scroll_top: u64,
+    body_height: u16,
+}
+
+impl App {
+    pub fn new(shell: ShellState) -> Self {
+        Self {
+            shell,
+            mode: UiMode::default(),
+            pending_chords: Vec::new(),
+            name_prompt_input: String::new(),
+            conflict_dismissed: HashSet::new(),
+            left_scroll: PaneScroll::default(),
+            right_scroll: PaneScroll::default(),
+            should_quit: false,
+            last_error: None,
+        }
+    }
+
+    pub fn mode(&self) -> &UiMode {
+        &self.mode
+    }
+
+    /// Workspace snapshot — test helper.
+    pub fn workspace_snapshot(&self) -> Result<WorkspaceSnapshot, ApiError> {
+        self.shell.with_workspace(|ws, reg, km| {
+            match handle_query(Some(ws), reg, km, Query::Workspace)? {
+                QueryResult::Workspace(snapshot) => Ok(snapshot),
+                other => Err(api_internal(format!("expected Workspace, got {other:?}"))),
+            }
+        })
+    }
+
+    /// Dispatch a registered command by id (test helper and prompt confirm in 2.3).
+    pub fn execute_command(&mut self, id: &str, args: serde_json::Value) -> Result<(), ApiError> {
+        self.shell
+            .with_workspace_mut(|ws, reg| -> Result<(), ApiError> {
+                handle_command(
+                    ws,
+                    reg,
+                    Command::Execute {
+                        id: id.to_string(),
+                        args,
+                    },
+                )?;
+                Ok(())
+            })
+    }
+
+    /// Feed one core chord through the keymap resolver.
+    pub fn handle_chord(&mut self, chord: Chord) -> FeedOutcome {
+        match &self.mode {
+            UiMode::NamePrompt { .. } | UiMode::Conflict { .. } => {
+                return FeedOutcome::Ignored;
+            }
+            UiMode::Normal => {}
+        }
+
+        let candidate = {
+            let mut seq = self.pending_chords.clone();
+            seq.push(chord.to_string());
+            seq
+        };
+
+        let resolution = match self.resolve_sequence(&candidate) {
+            Ok(res) => res,
+            Err(err) => {
+                self.pending_chords.clear();
+                return self.record_outcome(FeedOutcome::Failed {
+                    message: format_api_error(&err),
+                });
+            }
+        };
+
+        match resolution {
+            ChordResolution::Pending => {
+                self.pending_chords = candidate;
+                FeedOutcome::Pending
+            }
+            ChordResolution::Unbound => {
+                self.pending_chords.clear();
+                FeedOutcome::Unbound
+            }
+            ChordResolution::Command { id, args } => {
+                self.pending_chords.clear();
+                if requires_name_prompt(&id) {
+                    self.name_prompt_input.clear();
+                    self.mode = UiMode::NamePrompt {
+                        command_id: id.clone(),
+                    };
+                    return self.record_outcome(FeedOutcome::NeedsName { id });
+                }
+                match self.dispatch_execute(&id, args) {
+                    Ok(()) => self.record_outcome(FeedOutcome::Executed { id }),
+                    Err(err) => self.record_outcome(FeedOutcome::Failed {
+                        message: format_api_error(&err),
+                    }),
+                }
+            }
+        }
+    }
+
+    /// Handle a crossterm key: local quit keys, then mode-specific input.
+    pub fn handle_key(&mut self, event: crossterm::event::KeyEvent) -> FeedOutcome {
+        use crossterm::event::{KeyCode, KeyModifiers};
+
+        if event.code == KeyCode::Char('q') && event.modifiers.is_empty() {
+            self.should_quit = true;
+            return FeedOutcome::Quit;
+        }
+        if event.code == KeyCode::Char('c') && event.modifiers.contains(KeyModifiers::CONTROL) {
+            self.should_quit = true;
+            return FeedOutcome::Quit;
+        }
+
+        match &self.mode {
+            UiMode::NamePrompt { .. } => return self.handle_name_prompt_key(event),
+            UiMode::Conflict { .. } => return self.handle_conflict_key(event),
+            UiMode::Normal => {}
+        }
+
+        match crate::chord::chord_from_key(event) {
+            Some(chord) => self.handle_chord(chord),
+            None => FeedOutcome::Ignored,
+        }
+    }
+
+    fn handle_name_prompt_key(&mut self, event: crossterm::event::KeyEvent) -> FeedOutcome {
+        use crossterm::event::{KeyCode, KeyModifiers};
+
+        let command_id = match &self.mode {
+            UiMode::NamePrompt { command_id } => command_id.clone(),
+            _ => return FeedOutcome::Ignored,
+        };
+
+        match event.code {
+            KeyCode::Esc => {
+                self.name_prompt_input.clear();
+                self.mode = UiMode::Normal;
+                FeedOutcome::NameCancelled
+            }
+            KeyCode::Enter => {
+                let Some(args) = confirmed_name_args(&self.name_prompt_input) else {
+                    return FeedOutcome::Ignored;
+                };
+                self.name_prompt_input.clear();
+                self.mode = UiMode::Normal;
+                match self.dispatch_execute(&command_id, args) {
+                    Ok(()) => self.record_outcome(FeedOutcome::Executed { id: command_id }),
+                    Err(err) => self.record_outcome(FeedOutcome::Failed {
+                        message: format_api_error(&err),
+                    }),
+                }
+            }
+            KeyCode::Backspace => {
+                self.name_prompt_input.pop();
+                FeedOutcome::Ignored
+            }
+            KeyCode::Char(c)
+                if event.modifiers.is_empty() || event.modifiers == KeyModifiers::SHIFT =>
+            {
+                self.name_prompt_input.push(c);
+                FeedOutcome::Ignored
+            }
+            _ => FeedOutcome::Ignored,
+        }
+    }
+
+    fn handle_conflict_key(&mut self, event: crossterm::event::KeyEvent) -> FeedOutcome {
+        use crossterm::event::KeyCode;
+
+        let job = match self.mode {
+            UiMode::Conflict { job } => job,
+            _ => return FeedOutcome::Ignored,
+        };
+
+        match event.code {
+            KeyCode::Esc => {
+                self.conflict_dismissed.insert(job);
+                self.mode = UiMode::Normal;
+                FeedOutcome::ConflictDismissed { job }
+            }
+            KeyCode::Char('o') | KeyCode::Char('1') => {
+                self.resolve_conflict(job, ConflictDecision::Overwrite)
+            }
+            KeyCode::Char('s') | KeyCode::Char('2') => {
+                self.resolve_conflict(job, ConflictDecision::Skip)
+            }
+            KeyCode::Char('r') | KeyCode::Char('3') => {
+                self.resolve_conflict(job, ConflictDecision::Rename)
+            }
+            KeyCode::Char('f') | KeyCode::Char('4') => {
+                self.resolve_conflict(job, ConflictDecision::Fail)
+            }
+            _ => FeedOutcome::Ignored,
+        }
+    }
+
+    /// Resolve a parked conflict (test helper and conflict keys).
+    pub fn resolve_conflict(&mut self, job: JobId, decision: ConflictDecision) -> FeedOutcome {
+        match self
+            .shell
+            .with_workspace_mut(|ws, reg| -> Result<(), ApiError> {
+                handle_command(
+                    ws,
+                    reg,
+                    Command::ResolveConflict {
+                        job,
+                        decision,
+                        apply_to_all: false,
+                    },
+                )?;
+                Ok(())
+            }) {
+            Ok(()) => {
+                self.conflict_dismissed.remove(&job);
+                if matches!(self.mode, UiMode::Conflict { job: focused } if focused == job) {
+                    self.mode = UiMode::Normal;
+                }
+                self.record_outcome(FeedOutcome::ConflictResolved { job })
+            }
+            Err(err) => self.record_outcome(FeedOutcome::Failed {
+                message: format_api_error(&err),
+            }),
+        }
+    }
+
+    /// Draw both panes into `frame`.
+    pub fn draw(&mut self, frame: &mut Frame) {
+        self.sync_conflict_mode();
+
+        let area = frame.area();
+        let status_h = if self.needs_status_line() { 1 } else { 0 };
+        let main = if status_h > 0 {
+            let chunks =
+                Layout::vertical([Constraint::Min(1), Constraint::Length(status_h)]).split(area);
+            self.draw_status(frame, chunks[1]);
+            chunks[0]
+        } else {
+            area
+        };
+
+        let panes = Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)])
+            .split(main);
+
+        let (left, right, active) = match self.fetch_workspace_layout(main.height) {
+            Ok(data) => data,
+            Err(err) => {
+                self.last_error = Some(format_api_error(&err));
+                return;
+            }
+        };
+
+        self.draw_pane(frame, panes[0], &left);
+        self.draw_pane(frame, panes[1], &right);
+
+        if active == PaneSide::Left {
+            self.left_scroll.top = left.scroll_top;
+        } else {
+            self.right_scroll.top = right.scroll_top;
+        }
+    }
+
+    fn fetch_workspace_layout(
+        &mut self,
+        pane_body_hint: u16,
+    ) -> Result<(PaneRender, PaneRender, PaneSide), ApiError> {
+        self.shell.with_workspace(|ws, reg, km| {
+            let snapshot = match handle_query(Some(ws), reg, km, Query::Workspace)? {
+                QueryResult::Workspace(s) => s,
+                other => {
+                    return Err(api_internal(format!("expected Workspace, got {other:?}")));
+                }
+            };
+
+            let body_height = pane_body_hint.saturating_sub(3).max(1);
+            let left_tab =
+                find_tab(&snapshot.left.tabs, snapshot.left.active_tab).ok_or_else(|| {
+                    api_internal("active left tab missing from workspace snapshot".to_string())
+                })?;
+            let right_tab =
+                find_tab(&snapshot.right.tabs, snapshot.right.active_tab).ok_or_else(|| {
+                    api_internal("active right tab missing from workspace snapshot".to_string())
+                })?;
+            let left = self.build_pane(
+                left_tab,
+                snapshot.active_side == PaneSide::Left,
+                body_height,
+                self.left_scroll.top,
+                snapshot.left.active_tab,
+                ws,
+                reg,
+                km,
+            )?;
+            let right = self.build_pane(
+                right_tab,
+                snapshot.active_side == PaneSide::Right,
+                body_height,
+                self.right_scroll.top,
+                snapshot.right.active_tab,
+                ws,
+                reg,
+                km,
+            )?;
+            Ok((left, right, snapshot.active_side))
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build_pane(
+        &self,
+        tab: &TabSnapshot,
+        active: bool,
+        body_height: u16,
+        scroll_top: u64,
+        tab_id: helm_api::TabId,
+        ws: &helm_core::Workspace,
+        reg: &helm_core::Registry<helm_core::Workspace>,
+        km: &helm_core::Keymap,
+    ) -> Result<PaneRender, ApiError> {
+        let visible_rows = u32::from(body_height.saturating_sub(1));
+        let mut scroll_top = scroll_top;
+        let mut request = window_for(
+            Viewport {
+                visible_rows,
+                scroll_top,
+            },
+            tab.total,
+        );
+        let mut window = query_list_window(ws, reg, km, tab_id, &request)?;
+
+        if let Some(cursor) = window.cursor_index {
+            let adjusted = scroll_to_show_cursor(
+                cursor,
+                Viewport {
+                    visible_rows,
+                    scroll_top,
+                },
+            );
+            if adjusted != scroll_top {
+                scroll_top = adjusted;
+                request = window_for(
+                    Viewport {
+                        visible_rows,
+                        scroll_top,
+                    },
+                    tab.total,
+                );
+                window = query_list_window(ws, reg, km, tab_id, &request)?;
+            }
+        }
+
+        Ok(PaneRender {
+            path: display_path(&tab.path),
+            active,
+            window,
+            request,
+            scroll_top,
+            body_height,
+        })
+    }
+
+    fn draw_pane(&self, frame: &mut Frame, area: Rect, pane: &PaneRender) {
+        let border_style = if pane.active {
+            Style::default()
+                .fg(Color::Cyan)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(Color::DarkGray)
+        };
+
+        let title = format!(" {} ", pane.path);
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .border_style(border_style)
+            .title(title);
+
+        let inner = block.inner(area);
+        frame.render_widget(block, area);
+
+        let items = pane_rows(pane);
+        let list = List::new(items).highlight_style(
+            Style::default()
+                .bg(Color::DarkGray)
+                .add_modifier(Modifier::BOLD),
+        );
+
+        let list_area = inner.height.min(pane.body_height);
+        let list_rect = Rect {
+            x: inner.x,
+            y: inner.y,
+            width: inner.width,
+            height: list_area,
+        };
+        frame.render_widget(list, list_rect);
+    }
+
+    fn draw_status(&self, frame: &mut Frame, area: Rect) {
+        let text = match &self.mode {
+            UiMode::NamePrompt { command_id } => {
+                format!(
+                    "{}: {}{}",
+                    name_prompt_label(command_id),
+                    self.name_prompt_input,
+                    "█"
+                )
+            }
+            UiMode::Conflict { job } => {
+                let body = self
+                    .query_job(*job)
+                    .ok()
+                    .flatten()
+                    .and_then(|info| info.parked_on)
+                    .as_ref()
+                    .map(|c| format_conflict_body(Some(c)))
+                    .unwrap_or_else(|| format_conflict_body(None));
+                format!("Conflict #{job} — {body} — {}", conflict_key_hints())
+            }
+            UiMode::Normal => self.normal_status_text(),
+        };
+        if text.is_empty() {
+            return;
+        }
+        let paragraph = Paragraph::new(Line::from(Span::styled(
+            text,
+            Style::default().fg(Color::Yellow),
+        )));
+        frame.render_widget(paragraph, area);
+    }
+
+    fn sync_conflict_mode(&mut self) {
+        if matches!(self.mode, UiMode::NamePrompt { .. }) {
+            return;
+        }
+
+        let Ok(jobs) = self.query_jobs() else {
+            return;
+        };
+
+        let parked: Vec<&JobInfo> = jobs
+            .iter()
+            .filter(|j| j.state == JobState::AwaitingDecision)
+            .collect();
+
+        self.conflict_dismissed
+            .retain(|id| parked.iter().any(|j| j.id == *id));
+
+        if let UiMode::Conflict { job } = self.mode {
+            if parked.iter().any(|j| j.id == job) {
+                return;
+            }
+            self.mode = UiMode::Normal;
+        }
+
+        if matches!(self.mode, UiMode::Normal) {
+            if let Some(job) = parked
+                .iter()
+                .find(|j| !self.conflict_dismissed.contains(&j.id))
+                .map(|j| j.id)
+            {
+                self.mode = UiMode::Conflict { job };
+            }
+        }
+    }
+
+    fn query_jobs(&self) -> Result<Vec<JobInfo>, ApiError> {
+        self.shell.with_workspace(|ws, reg, km| {
+            match handle_query(Some(ws), reg, km, Query::Jobs)? {
+                QueryResult::Jobs(jobs) => Ok(jobs),
+                other => Err(api_internal(format!("expected Jobs, got {other:?}"))),
+            }
+        })
+    }
+
+    fn query_job(&self, job: JobId) -> Result<Option<JobInfo>, ApiError> {
+        self.shell.with_workspace(|ws, reg, km| {
+            match handle_query(Some(ws), reg, km, Query::Job { job })? {
+                QueryResult::Job(info) => Ok(info),
+                other => Err(api_internal(format!("expected Job, got {other:?}"))),
+            }
+        })
+    }
+
+    fn resolve_sequence(&self, sequence: &[String]) -> Result<ChordResolution, ApiError> {
+        self.shell.with_workspace(|ws, reg, km| {
+            match handle_query(
+                Some(ws),
+                reg,
+                km,
+                Query::ResolveChord {
+                    sequence: sequence.to_vec(),
+                },
+            )? {
+                QueryResult::ChordResolution(res) => Ok(res),
+                other => Err(api_internal(format!(
+                    "expected ChordResolution, got {other:?}"
+                ))),
+            }
+        })
+    }
+
+    fn dispatch_execute(&mut self, id: &str, args: serde_json::Value) -> Result<(), ApiError> {
+        self.shell
+            .with_workspace_mut(|ws, reg| -> Result<(), ApiError> {
+                handle_command(
+                    ws,
+                    reg,
+                    Command::Execute {
+                        id: id.to_string(),
+                        args,
+                    },
+                )?;
+                Ok(())
+            })
+    }
+
+    fn needs_status_line(&self) -> bool {
+        self.last_error.is_some() || self.mode != UiMode::Normal || !self.shell.writes_available()
+    }
+
+    fn normal_status_text(&self) -> String {
+        if let Some(err) = &self.last_error {
+            return err.clone();
+        }
+        if !self.shell.writes_available() {
+            return self
+                .shell
+                .queue_error()
+                .map(str::to_owned)
+                .unwrap_or_else(|| "writes unavailable".to_string());
+        }
+        String::new()
+    }
+
+    fn record_outcome(&mut self, outcome: FeedOutcome) -> FeedOutcome {
+        match &outcome {
+            FeedOutcome::Failed { message } => self.last_error = Some(message.clone()),
+            FeedOutcome::Executed { .. }
+            | FeedOutcome::NeedsName { .. }
+            | FeedOutcome::ConflictResolved { .. } => self.last_error = None,
+            _ => {}
+        }
+        outcome
+    }
+}
+
+fn query_list_window(
+    ws: &helm_core::Workspace,
+    reg: &helm_core::Registry<helm_core::Workspace>,
+    km: &helm_core::Keymap,
+    tab_id: helm_api::TabId,
+    request: &WindowRequest,
+) -> Result<WindowResult, ApiError> {
+    match handle_query(
+        Some(ws),
+        reg,
+        km,
+        Query::ListWindow {
+            tab: tab_id,
+            offset: request.offset,
+            len: request.len,
+        },
+    )? {
+        QueryResult::Window(w) => Ok(w),
+        other => Err(api_internal(format!("expected Window, got {other:?}"))),
+    }
+}
+
+fn format_api_error(err: &ApiError) -> String {
+    err.reason.clone()
+}
+
+fn api_internal(message: String) -> ApiError {
+    ApiError {
+        kind: helm_api::ApiErrorKind::Ops,
+        target: None,
+        reason: message,
+        action: None,
+    }
+}
+
+fn find_tab(tabs: &[TabSnapshot], active: helm_api::TabId) -> Option<&TabSnapshot> {
+    tabs.iter().find(|t| t.tab == active)
+}
+
+fn display_path(path: &helm_api::VPathRepr) -> String {
+    path.as_str().to_string()
+}
+
+fn pane_rows(pane: &PaneRender) -> Vec<ListItem<'static>> {
+    let offset = pane.request.offset;
+    let cursor = pane.window.cursor_index;
+    pane.window
+        .rows
+        .iter()
+        .enumerate()
+        .map(|(i, row)| {
+            let index = offset + u64::try_from(i).unwrap_or(0);
+            let is_cursor = cursor == Some(index);
+            ListItem::new(format_row(row, is_cursor))
+        })
+        .collect()
+}
+
+fn format_row(row: &Row, is_cursor: bool) -> Line<'static> {
+    let mark = if row.selected {
+        Span::styled("* ", Style::default().fg(Color::Yellow))
+    } else {
+        Span::raw("  ")
+    };
+    let name_style = row_style(row, is_cursor);
+    let name = Span::styled(row.name.clone(), name_style);
+    let size = Span::raw(format_size(row));
+    Line::from(vec![mark, name, Span::raw(" "), size])
+}
+
+fn row_style(row: &Row, is_cursor: bool) -> Style {
+    let mut style = if row.is_dir {
+        Style::default().fg(Color::Blue)
+    } else if row.is_symlink {
+        Style::default().fg(Color::Magenta)
+    } else {
+        Style::default()
+    };
+    if row.is_hidden {
+        style = style.dim();
+    }
+    if is_cursor {
+        style = style.add_modifier(Modifier::REVERSED);
+    }
+    style
+}
+
+fn format_size(row: &Row) -> String {
+    if row.is_dir {
+        return "—".to_string();
+    }
+    format_bytes(row.size)
+}
+
+fn format_bytes(bytes: u64) -> String {
+    if bytes < 1024 {
+        return format!("{bytes} B");
+    }
+    let units = ["KB", "MB", "GB", "TB"];
+    let mut value = bytes as f64 / 1024.0;
+    let mut unit = 0;
+    while value >= 1024.0 && unit < units.len() - 1 {
+        value /= 1024.0;
+        unit += 1;
+    }
+    if value < 10.0 {
+        format!("{value:.1} {}", units[unit])
+    } else {
+        format!("{} {}", value.round() as u64, units[unit])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+    use std::str::FromStr;
+    use std::sync::Mutex;
+
+    use ratatui::backend::TestBackend;
+    use ratatui::Terminal;
+    use tempfile::TempDir;
+
+    use super::*;
+    use crate::ShellState;
+
+    /// Env mutations are process-global; serialize queue-related tests.
+    static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+    fn fixture() -> TempDir {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("alpha.txt"), b"a").expect("write");
+        std::fs::write(dir.path().join("beta.txt"), b"b").expect("write");
+        dir
+    }
+
+    fn open_app(root: &Path) -> App {
+        App::new(ShellState::open(root).expect("open"))
+    }
+
+    fn render_buffer(app: &mut App, width: u16, height: u16) -> ratatui::buffer::Buffer {
+        let backend = TestBackend::new(width, height);
+        let mut terminal = Terminal::new(backend).expect("terminal");
+        terminal
+            .draw(|frame| app.draw(frame))
+            .expect("draw")
+            .buffer
+            .clone()
+    }
+
+    fn buffer_text(buffer: &ratatui::buffer::Buffer) -> String {
+        buffer.content().iter().map(|c| c.symbol()).collect()
+    }
+
+    #[test]
+    fn cursor_down_keeps_scroll_top_while_cursor_in_viewport() {
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        render_buffer(&mut app, 100, 24);
+        app.execute_command("cursor.down", serde_json::Value::Null)
+            .expect("first cursor.down");
+        app.execute_command("cursor.down", serde_json::Value::Null)
+            .expect("second cursor.down");
+        assert_eq!(
+            app.left_scroll.top, 0,
+            "scroll must stay at top while cursor remains inside the visible band"
+        );
+        let text = buffer_text(&render_buffer(&mut app, 100, 24));
+        assert!(
+            text.contains("alpha") && text.contains("beta"),
+            "both entries must stay visible after cursor down from top; got: {text}"
+        );
+    }
+
+    #[test]
+    fn failed_execute_sets_last_error() {
+        use crate::queue_dir::QUEUE_DIR_ENV;
+
+        fn restore(key: &str, previous: Option<std::ffi::OsString>) {
+            match previous {
+                Some(value) => std::env::set_var(key, value),
+                None => std::env::remove_var(key),
+            }
+        }
+
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let fixture = fixture();
+        let queue = tempfile::tempdir().expect("queue");
+        let blocking = queue.path().join("queue.jsonl");
+        std::fs::create_dir_all(&blocking).expect("block journal path");
+
+        let previous = std::env::var_os(QUEUE_DIR_ENV);
+        std::env::set_var(QUEUE_DIR_ENV, queue.path());
+        let state = ShellState::open(fixture.path()).expect("open");
+        restore(QUEUE_DIR_ENV, previous);
+
+        let mut app = App::new(state);
+        assert!(!app.shell.writes_available());
+
+        let outcome = app.handle_chord(Chord::from_str("F5").expect("F5"));
+        assert!(
+            matches!(outcome, FeedOutcome::Failed { .. }),
+            "copy without engine must fail, got {outcome:?}"
+        );
+        assert!(
+            app.last_error.is_some(),
+            "Failed outcome must populate last_error"
+        );
+    }
+
+    #[test]
+    fn draw_shows_writes_unavailable_when_queue_failed() {
+        use crate::queue_dir::QUEUE_DIR_ENV;
+
+        fn restore(key: &str, previous: Option<std::ffi::OsString>) {
+            match previous {
+                Some(value) => std::env::set_var(key, value),
+                None => std::env::remove_var(key),
+            }
+        }
+
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let fixture = fixture();
+        let queue = tempfile::tempdir().expect("queue");
+        let blocking = queue.path().join("queue.jsonl");
+        std::fs::create_dir_all(&blocking).expect("block journal path");
+
+        let previous = std::env::var_os(QUEUE_DIR_ENV);
+        std::env::set_var(QUEUE_DIR_ENV, queue.path());
+        let state = ShellState::open(fixture.path()).expect("open");
+        restore(QUEUE_DIR_ENV, previous);
+
+        let mut app = App::new(state);
+        assert!(!app.shell.writes_available());
+        assert!(
+            app.shell.queue_error().is_some(),
+            "broken queue must surface queue_error"
+        );
+
+        let text = buffer_text(&render_buffer(&mut app, 100, 24));
+        assert!(
+            text.to_lowercase().contains("writes")
+                || text.contains("queue.jsonl")
+                || text.contains("queue journal"),
+            "status must report writes unavailability, got: {text}"
+        );
+    }
+
+    #[test]
+    fn draw_shows_both_pane_paths_after_open() {
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        let text = buffer_text(&render_buffer(&mut app, 100, 24));
+        let path = fixture
+            .path()
+            .canonicalize()
+            .expect("canonicalize")
+            .display()
+            .to_string();
+        assert!(
+            text.contains(&path),
+            "buffer should show workspace path in a pane header"
+        );
+    }
+
+    #[test]
+    fn cursor_down_moves_cursor_index() {
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        app.execute_command("cursor.down", serde_json::Value::Null)
+            .expect("first cursor.down");
+        assert_eq!(
+            app.shell.with_workspace(active_cursor).expect("cursor"),
+            0,
+            "absent cursor + down lands on first row"
+        );
+        app.execute_command("cursor.down", serde_json::Value::Null)
+            .expect("second cursor.down");
+        assert_eq!(
+            app.shell.with_workspace(active_cursor).expect("cursor"),
+            1,
+            "second down must advance the cursor"
+        );
+        let text = buffer_text(&render_buffer(&mut app, 100, 24));
+        assert!(
+            text.contains("alpha") || text.contains("beta"),
+            "drawn buffer should list fixture entries"
+        );
+    }
+
+    #[test]
+    fn tab_chord_switches_active_pane() {
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        assert_eq!(
+            app.workspace_snapshot().expect("snap").active_side,
+            PaneSide::Left
+        );
+        let outcome = app.handle_chord(Chord::from_str("Tab").expect("Tab"));
+        assert_eq!(
+            outcome,
+            FeedOutcome::Executed {
+                id: "panel.switch".to_string()
+            }
+        );
+        assert_eq!(
+            app.workspace_snapshot().expect("snap").active_side,
+            PaneSide::Right
+        );
+    }
+
+    #[test]
+    fn f7_enters_name_prompt_without_executing() {
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        let outcome = app.handle_chord(Chord::from_str("F7").expect("F7"));
+        assert_eq!(
+            outcome,
+            FeedOutcome::NeedsName {
+                id: "file.mkdir".to_string()
+            }
+        );
+        assert!(matches!(app.mode(), UiMode::NamePrompt { .. }));
+    }
+
+    #[test]
+    fn name_prompt_enter_mkdirs_and_esc_cancels() {
+        use std::path::PathBuf;
+        use std::time::{Duration, Instant};
+
+        use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers};
+        use helm_api::{Query, QueryResult};
+
+        use crate::queue_dir::QUEUE_DIR_ENV;
+
+        fn restore(key: &str, previous: Option<std::ffi::OsString>) {
+            match previous {
+                Some(value) => std::env::set_var(key, value),
+                None => std::env::remove_var(key),
+            }
+        }
+
+        fn queue_fixture() -> (TempDir, PathBuf, PathBuf) {
+            let root = tempfile::tempdir().expect("root");
+            let workspace = root.path().join("ws");
+            let queue = root.path().join("queue");
+            std::fs::create_dir_all(&workspace).expect("ws");
+            std::fs::create_dir_all(&queue).expect("queue");
+            std::fs::write(workspace.join("alpha.txt"), b"a").expect("write");
+            (root, workspace, queue)
+        }
+
+        fn open_with_queue(root: &Path, queue: &Path) -> App {
+            let previous = std::env::var_os(QUEUE_DIR_ENV);
+            std::env::set_var(QUEUE_DIR_ENV, queue);
+            let state = ShellState::open(root).expect("open");
+            restore(QUEUE_DIR_ENV, previous);
+            App::new(state)
+        }
+
+        fn wait_mkdir(app: &App, name: &str, root: &Path) {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while Instant::now() < deadline {
+                if root.join(name).is_dir() {
+                    return;
+                }
+                let settled = app.shell.with_workspace(|ws, reg, km| {
+                    match handle_query(Some(ws), reg, km, Query::Jobs)? {
+                        QueryResult::Jobs(jobs) => Ok(jobs.iter().all(|j| j.state.is_terminal())),
+                        other => Err(api_internal(format!("expected Jobs, got {other:?}"))),
+                    }
+                });
+                if settled.unwrap_or(false) && root.join(name).is_dir() {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            panic!("directory {name} was not created");
+        }
+
+        fn key(code: KeyCode) -> KeyEvent {
+            KeyEvent {
+                code,
+                modifiers: KeyModifiers::NONE,
+                kind: KeyEventKind::Press,
+                state: KeyEventState::NONE,
+            }
+        }
+
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let (_root, workspace, queue) = queue_fixture();
+        let mut app = open_with_queue(&workspace, &queue);
+        assert!(app.shell.writes_available());
+
+        // Esc cancels without creating a directory.
+        app.handle_chord(Chord::from_str("F7").expect("F7"));
+        app.handle_key(key(KeyCode::Char('x')));
+        let cancelled = app.handle_key(key(KeyCode::Esc));
+        assert_eq!(cancelled, FeedOutcome::NameCancelled);
+        assert!(matches!(app.mode(), UiMode::Normal));
+        assert!(!workspace.join("x").exists());
+
+        // Chords are ignored while prompting.
+        app.handle_chord(Chord::from_str("F7").expect("F7"));
+        let tab = app.handle_chord(Chord::from_str("Tab").expect("Tab"));
+        assert_eq!(tab, FeedOutcome::Ignored);
+        assert_eq!(
+            app.workspace_snapshot().expect("snap").active_side,
+            PaneSide::Left
+        );
+
+        // Enter with a name creates the directory.
+        for c in "newfolder".chars() {
+            app.handle_key(key(KeyCode::Char(c)));
+        }
+        let outcome = app.handle_key(key(KeyCode::Enter));
+        assert_eq!(
+            outcome,
+            FeedOutcome::Executed {
+                id: "file.mkdir".to_string()
+            }
+        );
+        assert!(matches!(app.mode(), UiMode::Normal));
+        wait_mkdir(&app, "newfolder", &workspace);
+    }
+
+    /// F5 through the App chord path: selection on the left, other pane at dst,
+    /// job settles via the attached engine and destination bytes match.
+    #[test]
+    fn f5_copy_settles() {
+        use std::path::PathBuf;
+        use std::time::{Duration, Instant};
+
+        use helm_api::{Query, QueryResult};
+
+        use crate::queue_dir::QUEUE_DIR_ENV;
+
+        fn restore(key: &str, previous: Option<std::ffi::OsString>) {
+            match previous {
+                Some(value) => std::env::set_var(key, value),
+                None => std::env::remove_var(key),
+            }
+        }
+
+        fn queue_fixture() -> (TempDir, TempDir, PathBuf, PathBuf) {
+            let root = tempfile::tempdir().expect("root");
+            let queue = tempfile::tempdir().expect("queue");
+            let src = root.path().join("src");
+            let dst = root.path().join("dst");
+            std::fs::create_dir_all(&src).expect("src");
+            std::fs::create_dir_all(&dst).expect("dst");
+            std::fs::write(src.join("a.txt"), b"alpha").expect("a.txt");
+            (root, queue, src, dst)
+        }
+
+        fn open_with_queue(root: &Path, queue: &Path) -> App {
+            let previous = std::env::var_os(QUEUE_DIR_ENV);
+            std::env::set_var(QUEUE_DIR_ENV, queue);
+            let state = ShellState::open(root).expect("open");
+            restore(QUEUE_DIR_ENV, previous);
+            App::new(state)
+        }
+
+        fn wait_listed(app: &App) {
+            use helm_api::PaneSide;
+
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while Instant::now() < deadline {
+                let ready = app.shell.with_workspace(|ws, reg, km| {
+                    for side in [PaneSide::Left, PaneSide::Right] {
+                        let snap = match handle_query(Some(ws), reg, km, Query::Workspace)? {
+                            QueryResult::Workspace(s) => s,
+                            other => {
+                                return Err(api_internal(format!(
+                                    "expected Workspace, got {other:?}"
+                                )));
+                            }
+                        };
+                        let tab_id = if side == PaneSide::Left {
+                            snap.left.active_tab
+                        } else {
+                            snap.right.active_tab
+                        };
+                        let window = match handle_query(
+                            Some(ws),
+                            reg,
+                            km,
+                            Query::ListWindow {
+                                tab: tab_id,
+                                offset: 0,
+                                len: u32::MAX,
+                            },
+                        )? {
+                            QueryResult::Window(w) => w,
+                            other => {
+                                return Err(api_internal(format!(
+                                    "expected Window, got {other:?}"
+                                )));
+                            }
+                        };
+                        if !window.complete {
+                            return Ok(false);
+                        }
+                    }
+                    Ok(true)
+                });
+                if ready.unwrap_or(false) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            panic!("listing did not complete within deadline");
+        }
+
+        fn wait_copy(app: &App, dest: &Path, name: &str, expected: &[u8]) {
+            let path = dest.join(name);
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while Instant::now() < deadline {
+                if path.is_file() && std::fs::read(&path).ok().as_deref() == Some(expected) {
+                    let settled = app.shell.with_workspace(|ws, reg, km| {
+                        match handle_query(Some(ws), reg, km, Query::Jobs)? {
+                            QueryResult::Jobs(jobs) => {
+                                Ok(jobs.iter().all(|j| j.state.is_terminal()))
+                            }
+                            other => Err(api_internal(format!("expected Jobs, got {other:?}"))),
+                        }
+                    });
+                    if settled.unwrap_or(false) {
+                        return;
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            panic!("copy of {name} to {} did not settle", dest.display());
+        }
+
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let (root, queue, src, dst) = queue_fixture();
+        let mut app = open_with_queue(root.path(), queue.path());
+        assert!(app.shell.writes_available());
+
+        // Left pane → dst (destination for the copy).
+        app.execute_command("cursor.to", serde_json::json!({ "index": 0 }))
+            .expect("cursor to dst");
+        app.execute_command("nav.enter", serde_json::Value::Null)
+            .expect("enter dst");
+
+        // Right pane → src, select the file, F5 copies into the other pane (left/dst).
+        app.execute_command("panel.switch", serde_json::Value::Null)
+            .expect("switch to right");
+        app.execute_command("cursor.to", serde_json::json!({ "index": 1 }))
+            .expect("cursor to src");
+        app.execute_command("nav.enter", serde_json::Value::Null)
+            .expect("enter src");
+        wait_listed(&app);
+        app.execute_command("select.pattern", serde_json::json!({ "pattern": "*.txt" }))
+            .expect("select");
+
+        let outcome = app.handle_chord(Chord::from_str("F5").expect("F5"));
+        assert_eq!(
+            outcome,
+            FeedOutcome::Executed {
+                id: "file.copy".to_string()
+            }
+        );
+
+        wait_copy(&app, &dst, "a.txt", b"alpha");
+        assert_eq!(
+            std::fs::read(src.join("a.txt")).expect("read src"),
+            b"alpha",
+            "copy must leave the source in place"
+        );
+    }
+
+    #[test]
+    fn empty_enter_in_name_prompt_is_no_op() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers};
+
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        app.handle_chord(Chord::from_str("F7").expect("F7"));
+        let outcome = app.handle_key(KeyEvent {
+            code: KeyCode::Enter,
+            modifiers: KeyModifiers::NONE,
+            kind: KeyEventKind::Press,
+            state: KeyEventState::NONE,
+        });
+        assert_eq!(outcome, FeedOutcome::Ignored);
+        assert!(matches!(app.mode(), UiMode::NamePrompt { .. }));
+    }
+
+    #[test]
+    fn parked_conflict_opens_banner_and_skip_resolves() {
+        use std::path::PathBuf;
+        use std::time::{Duration, Instant};
+
+        use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers};
+        use helm_api::{
+            Command, ConflictPolicy, ErrorPolicy, JobId, JobState, JobSubmission, Query,
+            QueryResult, VPathRepr,
+        };
+        use helm_vfs::VPath;
+
+        use crate::queue_dir::QUEUE_DIR_ENV;
+
+        fn restore(key: &str, previous: Option<std::ffi::OsString>) {
+            match previous {
+                Some(value) => std::env::set_var(key, value),
+                None => std::env::remove_var(key),
+            }
+        }
+
+        fn queue_fixture() -> (TempDir, PathBuf, PathBuf, PathBuf) {
+            let root = tempfile::tempdir().expect("root");
+            let src = root.path().join("src");
+            let dst = root.path().join("dst");
+            let queue = root.path().join("queue");
+            std::fs::create_dir_all(&src).expect("src");
+            std::fs::create_dir_all(&dst).expect("dst");
+            std::fs::create_dir_all(&queue).expect("queue");
+            std::fs::write(src.join("a.txt"), b"alpha").expect("a.txt");
+            (root, src, dst, queue)
+        }
+
+        fn open_with_queue(root: &Path, queue: &Path) -> App {
+            let previous = std::env::var_os(QUEUE_DIR_ENV);
+            std::env::set_var(QUEUE_DIR_ENV, queue);
+            let state = ShellState::open(root).expect("open");
+            restore(QUEUE_DIR_ENV, previous);
+            App::new(state)
+        }
+
+        fn vpath_str(path: &Path) -> String {
+            let canonical = std::fs::canonicalize(path).expect("canonicalize");
+            VPath::from_os_path(&canonical).expect("vpath").to_string()
+        }
+
+        fn submit_copy(
+            app: &App,
+            source: &Path,
+            destination_dir: &Path,
+            conflict: ConflictPolicy,
+        ) -> JobId {
+            let result = app.shell.with_workspace_mut(|ws, reg| {
+                helm_core::handle_command(
+                    ws,
+                    reg,
+                    Command::SubmitJob {
+                        submission: JobSubmission::Copy {
+                            sources: vec![VPathRepr::from(vpath_str(source))],
+                            destination: VPathRepr::from(vpath_str(destination_dir)),
+                        },
+                        conflict,
+                        error: ErrorPolicy::Continue,
+                    },
+                )
+            });
+            match result.expect("SubmitJob") {
+                Some(QueryResult::JobQueued(id)) => id,
+                other => panic!("expected JobQueued, got {other:?}"),
+            }
+        }
+
+        fn wait_job(
+            app: &App,
+            id: JobId,
+            mut pred: impl FnMut(JobState) -> bool,
+        ) -> helm_api::JobInfo {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while Instant::now() < deadline {
+                let info = match app.shell.with_workspace(|ws, reg, km| {
+                    helm_core::handle_query(Some(ws), reg, km, Query::Job { job: id }).expect("Job")
+                }) {
+                    QueryResult::Job(Some(info)) => info,
+                    QueryResult::Job(None) => panic!("job {id} vanished"),
+                    other => panic!("expected Job, got {other:?}"),
+                };
+                if pred(info.state) {
+                    return info;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            panic!("job {id} never satisfied wait");
+        }
+
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let (_root, src, dst, queue) = queue_fixture();
+
+        std::fs::write(src.join("conflict.txt"), b"mine").expect("src");
+        std::fs::write(dst.join("conflict.txt"), b"theirs").expect("dst");
+
+        let mut app = open_with_queue(&src, &queue);
+        assert!(app.shell.writes_available());
+
+        let conflict_id = submit_copy(&app, &src.join("conflict.txt"), &dst, ConflictPolicy::Ask);
+        wait_job(&app, conflict_id, |s| s == JobState::AwaitingDecision);
+
+        render_buffer(&mut app, 120, 24);
+        assert!(matches!(app.mode(), UiMode::Conflict { .. }));
+
+        let outcome = app.handle_key(KeyEvent {
+            code: KeyCode::Char('s'),
+            modifiers: KeyModifiers::NONE,
+            kind: KeyEventKind::Press,
+            state: KeyEventState::NONE,
+        });
+        assert_eq!(outcome, FeedOutcome::ConflictResolved { job: conflict_id });
+        assert!(matches!(app.mode(), UiMode::Normal));
+
+        let resolved = wait_job(&app, conflict_id, JobState::is_terminal);
+        assert_eq!(resolved.state, JobState::CompletedWithErrors);
+        assert_eq!(
+            std::fs::read(dst.join("conflict.txt")).expect("read"),
+            b"theirs",
+            "Skip must leave the original destination bytes"
+        );
+    }
+
+    #[test]
+    fn conflict_esc_dismisses_without_resolving() {
+        use std::path::PathBuf;
+        use std::time::{Duration, Instant};
+
+        use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers};
+        use helm_api::{
+            Command, ConflictPolicy, ErrorPolicy, JobId, JobState, JobSubmission, Query,
+            QueryResult, VPathRepr,
+        };
+        use helm_vfs::VPath;
+
+        use crate::queue_dir::QUEUE_DIR_ENV;
+
+        fn restore(key: &str, previous: Option<std::ffi::OsString>) {
+            match previous {
+                Some(value) => std::env::set_var(key, value),
+                None => std::env::remove_var(key),
+            }
+        }
+
+        fn queue_fixture() -> (TempDir, PathBuf, PathBuf, PathBuf) {
+            let root = tempfile::tempdir().expect("root");
+            let src = root.path().join("src");
+            let dst = root.path().join("dst");
+            let queue = root.path().join("queue");
+            std::fs::create_dir_all(&src).expect("src");
+            std::fs::create_dir_all(&dst).expect("dst");
+            std::fs::create_dir_all(&queue).expect("queue");
+            (root, src, dst, queue)
+        }
+
+        fn open_with_queue(root: &Path, queue: &Path) -> App {
+            let previous = std::env::var_os(QUEUE_DIR_ENV);
+            std::env::set_var(QUEUE_DIR_ENV, queue);
+            let state = ShellState::open(root).expect("open");
+            restore(QUEUE_DIR_ENV, previous);
+            App::new(state)
+        }
+
+        fn vpath_str(path: &Path) -> String {
+            let canonical = std::fs::canonicalize(path).expect("canonicalize");
+            VPath::from_os_path(&canonical).expect("vpath").to_string()
+        }
+
+        fn submit_copy(
+            app: &App,
+            source: &Path,
+            destination_dir: &Path,
+            conflict: ConflictPolicy,
+        ) -> JobId {
+            let result = app.shell.with_workspace_mut(|ws, reg| {
+                helm_core::handle_command(
+                    ws,
+                    reg,
+                    Command::SubmitJob {
+                        submission: JobSubmission::Copy {
+                            sources: vec![VPathRepr::from(vpath_str(source))],
+                            destination: VPathRepr::from(vpath_str(destination_dir)),
+                        },
+                        conflict,
+                        error: ErrorPolicy::Continue,
+                    },
+                )
+            });
+            match result.expect("SubmitJob") {
+                Some(QueryResult::JobQueued(id)) => id,
+                other => panic!("expected JobQueued, got {other:?}"),
+            }
+        }
+
+        fn wait_job(
+            app: &App,
+            id: JobId,
+            mut pred: impl FnMut(JobState) -> bool,
+        ) -> helm_api::JobInfo {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while Instant::now() < deadline {
+                let info = match app.shell.with_workspace(|ws, reg, km| {
+                    helm_core::handle_query(Some(ws), reg, km, Query::Job { job: id }).expect("Job")
+                }) {
+                    QueryResult::Job(Some(info)) => info,
+                    QueryResult::Job(None) => panic!("job {id} vanished"),
+                    other => panic!("expected Job, got {other:?}"),
+                };
+                if pred(info.state) {
+                    return info;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            panic!("job {id} never satisfied wait");
+        }
+
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let (_root, src, dst, queue) = queue_fixture();
+
+        std::fs::write(src.join("park.txt"), b"mine").expect("src");
+        std::fs::write(dst.join("park.txt"), b"theirs").expect("dst");
+
+        let mut app = open_with_queue(&src, &queue);
+        let conflict_id = submit_copy(&app, &src.join("park.txt"), &dst, ConflictPolicy::Ask);
+        wait_job(&app, conflict_id, |s| s == JobState::AwaitingDecision);
+
+        render_buffer(&mut app, 120, 24);
+        assert!(matches!(app.mode(), UiMode::Conflict { .. }));
+
+        let outcome = app.handle_key(KeyEvent {
+            code: KeyCode::Esc,
+            modifiers: KeyModifiers::NONE,
+            kind: KeyEventKind::Press,
+            state: KeyEventState::NONE,
+        });
+        assert_eq!(outcome, FeedOutcome::ConflictDismissed { job: conflict_id });
+        assert!(matches!(app.mode(), UiMode::Normal));
+        assert_eq!(
+            wait_job(&app, conflict_id, |s| s == JobState::AwaitingDecision).state,
+            JobState::AwaitingDecision
+        );
+    }
+
+    #[test]
+    fn resolve_overwrite_from_app_api() {
+        use std::path::PathBuf;
+        use std::time::{Duration, Instant};
+
+        use helm_api::{
+            Command, ConflictDecision, ConflictPolicy, ErrorPolicy, JobId, JobState, JobSubmission,
+            Query, QueryResult, VPathRepr,
+        };
+        use helm_vfs::VPath;
+
+        use crate::queue_dir::QUEUE_DIR_ENV;
+
+        fn restore(key: &str, previous: Option<std::ffi::OsString>) {
+            match previous {
+                Some(value) => std::env::set_var(key, value),
+                None => std::env::remove_var(key),
+            }
+        }
+
+        fn queue_fixture() -> (TempDir, PathBuf, PathBuf, PathBuf) {
+            let root = tempfile::tempdir().expect("root");
+            let src = root.path().join("src");
+            let dst = root.path().join("dst");
+            let queue = root.path().join("queue");
+            std::fs::create_dir_all(&src).expect("src");
+            std::fs::create_dir_all(&dst).expect("dst");
+            std::fs::create_dir_all(&queue).expect("queue");
+            (root, src, dst, queue)
+        }
+
+        fn open_with_queue(root: &Path, queue: &Path) -> App {
+            let previous = std::env::var_os(QUEUE_DIR_ENV);
+            std::env::set_var(QUEUE_DIR_ENV, queue);
+            let state = ShellState::open(root).expect("open");
+            restore(QUEUE_DIR_ENV, previous);
+            App::new(state)
+        }
+
+        fn vpath_str(path: &Path) -> String {
+            let canonical = std::fs::canonicalize(path).expect("canonicalize");
+            VPath::from_os_path(&canonical).expect("vpath").to_string()
+        }
+
+        fn submit_copy(
+            app: &App,
+            source: &Path,
+            destination_dir: &Path,
+            conflict: ConflictPolicy,
+        ) -> JobId {
+            let result = app.shell.with_workspace_mut(|ws, reg| {
+                helm_core::handle_command(
+                    ws,
+                    reg,
+                    Command::SubmitJob {
+                        submission: JobSubmission::Copy {
+                            sources: vec![VPathRepr::from(vpath_str(source))],
+                            destination: VPathRepr::from(vpath_str(destination_dir)),
+                        },
+                        conflict,
+                        error: ErrorPolicy::Continue,
+                    },
+                )
+            });
+            match result.expect("SubmitJob") {
+                Some(QueryResult::JobQueued(id)) => id,
+                other => panic!("expected JobQueued, got {other:?}"),
+            }
+        }
+
+        fn wait_job(
+            app: &App,
+            id: JobId,
+            mut pred: impl FnMut(JobState) -> bool,
+        ) -> helm_api::JobInfo {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while Instant::now() < deadline {
+                let info = match app.shell.with_workspace(|ws, reg, km| {
+                    helm_core::handle_query(Some(ws), reg, km, Query::Job { job: id }).expect("Job")
+                }) {
+                    QueryResult::Job(Some(info)) => info,
+                    QueryResult::Job(None) => panic!("job {id} vanished"),
+                    other => panic!("expected Job, got {other:?}"),
+                };
+                if pred(info.state) {
+                    return info;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            panic!("job {id} never satisfied wait");
+        }
+
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let (_root, src, dst, queue) = queue_fixture();
+
+        std::fs::write(src.join("conflict.txt"), b"mine").expect("src");
+        std::fs::write(dst.join("conflict.txt"), b"theirs").expect("dst");
+
+        let mut app = open_with_queue(&src, &queue);
+        let conflict_id = submit_copy(&app, &src.join("conflict.txt"), &dst, ConflictPolicy::Ask);
+        wait_job(&app, conflict_id, |s| s == JobState::AwaitingDecision);
+
+        let outcome = app.resolve_conflict(conflict_id, ConflictDecision::Overwrite);
+        assert_eq!(outcome, FeedOutcome::ConflictResolved { job: conflict_id });
+
+        let resolved = wait_job(&app, conflict_id, JobState::is_terminal);
+        assert_eq!(resolved.state, JobState::Completed);
+        assert_eq!(
+            std::fs::read(dst.join("conflict.txt")).expect("read"),
+            b"mine"
+        );
+    }
+
+    fn active_cursor(
+        ws: &helm_core::Workspace,
+        reg: &helm_core::Registry<helm_core::Workspace>,
+        km: &helm_core::Keymap,
+    ) -> Result<u64, ApiError> {
+        let snap = match handle_query(Some(ws), reg, km, Query::Workspace)? {
+            QueryResult::Workspace(s) => s,
+            other => return Err(api_internal(format!("expected Workspace, got {other:?}"))),
+        };
+        let tab = if snap.active_side == PaneSide::Left {
+            snap.left.active_tab
+        } else {
+            snap.right.active_tab
+        };
+        match handle_query(
+            Some(ws),
+            reg,
+            km,
+            Query::ListWindow {
+                tab,
+                offset: 0,
+                len: 1,
+            },
+        )? {
+            QueryResult::Window(w) => Ok(w.cursor_index.unwrap_or(0)),
+            other => Err(api_internal(format!("expected Window, got {other:?}"))),
+        }
+    }
+}

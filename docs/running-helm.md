@@ -1,10 +1,11 @@
 # Running Helm
 
-> **Status as of Phase 3B (2026-07-30).** There is a window now, and it is a **file
+> **Status as of Phase 3½ (2026-07-31).** There is a window now, and it is a **file
 > manager**: it browses real directories, attaches an operation queue (default under the
 > platform data dir, or `HELM_QUEUE_DIR`), and dispatches `file.*` / job commands through
 > the same engine `helm-cli` uses — progress strip, job panel, and conflict card included.
-> `apps/helm-tui` is still an empty shell.
+> **`helm-tui`** is a working ratatui skeleton: dual-pane browse, terminal keymap variant,
+> F5–F8 file ops, name prompt, and conflict banner — same core paths as desktop.
 >
 > **`helm-cli` remains the complete headless client** for scripting and the product loop
 > without a display. The desktop is no longer navigator-only.
@@ -479,12 +480,45 @@ undecidable on the wire, and that core's event stream cannot be subscribed to wi
 `Workspace` exclusively. Finding those against a renderer cost days; finding them after a shipped
 contract would have cost a rework.
 
-The TUI (`apps/helm-tui`) is scheduled for Phase 3½, once the operation queue exists for it to
-exercise.
+The TUI (`apps/helm-tui`) ships as a Phase 3½ skeleton — see [§7](#7-the-terminal-shell-helm-tui).
 
 ---
 
-## 7. Troubleshooting
+## 7. The terminal shell (`helm-tui`)
+
+Dual-pane ratatui over the headless core, in-process — no IPC. Same queue policy as desktop.
+
+```bash
+cargo run --release -p helm-tui -- /some/directory   # defaults to the working directory
+```
+
+**Queue directory:** platform data dir `…/queue` by default, or set `HELM_QUEUE_DIR` (see
+`apps/helm-desktop/.env.example` — same env var and semantics as desktop).
+
+### What works
+
+- Two panes over real directories; windowed rows, cursor, selection
+- Terminal keymap variant layered on the TC map (`helm-core` `terminal.toml` — F5–F8, Tab,
+  Enter, Backspace unchanged; `Num +`/`Num −` also bound to `+`/`-`)
+- `Tab` switches panes; `F5`/`F6`/`F7`/`F8` submit copy/move/mkdir/trash through the attached
+  engine (`ConflictPolicy::Ask`)
+- `F7` and `Shift+F6` open an inline **name prompt** on the status line (Enter confirms, Esc
+  cancels)
+- Parked conflicts show a **conflict banner** (`o`/`s`/`r`/`f` or `1`–`4` to resolve, Esc to
+  dismiss without resolving)
+- `q` or `Ctrl+C` quits
+
+### What does not
+
+- Command palette, hotlist, history UI, internal viewer — deferred to post-MVP TUI v1
+- No progress strip or job panel yet (conflicts surface via the banner only)
+
+Browse-only when the queue journal cannot open: navigation stays up, status reports writes
+unavailable (same policy as desktop).
+
+---
+
+## 8. Troubleshooting
 
 **`--provider fake` says the feature is missing** — rebuild with `--features dev-fixtures`.
 

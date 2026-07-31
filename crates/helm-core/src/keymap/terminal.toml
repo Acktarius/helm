@@ -1,0 +1,21 @@
+# Terminal keymap variant for helm-tui (Phase 3½).
+#
+# Layers over default.toml via Keymap::layered — adds terminal-safe alternates
+# for chords terminals often cannot deliver, without redefining the base map.
+# F3–F8, Tab, Enter, and Backspace are intentionally absent here so the
+# default bindings survive layering unchanged.
+#
+# MC-style numpad alternates where they match TC muscle memory (ARCHITECTURE
+# §7.2): many terminals lack a distinct numeric keypad.
+
+[[binding]]
+chord = "+"
+command = "select.pattern"
+
+[[binding]]
+chord = "-"
+command = "select.pattern_deselect"
+
+[[binding]]
+chord = "*"
+command = "select.invert"

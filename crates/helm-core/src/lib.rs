@@ -18,7 +18,8 @@ pub use command::{
 pub use dispatch::{handle_command, handle_query, to_api_event};
 pub use error::{CoreError, Result};
 pub use keymap::{
-    default_keymap, load_keymap, Binding, Chord, Key, Keymap, Modifiers, Resolution, Resolver,
+    default_keymap, default_keymap_with_terminal, load_keymap, terminal_keymap, Binding, Chord, Key,
+    Keymap, Modifiers, Resolution, Resolver,
 };
 pub use listing::{list_window, EntryFlags, EntryId, ListingTable, RowRef, SortDirection, SortKey};
 pub use session::{DirectorySizeHandle, ListingSession, ListingUpdated};

@@ -1,2 +1,83 @@
-//! Empty TUI shell — ratatui wiring comes later.
-fn main() {}
+//! Helm TUI — ratatui over the headless core.
+
+use std::io::{self, stdout, Stdout};
+use std::path::PathBuf;
+use std::time::Duration;
+
+use crossterm::event::{self, Event, KeyEventKind};
+use crossterm::terminal::{
+    disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
+};
+use crossterm::ExecutableCommand;
+use ratatui::backend::CrosstermBackend;
+use ratatui::Terminal;
+
+use helm_tui::{App, ShellError, ShellState};
+
+type TuiTerminal = Terminal<CrosstermBackend<Stdout>>;
+
+fn main() {
+    let root = std::env::args()
+        .nth(1)
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            std::env::current_dir().unwrap_or_else(|err| {
+                eprintln!("helm-tui: no working directory: {err}");
+                std::process::exit(1);
+            })
+        });
+
+    match ShellState::open(&root) {
+        Ok(state) => {
+            if let Err(err) = run_tui(state) {
+                eprintln!("helm-tui: {err}");
+                std::process::exit(1);
+            }
+        }
+        Err(ShellError::Startup(message)) => {
+            eprintln!("helm-tui: {message}");
+            std::process::exit(1);
+        }
+    }
+}
+
+fn run_tui(state: ShellState) -> io::Result<()> {
+    enable_raw_mode()?;
+    stdout().execute(EnterAlternateScreen)?;
+
+    let mut terminal = setup_terminal()?;
+    let result = run_loop(&mut terminal, App::new(state));
+
+    disable_raw_mode()?;
+    stdout().execute(LeaveAlternateScreen)?;
+
+    result
+}
+
+fn setup_terminal() -> io::Result<TuiTerminal> {
+    let backend = CrosstermBackend::new(stdout());
+    let mut terminal = Terminal::new(backend)?;
+    terminal.clear()?;
+    Ok(terminal)
+}
+
+fn run_loop(terminal: &mut TuiTerminal, mut app: App) -> io::Result<()> {
+    loop {
+        terminal.draw(|frame| app.draw(frame))?;
+
+        if app.should_quit {
+            break;
+        }
+
+        if event::poll(Duration::from_millis(100))? {
+            match event::read()? {
+                Event::Key(key) if key.kind == KeyEventKind::Press => {
+                    app.handle_key(key);
+                }
+                Event::Resize(_, _) => {}
+                _ => {}
+            }
+        }
+    }
+    Ok(())
+}

@@ -1,0 +1,123 @@
+//! Map crossterm [`KeyEvent`]s into helm-core [`Chord`]s.
+//!
+//! Transcription only — resolution lives in core's keymap.
+
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use helm_core::{Chord, Key, Modifiers};
+
+/// Translate `event` into a core chord, or `None` when it is not actionable.
+pub fn chord_from_key(event: KeyEvent) -> Option<Chord> {
+    if matches!(
+        event.code,
+        KeyCode::Null
+            | KeyCode::CapsLock
+            | KeyCode::NumLock
+            | KeyCode::ScrollLock
+            | KeyCode::PrintScreen
+            | KeyCode::Pause
+            | KeyCode::Menu
+    ) {
+        return None;
+    }
+
+    let key = map_key(event.code)?;
+    let modifiers = map_modifiers(event.modifiers);
+
+    if event.modifiers.contains(KeyModifiers::SHIFT) && shift_is_modifier(key) {
+        Some(Chord {
+            modifiers: Modifiers {
+                ctrl: modifiers.ctrl,
+                alt: modifiers.alt,
+                shift: true,
+            },
+            key,
+        })
+    } else {
+        Some(Chord { modifiers, key })
+    }
+}
+
+fn map_modifiers(bits: KeyModifiers) -> Modifiers {
+    Modifiers {
+        ctrl: bits.contains(KeyModifiers::CONTROL),
+        alt: bits.contains(KeyModifiers::ALT),
+        shift: false,
+    }
+}
+
+fn shift_is_modifier(key: Key) -> bool {
+    matches!(
+        key,
+        Key::Tab
+            | Key::Enter
+            | Key::Backspace
+            | Key::Insert
+            | Key::Delete
+            | Key::PgUp
+            | Key::PgDn
+            | Key::Up
+            | Key::Down
+            | Key::Left
+            | Key::Right
+            | Key::Home
+            | Key::End
+            | Key::Function(_)
+            | Key::NumAdd
+            | Key::NumSub
+            | Key::NumMul
+    ) || matches!(key, Key::Char(c) if c.is_ascii_uppercase())
+}
+
+fn map_key(code: KeyCode) -> Option<Key> {
+    match code {
+        KeyCode::Char(c) => Some(Key::Char(c.to_ascii_uppercase())),
+        KeyCode::Enter => Some(Key::Enter),
+        KeyCode::Backspace => Some(Key::Backspace),
+        KeyCode::Tab => Some(Key::Tab),
+        KeyCode::Insert => Some(Key::Insert),
+        KeyCode::Delete => Some(Key::Delete),
+        KeyCode::Home => Some(Key::Home),
+        KeyCode::End => Some(Key::End),
+        KeyCode::PageUp => Some(Key::PgUp),
+        KeyCode::PageDown => Some(Key::PgDn),
+        KeyCode::Up => Some(Key::Up),
+        KeyCode::Down => Some(Key::Down),
+        KeyCode::Left => Some(Key::Left),
+        KeyCode::Right => Some(Key::Right),
+        KeyCode::F(n) if (1..=12).contains(&n) => Some(Key::Function(n)),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::str::FromStr;
+
+    fn key(code: KeyCode, modifiers: KeyModifiers) -> KeyEvent {
+        KeyEvent {
+            code,
+            modifiers,
+            kind: crossterm::event::KeyEventKind::Press,
+            state: crossterm::event::KeyEventState::NONE,
+        }
+    }
+
+    #[test]
+    fn maps_arrow_down() {
+        let chord = chord_from_key(key(KeyCode::Down, KeyModifiers::NONE)).expect("chord");
+        assert_eq!(chord.key, Key::Down);
+    }
+
+    #[test]
+    fn maps_tab_to_panel_switch_chord() {
+        let chord = chord_from_key(key(KeyCode::Tab, KeyModifiers::NONE)).expect("chord");
+        let expected = Chord::from_str("Tab").expect("parse");
+        assert_eq!(chord, expected);
+    }
+
+    #[test]
+    fn unknown_key_is_ignored() {
+        assert!(chord_from_key(key(KeyCode::Null, KeyModifiers::NONE)).is_none());
+    }
+}

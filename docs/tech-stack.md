@@ -84,9 +84,9 @@ Explicitly **out** unless a future ADR adopts them. Don’t add them ad-hoc.
 
 Workspaces or crates out of step with the baseline land here with a one-line action.
 
-- `helm-desktop` and `helm-tui` are **empty scaffolds** until Phase 2 / 3½ — no SolidJS
-  or ratatui deps wired yet; don’t treat their Cargo.toml as the final frontend stack
-  until those phases land.
+- `helm-desktop` is the shipping GUI shell (Phase 2B / 3B). **`helm-tui`** is wired
+  (ratatui, crossterm, in-process core) as the Phase 3½ terminal frontend — see
+  [running-helm.md](running-helm.md) §7.
 - Coverage gates intentionally **exempt** empty UI shells (see CI workflow comments).
 
 ---

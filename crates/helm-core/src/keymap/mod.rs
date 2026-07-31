@@ -20,6 +20,8 @@
 //! - [`default`] — [`default_keymap`] (Tasks 4.5 + 4.6): the shipped Total
 //!   Commander default map, loaded from `default.toml` through the same
 //!   loader as any other keymap, plus its snapshot guard.
+//! - [`terminal`] — [`terminal_keymap`] / [`default_keymap_with_terminal`]
+//!   (Phase 3½): terminal-safe alternates layered over the default map.
 //!
 //! # Frontends forward keys; they do not map them to behavior
 //! The keymap spec is explicit: chord resolution — modifier/named-key
@@ -39,8 +41,10 @@ mod chord;
 mod default;
 mod loader;
 mod resolve;
+mod terminal;
 
 pub use chord::{Chord, Key, Modifiers};
 pub use default::default_keymap;
 pub use loader::load as load_keymap;
+pub use terminal::{default_keymap_with_terminal, terminal_keymap};
 pub use resolve::{Binding, Keymap, Resolution, Resolver};
