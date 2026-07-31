@@ -19,5 +19,5 @@
 
 ## 4. Product loop / verify wiring
 
-- [ ] 4.1 Align `e2e.json` + `spine.json` with create binding + CLI settle
-- [ ] 4.2 Operator brief stamped; `forge e2e run` green for create-file steps
+- [x] 4.1 Align `e2e.json` + `spine.json` with create binding + CLI settle
+- [x] 4.2 Operator brief stamped; `forge e2e run` green for create-file steps

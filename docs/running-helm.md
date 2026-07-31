@@ -406,10 +406,11 @@ which would be a move. `Shift+F4` creates an empty file only — opening an edit
 
 A copy, move, trash or delete dispatched with nothing chosen is refused rather than treated as
 "everything in this directory" — a `copy` that read an empty selection as "the whole directory"
-is a mistake nobody recovers from. All six submit under the `ask` conflict policy, because a
-keystroke has no place to carry one and the frontend that pressed the key is exactly the caller
-that can answer a parked job; a non-interactive caller sends `SubmitJob` and states its own
-policy.
+is a mistake nobody recovers from. Most keystroke file ops submit under the `ask` conflict
+policy, because a keystroke has no place to carry one and the frontend that pressed the key is
+exactly the caller that can answer a parked job. **Exception:** `file.create` submits under
+`fail`, so an existing name never opens the conflict card. A non-interactive caller sends
+`SubmitJob` and states its own policy.
 
 `F8` and `Delete` bind to `file.trash` (Phase 3C): recoverable delete through the OS trash /
 recycle bin. `Shift+Delete` stays on `file.delete_permanent` — permanent and recursive — and
