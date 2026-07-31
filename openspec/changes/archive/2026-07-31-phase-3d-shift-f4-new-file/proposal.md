@@ -34,3 +34,7 @@ _(none — create-file is an engine/command extension, not a new platform port.)
 - **Apps:** `helm-cli new-file`; desktop name-prompt gate for `file.create`.
 - **Tests:** engine collide/settle; keymap/registry snapshots; CLI product loop; desktop F7-parity test for Shift+F4.
 - **Docs:** `docs/running-helm.md`, `docs/MVP-PLAN.md` Phase 3 Shift+F4 status.
+
+## Decision record
+
+This change is recorded as ADR-0026 (docs/adr/0026-shift-f4-creates-empty-file-fail-on-exists.md).
