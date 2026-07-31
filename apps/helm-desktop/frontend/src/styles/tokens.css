@@ -67,9 +67,9 @@
      one colour: Total Commander users select many rows and move a cursor
      independently, and a UI that renders both the same makes the selection
      unreadable. */
-  --cursor-outline: #ffb454;
-  --selection-bg: #35507a;
-  --selection-text: var(--text-primary);
+  --cursor-outline: #ffd080;
+  --selection-bg: #3d6aab;
+  --selection-text: #ffffff;
 
   --accent: #ffb454;
   --danger: #ff6b6b;
@@ -103,7 +103,8 @@
     --entry-dir: #1c5fbe;
     --entry-symlink: #0f7d73;
 
-    --cursor-outline: #b96a00;
-    --selection-bg: #cddffa;
+    --cursor-outline: #c45f00;
+    --selection-bg: #9ec0ef;
+    --selection-text: #1a1c1d;
   }
 }

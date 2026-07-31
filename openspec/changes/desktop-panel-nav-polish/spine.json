@@ -1,0 +1,15 @@
+{
+  "change": "desktop-panel-nav-polish",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "file-panel scroll-follow + cursor-only refresh",
+      "library": "apps/helm-desktop/frontend panel/window.ts + FilePanel + main key handler",
+      "runtimeOwner": "helm-desktop Solid UI",
+      "writes": "scrollTop / ListWindow query only — no VFS writes",
+      "reads": "WindowResult.cursor_index; Workspace when path changes",
+      "uiConsumer": "FilePanel scroller",
+      "evidence": "e2e scroll-reveal-unit-tests; parent-chord-bound; frontend vitest"
+    }
+  ]
+}

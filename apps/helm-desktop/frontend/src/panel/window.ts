@@ -128,3 +128,36 @@ export function placeRows<T>(
     return { row, index, isCursor: cursorIndex != null && cursorIndex === index };
   });
 }
+
+/**
+ * Scroll offset that keeps `cursorIndex` fully visible in `viewport`.
+ *
+ * Returns the current `scrollTopPx` when the cursor row is already fully
+ * inside the viewport — keyboard moves inside the screen must not jump.
+ * When the cursor is above or below, reveal it by aligning that row to the
+ * nearest viewport edge. `total` clamps the result so the last rows of a
+ * short directory do not request a negative or past-end scroll.
+ */
+export function scrollTopToRevealCursor(
+  cursorIndex: number,
+  viewport: Viewport,
+  total: number,
+): number {
+  if (viewport.rowHeightPx <= 0 || cursorIndex < 0 || total <= 0) {
+    return viewport.scrollTopPx;
+  }
+  const rowTop = cursorIndex * viewport.rowHeightPx;
+  const rowBottom = rowTop + viewport.rowHeightPx;
+  const viewTop = viewport.scrollTopPx;
+  const viewBottom = viewTop + viewport.heightPx;
+
+  let next = viewTop;
+  if (rowTop < viewTop) {
+    next = rowTop;
+  } else if (rowBottom > viewBottom) {
+    next = rowBottom - viewport.heightPx;
+  }
+
+  const maxScroll = Math.max(0, total * viewport.rowHeightPx - viewport.heightPx);
+  return Math.min(Math.max(0, next), maxScroll);
+}
