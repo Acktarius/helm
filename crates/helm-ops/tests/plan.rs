@@ -404,6 +404,32 @@ fn mkdir_plans_one_create_and_notices_an_occupied_path() {
     assert_eq!(taken.collisions().count(), 1);
 }
 
+#[test]
+fn create_file_plans_one_item_and_notices_an_occupied_path() {
+    let free = plan_for(
+        &tree(),
+        JobRequest::CreateFile {
+            path: vp("/dst/new.txt"),
+        },
+    );
+    assert_eq!(free.item_count(), 1);
+    assert_eq!(
+        free.items()[0].action(),
+        ItemAction::CreateFile,
+        "create-file is one empty-file item, not a directory create"
+    );
+    assert_eq!(free.items()[0].target().display(), "/dst/new.txt");
+    assert_eq!(free.collisions().count(), 0);
+
+    let taken = plan_for(
+        &tree(),
+        JobRequest::CreateFile {
+            path: vp("/src/a.txt"),
+        },
+    );
+    assert_eq!(taken.collisions().count(), 1);
+}
+
 // ------------------------------------------------- requests that mean nothing ---
 
 #[test]

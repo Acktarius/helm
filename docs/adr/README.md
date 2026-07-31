@@ -29,3 +29,4 @@ Canonical index of ADRs for this project. See [decisions.md](../decisions.md) fo
 | 0023 | The desktop owns queue location and attaches one engine at open | Accepted | 2026-07-30 |
 | 0024 | Recovered jobs show-and-wait; ResumeRecovered arms them | Accepted | 2026-07-30 |
 | 0025 | Recoverable delete is OS trash via platform; never VFS delete | Accepted | 2026-07-31 |
+| 0026 | Shift+F4 creates an empty file via the engine; Fail on exists; no editor yet | Accepted | 2026-07-31 |

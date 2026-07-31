@@ -433,6 +433,17 @@ pub enum Commands {
         #[command(flatten)]
         queue: QueueArgs,
     },
+    /// Create one empty file. The parent must already exist.
+    ///
+    /// Named `new-file` (not `touch`): this refuses an occupied path under Fail
+    /// rather than updating timestamps or replacing content.
+    #[command(name = "new-file")]
+    NewFile {
+        /// File to create (zero bytes). Must not already exist.
+        path: PathBuf,
+        #[command(flatten)]
+        queue: QueueArgs,
+    },
     /// Delete a file, a symlink, or a directory.
     Delete {
         /// Path to delete.
@@ -656,6 +667,11 @@ pub fn run_main() -> Result<(), CliError> {
             print!("{out}");
             Ok(())
         }
+        Commands::NewFile { path, queue } => {
+            let out = run_new_file_queued(&path, queue.options())?;
+            print!("{out}");
+            Ok(())
+        }
         Commands::Delete {
             path,
             recursive,
@@ -710,9 +726,9 @@ pub fn run_main() -> Result<(), CliError> {
 
 // ------------------------------------------------------- the write side ---
 //
-// `mkdir`, `delete`, `trash` and `rename` are jobs: they resolve a path and
-// hand it to the operation engine (`QueueSession`). `write` and `read` are
-// not, and stay on the provider — see the `--- the operation queue ---`
+// `mkdir`, `new-file`, `delete`, `trash` and `rename` are jobs: they resolve a
+// path and hand it to the operation engine (`QueueSession`). `write` and `read`
+// are not, and stay on the provider — see the `--- the operation queue ---`
 // section below for why that is the shape of the thing rather than unfinished
 // work, and `tests/layering.rs` for the test that stops it spreading.
 
@@ -889,6 +905,15 @@ pub fn run_read(path: &Path) -> Result<Vec<u8>, CliError> {
 /// operation with 10.8's optional `--queue`/`--wait` attached.
 pub fn run_mkdir(path: &Path) -> Result<(), CliError> {
     run_mkdir_queued(path, QueueOptions::default()).map(drop)
+}
+
+/// Create one empty file (`helm-cli new-file`), waiting on an ephemeral queue.
+///
+/// Prefer [`run_new_file_queued`] when the caller needs the job id line or an
+/// explicit queue location. See [`run_mkdir`] for why the one-argument shape
+/// survives.
+pub fn run_new_file(path: &Path) -> Result<(), CliError> {
+    run_new_file_queued(path, QueueOptions::default()).map(drop)
 }
 
 /// Delete a path, in the requested mode, on a queue that lives only for this
@@ -2731,6 +2756,14 @@ impl QueueSession {
         self.run(submission, ConflictPolicy::Fail, wait)
     }
 
+    /// Create one empty file, as a job (`ConflictPolicy::Fail`).
+    pub fn submit_new_file(&mut self, path: &Path, wait: bool) -> Result<JobId, CliError> {
+        let submission = JobSubmission::CreateFile {
+            path: wire_path(path)?,
+        };
+        self.run(submission, ConflictPolicy::Fail, wait)
+    }
+
     /// Delete one path, as a job.
     pub fn submit_delete(
         &mut self,
@@ -3128,6 +3161,14 @@ pub fn run_mkdir_queued(path: &Path, queue: QueueOptions<'_>) -> Result<String, 
     Ok(queued_line(id, wait))
 }
 
+/// Create one empty file (`helm-cli new-file`), on the queue `queue` names.
+pub fn run_new_file_queued(path: &Path, queue: QueueOptions<'_>) -> Result<String, CliError> {
+    let mut session = QueueSession::open(queue.location)?;
+    let wait = queue.waits();
+    let id = session.submit_new_file(path, wait)?;
+    Ok(queued_line(id, wait))
+}
+
 /// Delete one path (`helm-cli delete`), on the queue `queue` names.
 pub fn run_delete_queued(
     path: &Path,
@@ -3272,6 +3313,47 @@ mod tests {
             Commands::Queue {
                 action: QueueAction::List { at },
             } => assert_eq!(at.queue, PathBuf::from("/tmp/q")),
+            other => panic!("parsed as {other:?}"),
+        }
+    }
+
+    /// `new-file` mirrors `mkdir`'s path + `--queue`/`--wait` (tasks 3.1–3.2).
+    #[test]
+    fn new_file_parses_path_and_queue_flags() {
+        let cli = Cli::try_parse_from([
+            "helm-cli",
+            "new-file",
+            "fresh.txt",
+            "--queue",
+            "/tmp/q",
+            "--wait",
+        ])
+        .expect("`new-file PATH --queue DIR --wait` must parse");
+        match cli.command {
+            Commands::NewFile { path, queue } => {
+                assert_eq!(path, PathBuf::from("fresh.txt"));
+                assert_eq!(queue.queue.as_deref(), Some(Path::new("/tmp/q")));
+                assert!(queue.wait);
+                assert!(
+                    queue.options().waits(),
+                    "--wait must ask the session to settle"
+                );
+            }
+            other => panic!("parsed as {other:?}"),
+        }
+
+        let bare = Cli::try_parse_from(["helm-cli", "new-file", "fresh.txt"])
+            .expect("`new-file PATH` must parse");
+        match bare.command {
+            Commands::NewFile { path, queue } => {
+                assert_eq!(path, PathBuf::from("fresh.txt"));
+                assert!(queue.queue.is_none());
+                assert!(!queue.wait);
+                assert!(
+                    queue.options().waits(),
+                    "ephemeral new-file queue must wait, like mkdir"
+                );
+            }
             other => panic!("parsed as {other:?}"),
         }
     }

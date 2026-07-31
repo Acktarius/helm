@@ -152,8 +152,11 @@ evidence is `HELM_UI_AUTORUN=queue` / `queue-restart` plus `helm-cli` ResumeReco
 Still open in 3A-ii: the three-OS verification run and the closing self-audit.
 **Phase 3C (`phase-3c-os-trash`)** landed OS trash via `helm-platform` (freedesktop / Recycle Bin
 / macOS Trash), `file.trash` on `F8`/`Delete`, and `helm-cli trash` on the same queued path;
-`Shift+Delete` stays permanent. **Provider-negotiated fast paths remain deferred** — they are
-optimisations under an interface 3A-ii exists to define.
+`Shift+Delete` stays permanent. **Phase 3D (`phase-3d-shift-f4-new-file`)** lands Shift+F4
+**create-only**: `file.create`, `JobRequest::CreateFile`, and `helm-cli new-file` publish a
+zero-byte file under Fail; opening an editor after create remains deferred (F4 external editor
+is still Phase 6). **Provider-negotiated fast paths remain deferred** — they are optimisations
+under an interface 3A-ii exists to define.
 
 Sequenced this way so the engine is never written against a harness incapable of falsifying it.
 Phase 2A's recurring defect was tests asserting the right property about the wrong subject; here

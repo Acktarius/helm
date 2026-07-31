@@ -9,6 +9,7 @@ cursor.page_down -> PgDn
 cursor.page_up -> PgUp
 cursor.up -> Up
 file.copy -> F5
+file.create -> Shift+F4
 file.delete_permanent -> Shift+Delete
 file.mkdir -> F7
 file.move -> F6

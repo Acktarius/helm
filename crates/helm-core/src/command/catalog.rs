@@ -325,6 +325,12 @@ pub fn phase2a_commands() -> Vec<CommandMeta> {
             Category::File,
             Some("F7"),
         ),
+        CommandMeta::new::<NameArgs>(
+            CommandId::new("file.create"),
+            "New File",
+            Category::File,
+            Some("Shift+F4"),
+        ),
         CommandMeta::new::<NoArgs>(
             CommandId::new("file.trash"),
             "Delete to Trash",
@@ -428,6 +434,7 @@ mod tests {
             "file.move",
             "file.rename",
             "file.mkdir",
+            "file.create",
             "file.delete_permanent",
             "file.trash",
         ] {
@@ -436,6 +443,32 @@ mod tests {
                 "missing required command id `{expected}`"
             );
         }
+    }
+
+    /// command-registry: `file.create` is discoverable with NameArgs (non-empty
+    /// name) — catalog registration only; the workspace handler is task 2.3.
+    #[test]
+    fn file_create_is_enumerable_with_name_args_schema() {
+        let registry = build_registry();
+        let meta = registry
+            .enumerate()
+            .into_iter()
+            .find(|m| m.id.as_str() == "file.create")
+            .expect("file.create must be in the catalog");
+        assert_eq!(meta.title, "New File");
+        assert_eq!(meta.category, Category::File);
+        assert_eq!(meta.default_binding, Some("Shift+F4"));
+        let name_args_schema =
+            schemars::gen::SchemaGenerator::default().into_root_schema_for::<NameArgs>();
+        assert_eq!(
+            meta.args_schema, name_args_schema,
+            "file.create must require a NameArgs name field"
+        );
+        let rendered = serde_json::to_string(&meta.args_schema).expect("schema serializes");
+        assert!(
+            rendered.contains("\"name\""),
+            "file.create's schema must mention its `name` field, got {rendered}"
+        );
     }
 
     /// command-registry: trash is discoverable; its identity must not claim

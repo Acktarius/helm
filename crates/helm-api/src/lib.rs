@@ -722,6 +722,9 @@ pub enum JobSubmission {
     Mkdir {
         path: VPathRepr,
     },
+    CreateFile {
+        path: VPathRepr,
+    },
 }
 
 /// How far a job has got. Four counters, no derived percentage: a frontend
@@ -1803,6 +1806,25 @@ mod tests {
         assert_eq!(targets.len(), 2);
         let round_tripped: JobSubmission =
             serde_json::from_value(value).expect("Trash should deserialize");
+        assert_eq!(round_tripped, submission);
+    }
+
+    #[test]
+    fn create_file_job_submission_round_trips() {
+        let submission = JobSubmission::CreateFile {
+            path: VPathRepr::from("/a/new.txt"),
+        };
+        let value = serde_json::to_value(&submission).expect("CreateFile should serialize");
+        assert!(
+            value.get("CreateFile").is_some(),
+            "expected externally-tagged CreateFile variant, got {value}"
+        );
+        assert_eq!(
+            value.pointer("/CreateFile/path").and_then(|v| v.as_str()),
+            Some("/a/new.txt")
+        );
+        let round_tripped: JobSubmission =
+            serde_json::from_value(value).expect("CreateFile should deserialize");
         assert_eq!(round_tripped, submission);
     }
 

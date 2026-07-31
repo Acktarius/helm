@@ -204,6 +204,9 @@ enum RequestRecord {
     Mkdir {
         path: PathRecord,
     },
+    CreateFile {
+        path: PathRecord,
+    },
 }
 
 impl RequestRecord {
@@ -236,6 +239,9 @@ impl RequestRecord {
                 to: PathRecord::of(to),
             },
             JobRequest::Mkdir { path } => Self::Mkdir {
+                path: PathRecord::of(path),
+            },
+            JobRequest::CreateFile { path } => Self::CreateFile {
                 path: PathRecord::of(path),
             },
         }
@@ -272,6 +278,9 @@ impl RequestRecord {
             Self::Mkdir { path } => JobRequest::Mkdir {
                 path: path.to_vpath(),
             },
+            Self::CreateFile { path } => JobRequest::CreateFile {
+                path: path.to_vpath(),
+            },
         }
     }
 
@@ -288,7 +297,7 @@ impl RequestRecord {
             } => all(sources) && destination.exact,
             Self::Delete { targets, .. } | Self::Trash { targets } => all(targets),
             Self::Rename { from, to } => from.exact && to.exact,
-            Self::Mkdir { path } => path.exact,
+            Self::Mkdir { path } | Self::CreateFile { path } => path.exact,
         }
     }
 }
@@ -703,6 +712,7 @@ fn rebuild(
     let item = match action {
         ItemAction::CreateDir => PlanItem::create_dir(target),
         ItemAction::EnsureDir => PlanItem::ensure_dir(target),
+        ItemAction::CreateFile => PlanItem::create_file(target),
         ItemAction::CopyFile => PlanItem::copy_file(
             source.map_or_else(empty_path, PathRecord::to_vpath),
             target,
