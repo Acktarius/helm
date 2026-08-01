@@ -21,9 +21,9 @@
 
 ## 4. Fuzz + docs
 
-- [ ] 4.1 `cargo-fuzz` targets + in-repo corpus for zip/tar; never-panic tests on truncated fixtures
-- [ ] 4.2 CI bounded fuzz smoke job (ci-reliability)
-- [ ] 4.3 Docs: running-helm + MVP-PLAN Phase 4 slice (i) status
+- [x] 4.1 `cargo-fuzz` targets + in-repo corpus for zip/tar; never-panic tests on truncated fixtures
+- [x] 4.2 CI bounded fuzz smoke job (ci-reliability)
+- [x] 4.3 Docs: running-helm + MVP-PLAN Phase 4 slice (i) status
 
 ## 5. Product loop + integrity
 

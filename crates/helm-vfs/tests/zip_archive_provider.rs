@@ -221,6 +221,37 @@ fn rename_member_moves_within_archive() {
 }
 
 #[test]
+fn truncated_zip_list_returns_typed_error() {
+    // Truncated after a partial local-file header — must not panic.
+    let truncated = {
+        let (full, _) = fixture_zip_bytes();
+        assert!(full.len() > 40, "fixture must be large enough to truncate");
+        full[..40].to_vec()
+    };
+    let parent = Arc::new(
+        FakeVfs::builder()
+            .dir("/data")
+            .file_with_content("/data/broken.zip", truncated)
+            .build(),
+    );
+    let zip = ZipArchiveProvider::new(
+        Arc::clone(&parent) as Arc<dyn VfsProvider + Send + Sync>,
+        vp("/data/broken.zip"),
+    );
+
+    let err = zip
+        .list(&vp("/"), ListOptions::default())
+        .expect_err("truncated zip must fail typed");
+    assert!(
+        matches!(
+            err,
+            VfsError::InvalidInput { .. } | VfsError::Io { .. } | VfsError::Other { .. }
+        ),
+        "truncated zip must be a typed error, got {err:?}"
+    );
+}
+
+#[test]
 fn encrypted_member_read_is_refused() {
     let photo = b"secret-bytes";
     let mut cursor = Cursor::new(Vec::new());

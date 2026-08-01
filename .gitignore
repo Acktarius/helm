@@ -1,6 +1,11 @@
 # Rust / Cargo
 /target/
 
+# cargo-fuzz build / crash artefacts (corpus seeds stay tracked)
+crates/helm-vfs/fuzz/target/
+crates/helm-vfs/fuzz/artifacts/
+crates/helm-vfs/fuzz/coverage/
+
 # Mutation-testing artefacts (cargo-mutants writes these into the repo root
 # unless `-o` redirects them; see docs/mutation-testing.md)
 /mutants.out/

@@ -56,7 +56,7 @@
 | Coverage | `cargo llvm-cov` | Gates: ≥90% core/vfs/ops; ≥80% platform |
 | Benchmarks | Criterion + `helm-cli` | Performance budgets (ARCHITECTURE §3) |
 | UI (later) | Playwright vs Tauri webview | Presentation only |
-| Fuzz (planned) | `cargo-fuzz` | Parsers: archives, config, paths |
+| Fuzz | `cargo-fuzz` | Archive zip/tar list targets + corpus under `crates/helm-vfs/fuzz/`; CI replays corpus on Linux (stable). See `fuzz/README.md`. |
 | Mutation (planned) | `cargo-mutants` | Scheduled against core |
 
 Pin policy: workspace `[workspace.dependencies]` for shared crates; path deps for

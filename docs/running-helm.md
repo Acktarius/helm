@@ -312,6 +312,15 @@ printf 'exec no.such.command\n' | ./target/release/helm-cli workspace --root /tm
 printf 'exec palette.open\n'    | ./target/release/helm-cli workspace --root /tmp/helm-demo; echo "exit=$?"
 ```
 
+### Entering an archive
+
+`nav.enter` / `Ctrl+PgDn` also opens allowlisted archives (`.zip`, `.tar`, `.tar.gz`, `.tgz`)
+when the cursor is on the archive file: core sniffs magic bytes, mounts a zip/tar provider at
+that path, and navigates into the archive root. Members list and copy like ordinary directory
+entries. `nav.parent` from the archive root returns to the parent directory and unmounts the
+archive when no other tab still uses that mount. Wrong magic fails with a typed error and leaves
+no mount behind. (Pack/`Alt+F5`, 7z, and rar are not in this slice.)
+
 ### Pressing F5 from a shell
 
 The session attaches an operation queue of its own, so the six `file.*` commands (§4) dispatch
@@ -361,8 +370,8 @@ Total Commander keymap and are snapshot-guarded in CI (ADR-0009).
 | `panel.switch` | `Tab` | Switch active pane |
 | `panel.swap` | `Ctrl+U` | Swap the two panes |
 | `panel.drive_menu` | `Alt+F1` `Alt+F2` | **Not wired** — needs a frontend menu |
-| `nav.enter` | `Enter` `Ctrl+PgDn` | Enter the directory under the cursor |
-| `nav.parent` | `Backspace` `Ctrl+PgUp` | Parent directory |
+| `nav.enter` | `Enter` `Ctrl+PgDn` | Enter the directory under the cursor, or mount+enter an allowlisted archive (`.zip` / `.tar` / `.tar.gz` / `.tgz`) after magic sniff |
+| `nav.parent` | `Backspace` `Ctrl+PgUp` | Parent directory; leaving an unused archive mount root unmounts it |
 | `nav.root` | `Ctrl+\` | Mount root |
 | `nav.refresh` | `Ctrl+R` | Re-read the directory |
 | `nav.open_in_other_pane` | `Ctrl+Left` `Ctrl+Right` | Takes `{"pane":"left"\|"right"}` |
