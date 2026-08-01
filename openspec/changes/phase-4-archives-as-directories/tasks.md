@@ -7,11 +7,11 @@
 
 ## 2. Sniffer + archive providers
 
-- [ ] 2.1 Add `zip`, `tar`, `flate2` deps; `ArchiveKind` sniffer (extension + magic) + unit tests
-- [ ] 2.2 `ZipArchiveProvider`: list/read + rewrite-on-commit write/mkdir/delete/rename; watch unsupported
-- [ ] 2.3 `TarArchiveProvider` (tar + tar.gz/tgz): same contract as zip
-- [ ] 2.4 Conformance suite coverage for zip/tar write caps (temp parent)
-- [ ] 2.5 Trash/delete-in-archive = member delete (no OS trash path)
+- [x] 2.1 Add `zip`, `tar`, `flate2` deps; `ArchiveKind` sniffer (extension + magic) + unit tests
+- [x] 2.2 `ZipArchiveProvider`: list/read + rewrite-on-commit write/mkdir/delete/rename; watch unsupported
+- [x] 2.3 `TarArchiveProvider` (tar + tar.gz/tgz): same contract as zip
+- [x] 2.4 Conformance suite coverage for zip/tar write caps (temp parent)
+- [x] 2.5 Trash/delete-in-archive = member delete (no OS trash path)
 
 ## 3. Workspace enter / leave
 

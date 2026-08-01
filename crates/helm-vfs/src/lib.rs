@@ -5,6 +5,7 @@
 //! mount-point prefix. Phase 0 ships the trait surface and path type;
 //! concrete providers live in `helm-testkit` / later crates.
 
+mod archive;
 mod error;
 mod list_pool;
 mod local;
@@ -14,6 +15,9 @@ mod name;
 mod provider;
 mod vpath;
 
+pub use archive::{
+    is_archive_extension, sniff_archive, ArchiveKind, TarArchiveProvider, ZipArchiveProvider,
+};
 pub use error::{Result, VfsError};
 pub use local::LocalProvider;
 pub use mount::{MountTable, MountedProvider};

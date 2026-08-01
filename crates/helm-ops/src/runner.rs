@@ -291,21 +291,27 @@ fn publish_empty_file(ctx: &ItemContext<'_>, target: &VPath) -> Result<(), VfsEr
     writer.finish()
 }
 
-/// Resolve the target to an OS path and invoke the injected trash port.
+/// Resolve trash via the OS trash port when the provider can map to a local
+/// path. When [`VfsProvider::to_os_path`] is Unsupported (archives, FakeVfs,
+/// other non-local providers), fall back to permanent [`VfsProvider::delete`]
+/// so trash-in-archive still removes the member (archive-provider / Phase 4).
 ///
-/// Never calls [`VfsProvider::delete`]: a refuse / unsupported / IO failure
-/// leaves the path alone; permanent delete stays on the delete job path.
+/// Platform trash refusal after a successful OS-path resolve still fails the
+/// item without calling delete (ADR-0025).
 fn execute_trash(item: &PlanItem, ctx: &ItemContext<'_>) -> Executed {
     let os_path = match ctx.provider.to_os_path(item.target()) {
         Ok(path) => path,
         Err(VfsError::Unsupported { .. }) => {
-            return Executed::Failed(VfsError::Other {
-                message: format!(
-                    "cannot trash {}: path is not on a local filesystem that can \
-                     resolve an OS path; use Shift+Delete for permanent delete",
-                    item.target().display()
-                ),
-            });
+            let mode = match ctx.provider.metadata(item.target()) {
+                Ok(meta) if meta.file_type == FileType::Dir => DeleteMode::Recursive,
+                _ => DeleteMode::Single,
+            };
+            return match ctx.provider.delete(item.target(), mode) {
+                Ok(()) => Executed::Done {
+                    bytes: item.bytes(),
+                },
+                Err(err) => Executed::Failed(err),
+            };
         }
         Err(err) => return Executed::Failed(err),
     };

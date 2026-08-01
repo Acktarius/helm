@@ -303,7 +303,10 @@ impl MountedProvider {
     }
 
     fn with_table<R>(&self, f: impl FnOnce(&MountTable) -> R) -> R {
-        let guard = self.table.read().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let guard = self
+            .table
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         f(&guard)
     }
 
@@ -979,7 +982,10 @@ mod tests {
             pathless, first,
             "pathless must not report solely the first mount when another is stricter"
         );
-        assert!(!pathless.watch, "intersection must clear watch when any mount lacks it");
+        assert!(
+            !pathless.watch,
+            "intersection must clear watch when any mount lacks it"
+        );
         assert!(
             !pathless.atomic_publish,
             "intersection must clear atomic_publish when any mount lacks it"

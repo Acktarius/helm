@@ -42,7 +42,8 @@ pub enum JobRequest {
     ///
     /// Thin: one plan item per listed target — the platform trash port takes
     /// a directory as a unit, so the engine does not recurse. Execution goes
-    /// through `helm-platform`'s trash port, never [`helm_vfs::VfsProvider::delete`].
+    /// through `helm-platform`'s trash port when `to_os_path` works; otherwise
+    /// (archives) it falls back to [`helm_vfs::VfsProvider::delete`].
     Trash { targets: Vec<VPath> },
     /// Rename one entry in place, to a full destination path.
     Rename { from: VPath, to: VPath },
