@@ -56,9 +56,9 @@ use std::time::{Duration, Instant};
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use helm_api::{
-    ApiError, ChordResolution, Command, ConflictDecision, ConflictPolicy, Event, JobId, JobInfo,
-    JobState, JobSubmission, PaneSide, Query, QueryResult, SortDirection as ApiSortDirection,
-    SortKey as ApiSortKey, TabId, VPathRepr, WindowResult,
+    ApiError, ChordResolution, Command, ConflictDecision, ConflictPolicy, EnumerationPhase, Event,
+    JobId, JobInfo, JobState, JobSubmission, PaneSide, Query, QueryResult,
+    SortDirection as ApiSortDirection, SortKey as ApiSortKey, TabId, VPathRepr, WindowResult,
 };
 #[cfg(feature = "dev-fixtures")]
 use helm_core::list_window;
@@ -392,6 +392,9 @@ pub enum Commands {
     /// read from stdin — see [`run_workspace`] for the directive grammar.
     Workspace {
         /// OS path both panes' initial tab open at.
+        ///
+        /// Ignored for mounts when `--hang-list` is set (`dev-fixtures`): that
+        /// mode opens an in-memory FakeVfs tree instead.
         #[arg(long)]
         root: PathBuf,
         /// JSON drive-fixture file injected as the workspace [`DriveCache`]
@@ -399,6 +402,11 @@ pub enum Commands {
         /// enumeration. See [`load_drives_fixture`].
         #[arg(long, value_name = "FILE")]
         drives_fixture: Option<PathBuf>,
+        /// `dev-fixtures` only: open a FakeVfs workspace whose subdirectory
+        /// `NAME` hangs forever inside `list` (models a dead NAS mount). Parent
+        /// listing stays fast; entering `NAME` trips listing deadlines.
+        #[arg(long, value_name = "NAME")]
+        hang_list: Option<String>,
     },
     /// Keymap operations (Task 8.4).
     Keymap {
@@ -636,9 +644,15 @@ pub fn run_main() -> Result<(), CliError> {
         Commands::Workspace {
             root,
             drives_fixture,
+            hang_list,
         } => {
             let stdin = io::stdin();
-            run_workspace(&root, drives_fixture.as_deref(), stdin.lock())
+            run_workspace(
+                &root,
+                drives_fixture.as_deref(),
+                hang_list.as_deref(),
+                stdin.lock(),
+            )
         }
         Commands::Keymap {
             action: KeymapAction::Resolve { chord },
@@ -1073,6 +1087,64 @@ fn open_workspace_pair_with_drives(
     Ok((ws, ctx))
 }
 
+/// FakeVfs tree with one hung subdirectory (`dev-fixtures` product loop).
+///
+/// `list` on `/<hang_name>` blocks until the process exits (never released),
+/// so navigating into it trips the session first-batch deadline under
+/// [`helm_core::SystemClock`] without a real NFS/FUSE mount. Parent `/`
+/// lists normally. Workspace `open_session`'s metadata probe still runs —
+/// FakeVfs `metadata` is not hung.
+fn open_workspace_pair_with_hang_list(
+    hang_name: &str,
+    drives: DriveCache,
+) -> Result<(Workspace, DispatchContext), CliError> {
+    #[cfg(not(feature = "dev-fixtures"))]
+    {
+        let _ = (hang_name, drives);
+        return Err(CliError::Msg(
+            "--hang-list requires the `dev-fixtures` feature".to_owned(),
+        ));
+    }
+    #[cfg(feature = "dev-fixtures")]
+    {
+        use helm_testkit::{FakeVfs, FaultRule, OpKind};
+
+        if hang_name.is_empty()
+            || hang_name.contains('/')
+            || hang_name.contains('\\')
+            || hang_name.contains('\0')
+        {
+            return Err(CliError::Msg(format!(
+                "--hang-list expects a single directory name, got `{hang_name}`"
+            )));
+        }
+
+        let hung_path = format!("/{hang_name}");
+        let hang_vp = VPath::parse(&hung_path).map_err(|e| {
+            CliError::Msg(format!(
+                "--hang-list `{hang_name}` is not a valid VPath segment: {e}"
+            ))
+        })?;
+
+        let vfs = FakeVfs::builder()
+            .dir("/")
+            .dir(&hung_path)
+            .file("/sibling.txt", 1)
+            .build();
+        // Gate stays closed for the process lifetime — FaultRule holds its own
+        // HangGate clone inside the schedule.
+        let (rule, _gate) = FaultRule::hang(OpKind::List);
+        vfs.schedule(rule.on_path(&hang_vp));
+
+        let mut mounts = MountTable::new();
+        mounts.mount(VPath::from_segments(Vec::new()), Arc::new(vfs));
+        let root = VPath::parse("/").map_err(|e| CliError::Msg(e.to_string()))?;
+        let ws = Workspace::new_with_drives(mounts, root.clone(), root, drives)?;
+        let ctx = DispatchContext::new()?;
+        Ok((ws, ctx))
+    }
+}
+
 /// Fixed [`DriveProbe`] loaded from a JSON fixture — see [`load_drives_fixture`].
 struct FixtureDriveProbe {
     snapshot: DriveSnapshot,
@@ -1482,8 +1554,14 @@ pub fn run_watch_local(os_path: &Path, take: Option<u64>) -> Result<(), CliError
 #[derive(Debug, Clone, PartialEq)]
 enum Directive {
     /// `exec <command-id>` / `exec <command-id> <json>`: dispatch a
-    /// registered command through `Command::Execute`.
+    /// registered command through `Command::Execute`, then settle + wait
+    /// for listings to complete.
     Exec { id: String, args: serde_json::Value },
+    /// Like [`Self::Exec`], but does **not** wait for listings — used to
+    /// probe Slow / mid-hang `query window` before first-batch timeout.
+    ExecNoWait { id: String, args: serde_json::Value },
+    /// `wait`: block until every open tab's listing is `complete` (or timeout).
+    Wait,
     /// `query window <pane>`: print the pane's active tab's window, one
     /// entry name per line.
     QueryWindow { pane: PaneSide },
@@ -1494,6 +1572,9 @@ enum Directive {
     QueryCursor { pane: PaneSide },
     /// `query path <pane>`: print `path: <vpath>` for the pane's active tab.
     QueryPath { pane: PaneSide },
+    /// `query listing-status <pane>`: print `enumeration_phase:` /
+    /// `listing_error:` from the pane's active window (listing deadlines).
+    QueryListingStatus { pane: PaneSide },
     /// `query locations`: print each Location via [`Workspace::list_locations`]
     /// (ids/labels/kinds/roots). Does **not** go through `locations.list`'s
     /// command handler, which discards the `Vec`.
@@ -1517,12 +1598,12 @@ fn parse_directive(line: &str) -> Result<Directive, CliError> {
     let keyword = head.next().unwrap_or("");
     let rest = head.next().unwrap_or("").trim();
     match keyword {
-        "exec" => {
+        "exec" | "exec-nowait" => {
             let mut it = rest.splitn(2, char::is_whitespace);
             let id = it.next().unwrap_or("").trim().to_string();
             if id.is_empty() {
                 return Err(CliError::Msg(format!(
-                    "malformed `exec` directive (no command id): {line:?}"
+                    "malformed `{keyword}` directive (no command id): {line:?}"
                 )));
             }
             let json_text = it.next().unwrap_or("").trim();
@@ -1535,7 +1616,19 @@ fn parse_directive(line: &str) -> Result<Directive, CliError> {
                     ))
                 })?
             };
-            Ok(Directive::Exec { id, args })
+            if keyword == "exec-nowait" {
+                Ok(Directive::ExecNoWait { id, args })
+            } else {
+                Ok(Directive::Exec { id, args })
+            }
+        }
+        "wait" => {
+            if !rest.is_empty() {
+                return Err(CliError::Msg(format!(
+                    "`wait` takes no arguments (got `{rest}`)"
+                )));
+            }
+            Ok(Directive::Wait)
         }
         "query" => {
             let mut it = rest.splitn(2, char::is_whitespace);
@@ -1549,23 +1642,24 @@ fn parse_directive(line: &str) -> Result<Directive, CliError> {
                     }
                     Ok(Directive::QueryLocations)
                 }
-                "window" | "selection" | "cursor" | "path" => {
+                "window" | "selection" | "cursor" | "path" | "listing-status" => {
                     let pane = parse_pane(it.next().unwrap_or("").trim())?;
                     Ok(match sub {
                         "window" => Directive::QueryWindow { pane },
                         "selection" => Directive::QuerySelection { pane },
                         "cursor" => Directive::QueryCursor { pane },
                         "path" => Directive::QueryPath { pane },
+                        "listing-status" => Directive::QueryListingStatus { pane },
                         _ => unreachable!("matched known query sub"),
                     })
                 }
                 other => Err(CliError::Msg(format!(
-                    "unknown query `{other}` (expected `window`, `selection`, `cursor`, `path`, or `locations`)"
+                    "unknown query `{other}` (expected `window`, `selection`, `cursor`, `path`, `listing-status`, or `locations`)"
                 ))),
             }
         }
         other => Err(CliError::Msg(format!(
-            "unknown directive `{other}` (expected `exec` or `query`): {line:?}"
+            "unknown directive `{other}` (expected `exec`, `exec-nowait`, `wait`, or `query`): {line:?}"
         ))),
     }
 }
@@ -1783,6 +1877,10 @@ fn print_location(loc: &helm_core::Location) {
 ///   (bounded) for every currently open tab to finish enumerating before the
 ///   next directive runs, so a `query` right after (e.g. after `nav.enter`
 ///   or `tab.new`) never races a still-landing enumeration.
+/// - `exec-nowait <command-id>` — same dispatch, but skips the listing wait
+///   (and queue settle). Used with `query listing-status` / `query window`
+///   to prove mid-hang queries stay non-blocking under `--hang-list`.
+/// - `wait` — block until every open tab's listing is `complete`.
 /// - `query window <pane>` — one entry name per line (the existing `ls`
 ///   format).
 /// - `query selection <pane>` — `selection: <name> <name> …` sorted, or
@@ -1790,6 +1888,8 @@ fn print_location(loc: &helm_core::Location) {
 /// - `query cursor <pane>` — `cursor: <name>`, or `cursor: (none)` when
 ///   absent (unset, or filtered out of the active view).
 /// - `query path <pane>` — `path: <vpath>` for the pane's active tab.
+/// - `query listing-status <pane>` — `enumeration_phase:` / `listing_error:`
+///   from the pane's active window (Slow / Failed / ListingTimeout, …).
 /// - `query locations` — one `location: id=… kind=… label=… root=…` line per
 ///   Location from [`Workspace::list_locations`] (not the discarding
 ///   `locations.list` command handler).
@@ -1797,6 +1897,10 @@ fn print_location(loc: &helm_core::Location) {
 /// Optional `drives_fixture` injects a JSON drive probe (see
 /// [`load_drives_fixture`]) so locations list/open can be proven without a
 /// real NAS.
+///
+/// Optional `hang_list` (`dev-fixtures`) opens a FakeVfs workspace whose named
+/// subdirectory hangs inside `list` — product-loop proof for listing deadlines
+/// without a real network mount.
 ///
 /// Every directive goes through `helm_core::dispatch` (`Command::Execute`,
 /// `Query::Workspace`, `Query::ListWindow`) — see [`active_tab_id`] for why
@@ -1831,6 +1935,7 @@ fn print_location(loc: &helm_core::Location) {
 pub fn run_workspace(
     root: &Path,
     drives_fixture: Option<&Path>,
+    hang_list: Option<&str>,
     input: impl BufRead,
 ) -> Result<(), CliError> {
     // Bound BEFORE the workspace, and therefore dropped after it: locals drop
@@ -1847,7 +1952,10 @@ pub fn run_workspace(
         Some(path) => load_drives_fixture(path)?,
         None => DriveCache::native(),
     };
-    let (mut ws, ctx) = open_workspace_pair_with_drives(root, drives)?;
+    let (mut ws, ctx) = match hang_list {
+        Some(name) => open_workspace_pair_with_hang_list(name, drives)?,
+        None => open_workspace_pair_with_drives(root, drives)?,
+    };
     let engine = open_engine(queue_dir.path(), &ws, None)?;
     ws.attach_engine(Arc::new(engine));
     wait_workspace_ready(&ws, &ctx)?;
@@ -1869,6 +1977,13 @@ pub fn run_workspace(
                 // A file operation returns once the job is *queued*; the next
                 // directive must see what it did, not race it.
                 settle_workspace_queue(&ws, &ctx, &mut reported_through)?;
+                wait_workspace_ready(&ws, &ctx)?;
+            }
+            Directive::ExecNoWait { id, args } => {
+                handle_command(&mut ws, &ctx.registry, Command::Execute { id, args })
+                    .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
+            }
+            Directive::Wait => {
                 wait_workspace_ready(&ws, &ctx)?;
             }
             Directive::QueryWindow { pane } => {
@@ -1904,6 +2019,10 @@ pub fn run_workspace(
             Directive::QueryPath { pane } => {
                 let path = path_for_pane(&ws, &ctx, pane)?;
                 println!("path: {path}");
+            }
+            Directive::QueryListingStatus { pane } => {
+                let window = window_for_pane(&ws, &ctx, pane)?;
+                print!("{}", format_listing_status(&window));
             }
             Directive::QueryLocations => {
                 // Group-2 note: `locations.list`'s command handler discards the
@@ -2394,6 +2513,21 @@ fn format_window(window: &WindowResult) -> String {
         out.push('\n');
     }
     out
+}
+
+/// Greppable enumeration phase / error for `query listing-status`.
+fn format_listing_status(window: &WindowResult) -> String {
+    let phase = match window.enumeration_phase {
+        EnumerationPhase::Streaming => "Streaming",
+        EnumerationPhase::Slow => "Slow",
+        EnumerationPhase::Complete => "Complete",
+        EnumerationPhase::Failed => "Failed",
+    };
+    let error = match window.listing_error.as_ref() {
+        Some(err) => format!("{:?}", err.kind),
+        None => "(none)".to_owned(),
+    };
+    format!("enumeration_phase: {phase}\nlisting_error: {error}\n")
 }
 
 // ------------------------------------------------------- the operation queue ---
@@ -3649,7 +3783,9 @@ mod tests {
         let id = session
             .submit_trash(&target, true)
             .expect("submit_trash --wait must settle");
-        let info = session.job(id).expect("settled trash job must be queryable");
+        let info = session
+            .job(id)
+            .expect("settled trash job must be queryable");
 
         assert_eq!(
             info.verb, "trash",
@@ -3706,9 +3842,11 @@ mod tests {
 
         let mount_at =
             VPath::from_os_path(&fixture.path().join("backup.zip")).expect("mount vpath");
-        let local: Arc<dyn VfsProvider + Send + Sync> =
-            Arc::new(helm_vfs::LocalProvider::new(archive_root.path().to_path_buf()));
-        ws.mounted_provider().mount(mount_at.clone(), Arc::clone(&local));
+        let local: Arc<dyn VfsProvider + Send + Sync> = Arc::new(helm_vfs::LocalProvider::new(
+            archive_root.path().to_path_buf(),
+        ));
+        ws.mounted_provider()
+            .mount(mount_at.clone(), Arc::clone(&local));
 
         let mut member = mount_at;
         member.push(VfsName::from(OsStr::new("inner.txt")));

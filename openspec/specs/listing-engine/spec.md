@@ -52,7 +52,7 @@ The engine SHALL filter with case-insensitive substring matching over entry disp
 - **THEN** every row in the filtered view exists in the unfiltered listing (property test)
 
 ### Requirement: Streaming enumeration sessions
-Enumeration SHALL run on a worker thread pulling the provider's `ListingStream` in batches into the table, so windowed queries return partial results immediately while enumeration continues; the generation counter bumps as batches land. Query calls MUST NOT block on provider I/O.
+Enumeration SHALL run on a worker thread that obtains the provider's `ListingStream` and pulls it in batches into the table, so windowed queries return partial results immediately while enumeration continues; the generation counter bumps as batches land. Query calls MUST NOT block on provider I/O. Obtaining the stream and waiting for the first batch MUST NOT permanently block the thread that starts the session (see listing-deadlines).
 
 #### Scenario: Partial results before completion
 - **WHEN** a slow provider is mid-enumeration
@@ -65,6 +65,10 @@ Enumeration SHALL run on a worker thread pulling the provider's `ListingStream` 
 #### Scenario: Enumeration cost does not grow super-linearly in entries
 - **WHEN** enumeration runs over increasing entry counts, with and without an active filter
 - **THEN** the per-entry work stays proportional to the entry count, with no quadratic term from re-filtering or re-sorting the accumulated view once per landed entry or once per batch. Verified by counting filter evaluations across entry counts deterministically rather than by timing them; the wall-clock side is recorded in `docs/benchmarks.md` and gated in CI by `helm-cli bench --check`.
+
+#### Scenario: Query window during delayed list
+- **WHEN** the provider delays producing a listing stream or first batch
+- **THEN** `query_window` on the session still returns promptly (empty or partial) without waiting for that delay to end
 
 ### Requirement: Watch-driven in-place patching
 The engine SHALL consume the provider's `WatchStream` on a worker thread, debounce (~50 ms) under an injected `Clock` (a deterministic stepped clock in tests, `SystemClock` in production), and patch the table in place — per-event binary-search insert/remove/update against the sort key, with a full re-sort fallback past a pending-changes threshold. Each applied patch batch bumps the generation and emits a minimal `ListingUpdated` event; consumers MUST NOT receive a re-listing. A `Rescan` event triggers re-enumeration of the affected directory.

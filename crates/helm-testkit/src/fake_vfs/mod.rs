@@ -56,7 +56,7 @@ use helm_vfs::{
     WriteOptions,
 };
 
-pub use faults::{Fault, FaultReport, FaultRule, OpKind};
+pub use faults::{Fault, FaultReport, FaultRule, HangGate, OpKind};
 pub use fixture::{FakeVfsBuilder, FakeVfsError};
 pub use watch::WatchScript;
 

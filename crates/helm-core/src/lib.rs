@@ -6,6 +6,7 @@ mod dispatch;
 mod error;
 mod keymap;
 mod listing;
+mod listing_deadline;
 mod locations;
 mod selection;
 mod session;
@@ -24,6 +25,7 @@ pub use keymap::{
     Key, Keymap, Modifiers, Resolution, Resolver,
 };
 pub use listing::{list_window, EntryFlags, EntryId, ListingTable, RowRef, SortDirection, SortKey};
+pub use listing_deadline::{EnumerationPhase, ListingDeadlinePolicy};
 pub use locations::{location_id, locations_from_snapshot, Location, LocationKind};
 pub use session::{DirectorySizeHandle, ListingSession, ListingUpdated};
 pub use workspace::{
@@ -78,6 +80,8 @@ mod listing_tests {
             generation: _,
             cursor_index: _,
             complete,
+            enumeration_phase: _,
+            listing_error: _,
         } = table.query_window(0, 100);
         assert_eq!(total, 4);
         let names: Vec<&str> = rows.iter().map(|r| r.name.as_str()).collect();

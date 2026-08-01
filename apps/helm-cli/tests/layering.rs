@@ -93,11 +93,17 @@ const ALLOWED: &[(&str, &str)] = &[
     // Task 1.4 regression guard: calls `engine.provider().metadata` after a
     // post-open mount to prove the shared mount table (not a production
     // command path).
-    ("lib.rs::open_engine_sees_mounts_registered_on_workspace", CALLS),
+    (
+        "lib.rs::open_engine_sees_mounts_registered_on_workspace",
+        CALLS,
+    ),
     // Builds the `MountTable` a `Workspace` needs; the workspace, not this
     // function, decides what is ever read. (Native + fixture DriveCache
     // variants share this helper.)
     ("lib.rs::open_workspace_pair_with_drives", HANDS_ON),
+    // `dev-fixtures` hung-list product loop: FakeVfs + FaultRule::hang mounted
+    // under `/` so listing deadlines can be proven without a real NAS.
+    ("lib.rs::open_workspace_pair_with_hang_list", HANDS_ON),
     // `bench`'s path resolution, split from `resolve_write_target` because
     // `bench` lists an existing tree rather than creating anything
     // (`dev-fixtures` only).

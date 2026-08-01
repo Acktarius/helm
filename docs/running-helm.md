@@ -299,6 +299,25 @@ OS drives and network mounts are **Locations**. Product path:
 `panel.drive_menu` (Alt+F1/F2) remains an unwired frontend-menu placeholder; frontends call
 `locations.list` + `locations.open` instead.
 
+### Listing budgets / slow mounts (Phase 5 Tier 1)
+
+Hung or dead OS network mounts must not freeze navigation. Core applies listing
+deadline policy on every `ListingSession` (defaults: slow ≈ 50 ms, first batch ≈
+200 ms, hard abort longer), measured on an injected clock:
+
+- `ListingSession::open` returns promptly — `provider.list` runs on a worker.
+- `Query::ListWindow` / `WindowResult` expose `enumeration_phase` (`Streaming` |
+  `Slow` | `Complete` | `Failed`) and optional `listing_error` (e.g.
+  `ListingTimeout`) so a remote frontend can show a spinner or error without
+  blocking on I/O. Prefer `enumeration_phase` over `complete` alone: a timeout
+  also sets `complete = true`.
+- `query_window` stays non-blocking while list hangs.
+- Product loop: `helm-cli workspace --hang-list <name>` (FakeVfs hang fixture)
+  then `query listing-status <pane>` — greppable `enumeration_phase` /
+  `listing_error` without a real NAS.
+
+Status: **shipped** (session deadlines + API observability + hung-list e2e).
+
 ### Try it
 
 ```bash

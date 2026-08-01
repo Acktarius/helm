@@ -159,6 +159,10 @@ pub enum CoreError {
     /// The operation engine refused the request.
     #[error("operation engine: {0}")]
     Ops(String),
+    /// Listing enumeration hit a deadline (first-batch or hard abort) before
+    /// finishing — see [`crate::ListingDeadlinePolicy`].
+    #[error("listing timed out before enumeration finished")]
+    ListingTimeout,
 }
 
 /// Result alias for core fallible paths.
@@ -286,6 +290,11 @@ fn classify(err: &CoreError) -> (helm_api::ApiErrorKind, Option<String>, Option<
             None,
             Some("open a workspace first, or use a query that doesn't need one"),
         ),
+        CoreError::ListingTimeout => (
+            Kind::ListingTimeout,
+            None,
+            Some("retry later, or open a different path"),
+        ),
     }
 }
 
@@ -385,6 +394,7 @@ mod tests {
             CoreError::UnknownLocation("x".into()),
             CoreError::CursorIndexOutOfRange { index: 1, total: 1 },
             CoreError::NoWorkspace,
+            CoreError::ListingTimeout,
         ];
 
         let kinds: Vec<helm_api::ApiErrorKind> = samples

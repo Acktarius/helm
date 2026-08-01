@@ -63,7 +63,7 @@ use helm_vfs::{MountTable, MountedProvider, VPath};
 
 use crate::clock::{Clock, SystemClock};
 use crate::command::PaneSide;
-use crate::error::Result;
+use crate::error::{CoreError, Result};
 use crate::session::ListingSession;
 
 /// Resolve `path` through `mounts` and open a fresh, watch-driven session on
@@ -98,6 +98,18 @@ fn open_session(
     clock: &Arc<dyn Clock>,
 ) -> Result<ListingSession> {
     let (provider, relative) = mounts.resolve(path)?;
+    // Fail closed for missing / non-directory targets *before* replacing a
+    // tab session. `ListingSession::open*` no longer waits on `list`, so
+    // this cheap metadata probe restores navigate's "open fails → tab
+    // untouched" contract without stalling on a hung readdir. (A hung
+    // `metadata` call is a separate hostility; listing deadlines cover
+    // the enumerate path.)
+    let meta = provider.metadata(&relative).map_err(CoreError::from)?;
+    if !meta.is_dir() {
+        return Err(CoreError::Vfs(helm_vfs::VfsError::NotADirectory {
+            path: relative.display(),
+        }));
+    }
     ListingSession::open_with_watch(provider, relative, Arc::clone(clock))
 }
 

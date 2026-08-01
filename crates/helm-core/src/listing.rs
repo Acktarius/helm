@@ -22,7 +22,7 @@
 
 use std::cmp::Ordering;
 
-use helm_api::{Row, WindowResult};
+use helm_api::{EnumerationPhase, Row, WindowResult};
 use helm_vfs::{DirEntry, FileType, ListOptions, Metadata, VPath, VfsName, VfsProvider};
 
 use crate::error::{CoreError, Result};
@@ -539,6 +539,8 @@ impl ListingTable {
                 generation: 0,
                 cursor_index: None,
                 complete: true,
+                enumeration_phase: EnumerationPhase::Complete,
+                listing_error: None,
             };
             return (result, Vec::new());
         }
@@ -567,6 +569,9 @@ impl ListingTable {
             // query_window` fills this in for a real tab.
             cursor_index: None,
             complete: true,
+            // No session context — nothing left to stream.
+            enumeration_phase: EnumerationPhase::Complete,
+            listing_error: None,
         };
         (result, ids)
     }
