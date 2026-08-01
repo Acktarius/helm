@@ -1,0 +1,87 @@
+<!-- forge-brief-specs-hash:773a0df521e3c3e4 -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Brief — phase-5-remote-reconnect</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 48rem; margin: 2rem auto; padding: 0 1rem; line-height: 1.45; color: #111; }
+    h1 { font-size: 1.35rem; }
+    h2 { font-size: 1.1rem; margin-top: 1.5rem; }
+    .stamp { color: #066; font-weight: 600; }
+    code { font-size: 0.9em; }
+    ul { padding-left: 1.2rem; }
+  </style>
+</head>
+<body>
+  <p class="stamp">APPROVED (user: autonomous finish Phase 5 slice 2c; approvals waived)</p>
+  <h1>Phase 5 Tier 2c — remote reconnect</h1>
+
+  <h2>TL;DR</h2>
+  <p>
+    After this change, dropping an SFTP connection mid-copy no longer kills the
+    transfer. Helm reconnects with backoff, re-authenticates, and continues the
+    file from the byte offset already transferred — proven against the fixture
+    by forcibly disconnecting clients mid-job.
+  </p>
+
+  <h2>What you'll get</h2>
+  <ul>
+    <li>Shared SFTP connection handle with reconnect-with-backoff</li>
+    <li>Mid-transfer survival for local↔SFTP copies (resume from offset)</li>
+    <li>Fixture API / signal to disconnect active clients for tests</li>
+    <li>CLI product-loop proof; watch still unsupported</li>
+  </ul>
+
+  <h2>How it works</h2>
+  <p>
+    Connect/session state moves into a small connection handle used by the SFTP
+    provider. Read and write handles track how many bytes they have already moved.
+    When I/O fails because the session died, the handle reconnects (backoff +
+    re-auth), reopens the remote file (staging file for writes), seeks to that
+    offset, and continues. The ops engine still just copies chunk-by-chunk —
+    resume is invisible to it.
+  </p>
+  <pre class="mermaid">
+sequenceDiagram
+  participant Engine
+  participant Handle as SFTP r/w handle
+  participant Conn as Connection handle
+  participant Fix as Fixture SFTP
+  Engine->>Handle: write_chunk
+  Fix--xHandle: disconnect
+  Handle->>Conn: reconnect+backoff
+  Conn->>Fix: re-auth
+  Handle->>Fix: reopen staging @ offset
+  Handle->>Engine: ok (chunk continues)
+  </pre>
+  <script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+  <script>mermaid.initialize({ startOnLoad: true });</script>
+
+  <h2>What changes for you</h2>
+  <ul>
+    <li>Same <code>locations.connect</code> / <code>file.copy</code> flow — reconnect is automatic</li>
+    <li>Fixture e2e may send a disconnect signal mid-copy; no new user-facing commands required</li>
+  </ul>
+
+  <h2>Risks and open questions</h2>
+  <ul>
+    <li>Single session still serializes large transfers</li>
+    <li>Persistent outages exhaust backoff and fail the job (same as today’s hard fail, after retries)</li>
+    <li>Seek/reopen must work on the remote staging file — fixture covers this</li>
+  </ul>
+
+  <h2>Out of scope</h2>
+  <ul>
+    <li>OS keychain, SMB, mDNS, host-key TOFU UX, watch, connection-manager UI</li>
+  </ul>
+
+  <h2>Work overview</h2>
+  <ul>
+    <li>Connection handle + classification (3 tasks)</li>
+    <li>Offset resume on handles (2 tasks)</li>
+    <li>Fixture disconnect API (2 tasks)</li>
+    <li>Cross-mount / e2e / docs (3 tasks)</li>
+  </ul>
+</body>
+</html>

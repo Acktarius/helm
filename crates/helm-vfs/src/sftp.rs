@@ -3,14 +3,12 @@
 //! Browse/read plus write with staging+rename atomic publish (same
 //! `.helm-staging.` contract as [`crate::LocalProvider`]). `VfsProvider` is
 //! synchronous (ADR-0005); async russh I/O is driven on a dedicated
-//! multi-thread tokio runtime owned by the provider.
+//! multi-thread tokio runtime owned by the shared [`crate::SftpConnection`].
 
 use std::ffi::OsStr;
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
-use russh::keys::ssh_key::PublicKey;
 use russh_sftp::client::SftpSession;
 use russh_sftp::protocol::{OpenFlags, StatusCode};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -27,45 +25,8 @@ use crate::provider::{
     Metadata, ReadHandle, ReadSource, RenameOptions, StagingTag, TargetKind, VfsProvider,
     WriteHandle, WriteOptions, WriteSink,
 };
+use crate::sftp_conn::{SftpConnectOptions, SftpConnection};
 use crate::vpath::VPath;
-
-/// Connection parameters for [`SftpProvider::connect`].
-#[derive(Clone)]
-pub struct SftpConnectOptions {
-    /// Hostname or IP.
-    pub host: String,
-    /// TCP port (typically 22).
-    pub port: u16,
-    /// SSH username.
-    pub username: String,
-    /// Password for this capability slice (key auth is a follow-up).
-    pub password: String,
-    /// Absolute remote path that maps to VFS `/` (e.g. `"/"` or `"/home/user"`).
-    pub remote_root: String,
-    /// When true, accept any server host key (fixture / e2e only).
-    ///
-    /// Default is false: verify against OpenSSH-format `known_hosts`.
-    pub insecure_accept_any_host_key: bool,
-    /// OpenSSH-format known_hosts file. `None` → `~/.ssh/known_hosts`.
-    pub known_hosts_path: Option<PathBuf>,
-}
-
-impl std::fmt::Debug for SftpConnectOptions {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("SftpConnectOptions")
-            .field("host", &self.host)
-            .field("port", &self.port)
-            .field("username", &self.username)
-            .field("password", &"<redacted>")
-            .field("remote_root", &self.remote_root)
-            .field(
-                "insecure_accept_any_host_key",
-                &self.insecure_accept_any_host_key,
-            )
-            .field("known_hosts_path", &self.known_hosts_path)
-            .finish()
-    }
-}
 
 /// SFTP-backed [`VfsProvider`] supporting browse plus write-side mutations.
 ///
@@ -73,74 +34,19 @@ impl std::fmt::Debug for SftpConnectOptions {
 /// place on `finish` (`atomic_publish: true`). `watch` reports
 /// [`VfsError::Unsupported`].
 pub struct SftpProvider {
-    rt: tokio::runtime::Runtime,
-    state: Mutex<SftpState>,
+    conn: SftpConnection,
     remote_root: String,
-}
-
-struct SftpState {
-    /// Kept alive so the SFTP channel's SSH session is not torn down.
-    _ssh: russh::client::Handle<HostKeyHandler>,
-    sftp: Arc<SftpSession>,
-}
-
-/// SSH client handler that verifies (or optionally skips) the server host key.
-struct HostKeyHandler {
-    host: String,
-    port: u16,
-    insecure_accept_any: bool,
-    known_hosts_path: Option<PathBuf>,
-}
-
-impl russh::client::Handler for HostKeyHandler {
-    type Error = russh::Error;
-
-    async fn check_server_key(
-        &mut self,
-        server_public_key: &PublicKey,
-    ) -> std::result::Result<bool, Self::Error> {
-        if self.insecure_accept_any {
-            return Ok(true);
-        }
-        // Fail closed: unknown keys, changed keys, and known_hosts I/O errors
-        // all refuse the connection (mapped to HostKeyUntrusted / Other).
-        let verified = match &self.known_hosts_path {
-            Some(path) => {
-                russh::keys::check_known_hosts_path(&self.host, self.port, server_public_key, path)
-            }
-            None => russh::keys::check_known_hosts(&self.host, self.port, server_public_key),
-        };
-        match verified {
-            Ok(true) => Ok(true),
-            Ok(false) => Ok(false),
-            Err(russh::keys::Error::KeyChanged { .. }) => Ok(false),
-            Err(_) => Ok(false),
-        }
-    }
 }
 
 impl SftpProvider {
     /// Connect, authenticate with a password, and open the SFTP subsystem.
     ///
-    /// Spawns a dedicated tokio runtime for all subsequent sync provider calls.
+    /// Session lifecycle (including reconnect-with-backoff) lives on the shared
+    /// [`SftpConnection`] handle.
     pub fn connect(opts: SftpConnectOptions) -> Result<Self> {
-        let rt = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
-            .enable_all()
-            .thread_name("helm-sftp")
-            .build()
-            .map_err(|err| VfsError::Other {
-                message: format!("failed to create SFTP runtime: {err}"),
-            })?;
-
         let remote_root = normalize_remote_root(&opts.remote_root);
-        let state = rt.block_on(connect_sftp(opts))?;
-
-        Ok(Self {
-            rt,
-            state: Mutex::new(state),
-            remote_root,
-        })
+        let conn = SftpConnection::connect(opts)?;
+        Ok(Self { conn, remote_root })
     }
 
     fn remote_path(&self, path: &VPath) -> Result<String> {
@@ -211,69 +117,6 @@ impl SftpProvider {
     }
 }
 
-async fn connect_sftp(opts: SftpConnectOptions) -> Result<SftpState> {
-    let host = opts.host.clone();
-    let port = opts.port;
-    let handler = HostKeyHandler {
-        host: host.clone(),
-        port,
-        insecure_accept_any: opts.insecure_accept_any_host_key,
-        known_hosts_path: opts.known_hosts_path.clone(),
-    };
-    let config = Arc::new(russh::client::Config::default());
-    let mut ssh = russh::client::connect(config, (opts.host.as_str(), opts.port), handler)
-        .await
-        .map_err(|err| map_ssh_connect_err(err, &host, port))?;
-
-    let auth = ssh
-        .authenticate_password(opts.username, opts.password)
-        .await
-        .map_err(|err| VfsError::Other {
-            message: format!("SFTP authentication failed: {err}"),
-        })?;
-    if !auth.success() {
-        return Err(VfsError::Other {
-            message: "SFTP authentication rejected".to_owned(),
-        });
-    }
-
-    let channel = ssh
-        .channel_open_session()
-        .await
-        .map_err(|err| VfsError::Other {
-            message: format!("SFTP channel open failed: {err}"),
-        })?;
-    channel
-        .request_subsystem(true, "sftp")
-        .await
-        .map_err(|err| VfsError::Other {
-            message: format!("SFTP subsystem request failed: {err}"),
-        })?;
-
-    let sftp = SftpSession::new(channel.into_stream())
-        .await
-        .map_err(|err| VfsError::Other {
-            message: format!("SFTP session init failed: {err}"),
-        })?;
-
-    Ok(SftpState {
-        _ssh: ssh,
-        sftp: Arc::new(sftp),
-    })
-}
-
-fn map_ssh_connect_err(err: russh::Error, host: &str, port: u16) -> VfsError {
-    match err {
-        russh::Error::UnknownKey => VfsError::HostKeyUntrusted {
-            host: host.to_owned(),
-            port,
-        },
-        other => VfsError::Other {
-            message: format!("SFTP TCP/SSH connect failed: {other}"),
-        },
-    }
-}
-
 fn normalize_remote_root(root: &str) -> String {
     if root.is_empty() {
         return "/".to_owned();
@@ -306,8 +149,9 @@ impl VfsProvider for SftpProvider {
     fn list(&self, path: &VPath, _opts: ListOptions) -> Result<ListingStream> {
         refuse_staging_path(path)?;
         let remote = self.remote_path(path)?;
-        let entries = self.rt.block_on(async {
-            let state = self.state.lock().await;
+        let entries = self.conn.runtime().block_on(async {
+            let guard = self.conn.lock().await?;
+            let state = SftpConnection::session_ref(&guard)?;
 
             // Distinguish file vs missing vs directory before opendir.
             let attrs = state
@@ -347,8 +191,9 @@ impl VfsProvider for SftpProvider {
     fn metadata(&self, path: &VPath) -> Result<Metadata> {
         refuse_staging_path(path)?;
         let remote = self.remote_path(path)?;
-        self.rt.block_on(async {
-            let state = self.state.lock().await;
+        self.conn.runtime().block_on(async {
+            let guard = self.conn.lock().await?;
+            let state = SftpConnection::session_ref(&guard)?;
             let attrs = state
                 .sftp
                 .symlink_metadata(&remote)
@@ -372,8 +217,9 @@ impl VfsProvider for SftpProvider {
         }
         let remote = self.remote_path(path)?;
         let display = path.display();
-        let file = self.rt.block_on(async {
-            let state = self.state.lock().await;
+        let file = self.conn.runtime().block_on(async {
+            let guard = self.conn.lock().await?;
+            let state = SftpConnection::session_ref(&guard)?;
             let attrs = state
                 .sftp
                 .symlink_metadata(&remote)
@@ -391,7 +237,7 @@ impl VfsProvider for SftpProvider {
                 .map_err(|err| Self::map_sftp_err(err, path))
         })?;
 
-        let handle = self.rt.handle().clone();
+        let handle = self.conn.runtime().handle().clone();
         Ok(ReadHandle::new(Box::new(SftpReadSource {
             handle,
             file: Mutex::new(file),
@@ -414,8 +260,9 @@ impl VfsProvider for SftpProvider {
         let remote = self.remote_path(path)?;
         let display = path.display();
         let staging = staging_remote_path(&remote, opts.staging_tag.as_ref());
-        let (file, sftp) = self.rt.block_on(async {
-            let state = self.state.lock().await;
+        let (file, sftp) = self.conn.runtime().block_on(async {
+            let guard = self.conn.lock().await?;
+            let state = SftpConnection::session_ref(&guard)?;
 
             match state.sftp.symlink_metadata(&remote).await {
                 Ok(attrs) if attrs.is_dir() => {
@@ -464,7 +311,7 @@ impl VfsProvider for SftpProvider {
             Ok((file, Arc::clone(&state.sftp)))
         })?;
 
-        let handle = self.rt.handle().clone();
+        let handle = self.conn.runtime().handle().clone();
         Ok(WriteHandle::new(Box::new(SftpWriteSink {
             handle,
             sftp,
@@ -482,8 +329,9 @@ impl VfsProvider for SftpProvider {
             return Ok(());
         };
         let prefix = staging_prefix_for(tag);
-        self.rt.block_on(async {
-            let state = self.state.lock().await;
+        self.conn.runtime().block_on(async {
+            let guard = self.conn.lock().await?;
+            let state = SftpConnection::session_ref(&guard)?;
             let entries = match state.sftp.read_dir(parent).await {
                 Ok(entries) => entries,
                 Err(russh_sftp::client::error::Error::Status(status))
@@ -536,8 +384,9 @@ impl VfsProvider for SftpProvider {
             });
         }
         let remote = self.remote_path(path)?;
-        self.rt.block_on(async {
-            let state = self.state.lock().await;
+        self.conn.runtime().block_on(async {
+            let guard = self.conn.lock().await?;
+            let state = SftpConnection::session_ref(&guard)?;
 
             if let Some(parent) = parent_remote_path(&remote) {
                 let parent_attrs =
@@ -591,8 +440,9 @@ impl VfsProvider for SftpProvider {
             });
         }
         let remote = self.remote_path(path)?;
-        self.rt.block_on(async {
-            let state = self.state.lock().await;
+        self.conn.runtime().block_on(async {
+            let guard = self.conn.lock().await?;
+            let state = SftpConnection::session_ref(&guard)?;
             delete_remote(&state.sftp, path, &remote, mode).await
         })
     }
@@ -616,8 +466,9 @@ impl VfsProvider for SftpProvider {
         }
         let remote_from = self.remote_path(from)?;
         let remote_to = self.remote_path(to)?;
-        self.rt.block_on(async {
-            let state = self.state.lock().await;
+        self.conn.runtime().block_on(async {
+            let guard = self.conn.lock().await?;
+            let state = SftpConnection::session_ref(&guard)?;
 
             // Same path: no-op success if source exists.
             if remote_from == remote_to {
@@ -979,9 +830,7 @@ fn parent_remote_path(remote: &str) -> Option<&str> {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        listing_has_children, parent_remote_path, rename_aside_remote_path, SftpConnectOptions,
-    };
+    use super::{listing_has_children, parent_remote_path, rename_aside_remote_path};
 
     #[test]
     fn listing_with_only_dot_entries_is_empty() {
@@ -992,28 +841,6 @@ mod tests {
         assert!(!listing_has_children([]));
         assert!(listing_has_children([".", "..", "child.txt"]));
         assert!(listing_has_children(["child.txt"]));
-    }
-
-    #[test]
-    fn connect_options_debug_redacts_password() {
-        let opts = SftpConnectOptions {
-            host: "127.0.0.1".to_owned(),
-            port: 22,
-            username: "helm".to_owned(),
-            password: "super-secret".to_owned(),
-            remote_root: "/".to_owned(),
-            insecure_accept_any_host_key: false,
-            known_hosts_path: None,
-        };
-        let rendered = format!("{opts:?}");
-        assert!(
-            rendered.contains("<redacted>"),
-            "Debug must mark password redacted, got {rendered}"
-        );
-        assert!(
-            !rendered.contains("super-secret"),
-            "Debug must not leak password, got {rendered}"
-        );
     }
 
     #[test]

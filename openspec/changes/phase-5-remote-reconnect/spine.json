@@ -1,0 +1,24 @@
+{
+  "change": "phase-5-remote-reconnect",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "remote-connect reconnect-with-backoff",
+      "library": "helm-vfs SftpConnection / SftpProvider session handle",
+      "runtimeOwner": "SftpProvider + locations.connect mounted provider",
+      "writes": "live SSH/SFTP session after reconnect",
+      "reads": "SftpConnectOptions + existing session state",
+      "uiConsumer": "helm-cli workspace file.copy / locations.connect",
+      "evidence": "cargo test -p helm-vfs -- sftp; e2e-sftp-reconnect.sh"
+    },
+    {
+      "capability": "sftp-provider mid-transfer offset resume",
+      "library": "helm-vfs SftpReadSource / SftpWriteSink + reconnect",
+      "runtimeOwner": "VfsProvider read/write handles during Engine copy",
+      "writes": "staging remote file resumed at offset; atomic publish on finish",
+      "reads": "source remote/local bytes via chunk I/O",
+      "uiConsumer": "helm-ops Engine file.copy via MountTable",
+      "evidence": "mid-disconnect copy tests; e2e-sftp-reconnect.sh"
+    }
+  ]
+}

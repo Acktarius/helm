@@ -6,8 +6,8 @@ use std::collections::HashMap;
 
 use helm_vfs::sftp_fixture::{FixtureNode, FixtureServer, FIXTURE_PASS, FIXTURE_USER};
 use helm_vfs::{
-    DeleteMode, FileType, ListOptions, RenameOptions, SftpConnectOptions, SftpProvider, StagingTag,
-    VPath, VfsError, VfsProvider, WriteOptions,
+    DeleteMode, FileType, ListOptions, RenameOptions, SftpConnectOptions, SftpConnection,
+    SftpProvider, StagingTag, VPath, VfsError, VfsProvider, WriteOptions,
 };
 
 fn vp(path: &str) -> VPath {
@@ -511,4 +511,70 @@ fn sftp_known_hosts_match_allows_connect() {
         .map(|e| e.name.display())
         .collect();
     assert!(names.iter().any(|n| n == "a.txt"), "got {names:?}");
+}
+
+/// Task 1.1: shared connection handle reconnects and yields a working session.
+///
+/// Clears the live session first so a no-op `reconnect_with_backoff` cannot
+/// pass: metadata must fail after the clear, then succeed again with the
+/// fixture-derived marker size after a real reconnect.
+#[test]
+fn sftp_connection_reconnect_with_backoff_restores_working_session() {
+    let marker = b"reconnect-alive-marker";
+    let server = FixtureServer::start(&[("marker.txt", FixtureNode::File(marker))]);
+    let conn = SftpConnection::connect(SftpConnectOptions {
+        host: server.addr().ip().to_string(),
+        port: server.addr().port(),
+        username: FIXTURE_USER.to_owned(),
+        password: FIXTURE_PASS.to_owned(),
+        remote_root: "/".to_owned(),
+        insecure_accept_any_host_key: true,
+        known_hosts_path: None,
+    })
+    .expect("initial SftpConnection::connect");
+
+    let before_len = conn
+        .with_session(|sftp| async move {
+            let attrs = sftp.symlink_metadata("/marker.txt").await.map_err(|err| {
+                helm_vfs::VfsError::Io {
+                    message: format!("pre-clear metadata: {err}"),
+                }
+            })?;
+            Ok(attrs.len())
+        })
+        .expect("pre-clear metadata");
+    assert_eq!(
+        before_len,
+        marker.len() as u64,
+        "fixture marker size must match before clear"
+    );
+
+    conn.drop_session_for_test();
+    assert!(
+        conn.with_session(|sftp| async move {
+            let _ = sftp;
+            Ok(())
+        })
+        .is_err(),
+        "with_session must fail after drop_session_for_test"
+    );
+
+    conn.reconnect_with_backoff()
+        .expect("reconnect_with_backoff must re-auth against the same fixture");
+
+    let after_len = conn
+        .with_session(|sftp| async move {
+            let attrs = sftp.symlink_metadata("/marker.txt").await.map_err(|err| {
+                helm_vfs::VfsError::Io {
+                    message: format!("post-reconnect metadata: {err}"),
+                }
+            })?;
+            Ok(attrs.len())
+        })
+        .expect("post-reconnect metadata");
+    assert_eq!(
+        after_len,
+        marker.len() as u64,
+        "session after reconnect must still see fixture marker bytes"
+    );
 }

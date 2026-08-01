@@ -14,6 +14,7 @@ mod mount;
 mod name;
 mod provider;
 mod sftp;
+mod sftp_conn;
 /// Embedded SFTP server for tests and CI product loops.
 pub mod sftp_fixture;
 mod vpath;
@@ -35,7 +36,8 @@ pub use provider::{
     VfsProvider, WatchEvent, WatchEventKind, WatchGuard, WatchSender, WatchStream, WriteHandle,
     WriteOptions, WriteSink,
 };
-pub use sftp::{SftpConnectOptions, SftpProvider};
+pub use sftp::SftpProvider;
+pub use sftp_conn::{SftpConnectOptions, SftpConnection, SftpReconnectPolicy};
 pub use vpath::{VPath, VPathError};
 
 #[cfg(test)]
