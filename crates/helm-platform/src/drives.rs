@@ -117,27 +117,35 @@ impl DriveCache {
 }
 
 /// Inspect one drive/mount candidate via a real fallible query
-/// (`std::fs::metadata`), turning the result into a typed outcome instead of
-/// a boolean presence check:
+/// (`std::fs::metadata` then `std::fs::read_dir`), turning the result into a
+/// typed outcome instead of a boolean presence check:
 ///
-/// - Queryable (`Ok`): `Some(Ok(entry))`.
+/// - Queryable and listable (`metadata` + `read_dir` Ok): `Some(Ok(entry))`.
 /// - Genuinely absent (`Err` with [`std::io::ErrorKind::NotFound`]) — e.g.
 ///   an unassigned Windows drive letter: `None`, not an error, nothing to
 ///   report.
-/// - Present but unqueryable (any other `Err` — permission denied, a
-///   disconnected mapped network drive, …): `Some(Err(..))`, reported as
+/// - Present but unqueryable or not listable (any other `Err` — permission
+///   denied, a disconnected mapped network drive, root-only EFI/vfat that
+///   `stat`s but cannot be listed, …): `Some(Err(..))`, reported as
 ///   [`PlatformError::DriveUnavailable`] rather than silently dropped.
 ///
 /// Both native probes below route their per-candidate check through this
-/// one function so "not found" and "found but broken" can never be
-/// conflated.
+/// one function so "not found", "found but broken", and "found but not
+/// listable" can never be conflated — and Ok entries always satisfy the
+/// platform-drives listability contract.
 fn inspect_candidate(
     root: PathBuf,
     label: String,
     kind: VolumeKind,
 ) -> Option<std::result::Result<DriveEntry, PlatformError>> {
     match std::fs::metadata(&root) {
-        Ok(_) => Some(Ok(DriveEntry { root, label, kind })),
+        Ok(_) => match std::fs::read_dir(&root) {
+            Ok(_) => Some(Ok(DriveEntry { root, label, kind })),
+            Err(err) => Some(Err(PlatformError::DriveUnavailable {
+                root: root.display().to_string(),
+                reason: err.to_string(),
+            })),
+        },
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
         Err(err) => Some(Err(PlatformError::DriveUnavailable {
             root: root.display().to_string(),
@@ -900,6 +908,48 @@ mod tests {
             None => panic!(
                 "a permission-denied candidate must not be treated as merely absent (NotFound)"
             ),
+        }
+    }
+
+    /// Spec: enumerated Ok roots must be listable. A path that
+    /// `metadata` can see but `read_dir` cannot must be
+    /// `DriveUnavailable`, not an Ok entry — otherwise `helm-cli drives`
+    /// prints roots the caller cannot list (e.g. root-only vfat EFI).
+    ///
+    /// Fixture: a regular file — `metadata` succeeds, `read_dir` fails with
+    /// NotADirectory. Deterministic on every Unix/Windows host without
+    /// depending on directory permission bits (which root/sandboxes bypass).
+    #[test]
+    fn inspect_candidate_rejects_non_listable_root_as_typed_error() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let file = dir.path().join("not-a-dir");
+        std::fs::write(&file, b"x").expect("write file");
+        assert!(
+            std::fs::metadata(&file).is_ok(),
+            "precondition: file must be metadata-queryable"
+        );
+        assert!(
+            std::fs::read_dir(&file).is_err(),
+            "precondition: file must not be listable via read_dir"
+        );
+
+        let outcome = inspect_candidate(file.clone(), "file".to_string(), VolumeKind::Local);
+
+        match outcome {
+            Some(Err(err)) => match err {
+                PlatformError::DriveUnavailable { root, reason } => {
+                    assert_eq!(root, file.display().to_string());
+                    assert!(
+                        !reason.is_empty(),
+                        "reason should carry the real io::Error message"
+                    );
+                }
+                other => panic!("expected DriveUnavailable, got {other:?}"),
+            },
+            Some(Ok(_)) => {
+                panic!("a metadata-ok but non-listable path must not become an Ok DriveEntry")
+            }
+            None => panic!("a non-listable but existing root must not be treated as merely absent"),
         }
     }
 
