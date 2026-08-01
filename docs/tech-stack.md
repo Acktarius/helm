@@ -37,7 +37,7 @@
 | Test harness | `helm-testkit` | FakeVfs, fixtures (`toml`), fault injection |
 | Property tests | `proptest` | Where present (e.g. core, vfs) |
 | FS watching (planned) | `notify` | Debounced per-pane subscriptions |
-| Archives | `zip`, `tar`/`flate2`, `sevenz-rust`, `unrar` (optional) | Behind VFS. `unrar` is a **default-off** `helm-vfs` feature (`unrar = ["dep:unrar", "dep:tempfile"]`) — R5 license isolation; enable with `cargo build -p helm-vfs --features unrar` (or `helm-cli`/`helm-core` `unrar` feature). Without it, `.rar` is not enterable. |
+| Archives | `zip`, `tar`/`flate2`, `sevenz-rust` `0.6.1`, `unrar` `0.5.8` (optional) | Behind VFS. Pack create supports `.zip` / `.tar` / `.tar.gz` / `.tgz` only (not 7z/rar). `unrar` is a **default-off** `helm-vfs` feature (`unrar = ["dep:unrar", "dep:tempfile"]`) — R5 license isolation; enable with `cargo build -p helm-vfs --features unrar` (or `helm-cli`/`helm-core` `unrar` feature). Without it, `.rar` is not enterable. |
 | Remote (later) | `russh` / `russh-sftp` | VFS providers |
 
 ### Apps
@@ -56,7 +56,7 @@
 | Coverage | `cargo llvm-cov` | Gates: ≥90% core/vfs/ops; ≥80% platform |
 | Benchmarks | Criterion + `helm-cli` | Performance budgets (ARCHITECTURE §3) |
 | UI (later) | Playwright vs Tauri webview | Presentation only |
-| Fuzz | `cargo-fuzz` | Archive zip/tar list targets + corpus under `crates/helm-vfs/fuzz/`; CI replays corpus on Linux (stable). See `fuzz/README.md`. |
+| Fuzz | `cargo-fuzz` | Archive zip/tar/7z list targets + corpus under `crates/helm-vfs/fuzz/` (`zip_list`, `tar_list`, `sevenz_list`); CI replays corpus on Linux (stable). See `fuzz/README.md`. Rar fuzz stays feature-gated / optional. |
 | Mutation (planned) | `cargo-mutants` | Scheduled against core |
 
 Pin policy: workspace `[workspace.dependencies]` for shared crates; path deps for

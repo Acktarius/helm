@@ -6,6 +6,9 @@
 > the same engine `helm-cli` uses — progress strip, job panel, and conflict card included.
 > `F8` / `Delete` trash via the OS recycle bin; `Shift+Delete` deletes permanently.
 > `Shift+F4` creates an empty file (`file.create`; editor open still deferred).
+> **Alt+F5** packs the selection (or cursor entry) into a new `.zip` / `.tar` /
+> `.tar.gz` / `.tgz` in the other pane (`file.pack`). Archives enter like directories
+> (`.zip` / `.tar` / `.tar.gz` / `.tgz` / `.7z`; `.rar` with `--features unrar`).
 > **`helm-tui`** is a working ratatui skeleton: dual-pane browse, terminal keymap variant,
 > F5–F8 file ops, name prompt, and conflict banner — same core paths as desktop.
 >
@@ -338,6 +341,27 @@ Without the feature, `.rar` is not allowlisted: Enter does not mount, and sniff 
 typed refusal. With it enabled, rar mounts are read-only (list/read; mutations
 `Unsupported`), same shape as 7z.
 
+### Packing with Alt+F5
+
+`file.pack` / `Alt+F5` builds a **new** archive from the chosen paths (selection, or the
+cursor entry when nothing is selected) into the **other** pane's directory. The destination
+filename is a `{"name":"…"}` argument; its extension selects the format among `.zip`,
+`.tar`, `.tar.gz`, and `.tgz`. Unsupported extensions (including `.7z` / `.rar`) fail before
+any work. Sources stay where they were — pack does not delete them. An existing destination
+honours the job conflict policy (keystrokes use `ask`).
+
+```bash
+mkdir -p /tmp/helm-pack-demo/inbox /tmp/helm-pack-demo/outbox
+printf 'aaa' > /tmp/helm-pack-demo/inbox/alpha.txt
+printf 'b'   > /tmp/helm-pack-demo/inbox/beta.txt
+printf 'cc'  > /tmp/helm-pack-demo/inbox/gamma.log
+
+# left -> outbox, right -> inbox (active); select the .txt files; Alt+F5 → bundle.zip in outbox.
+printf 'exec cursor.to {"index":1}\nexec nav.enter\nexec panel.switch\nexec cursor.to {"index":0}\nexec nav.enter\nexec select.pattern {"pattern":"*.txt"}\nexec file.pack {"name":"bundle.zip"}\n' \
+  | ./target/release/helm-cli workspace --root /tmp/helm-pack-demo
+# outbox now holds bundle.zip with members alpha.txt and beta.txt
+```
+
 ### Pressing F5 from a shell
 
 The session attaches an operation queue of its own, so the six `file.*` commands (§4) dispatch
@@ -379,7 +403,7 @@ printf 'exec file.copy\n' | ./target/release/helm-cli workspace --root /tmp/helm
 
 ## 4. Every command available today
 
-38 commands. `helm-cli commands list` prints this live; the bindings come from the shipped
+42 commands. `helm-cli commands list` prints this live; the bindings come from the shipped
 Total Commander keymap and are snapshot-guarded in CI (ADR-0009).
 
 | Command | Binding(s) | Notes |
@@ -408,6 +432,7 @@ Total Commander keymap and are snapshot-guarded in CI (ADR-0009).
 | `select.invert` | `Num *` | |
 | `select.all` | `Ctrl+A` | |
 | `file.copy` / `file.move` | `F5` / `F6` | Submit the chosen paths to the other pane, as a job |
+| `file.pack` | `Alt+F5` | `{"name":"…"}`; pack chosen paths into a new archive in the other pane (`.zip` / `.tar` / `.tar.gz` / `.tgz`) |
 | `file.rename` | `Shift+F6` | `{"name":"…"}`; renames the cursor entry in place |
 | `file.mkdir` | `F7` | `{"name":"…"}` |
 | `file.create` | `Shift+F4` | `{"name":"…"}`; empty file in the active pane (create-only; no editor) |
@@ -421,15 +446,18 @@ Total Commander keymap and are snapshot-guarded in CI (ADR-0009).
 core-side action to perform. They are registered so a frontend can *discover* them; inventing
 handlers that returned success would be worse than leaving them honest.
 
-**The `file.*` commands are registered, bound and wired** (trash in Phase 3C; create in Phase 3D),
-and they do not all read the same thing. `file.copy` and `file.move` act on the *chosen paths* —
-everything selected, or the entry under the cursor when nothing is — and take the **other** pane's
-directory as the destination. `file.trash` and `file.delete_permanent` take the same chosen paths
-and have no destination at all. `file.rename`, `file.mkdir` and `file.create` take a
-`{"name":"…"}` argument and act in the **active** pane: `rename` moves the entry under the cursor
-to that name beside itself, ignoring the selection entirely, and `mkdir` / `create` read neither
-cursor nor selection. So `Shift+F6` renames in place; it does not rename into the other pane,
-which would be a move. `Shift+F4` creates an empty file only — opening an editor remains deferred.
+**The `file.*` commands are registered, bound and wired** (trash in Phase 3C; create in Phase 3D;
+pack in Phase 4), and they do not all read the same thing. `file.copy` and `file.move` act on
+the *chosen paths* — everything selected, or the entry under the cursor when nothing is — and
+take the **other** pane's directory as the destination. `file.pack` uses the same chosen-path
+rule and other-pane destination, but the archive filename comes from a `{"name":"…"}` argument
+(extension selects `.zip` / `.tar` / `.tar.gz` / `.tgz`). `file.trash` and `file.delete_permanent`
+take the same chosen paths and have no destination at all. `file.rename`, `file.mkdir` and
+`file.create` take a `{"name":"…"}` argument and act in the **active** pane: `rename` moves the
+entry under the cursor to that name beside itself, ignoring the selection entirely, and
+`mkdir` / `create` read neither cursor nor selection. So `Shift+F6` renames in place; it does
+not rename into the other pane, which would be a move. `Shift+F4` creates an empty file only —
+opening an editor remains deferred.
 
 A copy, move, trash or delete dispatched with nothing chosen is refused rather than treated as
 "everything in this directory" — a `copy` that read an empty selection as "the whole directory"

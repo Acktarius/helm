@@ -25,6 +25,6 @@
 
 ## 5. Docs + product loop
 
-- [ ] 5.1 Update `docs/running-helm.md`, `MVP-PLAN.md` slice (ii), `tech-stack.md` pins
-- [ ] 5.2 Spine + `e2e.json` + script: pack zip → verify members; enter 7z → copy out
-- [ ] 5.3 Green `forge e2e run` (wiring: pack job + 7z enter on product path)
+- [x] 5.1 Update `docs/running-helm.md`, `MVP-PLAN.md` slice (ii), `tech-stack.md` pins
+- [x] 5.2 Spine + `e2e.json` + script: pack zip → verify members; enter 7z → copy out
+- [x] 5.3 Green `forge e2e run` (wiring: pack job + 7z enter on product path)
