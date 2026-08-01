@@ -27,8 +27,8 @@ pub use keymap::{
 pub use listing::{list_window, EntryFlags, EntryId, ListingTable, RowRef, SortDirection, SortKey};
 pub use listing_deadline::{EnumerationPhase, ListingDeadlinePolicy};
 pub use locations::{
-    location_id, locations_from_snapshot, sftp_location_id, sftp_mount_root, DiscoveredKind,
-    DiscoveredLocationCandidate, Location, LocationKind,
+    candidate_from_service, location_id, locations_from_snapshot, sftp_location_id,
+    sftp_mount_root, DiscoveredKind, DiscoveredLocationCandidate, Location, LocationKind,
 };
 pub use session::{DirectorySizeHandle, ListingSession, ListingUpdated};
 pub use workspace::{

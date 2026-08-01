@@ -17,10 +17,10 @@
 
 ## 3. helm-cli product loop
 
-- [ ] 3.1 Add `helm-cli discover` (and/or workspace query) with
+- [x] 3.1 Add `helm-cli discover` (and/or workspace query) with
       `--discovery-fixture` JSON
-- [ ] 3.2 Integration test: fixture SMB+SFTP appear; locations.list unchanged
-- [ ] 3.3 Add `scripts/e2e-mdns-discovery.sh` + wire `e2e.json` / spine evidence
+- [x] 3.2 Integration test: fixture SMB+SFTP appear; locations.list unchanged
+- [x] 3.3 Add `scripts/e2e-mdns-discovery.sh` + wire `e2e.json` / spine evidence
 
 ## 4. Docs, ADR, MVP-PLAN
 

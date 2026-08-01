@@ -21,11 +21,13 @@
 //!
 //! `keymap resolve` (Task 8.4) and `commands list` (Task 8.5) prove the
 //! keymap and registry layers headless; `drives` proves platform drive
-//! enumeration headless. Neither has a wire-level `Query`/`Command`
-//! representation at all (chord resolution and fuzzy registry search are
-//! both absent from `helm-api`'s `Query` enum, and drive enumeration
-//! predates `helm-api` entirely) — see their `run_*` functions' doc
-//! comments for exactly what they call instead and why.
+//! enumeration headless; `discover` proves LAN DNS-SD browse headless via
+//! an injectable discovery fixture. Neither has a wire-level `Query`/
+//! `Command` representation at all (chord resolution and fuzzy registry
+//! search are both absent from `helm-api`'s `Query` enum, and drive /
+//! discovery enumeration predate or sit beside the wire API) — see their
+//! `run_*` functions' doc comments for exactly what they call instead and
+//! why.
 //!
 //! `copy`/`move`/`trash` and the `queue` subcommands (Tasks 10.5-10.8, Phase
 //! 3C trash) are this phase's only driver for the operation queue: the
@@ -67,9 +69,11 @@ use helm_core::list_window;
 #[cfg(feature = "dev-fixtures")]
 use helm_core::ListingSession;
 use helm_core::{
-    build_registry, default_keymap, handle_command, handle_query, to_api_event, Keymap, Registry,
+    build_registry, candidate_from_service, default_keymap, handle_command, handle_query,
+    locations_from_snapshot, to_api_event, DiscoveredKind, Keymap, LocationKind, Registry,
     Workspace,
 };
+use helm_platform::discovery::{DiscoveryProbe, FakeDiscovery, MdnsDiscoveryProbe};
 use helm_platform::drives::{DriveCache, DriveEntry, DriveProbe, DriveSnapshot, VolumeKind};
 use helm_vfs::{MountTable, VPath, VfsError, VfsName, VfsProvider, WriteOptions};
 use thiserror::Error;
@@ -602,6 +606,24 @@ pub enum Commands {
         #[arg(long, value_name = "FILE")]
         drives_fixture: Option<PathBuf>,
     },
+    /// Browse LAN DNS-SD services (SMB / SFTP) via `helm-platform` discovery.
+    ///
+    /// Does **not** register Locations — candidates are connect/mount hints
+    /// only. CI / product loops inject `--discovery-fixture` JSON
+    /// (`FakeDiscovery`) instead of live multicast.
+    Discover {
+        /// Injectable discovery fixture (`FakeDiscovery` JSON). Omitted → native
+        /// mDNS browse (`MdnsDiscoveryProbe`).
+        #[arg(long, value_name = "FILE")]
+        discovery_fixture: Option<PathBuf>,
+        /// Optional drives fixture for SMB ↔ network Location correlation
+        /// (same JSON shape as `workspace --drives-fixture`).
+        #[arg(long, value_name = "FILE")]
+        drives_fixture: Option<PathBuf>,
+        /// Browse timeout in milliseconds (default 2000).
+        #[arg(long, default_value_t = 2000)]
+        timeout_ms: u64,
+    },
     /// Write stdin to `path`, replacing it atomically if it exists.
     Write {
         /// Destination. Its parent directory must already exist.
@@ -875,6 +897,19 @@ pub fn run_main() -> Result<(), CliError> {
             drives_fixture,
         } => {
             let out = run_drives(kind, require_network, drives_fixture.as_deref())?;
+            print!("{out}");
+            Ok(())
+        }
+        Commands::Discover {
+            discovery_fixture,
+            drives_fixture,
+            timeout_ms,
+        } => {
+            let out = run_discover(
+                discovery_fixture.as_deref(),
+                drives_fixture.as_deref(),
+                timeout_ms,
+            )?;
             print!("{out}");
             Ok(())
         }
@@ -2478,6 +2513,73 @@ pub fn run_drives(
         ));
     }
     Ok(out)
+}
+
+/// Browse LAN DNS-SD services and print product candidates.
+///
+/// Uses [`FakeDiscovery`] when `discovery_fixture` is set (CI / product loop);
+/// otherwise [`MdnsDiscoveryProbe`]. Optional `drives_fixture` supplies network
+/// Locations for SMB correlation. Discover never registers Locations.
+pub fn run_discover(
+    discovery_fixture: Option<&Path>,
+    drives_fixture: Option<&Path>,
+    timeout_ms: u64,
+) -> Result<String, CliError> {
+    let probe: Arc<dyn DiscoveryProbe> = match discovery_fixture {
+        Some(path) => Arc::new(FakeDiscovery::from_json_path(path).map_err(|e| {
+            CliError::Msg(format!(
+                "cannot load discovery fixture {}: {e}",
+                path.display()
+            ))
+        })?),
+        None => Arc::new(MdnsDiscoveryProbe::new()),
+    };
+
+    let network = match drives_fixture {
+        Some(path) => {
+            let cache = load_drives_fixture(path)?;
+            locations_from_snapshot(&cache.read())
+                .into_iter()
+                .filter(|l| l.kind == LocationKind::Network)
+                .collect::<Vec<_>>()
+        }
+        None => Vec::new(),
+    };
+
+    let snapshot = probe.browse(Duration::from_millis(timeout_ms));
+    for err in &snapshot.errors {
+        eprintln!("warning: {err}");
+    }
+
+    let mut out = String::new();
+    for svc in &snapshot.services {
+        let Some(candidate) = candidate_from_service(svc, &network) else {
+            continue;
+        };
+        out.push_str(&format_discovered_candidate(&candidate));
+        out.push('\n');
+    }
+    Ok(out)
+}
+
+fn format_discovered_candidate(c: &helm_core::DiscoveredLocationCandidate) -> String {
+    let kind = match c.kind {
+        DiscoveredKind::Smb => "smb",
+        DiscoveredKind::Sftp => "sftp",
+    };
+    match c.kind {
+        DiscoveredKind::Sftp => format!(
+            "discovered: kind={kind} instance={} host={} port={} hint={}",
+            c.instance_name, c.host, c.port, c.hint
+        ),
+        DiscoveredKind::Smb => {
+            let location_id = c.location_id.as_deref().unwrap_or("none");
+            format!(
+                "discovered: kind={kind} instance={} host={} port={} location_id={location_id} hint={}",
+                c.instance_name, c.host, c.port, c.hint
+            )
+        }
+    }
 }
 
 /// Env var scaling every strict §3 budget for `bench --check` (default
