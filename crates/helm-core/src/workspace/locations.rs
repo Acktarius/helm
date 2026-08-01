@@ -1,31 +1,40 @@
-//! Locations registry backed by the workspace's [`DriveCache`].
+//! Locations registry: OS drives plus connected remotes on the MountTable.
 //!
 //! `locations.list` / `locations.open` are the product path for Alt+F1/F2
-//! drive selection (frontends render the menu from the list). See
-//! `commands` module docs for how that relates to `panel.drive_menu`.
+//! drive selection (frontends render the menu from the list).
+//! `locations.connect` / `locations.disconnect` mount and unmount remote
+//! providers (SFTP). See `commands` module docs for how that relates to
+//! `panel.drive_menu`.
+
+use std::sync::Arc;
 
 use helm_platform::drives::DriveCache;
-use helm_vfs::VPath;
+use helm_vfs::{SftpConnectOptions, SftpProvider, VPath, VfsProvider};
 
 use crate::command::PaneSide;
 use crate::error::{CoreError, Result};
-use crate::locations::{locations_from_snapshot, Location};
+use crate::locations::{locations_from_snapshot, Location, LocationKind};
 
 use super::history::HistoryMode;
 use super::Workspace;
 
 impl Workspace {
-    /// List browsable locations from the drive cache.
+    /// List browsable locations from the drive cache plus connected remotes.
     ///
     /// When `refresh` is true, re-probes the platform before mapping;
     /// otherwise reuses the cached snapshot (probing on first access).
+    /// Connected remotes are always included (they are not OS-probed).
     pub fn list_locations(&self, refresh: bool) -> Vec<Location> {
         let snapshot = if refresh {
             self.drives.refresh()
         } else {
             self.drives.read()
         };
-        locations_from_snapshot(&snapshot)
+        let mut locs = locations_from_snapshot(&snapshot);
+        let mut remotes: Vec<Location> = self.remote_locations.values().cloned().collect();
+        remotes.sort_by(|a, b| a.id.cmp(&b.id));
+        locs.extend(remotes);
+        locs
     }
 
     /// Navigate `pane`'s active tab to the Location named by `id`.
@@ -45,6 +54,62 @@ impl Workspace {
         self.navigate_tab(pane, index, target, HistoryMode::Push)
     }
 
+    /// Register a remote Location and mount `provider` at its root.
+    ///
+    /// Re-registering the same Location id replaces the previous mount.
+    ///
+    /// # Errors
+    /// [`CoreError::InvalidArguments`] when `location.kind` is not
+    /// [`LocationKind::Remote`]. Path errors if the root cannot map to a
+    /// [`VPath`].
+    pub fn register_remote(
+        &mut self,
+        location: Location,
+        provider: Arc<dyn VfsProvider + Send + Sync>,
+    ) -> Result<()> {
+        if location.kind != LocationKind::Remote {
+            return Err(CoreError::InvalidArguments {
+                id: "locations.connect".to_owned(),
+                message: "register_remote requires LocationKind::Remote".to_owned(),
+            });
+        }
+        let mount_at = VPath::from_os_path(&location.root).map_err(CoreError::Path)?;
+        if self.remote_locations.contains_key(&location.id) {
+            self.mounts.unmount(&mount_at);
+        }
+        self.mounts.mount(mount_at, provider);
+        self.remote_locations.insert(location.id.clone(), location);
+        Ok(())
+    }
+
+    /// Connect over SFTP, mount an [`SftpProvider`], and register a remote
+    /// Location. Returns the Location id.
+    ///
+    /// # Errors
+    /// Connection / auth failures as [`CoreError::Vfs`], or register errors.
+    pub fn connect_sftp(&mut self, opts: SftpConnectOptions) -> Result<String> {
+        let location = Location::sftp(&opts.username, &opts.host, opts.port, &opts.remote_root);
+        let id = location.id.clone();
+        let provider = SftpProvider::connect(opts).map_err(CoreError::Vfs)?;
+        self.register_remote(location, Arc::new(provider))?;
+        Ok(id)
+    }
+
+    /// Unmount and remove a connected remote Location.
+    ///
+    /// # Errors
+    /// [`CoreError::UnknownLocation`] when `id` is not a connected remote
+    /// (OS drive Locations cannot be disconnected this way).
+    pub fn disconnect_location(&mut self, id: &str) -> Result<()> {
+        let location = self
+            .remote_locations
+            .remove(id)
+            .ok_or_else(|| CoreError::UnknownLocation(id.to_owned()))?;
+        let mount_at = VPath::from_os_path(&location.root).map_err(CoreError::Path)?;
+        self.mounts.unmount(&mount_at);
+        Ok(())
+    }
+
     /// Borrow the workspace drive cache (tests / injectors).
     pub fn drives(&self) -> &DriveCache {
         &self.drives
@@ -60,7 +125,8 @@ mod tests {
     use crate::workspace::commands::build_registry;
     use helm_platform::drives::{DriveEntry, DriveProbe, DriveSnapshot, VolumeKind};
     use helm_testkit::FakeVfs;
-    use helm_vfs::MountTable;
+    use helm_vfs::sftp_fixture::{FixtureNode, FixtureServer, FIXTURE_PASS, FIXTURE_USER};
+    use helm_vfs::{MountTable, SftpConnectOptions, VPath};
     use serde_json::json;
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -287,6 +353,20 @@ mod tests {
                 .any(|m| m.id.as_str() == "locations.open"),
             "locations.open must be offered"
         );
+        assert!(
+            registry
+                .enumerate()
+                .iter()
+                .any(|m| m.id.as_str() == "locations.connect"),
+            "locations.connect must be offered"
+        );
+        assert!(
+            registry
+                .enumerate()
+                .iter()
+                .any(|m| m.id.as_str() == "locations.disconnect"),
+            "locations.disconnect must be offered"
+        );
     }
 
     #[test]
@@ -398,5 +478,229 @@ mod tests {
             "list with refresh must have updated the cache, got {locs:?}"
         );
         assert_eq!(call_count.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn register_remote_appears_in_list_as_remote_kind() {
+        let probe = FixedProbe {
+            snapshot: Mutex::new(DriveSnapshot {
+                entries: vec![entry("/", "/", VolumeKind::System)],
+                errors: Vec::new(),
+            }),
+            calls: AtomicUsize::new(0),
+        };
+        let vfs = FakeVfs::builder().dir("/").build();
+        let mut ws = workspace_with_drives(vfs, "/", "/", DriveCache::new(Box::new(probe)));
+
+        let remote = Location::sftp("u", "h", 22, "/");
+        let remote_vfs = FakeVfs::builder().dir("/").file("/marker.txt", 1).build();
+        ws.register_remote(remote.clone(), Arc::new(remote_vfs))
+            .expect("register");
+
+        let locs = ws.list_locations(false);
+        assert!(
+            locs.iter()
+                .any(|l| l.id == remote.id && l.kind == LocationKind::Remote),
+            "expected remote Location in list, got {locs:?}"
+        );
+        assert!(
+            locs.iter().any(|l| l.kind == LocationKind::System),
+            "OS locations must still be present"
+        );
+    }
+
+    #[test]
+    fn open_remote_uses_registered_mount() {
+        let probe = FixedProbe {
+            snapshot: Mutex::new(DriveSnapshot {
+                entries: vec![entry("/", "/", VolumeKind::System)],
+                errors: Vec::new(),
+            }),
+            calls: AtomicUsize::new(0),
+        };
+        let vfs = FakeVfs::builder().dir("/").dir("/home").build();
+        let mut ws = workspace_with_drives(vfs, "/home", "/home", DriveCache::new(Box::new(probe)));
+
+        let remote = Location::sftp("u", "h", 22, "/");
+        let mount = VPath::from_os_path(&remote.root).expect("mount vpath");
+        let remote_vfs = FakeVfs::builder().dir("/").file("/marker.txt", 3).build();
+        ws.register_remote(remote.clone(), Arc::new(remote_vfs))
+            .expect("register");
+
+        ws.open_location(&remote.id, PaneSide::Left)
+            .expect("open remote");
+        assert_eq!(ws.column(PaneSide::Left).active().path(), &mount);
+
+        wait_complete(ws.column(PaneSide::Left).active().session());
+        let names: Vec<_> = ws
+            .column(PaneSide::Left)
+            .active()
+            .session()
+            .view_ids()
+            .into_iter()
+            .filter_map(|id| {
+                ws.column(PaneSide::Left)
+                    .active()
+                    .session()
+                    .entry(id)
+                    .map(|row| row.name)
+            })
+            .collect();
+        assert!(
+            names.iter().any(|n| n == "marker.txt"),
+            "listing must come from the remote mount, got {names:?}"
+        );
+    }
+
+    #[test]
+    fn disconnect_removes_remote_mount() {
+        let probe = FixedProbe {
+            snapshot: Mutex::new(DriveSnapshot {
+                entries: vec![entry("/", "/", VolumeKind::System)],
+                errors: Vec::new(),
+            }),
+            calls: AtomicUsize::new(0),
+        };
+        let vfs = FakeVfs::builder().dir("/").build();
+        let mut ws = workspace_with_drives(vfs, "/", "/", DriveCache::new(Box::new(probe)));
+
+        let remote = Location::sftp("u", "h", 22, "/");
+        let mount = VPath::from_os_path(&remote.root).expect("mount vpath");
+        let remote_vfs = FakeVfs::builder()
+            .dir("/")
+            .file("/only-remote.txt", 1)
+            .build();
+        let remote_arc: Arc<dyn helm_vfs::VfsProvider + Send + Sync> = Arc::new(remote_vfs);
+        ws.register_remote(remote.clone(), Arc::clone(&remote_arc))
+            .expect("register");
+        let (before, _) = ws.mounts.resolve(&mount).expect("mounted");
+        assert!(
+            Arc::ptr_eq(&before, &remote_arc),
+            "pre-disconnect resolve must hit the remote provider"
+        );
+
+        ws.disconnect_location(&remote.id).expect("disconnect");
+        assert!(
+            ws.list_locations(false).iter().all(|l| l.id != remote.id),
+            "remote must leave locations.list"
+        );
+        let (after, _) = ws
+            .mounts
+            .resolve(&mount)
+            .expect("root mount still covers path");
+        assert!(
+            !Arc::ptr_eq(&after, &remote_arc),
+            "post-disconnect resolve must not use the SFTP/remote provider"
+        );
+        let err = ws
+            .open_location(&remote.id, PaneSide::Left)
+            .expect_err("open after disconnect");
+        assert!(matches!(err, CoreError::UnknownLocation(_)));
+    }
+
+    #[test]
+    fn connect_sftp_fixture_then_list_open_and_disconnect() {
+        let server = FixtureServer::start(&[("remote-marker.txt", FixtureNode::File(b"ok"))]);
+        let probe = FixedProbe {
+            snapshot: Mutex::new(DriveSnapshot {
+                entries: vec![entry("/", "/", VolumeKind::System)],
+                errors: Vec::new(),
+            }),
+            calls: AtomicUsize::new(0),
+        };
+        let vfs = FakeVfs::builder().dir("/").dir("/home").build();
+        let mut ws = workspace_with_drives(vfs, "/home", "/home", DriveCache::new(Box::new(probe)));
+
+        let id = ws
+            .connect_sftp(SftpConnectOptions {
+                host: server.addr().ip().to_string(),
+                port: server.addr().port(),
+                username: FIXTURE_USER.to_owned(),
+                password: FIXTURE_PASS.to_owned(),
+                remote_root: "/".to_owned(),
+                insecure_accept_any_host_key: true,
+                known_hosts_path: None,
+            })
+            .expect("connect_sftp");
+
+        let remote = ws
+            .list_locations(false)
+            .into_iter()
+            .find(|l| l.id == id)
+            .expect("remote in list");
+        assert_eq!(remote.kind, LocationKind::Remote);
+
+        ws.open_location(&id, PaneSide::Left).expect("open");
+        wait_complete(ws.column(PaneSide::Left).active().session());
+        let names: Vec<_> = ws
+            .column(PaneSide::Left)
+            .active()
+            .session()
+            .view_ids()
+            .into_iter()
+            .filter_map(|id| {
+                ws.column(PaneSide::Left)
+                    .active()
+                    .session()
+                    .entry(id)
+                    .map(|row| row.name)
+            })
+            .collect();
+        assert!(
+            names.iter().any(|n| n == "remote-marker.txt"),
+            "SFTP listing must surface fixture marker, got {names:?}"
+        );
+
+        ws.disconnect_location(&id).expect("disconnect");
+        let err = ws
+            .open_location(&id, PaneSide::Right)
+            .expect_err("open after disconnect");
+        assert!(matches!(err, CoreError::UnknownLocation(_)));
+    }
+
+    #[test]
+    fn locations_connect_and_disconnect_are_wired() {
+        let registry = build_registry().expect("registry must build");
+        let server = FixtureServer::start(&[("wired.txt", FixtureNode::File(b"x"))]);
+        let probe = FixedProbe {
+            snapshot: Mutex::new(DriveSnapshot {
+                entries: vec![entry("/", "/", VolumeKind::System)],
+                errors: Vec::new(),
+            }),
+            calls: AtomicUsize::new(0),
+        };
+        let vfs = FakeVfs::builder().dir("/").build();
+        let mut ws = workspace_with_drives(vfs, "/", "/", DriveCache::new(Box::new(probe)));
+
+        registry
+            .dispatch(
+                &mut ws,
+                "locations.connect",
+                json!({
+                    "host": server.addr().ip().to_string(),
+                    "port": server.addr().port(),
+                    "username": FIXTURE_USER,
+                    "password": FIXTURE_PASS,
+                    "remote_root": "/",
+                    "insecure_accept_any_host_key": true,
+                }),
+            )
+            .expect("locations.connect");
+
+        let id = ws
+            .list_locations(false)
+            .into_iter()
+            .find(|l| l.kind == LocationKind::Remote)
+            .expect("remote after connect")
+            .id;
+
+        registry
+            .dispatch(&mut ws, "locations.disconnect", json!({ "id": id }))
+            .expect("locations.disconnect");
+
+        assert!(ws
+            .list_locations(false)
+            .iter()
+            .all(|l| l.kind != LocationKind::Remote));
     }
 }

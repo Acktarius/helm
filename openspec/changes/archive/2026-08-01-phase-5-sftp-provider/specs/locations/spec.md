@@ -1,0 +1,31 @@
+## MODIFIED Requirements
+
+### Requirement: Location model for browsable roots
+`helm-core` SHALL define a `Location` as a browsable root with a stable string id, display label, kind (**system, local, network, or remote**), and a root path usable with the VFS mount table. For OS mounts the root remains an absolute filesystem path for LocalProvider. For connected remotes the root identifies the mounted remote Location (opaque/stable id path) served by the remote provider. Location ids MUST be derived deterministically so the same OS mount or same remote connection identity yields the same id across refreshes in one process.
+
+#### Scenario: Id stable across refresh
+- **WHEN** the same mount root is present in two consecutive drive snapshots
+- **THEN** the Location id for that root is identical in both `locations.list` results
+
+#### Scenario: Kind reflects volume classification
+- **WHEN** the platform marks a mount as network
+- **THEN** the corresponding Location kind is network
+
+#### Scenario: Connected SFTP is remote kind
+- **WHEN** an SFTP connection is registered as a Location
+- **THEN** its kind is remote (not system/local/network OS mount)
+
+### Requirement: Open location navigates a pane
+`locations.open` SHALL accept a location id and navigate the target pane’s active tab to that Location’s root. An unknown id MUST return a typed error without changing the pane path. Opening MUST use the existing navigation/listing path against whatever provider the MountTable resolves — **LocalProvider for OS roots, SFTP (or other remote) provider for remote Locations** — not a special UI-only remote mode.
+
+#### Scenario: Open moves pane to root
+- **WHEN** `locations.open` runs with a known id for `/mnt/nas`
+- **THEN** the target pane’s path is `/mnt/nas` (or the platform-normalized equivalent)
+
+#### Scenario: Open remote uses SFTP mount
+- **WHEN** `locations.open` runs with a connected remote Location id
+- **THEN** the pane path becomes that Location’s root and listing entries come from the SFTP provider
+
+#### Scenario: Unknown id refuses
+- **WHEN** `locations.open` runs with an id not in the current registry
+- **THEN** a typed error is returned and the pane path is unchanged

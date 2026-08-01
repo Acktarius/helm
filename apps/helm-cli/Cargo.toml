@@ -15,7 +15,7 @@ dev-fixtures = ["dep:helm-testkit"]
 unrar = ["helm-core/unrar", "helm-vfs/unrar"]
 
 [dependencies]
-clap = { version = "4.5", features = ["derive"] }
+clap = { version = "4.5", features = ["derive", "env"] }
 helm-api = { path = "../../crates/helm-api" }
 helm-core = { path = "../../crates/helm-core" }
 helm-platform = { path = "../../crates/helm-platform" }

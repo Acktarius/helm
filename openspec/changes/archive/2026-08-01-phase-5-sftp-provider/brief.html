@@ -1,0 +1,27 @@
+<!-- forge-brief-specs-hash:048f250e0dc53b46 -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Brief — phase-5-sftp-provider</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 40rem; margin: 2rem auto; padding: 0 1rem; }
+    h1 { font-size: 1.25rem; }
+    .stamp { color: #066; font-weight: 600; }
+  </style>
+</head>
+<body>
+  <p class="stamp">APPROVED (user: finish Phase 5 without further prompts)</p>
+  <h1>Phase 5 Tier 2a — SFTP browse</h1>
+  <p>
+    After this change, Helm can connect to an SFTP host (fixture in CI), register a
+    remote Location, and browse it in a pane via the normal listing path — no watch,
+    no transfers yet.
+  </p>
+  <ul>
+    <li><code>SftpProvider</code> (russh) — list / metadata / read</li>
+    <li>Connect → mount → <code>locations.open</code> → <code>query window</code></li>
+    <li>Follow-ups: transfer, reconnect, keychain, SMB, mDNS</li>
+  </ul>
+</body>
+</html>

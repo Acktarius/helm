@@ -287,6 +287,10 @@ Optional `--drives-fixture <FILE>` injects a JSON array of `{root,label,kind}` d
 entries (`kind` is `system` | `local` | `network`) so `locations.list` / `locations.open`
 can be driven in CI without a real NAS. Omitted → native OS mount enumeration.
 
+Optional `--sftp-host` / `--sftp-port` / `--sftp-user` / `--sftp-password` /
+`--sftp-remote-root` (or `HELM_SFTP_*` env; see `apps/helm-cli/.env.example`) fill
+omitted fields on `exec locations.connect`.
+
 ### Locations (Phase 5 Tier 1)
 
 OS drives and network mounts are **Locations**. Product path:
@@ -298,6 +302,29 @@ OS drives and network mounts are **Locations**. Product path:
 
 `panel.drive_menu` (Alt+F1/F2) remains an unwired frontend-menu placeholder; frontends call
 `locations.list` + `locations.open` instead.
+
+### SFTP remotes (Phase 5 Tier 2 browse)
+
+In-app SFTP connections are **Locations** with `kind=remote` (mount roots under
+`/remote/sftp/{host}/{port}/{user}…`). Product path against a fixture (no internet):
+
+1. Start the embedded server: `helm-cli sftp-fixture` prints
+   `SFTP_FIXTURE host=… port=… user=… password=… marker=remote-marker.txt` and
+   blocks until killed.
+2. Export `HELM_SFTP_HOST` / `HELM_SFTP_PORT` / `HELM_SFTP_USER` /
+   `HELM_SFTP_PASSWORD` / `HELM_SFTP_REMOTE_ROOT` (or pass `--sftp-*` flags) —
+   see `apps/helm-cli/.env.example`. For the fixture only, also set
+   `HELM_SFTP_INSECURE_ACCEPT_ANY_HOST_KEY=true` (ephemeral host keys).
+   Production connect verifies an OpenSSH-format known_hosts file.
+3. In one `workspace` session:
+   - `exec locations.connect` (JSON optional when env/flags fill host/user/password)
+   - `query locations` — expect `kind=remote`
+   - `exec locations.open {"id":"loc:sftp:…","pane":"left"}`
+   - `query window left` — remote marker file names appear in the listing
+
+Write/transfer/watch and OS keychain/TOFU are follow-ups; this slice is browse/read only.
+
+Status: **shipped** (provider + connect/open + fixture e2e).
 
 ### Listing budgets / slow mounts (Phase 5 Tier 1)
 

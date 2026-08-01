@@ -1,8 +1,11 @@
-//! Location model: browsable OS roots mapped from platform drive snapshots.
+//! Location model: browsable roots mapped from platform drive snapshots and
+//! connected remotes (SFTP).
 //!
 //! Platform probes return [`helm_platform::drives::DriveEntry`] values; this
 //! module owns the product-facing [`Location`] identity (stable id, label,
-//! kind, absolute root) used by `locations.list` / `locations.open`.
+//! kind, absolute root) used by `locations.list` / `locations.open`. Connected
+//! remotes use an opaque mount-table root (not an OS filesystem path) served
+//! by a remote [`helm_vfs::VfsProvider`].
 
 use std::path::{Path, PathBuf};
 
@@ -18,18 +21,22 @@ pub enum LocationKind {
     Local,
     /// Network filesystem mount (NFS/CIFS/SMB, mapped/UNC, …).
     Network,
+    /// In-app remote connection (SFTP, …) mounted on the workspace MountTable.
+    Remote,
 }
 
-/// A browsable root suitable for local VFS navigation.
+/// A browsable root suitable for VFS navigation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Location {
-    /// Stable id derived from the normalized absolute root.
+    /// Stable id derived from the normalized absolute root (OS) or connection
+    /// identity (remote).
     pub id: String,
-    /// Human-facing label (from the platform drive entry).
+    /// Human-facing label (from the platform drive entry or connection).
     pub label: String,
-    /// Coarse kind mapped from [`VolumeKind`].
+    /// Coarse kind mapped from [`VolumeKind`] or [`LocationKind::Remote`].
     pub kind: LocationKind,
-    /// Absolute filesystem root path for the local provider.
+    /// Root path for the MountTable: absolute OS path for local providers, or
+    /// an opaque absolute virtual path for connected remotes.
     pub root: PathBuf,
 }
 
@@ -41,6 +48,20 @@ impl Location {
             label: entry.label.clone(),
             kind: location_kind(entry.kind),
             root: entry.root.clone(),
+        }
+    }
+
+    /// Build a remote SFTP Location from connection identity.
+    ///
+    /// Id and mount root are deterministic for the same
+    /// `user@host:port` + normalized remote start path.
+    pub fn sftp(username: &str, host: &str, port: u16, remote_root: &str) -> Self {
+        let remote_root = normalize_remote_root(remote_root);
+        Self {
+            id: sftp_location_id(username, host, port, &remote_root),
+            label: format!("{username}@{host}:{port}"),
+            kind: LocationKind::Remote,
+            root: sftp_mount_root(username, host, port, &remote_root),
         }
     }
 }
@@ -74,6 +95,43 @@ pub fn location_id(root: &Path) -> String {
     match VPath::from_os_path(root) {
         Ok(vp) => format!("loc:{}", vp.display()),
         Err(_) => format!("loc:{}", root.to_string_lossy()),
+    }
+}
+
+/// Deterministic Location id for an SFTP connection identity.
+pub fn sftp_location_id(username: &str, host: &str, port: u16, remote_root: &str) -> String {
+    let remote_root = normalize_remote_root(remote_root);
+    format!("loc:sftp:{username}@{host}:{port}{remote_root}")
+}
+
+/// Opaque MountTable root for an SFTP Location (`/remote/sftp/...`).
+pub fn sftp_mount_root(username: &str, host: &str, port: u16, remote_root: &str) -> PathBuf {
+    let remote_root = normalize_remote_root(remote_root);
+    let mut path = PathBuf::from("/remote/sftp");
+    path.push(host);
+    path.push(port.to_string());
+    path.push(username);
+    if remote_root != "/" {
+        for seg in remote_root.trim_start_matches('/').split('/') {
+            if !seg.is_empty() {
+                path.push(seg);
+            }
+        }
+    }
+    path
+}
+
+fn normalize_remote_root(root: &str) -> String {
+    if root.is_empty() {
+        return "/".to_owned();
+    }
+    let trimmed = root.trim_end_matches('/');
+    if trimmed.is_empty() {
+        "/".to_owned()
+    } else if trimmed.starts_with('/') {
+        trimmed.to_owned()
+    } else {
+        format!("/{trimmed}")
     }
 }
 
@@ -149,5 +207,19 @@ mod tests {
         let locs = locations_from_snapshot(&snapshot);
         assert_eq!(locs.len(), 1);
         assert_eq!(locs[0].root, PathBuf::from("/"));
+    }
+
+    #[test]
+    fn connected_sftp_is_remote_kind_with_stable_id() {
+        let a = Location::sftp("helm", "127.0.0.1", 2222, "/");
+        let b = Location::sftp("helm", "127.0.0.1", 2222, "");
+        assert_eq!(a.kind, LocationKind::Remote);
+        assert_eq!(a.id, b.id);
+        assert_eq!(a.id, "loc:sftp:helm@127.0.0.1:2222/");
+        assert_eq!(a.label, "helm@127.0.0.1:2222");
+        assert_eq!(a.root, PathBuf::from("/remote/sftp/127.0.0.1/2222/helm"));
+        let nested = Location::sftp("helm", "127.0.0.1", 2222, "/home/helm");
+        assert_ne!(nested.id, a.id);
+        assert!(nested.root.ends_with("home/helm"));
     }
 }

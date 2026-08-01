@@ -312,6 +312,7 @@ fn vfs_target(err: &VfsError) -> Option<String> {
         // The destination is the useful half: a caller told "cannot rename
         // across a boundary" wants to know where it was trying to land.
         VfsError::CrossDevice { to, .. } => Some(to.clone()),
+        VfsError::HostKeyUntrusted { host, port } => Some(format!("{host}:{port}")),
         VfsError::InvalidInput { .. } | VfsError::Other { .. } | VfsError::Io { .. } => None,
     }
 }

@@ -1,5 +1,6 @@
 ---
 source: crates/helm-core/src/keymap/default.rs
+assertion_line: 307
 expression: rendered
 ---
 [
@@ -272,6 +273,79 @@ expression: rendered
     "bindings": [
       "Ctrl+D"
     ]
+  },
+  {
+    "id": "locations.connect",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "SFTP connection parameters for `locations.connect`.",
+      "properties": {
+        "host": {
+          "description": "Hostname or IP.",
+          "type": "string"
+        },
+        "insecure_accept_any_host_key": {
+          "default": false,
+          "description": "Accept any server host key (fixture / e2e only; default false).",
+          "type": "boolean"
+        },
+        "known_hosts_path": {
+          "default": null,
+          "description": "OpenSSH-format known_hosts path. Omitted → `~/.ssh/known_hosts`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "password": {
+          "description": "Password for this capability slice (key auth is a follow-up).",
+          "type": "string"
+        },
+        "port": {
+          "default": 22,
+          "description": "TCP port (defaults to 22).",
+          "format": "uint16",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "remote_root": {
+          "default": "/",
+          "description": "Absolute remote start path (defaults to `/`).",
+          "type": "string"
+        },
+        "username": {
+          "description": "SSH username.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "host",
+        "password",
+        "username"
+      ],
+      "title": "LocationsConnectArgs",
+      "type": "object"
+    },
+    "bindings": []
+  },
+  {
+    "id": "locations.disconnect",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "Location id for `locations.disconnect`.",
+      "properties": {
+        "id": {
+          "description": "Stable location id from `locations.list` / `locations.connect`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "title": "LocationsDisconnectArgs",
+      "type": "object"
+    },
+    "bindings": []
   },
   {
     "id": "locations.list",

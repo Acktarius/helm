@@ -47,8 +47,9 @@
 //! inside that popup rather than via its own top-level chord.
 
 use super::args::{
-    CursorToArgs, HotlistTargetArgs, JobIdArgs, LocationsListArgs, LocationsOpenArgs, NameArgs,
-    NoArgs, PageArgs, PaneArgs, PatternArgs, SortArgs,
+    CursorToArgs, HotlistTargetArgs, JobIdArgs, LocationsConnectArgs, LocationsDisconnectArgs,
+    LocationsListArgs, LocationsOpenArgs, NameArgs, NoArgs, PageArgs, PaneArgs, PatternArgs,
+    SortArgs,
 };
 use super::meta::{Category, CommandId, CommandMeta};
 
@@ -376,6 +377,18 @@ pub fn phase2a_commands() -> Vec<CommandMeta> {
             Category::Navigation,
             None,
         ),
+        CommandMeta::new::<LocationsConnectArgs>(
+            CommandId::new("locations.connect"),
+            "Connect SFTP Location",
+            Category::Navigation,
+            None,
+        ),
+        CommandMeta::new::<LocationsDisconnectArgs>(
+            CommandId::new("locations.disconnect"),
+            "Disconnect Remote Location",
+            Category::Navigation,
+            None,
+        ),
     ]
 }
 
@@ -434,6 +447,8 @@ mod tests {
             "select.all",
             "locations.list",
             "locations.open",
+            "locations.connect",
+            "locations.disconnect",
         ] {
             assert!(
                 ids.contains(expected),
@@ -686,8 +701,8 @@ mod tests {
         assert_eq!(meta.default_binding, None);
     }
 
-    /// Phase 5: `locations.list` / `locations.open` are discoverable with
-    /// their argument schemas (optional refresh; required id + pane).
+    /// Phase 5: `locations.list` / `locations.open` / `locations.connect` /
+    /// `locations.disconnect` are discoverable with their argument schemas.
     #[test]
     fn locations_commands_are_enumerable_with_expected_schemas() {
         let registry = build_registry();
@@ -715,6 +730,32 @@ mod tests {
         assert!(
             rendered.contains("\"id\"") && rendered.contains("\"pane\""),
             "locations.open schema must name id and pane, got {rendered}"
+        );
+
+        let connect = enumerated
+            .iter()
+            .find(|m| m.id.as_str() == "locations.connect")
+            .expect("locations.connect missing");
+        assert_eq!(connect.category, Category::Navigation);
+        let connect_schema = schemars::gen::SchemaGenerator::default()
+            .into_root_schema_for::<LocationsConnectArgs>();
+        assert_eq!(connect.args_schema, connect_schema);
+        let connect_rendered =
+            serde_json::to_string(&connect.args_schema).expect("schema serializes");
+        assert!(
+            connect_rendered.contains("\"host\"") && connect_rendered.contains("\"password\""),
+            "locations.connect schema must name host and password, got {connect_rendered}"
+        );
+
+        let disconnect = enumerated
+            .iter()
+            .find(|m| m.id.as_str() == "locations.disconnect")
+            .expect("locations.disconnect missing");
+        assert_eq!(disconnect.category, Category::Navigation);
+        assert_eq!(
+            disconnect.args_schema,
+            schemars::gen::SchemaGenerator::default()
+                .into_root_schema_for::<LocationsDisconnectArgs>()
         );
     }
 }

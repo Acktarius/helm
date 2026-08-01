@@ -105,6 +105,19 @@ pub enum VfsError {
         message: String,
     },
 
+    /// SSH host key is unknown or does not match `known_hosts`.
+    ///
+    /// Raised by [`crate::SftpProvider::connect`] when
+    /// `insecure_accept_any_host_key` is false and the server key is not
+    /// present (or has changed) in the OpenSSH-format known_hosts file.
+    #[error("SSH host key not trusted for {host}:{port}")]
+    HostKeyUntrusted {
+        /// Hostname or IP that presented the key.
+        host: String,
+        /// TCP port of the SSH connection.
+        port: u16,
+    },
+
     /// Other provider-level failure with actionable context.
     #[error("{message}")]
     Other {

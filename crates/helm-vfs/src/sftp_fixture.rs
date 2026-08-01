@@ -1,0 +1,506 @@
+//! Embedded SFTP fixture server for tests and CI (temp tree, no Docker).
+//!
+//! Serves a populated directory over SSH/SFTP on `127.0.0.1` with an ephemeral
+//! port. Clients must set `insecure_accept_any_host_key` (or pin the exposed
+//! host key into a known_hosts file). The fixture accepts password auth for
+//! fixed credentials.
+
+#![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
+
+use std::collections::HashMap;
+use std::fs;
+use std::io::{Read as _, Seek, SeekFrom, Write as _};
+use std::net::{Ipv4Addr, SocketAddr};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU16, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+use russh::keys::{Algorithm, PrivateKey, PublicKey};
+use russh::server::{Auth, Msg, Server as _, Session};
+use russh::{Channel, ChannelId};
+use russh_sftp::protocol::{
+    Attrs, Data, File, FileAttributes, Handle, Name, OpenFlags, Status, StatusCode, Version,
+};
+use tempfile::TempDir;
+use tokio::sync::Mutex;
+
+use crate::{SftpConnectOptions, SftpProvider};
+
+/// Fixture SSH username.
+pub const FIXTURE_USER: &str = "helm";
+/// Fixture SSH password.
+pub const FIXTURE_PASS: &str = "helm-test-pass";
+
+/// Embedded SFTP server serving `root` on 127.0.0.1 with an ephemeral port.
+pub struct FixtureServer {
+    addr: SocketAddr,
+    host_public_key: PublicKey,
+    _root: TempDir,
+    _join: std::thread::JoinHandle<()>,
+}
+
+impl FixtureServer {
+    pub fn start(tree: &[(&str, FixtureNode)]) -> Self {
+        let root = TempDir::new().expect("tempdir");
+        populate_tree(root.path(), tree);
+
+        let host_key = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).expect("host key");
+        let host_public_key = host_key.public_key().clone();
+
+        let listener = std::net::TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
+            .expect("bind fixture");
+        let addr = listener.local_addr().expect("local_addr");
+        // Hand the std listener to tokio on a dedicated runtime thread.
+        listener
+            .set_nonblocking(true)
+            .expect("nonblocking listener");
+
+        let serve_root = root.path().to_path_buf();
+        let join = std::thread::Builder::new()
+            .name("helm-sftp-fixture".into())
+            .spawn(move || {
+                let rt = tokio::runtime::Builder::new_multi_thread()
+                    .worker_threads(2)
+                    .enable_all()
+                    .build()
+                    .expect("fixture runtime");
+                rt.block_on(async move {
+                    let tokio_listener =
+                        tokio::net::TcpListener::from_std(listener).expect("tokio listener");
+                    run_fixture_server(tokio_listener, serve_root, host_key).await;
+                });
+            })
+            .expect("spawn fixture thread");
+
+        // Wait until something accepts — poll by attempting a TCP connect.
+        for _ in 0..100 {
+            if std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(20)).is_ok() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        Self {
+            addr,
+            host_public_key,
+            _root: root,
+            _join: join,
+        }
+    }
+
+    /// Bound address of the fixture listener.
+    pub fn addr(&self) -> SocketAddr {
+        self.addr
+    }
+
+    /// Server host public key (for known_hosts pinning tests).
+    pub fn host_public_key(&self) -> &PublicKey {
+        &self.host_public_key
+    }
+
+    /// Write an OpenSSH-format known_hosts line for this fixture into `path`.
+    pub fn write_known_hosts(&self, path: &Path) {
+        let host = self.addr.ip().to_string();
+        let port = self.addr.port();
+        let openssh = self
+            .host_public_key
+            .to_openssh()
+            .expect("encode host public key");
+        let line = if port == 22 {
+            format!("{host} {openssh}\n")
+        } else {
+            format!("[{host}]:{port} {openssh}\n")
+        };
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).expect("known_hosts parent");
+        }
+        let mut file = fs::File::create(path).expect("create known_hosts");
+        file.write_all(line.as_bytes()).expect("write known_hosts");
+    }
+
+    /// Connect an [`SftpProvider`] with fixture credentials and remote root `/`.
+    ///
+    /// Uses `insecure_accept_any_host_key` — production callers must verify
+    /// against known_hosts instead.
+    pub fn connect_provider(&self) -> SftpProvider {
+        SftpProvider::connect(SftpConnectOptions {
+            host: self.addr.ip().to_string(),
+            port: self.addr.port(),
+            username: FIXTURE_USER.to_owned(),
+            password: FIXTURE_PASS.to_owned(),
+            remote_root: "/".to_owned(),
+            insecure_accept_any_host_key: true,
+            known_hosts_path: None,
+        })
+        .expect("connect SftpProvider")
+    }
+}
+
+pub enum FixtureNode {
+    /// Regular file with fixed bytes.
+    File(&'static [u8]),
+    /// Directory with child entries.
+    Dir(&'static [(&'static str, FixtureNode)]),
+}
+
+pub fn populate_tree(base: &Path, tree: &[(&str, FixtureNode)]) {
+    for (name, node) in tree {
+        let path = base.join(name);
+        match node {
+            FixtureNode::File(bytes) => {
+                fs::write(&path, bytes).expect("write fixture file");
+            }
+            FixtureNode::Dir(children) => {
+                fs::create_dir(&path).expect("mkdir fixture");
+                populate_tree(&path, children);
+            }
+        }
+    }
+}
+
+// --- Fixture SSH + filesystem SFTP server ---------------------------------
+
+async fn run_fixture_server(
+    listener: tokio::net::TcpListener,
+    root: PathBuf,
+    host_key: PrivateKey,
+) {
+    let config = russh::server::Config {
+        auth_rejection_time: Duration::from_secs(0),
+        auth_rejection_time_initial: Some(Duration::from_secs(0)),
+        keys: vec![host_key],
+        ..Default::default()
+    };
+    let config = Arc::new(config);
+    let mut server = FixtureSsh { root };
+    loop {
+        let (socket, _) = match listener.accept().await {
+            Ok(v) => v,
+            Err(_) => break,
+        };
+        let config = Arc::clone(&config);
+        let handler = server.new_client(Some(socket.peer_addr().ok().unwrap_or(addr_dummy())));
+        tokio::spawn(async move {
+            let _ = russh::server::run_stream(config, socket, handler).await;
+        });
+    }
+}
+
+fn addr_dummy() -> SocketAddr {
+    SocketAddr::from((Ipv4Addr::LOCALHOST, 0))
+}
+
+#[derive(Clone)]
+struct FixtureSsh {
+    root: PathBuf,
+}
+
+impl russh::server::Server for FixtureSsh {
+    type Handler = FixtureSshSession;
+
+    fn new_client(&mut self, _: Option<SocketAddr>) -> Self::Handler {
+        FixtureSshSession {
+            root: self.root.clone(),
+            channels: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+}
+
+struct FixtureSshSession {
+    root: PathBuf,
+    channels: Arc<Mutex<HashMap<ChannelId, Channel<Msg>>>>,
+}
+
+impl FixtureSshSession {
+    async fn take_channel(&mut self, id: ChannelId) -> Channel<Msg> {
+        self.channels
+            .lock()
+            .await
+            .remove(&id)
+            .expect("channel for subsystem")
+    }
+}
+
+impl russh::server::Handler for FixtureSshSession {
+    type Error = russh::Error;
+
+    async fn auth_password(&mut self, user: &str, password: &str) -> Result<Auth, Self::Error> {
+        if user == FIXTURE_USER && password == FIXTURE_PASS {
+            Ok(Auth::Accept)
+        } else {
+            Ok(Auth::reject())
+        }
+    }
+
+    async fn auth_publickey(
+        &mut self,
+        _user: &str,
+        _public_key: &PublicKey,
+    ) -> Result<Auth, Self::Error> {
+        Ok(Auth::reject())
+    }
+
+    async fn channel_open_session(
+        &mut self,
+        channel: Channel<Msg>,
+        _session: &mut Session,
+    ) -> Result<bool, Self::Error> {
+        self.channels.lock().await.insert(channel.id(), channel);
+        Ok(true)
+    }
+
+    async fn channel_eof(
+        &mut self,
+        channel: ChannelId,
+        session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        session.close(channel)?;
+        Ok(())
+    }
+
+    async fn subsystem_request(
+        &mut self,
+        channel_id: ChannelId,
+        name: &str,
+        session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        if name == "sftp" {
+            let channel = self.take_channel(channel_id).await;
+            let sftp = FsSftp::new(self.root.clone());
+            session.channel_success(channel_id)?;
+            russh_sftp::server::run(channel.into_stream(), sftp).await;
+        } else {
+            session.channel_failure(channel_id)?;
+        }
+        Ok(())
+    }
+}
+
+struct FsSftp {
+    root: PathBuf,
+    next_id: AtomicU16,
+    files: HashMap<String, fs::File>,
+    dirs: HashMap<String, DirHandle>,
+}
+
+struct DirHandle {
+    entries: Vec<File>,
+    sent: bool,
+}
+
+impl FsSftp {
+    fn new(root: PathBuf) -> Self {
+        Self {
+            root,
+            next_id: AtomicU16::new(1),
+            files: HashMap::new(),
+            dirs: HashMap::new(),
+        }
+    }
+
+    fn alloc_handle(&self, kind: &str) -> String {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        format!("{kind}-{id}")
+    }
+
+    fn resolve(&self, path: &str) -> Result<PathBuf, StatusCode> {
+        let trimmed = path.trim_start_matches('/');
+        let mut out = self.root.clone();
+        if !trimmed.is_empty() {
+            for seg in trimmed.split('/') {
+                if seg.is_empty() || seg == "." {
+                    continue;
+                }
+                if seg == ".." {
+                    return Err(StatusCode::PermissionDenied);
+                }
+                out.push(seg);
+            }
+        }
+        let root = self.root.canonicalize().map_err(|_| StatusCode::Failure)?;
+        match out.canonicalize() {
+            Ok(canon) => {
+                if canon.starts_with(&root) {
+                    Ok(canon)
+                } else {
+                    Err(StatusCode::PermissionDenied)
+                }
+            }
+            Err(_) => {
+                // Path may not exist yet — still reject escape via lexical check.
+                if out.starts_with(&self.root) {
+                    Ok(out)
+                } else {
+                    Err(StatusCode::PermissionDenied)
+                }
+            }
+        }
+    }
+
+    fn attrs_for(meta: &fs::Metadata) -> FileAttributes {
+        let mut attrs = FileAttributes::from(meta);
+        if meta.file_type().is_symlink() {
+            attrs.set_symlink(true);
+            attrs.set_regular(false);
+            attrs.set_dir(false);
+        }
+        attrs
+    }
+
+    fn ok(id: u32) -> Status {
+        Status {
+            id,
+            status_code: StatusCode::Ok,
+            error_message: "Ok".into(),
+            language_tag: "en-US".into(),
+        }
+    }
+}
+
+impl russh_sftp::server::Handler for FsSftp {
+    type Error = StatusCode;
+
+    fn unimplemented(&self) -> Self::Error {
+        StatusCode::OpUnsupported
+    }
+
+    async fn init(
+        &mut self,
+        _version: u32,
+        _extensions: HashMap<String, String>,
+    ) -> Result<Version, Self::Error> {
+        Ok(Version::new())
+    }
+
+    async fn close(&mut self, id: u32, handle: String) -> Result<Status, Self::Error> {
+        self.files.remove(&handle);
+        self.dirs.remove(&handle);
+        Ok(Self::ok(id))
+    }
+
+    async fn opendir(&mut self, id: u32, path: String) -> Result<Handle, Self::Error> {
+        let real = self.resolve(&path)?;
+        let meta = fs::symlink_metadata(&real).map_err(map_io)?;
+        if !meta.is_dir() {
+            return Err(StatusCode::Failure);
+        }
+        let mut entries = Vec::new();
+        for ent in fs::read_dir(&real).map_err(map_io)? {
+            let ent = ent.map_err(map_io)?;
+            let name = ent.file_name().to_string_lossy().into_owned();
+            let meta = ent.metadata().map_err(map_io)?;
+            entries.push(File::new(name, Self::attrs_for(&meta)));
+        }
+        let handle = self.alloc_handle("dir");
+        self.dirs.insert(
+            handle.clone(),
+            DirHandle {
+                entries,
+                sent: false,
+            },
+        );
+        Ok(Handle { id, handle })
+    }
+
+    async fn readdir(&mut self, id: u32, handle: String) -> Result<Name, Self::Error> {
+        let dir = self.dirs.get_mut(&handle).ok_or(StatusCode::Failure)?;
+        if dir.sent {
+            return Err(StatusCode::Eof);
+        }
+        dir.sent = true;
+        Ok(Name {
+            id,
+            files: std::mem::take(&mut dir.entries),
+        })
+    }
+
+    async fn realpath(&mut self, id: u32, path: String) -> Result<Name, Self::Error> {
+        let real = self.resolve(&path)?;
+        let root = self.root.canonicalize().map_err(|_| StatusCode::Failure)?;
+        let rel = if real == root {
+            "/".to_owned()
+        } else {
+            let stripped = real.strip_prefix(&root).map_err(|_| StatusCode::Failure)?;
+            format!("/{}", stripped.to_string_lossy().replace('\\', "/"))
+        };
+        Ok(Name {
+            id,
+            files: vec![File::dummy(rel)],
+        })
+    }
+
+    async fn lstat(&mut self, id: u32, path: String) -> Result<Attrs, Self::Error> {
+        let real = self.resolve(&path)?;
+        let meta = fs::symlink_metadata(&real).map_err(map_io)?;
+        Ok(Attrs {
+            id,
+            attrs: Self::attrs_for(&meta),
+        })
+    }
+
+    async fn stat(&mut self, id: u32, path: String) -> Result<Attrs, Self::Error> {
+        let real = self.resolve(&path)?;
+        let meta = fs::metadata(&real).map_err(map_io)?;
+        Ok(Attrs {
+            id,
+            attrs: Self::attrs_for(&meta),
+        })
+    }
+
+    async fn fstat(&mut self, id: u32, handle: String) -> Result<Attrs, Self::Error> {
+        let file = self.files.get(&handle).ok_or(StatusCode::Failure)?;
+        let meta = file.metadata().map_err(map_io)?;
+        Ok(Attrs {
+            id,
+            attrs: Self::attrs_for(&meta),
+        })
+    }
+
+    async fn open(
+        &mut self,
+        id: u32,
+        filename: String,
+        pflags: OpenFlags,
+        _attrs: FileAttributes,
+    ) -> Result<Handle, Self::Error> {
+        let real = self.resolve(&filename)?;
+        let meta = fs::symlink_metadata(&real).map_err(map_io)?;
+        if meta.is_dir() {
+            return Err(StatusCode::Failure);
+        }
+        if !pflags.contains(OpenFlags::READ) {
+            return Err(StatusCode::PermissionDenied);
+        }
+        let file = fs::File::open(&real).map_err(map_io)?;
+        let handle = self.alloc_handle("file");
+        self.files.insert(handle.clone(), file);
+        Ok(Handle { id, handle })
+    }
+
+    async fn read(
+        &mut self,
+        id: u32,
+        handle: String,
+        offset: u64,
+        len: u32,
+    ) -> Result<Data, Self::Error> {
+        let file = self.files.get_mut(&handle).ok_or(StatusCode::Failure)?;
+        file.seek(SeekFrom::Start(offset)).map_err(map_io)?;
+        let mut buf = vec![0u8; len as usize];
+        let n = file.read(&mut buf).map_err(map_io)?;
+        if n == 0 {
+            return Err(StatusCode::Eof);
+        }
+        buf.truncate(n);
+        Ok(Data { id, data: buf })
+    }
+}
+
+fn map_io(err: std::io::Error) -> StatusCode {
+    match err.kind() {
+        std::io::ErrorKind::NotFound => StatusCode::NoSuchFile,
+        std::io::ErrorKind::PermissionDenied => StatusCode::PermissionDenied,
+        _ => StatusCode::Failure,
+    }
+}

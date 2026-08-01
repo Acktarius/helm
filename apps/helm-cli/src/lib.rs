@@ -49,8 +49,10 @@
 //! it measures the engine's raw cost, not the CLI's wiring — so it is
 //! deliberately out of Task 8's dispatch-routing scope.
 
+use std::fmt;
 use std::io::{self, BufRead, Read, Write};
 use std::path::{Path, PathBuf};
+use std::str::FromStr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -85,6 +87,120 @@ pub enum CliError {
     Core(#[from] helm_core::CoreError),
     #[error("{0}")]
     Msg(String),
+}
+
+/// Password (or other secret) that never prints its value via [`Debug`].
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct RedactedString(String);
+
+impl fmt::Debug for RedactedString {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("<redacted>")
+    }
+}
+
+impl FromStr for RedactedString {
+    type Err = std::convert::Infallible;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Ok(Self(s.to_owned()))
+    }
+}
+
+impl From<RedactedString> for String {
+    fn from(value: RedactedString) -> Self {
+        value.0
+    }
+}
+
+impl AsRef<str> for RedactedString {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+/// Default SFTP connect parameters from `--sftp-*` flags / `HELM_SFTP_*` env.
+///
+/// Merged into `exec locations.connect` when the directive omits fields
+/// (including a bare `exec locations.connect` with no JSON).
+#[derive(Clone, Default)]
+pub struct SftpConnectDefaults {
+    /// Hostname or IP (`HELM_SFTP_HOST` / `--sftp-host`).
+    pub host: Option<String>,
+    /// TCP port (`HELM_SFTP_PORT` / `--sftp-port`).
+    pub port: Option<u16>,
+    /// SSH username (`HELM_SFTP_USER` / `--sftp-user`).
+    pub username: Option<String>,
+    /// Password (`HELM_SFTP_PASSWORD` / `--sftp-password`).
+    pub password: Option<RedactedString>,
+    /// Absolute remote start path (`HELM_SFTP_REMOTE_ROOT` / `--sftp-remote-root`).
+    pub remote_root: Option<String>,
+    /// Accept any SSH host key (`HELM_SFTP_INSECURE_ACCEPT_ANY_HOST_KEY`).
+    ///
+    /// For fixture/e2e only — production connect verifies known_hosts.
+    pub insecure_accept_any_host_key: bool,
+}
+
+impl fmt::Debug for SftpConnectDefaults {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SftpConnectDefaults")
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("username", &self.username)
+            .field("password", &self.password)
+            .field("remote_root", &self.remote_root)
+            .field(
+                "insecure_accept_any_host_key",
+                &self.insecure_accept_any_host_key,
+            )
+            .finish()
+    }
+}
+
+/// Merge CLI/env SFTP defaults into `locations.connect` JSON args.
+///
+/// Directive JSON wins over defaults for any key already present. `Null` or
+/// an empty object means "use defaults only".
+fn merge_locations_connect_args(
+    args: serde_json::Value,
+    defaults: &SftpConnectDefaults,
+) -> Result<serde_json::Value, CliError> {
+    let mut obj = match args {
+        serde_json::Value::Null => serde_json::Map::new(),
+        serde_json::Value::Object(map) => map,
+        other => {
+            return Err(CliError::Msg(format!(
+                "locations.connect args must be a JSON object (got {other})"
+            )));
+        }
+    };
+
+    if let Some(host) = defaults.host.as_ref() {
+        obj.entry("host")
+            .or_insert_with(|| serde_json::Value::String(host.clone()));
+    }
+    if let Some(port) = defaults.port {
+        obj.entry("port")
+            .or_insert_with(|| serde_json::Value::Number(port.into()));
+    }
+    if let Some(user) = defaults.username.as_ref() {
+        obj.entry("username")
+            .or_insert_with(|| serde_json::Value::String(user.clone()));
+    }
+    if let Some(pass) = defaults.password.as_ref() {
+        obj.entry("password")
+            .or_insert_with(|| serde_json::Value::String(pass.as_ref().to_owned()));
+    }
+    if let Some(root) = defaults.remote_root.as_ref() {
+        obj.entry("remote_root")
+            .or_insert_with(|| serde_json::Value::String(root.clone()));
+    }
+    if defaults.insecure_accept_any_host_key {
+        obj.entry("insecure_accept_any_host_key")
+            .or_insert(serde_json::Value::Bool(true));
+    }
+
+    Ok(serde_json::Value::Object(obj))
 }
 
 /// Bounded cap on how long `ls`'s real-directory mode waits for the
@@ -407,7 +523,36 @@ pub enum Commands {
         /// listing stays fast; entering `NAME` trips listing deadlines.
         #[arg(long, value_name = "NAME")]
         hang_list: Option<String>,
+        /// Default SFTP host for `exec locations.connect` (also `HELM_SFTP_HOST`).
+        #[arg(long, env = "HELM_SFTP_HOST")]
+        sftp_host: Option<String>,
+        /// Default SFTP port for `exec locations.connect` (also `HELM_SFTP_PORT`).
+        #[arg(long, env = "HELM_SFTP_PORT")]
+        sftp_port: Option<u16>,
+        /// Default SFTP username for `exec locations.connect` (also `HELM_SFTP_USER`).
+        #[arg(long, env = "HELM_SFTP_USER")]
+        sftp_user: Option<String>,
+        /// Default SFTP password for `exec locations.connect` (also `HELM_SFTP_PASSWORD`).
+        #[arg(long, env = "HELM_SFTP_PASSWORD")]
+        sftp_password: Option<RedactedString>,
+        /// Default remote start path for `exec locations.connect` (also `HELM_SFTP_REMOTE_ROOT`).
+        #[arg(long, env = "HELM_SFTP_REMOTE_ROOT")]
+        sftp_remote_root: Option<String>,
+        /// Accept any SSH host key (fixture/e2e only; also `HELM_SFTP_INSECURE_ACCEPT_ANY_HOST_KEY`).
+        #[arg(
+            long,
+            env = "HELM_SFTP_INSECURE_ACCEPT_ANY_HOST_KEY",
+            default_value_t = false
+        )]
+        sftp_insecure_accept_any_host_key: bool,
     },
+    /// Start an embedded SFTP fixture server (CI / product loop; no Docker).
+    ///
+    /// Prints one `SFTP_FIXTURE host=… port=… user=… password=… marker=…`
+    /// line, then blocks until SIGINT/SIGTERM. Serves a temp tree containing
+    /// `remote-marker.txt` at the remote root.
+    #[command(name = "sftp-fixture")]
+    SftpFixture,
     /// Keymap operations (Task 8.4).
     Keymap {
         #[command(subcommand)]
@@ -645,15 +790,31 @@ pub fn run_main() -> Result<(), CliError> {
             root,
             drives_fixture,
             hang_list,
+            sftp_host,
+            sftp_port,
+            sftp_user,
+            sftp_password,
+            sftp_remote_root,
+            sftp_insecure_accept_any_host_key,
         } => {
             let stdin = io::stdin();
+            let sftp = SftpConnectDefaults {
+                host: sftp_host,
+                port: sftp_port,
+                username: sftp_user,
+                password: sftp_password,
+                remote_root: sftp_remote_root,
+                insecure_accept_any_host_key: sftp_insecure_accept_any_host_key,
+            };
             run_workspace(
                 &root,
                 drives_fixture.as_deref(),
                 hang_list.as_deref(),
+                &sftp,
                 stdin.lock(),
             )
         }
+        Commands::SftpFixture => run_sftp_fixture(),
         Commands::Keymap {
             action: KeymapAction::Resolve { chord },
         } => {
@@ -1851,6 +2012,7 @@ fn format_location_kind(kind: helm_core::LocationKind) -> &'static str {
         helm_core::LocationKind::System => "system",
         helm_core::LocationKind::Local => "local",
         helm_core::LocationKind::Network => "network",
+        helm_core::LocationKind::Remote => "remote",
     }
 }
 
@@ -1902,6 +2064,11 @@ fn print_location(loc: &helm_core::Location) {
 /// subdirectory hangs inside `list` — product-loop proof for listing deadlines
 /// without a real network mount.
 ///
+/// Optional `sftp` defaults (`--sftp-*` / `HELM_SFTP_*`) are merged into
+/// `exec locations.connect` when the directive omits fields — so a fixture
+/// product loop can `export HELM_SFTP_HOST=…` and run
+/// `exec locations.connect` with no JSON.
+///
 /// Every directive goes through `helm_core::dispatch` (`Command::Execute`,
 /// `Query::Workspace`, `Query::ListWindow`) — see [`active_tab_id`] for why
 /// even a per-pane "the active tab" lookup is resolved through
@@ -1936,6 +2103,7 @@ pub fn run_workspace(
     root: &Path,
     drives_fixture: Option<&Path>,
     hang_list: Option<&str>,
+    sftp: &SftpConnectDefaults,
     input: impl BufRead,
 ) -> Result<(), CliError> {
     // Bound BEFORE the workspace, and therefore dropped after it: locals drop
@@ -1972,6 +2140,11 @@ pub fn run_workspace(
         }
         match parse_directive(trimmed)? {
             Directive::Exec { id, args } => {
+                let args = if id == "locations.connect" {
+                    merge_locations_connect_args(args, sftp)?
+                } else {
+                    args
+                };
                 handle_command(&mut ws, &ctx.registry, Command::Execute { id, args })
                     .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
                 // A file operation returns once the job is *queued*; the next
@@ -1980,6 +2153,11 @@ pub fn run_workspace(
                 wait_workspace_ready(&ws, &ctx)?;
             }
             Directive::ExecNoWait { id, args } => {
+                let args = if id == "locations.connect" {
+                    merge_locations_connect_args(args, sftp)?
+                } else {
+                    args
+                };
                 handle_command(&mut ws, &ctx.registry, Command::Execute { id, args })
                     .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
             }
@@ -2034,6 +2212,33 @@ pub fn run_workspace(
         }
     }
     Ok(())
+}
+
+/// Start the embedded SFTP fixture server and print connection parameters.
+///
+/// Blocks until the process is killed (the e2e script starts this as a
+/// background job and `kill`s it after the browse assertions). Offline —
+/// listens on `127.0.0.1` with an ephemeral port; no Docker or public hosts.
+pub fn run_sftp_fixture() -> Result<(), CliError> {
+    use helm_vfs::sftp_fixture::{FixtureNode, FixtureServer, FIXTURE_PASS, FIXTURE_USER};
+    use std::io::Write as _;
+
+    const MARKER: &str = "remote-marker.txt";
+    let server = FixtureServer::start(&[(MARKER, FixtureNode::File(b"e2e-ok"))]);
+    let addr = server.addr();
+    println!(
+        "SFTP_FIXTURE host={} port={} user={} password={} marker={MARKER}",
+        addr.ip(),
+        addr.port(),
+        FIXTURE_USER,
+        FIXTURE_PASS
+    );
+    io::stdout().flush()?;
+    // Keep the listener alive until the parent kills this process.
+    let _keep = server;
+    loop {
+        std::thread::sleep(Duration::from_secs(60 * 60));
+    }
 }
 
 /// Resolve one chord against the shipped default keymap and print the
@@ -3856,6 +4061,50 @@ mod tests {
             meta.is_ok(),
             "engine provider must share the workspace mount table so a \
              post-open mount is visible; got {meta:?}"
+        );
+    }
+
+    #[test]
+    fn workspace_sftp_password_debug_is_redacted() {
+        let cli = Cli::try_parse_from([
+            "helm-cli",
+            "workspace",
+            "--root",
+            "/tmp",
+            "--sftp-password",
+            "super-secret-pass",
+        ])
+        .expect("workspace with sftp password must parse");
+        let rendered = format!("{cli:?}");
+        assert!(
+            rendered.contains("<redacted>"),
+            "Debug must mark password redacted, got {rendered}"
+        );
+        assert!(
+            !rendered.contains("super-secret-pass"),
+            "Debug must not leak sftp password, got {rendered}"
+        );
+    }
+
+    #[test]
+    fn merge_locations_connect_injects_insecure_host_key_flag() {
+        let defaults = SftpConnectDefaults {
+            host: Some("127.0.0.1".into()),
+            port: Some(2222),
+            username: Some("helm".into()),
+            password: Some(RedactedString::from_str("secret").unwrap()),
+            remote_root: Some("/".into()),
+            insecure_accept_any_host_key: true,
+        };
+        let merged =
+            merge_locations_connect_args(serde_json::Value::Null, &defaults).expect("merge");
+        assert_eq!(
+            merged.get("insecure_accept_any_host_key"),
+            Some(&serde_json::Value::Bool(true))
+        );
+        assert_eq!(
+            merged.get("password"),
+            Some(&serde_json::Value::String("secret".into()))
         );
     }
 }

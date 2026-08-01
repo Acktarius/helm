@@ -26,8 +26,10 @@
 //! - [`commands`] — [`commands::build_registry`]: wires the navigation/
 //!   lifecycle/hotlist/filter/selection methods above onto
 //!   [`crate::phase2a_commands`]'s ids (Task 5.4's registry half).
-//! - [`locations`] — OS drive Locations registry (`locations.list` /
-//!   `locations.open`) fed by an injectable [`helm_platform::drives::DriveCache`].
+//! - [`locations`] — OS drive + connected-remote Locations registry
+//!   (`locations.list` / `locations.open` / `locations.connect` /
+//!   `locations.disconnect`) fed by an injectable [`helm_platform::drives::DriveCache`]
+//!   plus in-process remote mounts.
 //!
 //! # What this module deliberately does not implement
 //! - `panel.drive_menu` / `nav.history_list` — both surface a menu. Drive
@@ -64,6 +66,7 @@ use helm_vfs::{MountTable, MountedProvider, VPath};
 use crate::clock::{Clock, SystemClock};
 use crate::command::PaneSide;
 use crate::error::{CoreError, Result};
+use crate::locations::Location;
 use crate::session::ListingSession;
 
 /// Resolve `path` through `mounts` and open a fresh, watch-driven session on
@@ -164,6 +167,8 @@ pub struct Workspace {
     /// Production uses [`DriveCache::native`]; tests inject a fake probe via
     /// [`Self::new_with_drives`].
     drives: DriveCache,
+    /// Connected remote Locations (SFTP, …), keyed by Location id.
+    remote_locations: HashMap<String, Location>,
 }
 
 impl std::fmt::Debug for Workspace {
@@ -270,6 +275,7 @@ impl Workspace {
             size_jobs: HashMap::new(),
             clock,
             drives,
+            remote_locations: HashMap::new(),
         })
     }
 

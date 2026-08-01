@@ -263,6 +263,28 @@ mod tests {
             "null must not deserialize into JobIdArgs"
         );
     }
+
+    #[test]
+    fn locations_connect_args_debug_redacts_password() {
+        let args = LocationsConnectArgs {
+            host: "127.0.0.1".into(),
+            port: 22,
+            username: "helm".into(),
+            password: "super-secret".into(),
+            remote_root: "/".into(),
+            insecure_accept_any_host_key: false,
+            known_hosts_path: None,
+        };
+        let rendered = format!("{args:?}");
+        assert!(
+            rendered.contains("<redacted>"),
+            "Debug must mark password redacted, got {rendered}"
+        );
+        assert!(
+            !rendered.contains("super-secret"),
+            "Debug must not leak password, got {rendered}"
+        );
+    }
 }
 
 /// A single name — the new name for a rename, or the name of a directory to
@@ -306,4 +328,59 @@ pub struct LocationsOpenArgs {
     pub id: String,
     /// Pane whose active tab should navigate to the location root.
     pub pane: PaneSide,
+}
+
+/// SFTP connection parameters for `locations.connect`.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LocationsConnectArgs {
+    /// Hostname or IP.
+    pub host: String,
+    /// TCP port (defaults to 22).
+    #[serde(default = "default_sftp_port")]
+    pub port: u16,
+    /// SSH username.
+    pub username: String,
+    /// Password for this capability slice (key auth is a follow-up).
+    pub password: String,
+    /// Absolute remote start path (defaults to `/`).
+    #[serde(default = "default_remote_root")]
+    pub remote_root: String,
+    /// Accept any server host key (fixture / e2e only; default false).
+    #[serde(default)]
+    pub insecure_accept_any_host_key: bool,
+    /// OpenSSH-format known_hosts path. Omitted → `~/.ssh/known_hosts`.
+    #[serde(default)]
+    pub known_hosts_path: Option<String>,
+}
+
+impl std::fmt::Debug for LocationsConnectArgs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LocationsConnectArgs")
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("username", &self.username)
+            .field("password", &"<redacted>")
+            .field("remote_root", &self.remote_root)
+            .field(
+                "insecure_accept_any_host_key",
+                &self.insecure_accept_any_host_key,
+            )
+            .field("known_hosts_path", &self.known_hosts_path)
+            .finish()
+    }
+}
+
+fn default_sftp_port() -> u16 {
+    22
+}
+
+fn default_remote_root() -> String {
+    "/".to_owned()
+}
+
+/// Location id for `locations.disconnect`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LocationsDisconnectArgs {
+    /// Stable location id from `locations.list` / `locations.connect`.
+    pub id: String,
 }

@@ -15,8 +15,8 @@ mod workspace;
 pub use clock::{Clock, SystemClock};
 pub use command::{
     phase2a_commands, Category, CommandId, CommandMeta, CursorToArgs, HotlistTargetArgs, JobIdArgs,
-    LocationsListArgs, LocationsOpenArgs, NoArgs, PageArgs, PaneArgs, PaneSide, PatternArgs,
-    Registry, SortArgs,
+    LocationsConnectArgs, LocationsDisconnectArgs, LocationsListArgs, LocationsOpenArgs, NoArgs,
+    PageArgs, PaneArgs, PaneSide, PatternArgs, Registry, SortArgs,
 };
 pub use dispatch::{handle_command, handle_query, to_api_event};
 pub use error::{CoreError, Result};
@@ -26,7 +26,9 @@ pub use keymap::{
 };
 pub use listing::{list_window, EntryFlags, EntryId, ListingTable, RowRef, SortDirection, SortKey};
 pub use listing_deadline::{EnumerationPhase, ListingDeadlinePolicy};
-pub use locations::{location_id, locations_from_snapshot, Location, LocationKind};
+pub use locations::{
+    location_id, locations_from_snapshot, sftp_location_id, sftp_mount_root, Location, LocationKind,
+};
 pub use session::{DirectorySizeHandle, ListingSession, ListingUpdated};
 pub use workspace::{
     commands::build_registry, EventBus, EventSubscription, History, Hotlist, HotlistEntry,

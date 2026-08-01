@@ -1,0 +1,18 @@
+{
+  "change": "phase-5-sftp-provider",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "sftp-provider-unit",
+      "cmd": "cargo test -p helm-vfs -- sftp -- --nocapture 2>&1 | tee /tmp/e2e-sftp-unit.txt; rg -q 'test result: ok' /tmp/e2e-sftp-unit.txt && ! rg -q 'FAILED' /tmp/e2e-sftp-unit.txt && echo SFTP_UNIT_OK",
+      "expect": "SFTP_UNIT_OK",
+      "timeoutMs": 600000
+    },
+    {
+      "name": "cli-sftp-browse-loop",
+      "cmd": "bash openspec/changes/phase-5-sftp-provider/scripts/e2e-sftp-browse.sh",
+      "expect": "SFTP_BROWSE_E2E_OK",
+      "timeoutMs": 600000
+    }
+  ]
+}

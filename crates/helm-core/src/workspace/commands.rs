@@ -24,7 +24,9 @@
 //! `file.delete_permanent` — 7 ids. Phase 4 adds `file.pack` (NameArgs;
 //! selection-or-cursor → other-pane archive path).
 //! Phase 3B adds `queue.resume_recovered` beside them (job-id arg, unbound).
-//! Phase 5 adds `locations.list` / `locations.open` (drive-menu product path).
+//! Phase 5 adds `locations.list` / `locations.open` /
+//! `locations.connect` / `locations.disconnect` (drive-menu + remote
+//! connect product path).
 //!
 //! # Deliberately left unwired (fail closed)
 //! - `panel.drive_menu` — Alt+F1/F2 chord placeholder. Drive selection's
@@ -35,7 +37,7 @@
 //! - `nav.history_list` — surfaces a menu, a frontend concern.
 //! - `palette.open` — the command palette itself is a frontend concern.
 //!
-//! 30 + 8 file + 1 queue-control + 2 locations wired + 3 explicitly deferred
+//! 30 + 8 file + 1 queue-control + 4 locations wired + 3 explicitly deferred
 //! above (`drive_menu` + `history_list` + `palette.open`) accounts for the
 //! catalog.
 //!
@@ -56,11 +58,12 @@
 //! no-ops, `cursor.to`'s reject-not-clamp) is pinned in
 //! [`super::cursor`]'s module docs, not repeated here.
 
-use helm_vfs::{VPath, VfsName};
+use helm_vfs::{SftpConnectOptions, VPath, VfsName};
 
 use crate::command::{
-    phase2a_commands, CommandId, CursorToArgs, HotlistTargetArgs, JobIdArgs, LocationsListArgs,
-    LocationsOpenArgs, NameArgs, NoArgs, PageArgs, PaneArgs, PatternArgs, Registry, SortArgs,
+    phase2a_commands, CommandId, CursorToArgs, HotlistTargetArgs, JobIdArgs, LocationsConnectArgs,
+    LocationsDisconnectArgs, LocationsListArgs, LocationsOpenArgs, NameArgs, NoArgs, PageArgs,
+    PaneArgs, PatternArgs, Registry, SortArgs,
 };
 use crate::error::{CoreError, Result};
 
@@ -274,6 +277,25 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
     registry.attach_handler::<LocationsOpenArgs, _>(
         CommandId::new("locations.open"),
         |ws, args: LocationsOpenArgs| ws.open_location(&args.id, args.pane),
+    )?;
+    registry.attach_handler::<LocationsConnectArgs, _>(
+        CommandId::new("locations.connect"),
+        |ws, args: LocationsConnectArgs| {
+            let _id = ws.connect_sftp(SftpConnectOptions {
+                host: args.host,
+                port: args.port,
+                username: args.username,
+                password: args.password,
+                remote_root: args.remote_root,
+                insecure_accept_any_host_key: args.insecure_accept_any_host_key,
+                known_hosts_path: args.known_hosts_path.map(std::path::PathBuf::from),
+            })?;
+            Ok(())
+        },
+    )?;
+    registry.attach_handler::<LocationsDisconnectArgs, _>(
+        CommandId::new("locations.disconnect"),
+        |ws, args: LocationsDisconnectArgs| ws.disconnect_location(&args.id),
     )?;
 
     Ok(())
