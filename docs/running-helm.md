@@ -303,7 +303,7 @@ OS drives and network mounts are **Locations**. Product path:
 `panel.drive_menu` (Alt+F1/F2) remains an unwired frontend-menu placeholder; frontends call
 `locations.list` + `locations.open` instead.
 
-### SFTP remotes (Phase 5 Tier 2 browse)
+### SFTP remotes (Phase 5 Tier 2 browse + transfer + reconnect)
 
 In-app SFTP connections are **Locations** with `kind=remote` (mount roots under
 `/remote/sftp/{host}/{port}/{user}…`). Product path against a fixture (no internet):
@@ -329,9 +329,16 @@ F5; the session settles the op-queue job before the next directive. Switch +
 `nav.refresh` + `query window` to assert the other side. Product loop:
 `openspec/changes/phase-5-sftp-transfer/scripts/e2e-sftp-transfer.sh`.
 
+**Reconnect / mid-transfer resume:** a disconnect mid-`file.copy` survives via
+reconnect-with-backoff and offset resume (dest bytes must match source). On
+Unix, `helm-cli sftp-fixture` accepts **SIGUSR1** to force-disconnect accepted
+clients without stopping the accept loop (`SFTP_FIXTURE_DISCONNECT` on stdout) —
+used by the reconnect product loop:
+`openspec/changes/phase-5-remote-reconnect/scripts/e2e-sftp-reconnect.sh`.
+
 Watch and OS keychain/TOFU remain follow-ups.
 
-Status: **shipped** (provider + connect/open + write/transfer via op queue + fixture e2e).
+Status: **shipped** (provider + connect/open + write/transfer + reconnect/resume via op queue + fixture e2e).
 
 ### Listing budgets / slow mounts (Phase 5 Tier 1)
 

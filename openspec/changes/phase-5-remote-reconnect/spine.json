@@ -9,7 +9,7 @@
       "writes": "live SSH/SFTP session after reconnect",
       "reads": "SftpConnectOptions + existing session state",
       "uiConsumer": "helm-cli workspace file.copy / locations.connect",
-      "evidence": "cargo test -p helm-vfs -- sftp; e2e-sftp-reconnect.sh"
+      "evidence": "cargo test -p helm-vfs -- sftp; cargo test -p helm-cli --test sftp_fixture_disconnect; e2e-sftp-reconnect.sh"
     },
     {
       "capability": "sftp-provider mid-transfer offset resume",
@@ -18,7 +18,7 @@
       "writes": "staging remote file resumed at offset; atomic publish on finish",
       "reads": "source remote/local bytes via chunk I/O",
       "uiConsumer": "helm-ops Engine file.copy via MountTable",
-      "evidence": "mid-disconnect copy tests; e2e-sftp-reconnect.sh"
+      "evidence": "mid-disconnect copy tests; cargo test -p helm-cli --test sftp_fixture_disconnect; e2e-sftp-reconnect.sh"
     }
   ]
 }

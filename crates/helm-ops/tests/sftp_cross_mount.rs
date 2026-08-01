@@ -7,9 +7,12 @@
 
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
 
-use helm_ops::{ConflictPolicy, Engine, JobRequest, JobSpec, JobState};
+use helm_ops::{ConflictPolicy, Engine, JobRequest, JobSpec, JobState, PROGRESS_STEP};
 use helm_vfs::sftp_fixture::{FixtureNode, FixtureServer};
 use helm_vfs::{LocalProvider, MountTable, MountedProvider, VPath, VfsProvider};
 
@@ -116,5 +119,98 @@ fn sftp_to_local_copy_settles_with_matching_bytes() {
         read_bytes(vfs.as_ref(), "/local/payload.bin"),
         MARKER,
         "destination bytes must match the SFTP source fixture"
+    );
+}
+
+/// Engine Local→SFTP copy survives a fixture disconnect that lands mid-transfer.
+///
+/// Payload is sized from [`PROGRESS_STEP`] (engine mid-item progress cadence),
+/// which is well above the runner's measured `CHUNK` (64 KiB), so the copy is
+/// multi-chunk and emits `bytes_done` before the item completes. Disconnect is
+/// event-driven: JobEvent wakes a waiter that only kills clients while
+/// `0 < bytes_done < total`. Fails closed if that window never appears.
+#[test]
+fn local_to_sftp_mid_copy_disconnect_settles_with_matching_bytes() {
+    // 2× progress step ⇒ at least one mid-item announcement with bytes still
+    // remaining (PROGRESS_STEP done, PROGRESS_STEP left). Expected content is
+    // the fixture vector itself — never a magic length from the brief.
+    let bytes = payload(2 * PROGRESS_STEP as usize);
+    let expected_len = bytes.len() as u64;
+    let local = tempfile::tempdir().expect("local tempdir");
+    std::fs::write(local.path().join("payload.bin"), &bytes).expect("seed local");
+
+    let server = FixtureServer::start(&[]);
+    let vfs = cross_mount(local.path(), &server);
+
+    let wake = Arc::new((Mutex::new(()), Condvar::new()));
+    let wake_sink = Arc::clone(&wake);
+    let engine = Arc::new(Engine::new(Arc::clone(&vfs), move |_event| {
+        wake_sink.1.notify_all();
+    }));
+
+    let id = engine
+        .submit(JobSpec::new(
+            JobRequest::Copy {
+                sources: vec![vp("/local/payload.bin")],
+                destination: vp("/remote"),
+            },
+            ConflictPolicy::Fail,
+        ))
+        .expect("submit");
+
+    let engine_wait = Arc::clone(&engine);
+    let waiter = thread::spawn(move || engine_wait.wait(id));
+
+    let disconnected = AtomicBool::new(false);
+    let mut mid_bytes: Option<u64> = None;
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let (lock, cvar) = &*wake;
+    let mut guard = lock.lock().expect("wake lock");
+    loop {
+        let job = engine.job(id).expect("job");
+        let done = job.progress.bytes_done;
+        if done > 0 && done < expected_len {
+            mid_bytes = Some(done);
+            server.disconnect_clients();
+            disconnected.store(true, Ordering::SeqCst);
+            break;
+        }
+        if job.state.is_terminal() {
+            break;
+        }
+        let now = Instant::now();
+        assert!(
+            now < deadline,
+            "timed out waiting for mid-transfer progress (bytes_done in (0, {expected_len}))"
+        );
+        let (g, _) = cvar
+            .wait_timeout(guard, deadline.saturating_duration_since(now))
+            .expect("wake wait");
+        guard = g;
+    }
+    drop(guard);
+
+    let mid_at = mid_bytes.expect(
+        "disconnect must land mid-transfer: need 0 < bytes_done < total before the job settles",
+    );
+    assert!(
+        disconnected.load(Ordering::SeqCst),
+        "fixture disconnect_clients must have run at mid-transfer (bytes_done={mid_at})"
+    );
+
+    let state = waiter.join().expect("wait thread").expect("terminal or park");
+    assert_eq!(
+        state,
+        JobState::Completed,
+        "Local→SFTP copy must complete after mid-transfer disconnect, got {state:?}"
+    );
+    assert!(
+        engine.job(id).expect("job").state.is_clean_success(),
+        "job summary must be clean success after reconnect/resume"
+    );
+    assert_eq!(
+        read_bytes(vfs.as_ref(), "/remote/payload.bin"),
+        bytes,
+        "destination bytes must match the local source payload after mid-copy disconnect"
     );
 }

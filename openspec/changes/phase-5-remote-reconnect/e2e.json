@@ -9,6 +9,12 @@
       "timeoutMs": 600000
     },
     {
+      "name": "cli-sftp-fixture-disconnect",
+      "cmd": "cargo test -p helm-cli --test sftp_fixture_disconnect -- --nocapture 2>&1 | tee /tmp/e2e-sftp-fixture-disconnect.txt; rg -q 'test result: ok' /tmp/e2e-sftp-fixture-disconnect.txt && ! rg -q 'FAILED' /tmp/e2e-sftp-fixture-disconnect.txt && echo SFTP_FIXTURE_DISCONNECT_OK",
+      "expect": "SFTP_FIXTURE_DISCONNECT_OK",
+      "timeoutMs": 600000
+    },
+    {
       "name": "cli-sftp-reconnect-loop",
       "cmd": "bash openspec/changes/phase-5-remote-reconnect/scripts/e2e-sftp-reconnect.sh",
       "expect": "SFTP_RECONNECT_E2E_OK",

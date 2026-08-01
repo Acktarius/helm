@@ -2219,6 +2219,10 @@ pub fn run_workspace(
 /// Blocks until the process is killed (the e2e script starts this as a
 /// background job and `kill`s it after the browse assertions). Offline —
 /// listens on `127.0.0.1` with an ephemeral port; no Docker or public hosts.
+///
+/// On Unix, **SIGUSR1** calls [`FixtureServer::disconnect_clients`] without
+/// stopping the accept loop and prints `SFTP_FIXTURE_DISCONNECT` (reconnect
+/// e2e mid-transfer control). SIGINT/SIGTERM keep default terminate behaviour.
 pub fn run_sftp_fixture() -> Result<(), CliError> {
     use helm_vfs::sftp_fixture::{FixtureNode, FixtureServer, FIXTURE_PASS, FIXTURE_USER};
     use std::io::Write as _;
@@ -2226,18 +2230,48 @@ pub fn run_sftp_fixture() -> Result<(), CliError> {
     const MARKER: &str = "remote-marker.txt";
     let server = FixtureServer::start(&[(MARKER, FixtureNode::File(b"e2e-ok"))]);
     let addr = server.addr();
+    let root = server.root_path().display();
     println!(
-        "SFTP_FIXTURE host={} port={} user={} password={} marker={MARKER}",
+        "SFTP_FIXTURE host={} port={} user={} password={} marker={MARKER} root={root}",
         addr.ip(),
         addr.port(),
         FIXTURE_USER,
         FIXTURE_PASS
     );
     io::stdout().flush()?;
-    // Keep the listener alive until the parent kills this process.
-    let _keep = server;
-    loop {
-        std::thread::sleep(Duration::from_secs(60 * 60));
+
+    #[cfg(unix)]
+    {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        static WANT_DISCONNECT: AtomicBool = AtomicBool::new(false);
+
+        extern "C" fn on_sigusr1(_: libc::c_int) {
+            WANT_DISCONNECT.store(true, Ordering::SeqCst);
+        }
+
+        // SAFETY: installs an async-signal-safe flag store; the main loop
+        // performs disconnect_clients outside the handler.
+        unsafe {
+            libc::signal(libc::SIGUSR1, on_sigusr1 as usize);
+        }
+
+        loop {
+            if WANT_DISCONNECT.swap(false, Ordering::SeqCst) {
+                server.disconnect_clients();
+                println!("SFTP_FIXTURE_DISCONNECT");
+                io::stdout().flush()?;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    #[cfg(not(unix))]
+    {
+        let _keep = server;
+        loop {
+            std::thread::sleep(Duration::from_secs(60 * 60));
+        }
     }
 }
 
