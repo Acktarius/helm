@@ -34,7 +34,7 @@ is sync (ADR-0005); russh is async. Locations were OS-mount-only (ADR-0032).
 - CLI product loop with embedded fixture (no Docker/internet).
 
 ### Negative
-- Transfers, reconnect pool, keychain/TOFU UX still deferred.
+- Reconnect pool, keychain/TOFU UX still deferred (writes/transfer: see ADR-0035).
 - `sftp_fixture` helper linked for CI (weight vs shared FixtureServer).
 
 ## References

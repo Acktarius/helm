@@ -38,3 +38,4 @@ Canonical index of ADRs for this project. See [decisions.md](../decisions.md) fo
 | 0032 | Locations registry from OS drives; VolumeKind includes Network | Accepted | 2026-08-01 |
 | 0033 | Listing deadlines live on ListingSession; open never waits on list | Accepted | 2026-08-01 |
 | 0034 | SFTP is a sync VfsProvider; remotes are Locations | Accepted | 2026-08-01 |
+| 0035 | SFTP writes use staging atomic publish; transfer is ordinary Engine jobs | Accepted | 2026-08-01 |
