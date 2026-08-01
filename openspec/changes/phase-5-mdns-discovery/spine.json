@@ -1,0 +1,24 @@
+{
+  "change": "phase-5-mdns-discovery",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "mdns-discovery probe + FakeDiscovery",
+      "library": "helm-platform DiscoveryProbe / FakeDiscovery / MdnsDiscoveryProbe",
+      "runtimeOwner": "locations.discover / helm-cli discover",
+      "writes": "none",
+      "reads": "DNS-SD browse or fixture → DiscoveredService snapshot",
+      "uiConsumer": "helm-cli discover --discovery-fixture",
+      "evidence": "cargo test -p helm-platform discovery; e2e-mdns-discovery.sh"
+    },
+    {
+      "capability": "discovered services as connect/mount candidates",
+      "library": "helm-core discover handlers + SMB↔network Location match",
+      "runtimeOwner": "locations.discover command",
+      "writes": "none (connect/mount remain separate)",
+      "reads": "DiscoverySnapshot + locations registry for SMB correlation",
+      "uiConsumer": "helm-cli discover; subsequent locations.connect",
+      "evidence": "cargo test -p helm-core / helm-cli discover tests; e2e-mdns-discovery.sh"
+    }
+  ]
+}

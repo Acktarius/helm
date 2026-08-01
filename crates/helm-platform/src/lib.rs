@@ -6,6 +6,7 @@
 //! - [`drives`] — drive / mount enumeration (`DriveCache`, `DriveProbe`, …)
 //! - [`trash`] — OS trash / recycle-bin port (`Trash`, `OsTrash`, `FakeTrash`)
 //! - [`credentials`] — OS keychain port (`CredentialStore`, `OsKeychain`, …)
+//! - [`discovery`] — LAN DNS-SD browse (`DiscoveryProbe`, `FakeDiscovery`, …)
 //! - [`paths`] — Helm data-directory resolution
 //!
 //! # Consuming the trash port
@@ -32,10 +33,25 @@
 //! Production injects [`credentials::OsKeychain`]; tests inject
 //! [`credentials::FakeCredentialStore`]. Helm must not write secrets into
 //! Helm-owned config files.
+//!
+//! # Consuming the discovery port
+//!
+//! ```ignore
+//! use helm_platform::discovery::{
+//!     DiscoveryProbe, FakeDiscovery, MdnsDiscoveryProbe, SERVICE_TYPE_SMB,
+//!     SERVICE_TYPE_SFTP_SSH,
+//! };
+//! ```
+//!
+//! Production injects [`discovery::MdnsDiscoveryProbe`]; tests / CI inject
+//! [`discovery::FakeDiscovery`] (JSON fixture). Discover lists candidates only
+//! — it does not register Locations (`locations.discover` / `helm-cli discover`
+//! wire this in a later change).
 
 use thiserror::Error;
 
 pub mod credentials;
+pub mod discovery;
 pub mod drives;
 pub mod paths;
 pub mod trash;
