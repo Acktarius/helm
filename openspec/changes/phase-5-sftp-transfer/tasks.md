@@ -6,9 +6,9 @@
 
 ## 2. Conformance + cross-mount ops
 
-- [ ] 2.1 Register SFTP in write conformance (or fixture harness covering advertised caps); skip watch / unadvertised cases
-- [ ] 2.2 Cross-mount Engine tests: Local→SFTP and SFTP→Local copy settle with matching bytes
-- [ ] 2.3 Wiring: ensure MountTable + workspace `file.copy` path uses SFTP write caps (fix any gaps)
+- [x] 2.1 Register SFTP in write conformance (or fixture harness covering advertised caps); skip watch / unadvertised cases
+- [x] 2.2 Cross-mount Engine tests: Local→SFTP and SFTP→Local copy settle with matching bytes
+- [x] 2.3 Wiring: ensure MountTable + workspace `file.copy` path uses SFTP write caps (fix any gaps)
 
 ## 3. CLI e2e + docs
 
