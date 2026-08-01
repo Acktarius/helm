@@ -8,7 +8,7 @@ use std::sync::Arc;
 use helm_testkit::FakeVfs;
 use helm_vfs::{
     is_archive_extension, sniff_archive, ArchiveKind, DeleteMode, FileType, ListOptions,
-    RenameOptions, RarArchiveProvider, VPath, VfsError, VfsProvider, WriteOptions,
+    RarArchiveProvider, RenameOptions, VPath, VfsError, VfsProvider, WriteOptions,
 };
 
 fn vp(s: &str) -> VPath {
@@ -47,7 +47,11 @@ fn list_names(provider: &dyn VfsProvider, path: &VPath) -> Vec<String> {
 
 fn open_rar_on_fake() -> (Arc<FakeVfs>, RarArchiveProvider) {
     let rar_bytes = fixture_rar_bytes();
-    assert_eq!(&rar_bytes[..7], b"Rar!\x1a\x07\x00", "fixture must be RAR magic");
+    assert_eq!(
+        &rar_bytes[..7],
+        b"Rar!\x1a\x07\x00",
+        "fixture must be RAR magic"
+    );
     let parent = Arc::new(
         FakeVfs::builder()
             .dir("/data")
@@ -82,8 +86,7 @@ fn list_and_read_a_rar_member() {
 
     let got = read_all(&rar, &vp("/VERSION"));
     assert_eq!(
-        got,
-        b"unrar-0.4.0",
+        got, b"unrar-0.4.0",
         "member bytes must match version.rar fixture"
     );
 }
@@ -137,11 +140,7 @@ fn mutations_into_rar_are_unsupported() {
     );
 
     let err = rar
-        .rename(
-            &vp("/VERSION"),
-            &vp("/RENAMED"),
-            RenameOptions::default(),
-        )
+        .rename(&vp("/VERSION"), &vp("/RENAMED"), RenameOptions::default())
         .expect_err("rename");
     assert!(
         matches!(err, VfsError::Unsupported { op: "rename" }),
@@ -152,7 +151,11 @@ fn mutations_into_rar_are_unsupported() {
 #[test]
 fn rar_extension_with_wrong_magic_fails() {
     let garbage = b"not a rar archive".to_vec();
-    assert_ne!(&garbage[..4], b"Rar!", "fixture must not look like rar magic");
+    assert_ne!(
+        &garbage[..4],
+        b"Rar!",
+        "fixture must not look like rar magic"
+    );
     let parent = FakeVfs::builder()
         .dir("/data")
         .file_with_content("/data/fake.rar", garbage)

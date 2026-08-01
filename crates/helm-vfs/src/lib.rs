@@ -15,13 +15,13 @@ mod name;
 mod provider;
 mod vpath;
 
+#[cfg(feature = "unrar")]
+pub use archive::RarArchiveProvider;
 pub use archive::{
     is_archive_extension, member_names_for_sources, pack_and_publish, pack_kind_from_name,
     sniff_archive, ArchiveKind, PackInput, SevenZArchiveProvider, TarArchiveProvider,
     ZipArchiveProvider,
 };
-#[cfg(feature = "unrar")]
-pub use archive::RarArchiveProvider;
 pub use error::{Result, VfsError};
 pub use local::LocalProvider;
 pub use mount::{MountTable, MountedProvider};

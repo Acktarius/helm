@@ -329,6 +329,9 @@ pub(crate) fn execute_pack_members(items: &[PlanItem], ctx: &ItemContext<'_>) ->
         kind,
         &interrupt,
         ctx.progress,
+        WriteOptions {
+            staging_tag: ctx.staging_tag.clone(),
+        },
     ) {
         Ok(bytes) => Executed::Done { bytes },
         Err(err) if is_interrupt(&err) => Executed::Interrupted,

@@ -84,6 +84,11 @@ pub fn member_names_for_sources(sources: &[&VPath]) -> Vec<String> {
 /// callers can map it to an interruption without publishing.
 ///
 /// `progress` receives cumulative member bytes after each source is read.
+///
+/// `write_opts` is forwarded to [`VfsProvider::write`] on publish — callers that
+/// may be killed mid-publish must supply a [`WriteOptions::staging_tag`] so
+/// recovery can [`VfsProvider::discard_incomplete`] the orphan (same contract
+/// as a tagged copy).
 pub fn pack_and_publish(
     provider: &dyn VfsProvider,
     inputs: &[PackInput<'_>],
@@ -91,6 +96,7 @@ pub fn pack_and_publish(
     kind: ArchiveKind,
     interrupt: &dyn Fn() -> bool,
     progress: Option<&(dyn Fn(u64) + Sync)>,
+    write_opts: WriteOptions,
 ) -> Result<u64> {
     if inputs.is_empty() {
         return Err(VfsError::InvalidInput {
@@ -142,7 +148,7 @@ pub fn pack_and_publish(
         return Err(interrupted());
     }
 
-    let mut writer = provider.write(destination, WriteOptions::default())?;
+    let mut writer = provider.write(destination, write_opts)?;
     writer.write_all(&blob)?;
     writer.finish()?;
     Ok(total)

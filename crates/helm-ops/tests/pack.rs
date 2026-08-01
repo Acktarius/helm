@@ -12,7 +12,8 @@ use helm_ops::{
 use helm_platform::trash::FakeTrash;
 use helm_testkit::FakeVfs;
 use helm_vfs::{
-    ListOptions, TarArchiveProvider, VPath, VfsProvider, WriteOptions, ZipArchiveProvider,
+    ListOptions, StagingTag, TarArchiveProvider, VPath, VfsError, VfsProvider, WriteOptions,
+    ZipArchiveProvider,
 };
 
 fn vp(path: &str) -> VPath {
@@ -455,8 +456,10 @@ fn pack_overwrite_replaces_entire_archive_with_new_members_only() {
 
     // Precondition: existing archive has only the old member.
     {
-        let zip =
-            ZipArchiveProvider::new(Arc::clone(&vfs) as Arc<dyn VfsProvider + Send + Sync>, dest.clone());
+        let zip = ZipArchiveProvider::new(
+            Arc::clone(&vfs) as Arc<dyn VfsProvider + Send + Sync>,
+            dest.clone(),
+        );
         let names = list_names(&zip, &vp("/"));
         assert_eq!(names, vec!["old.txt".to_string()]);
         assert_eq!(read_all(&zip, &vp("/old.txt")), b"old-member-bytes");
@@ -523,7 +526,10 @@ fn pack_skip_policy_leaves_existing_archive_and_skips() {
         &item_ctx(&vfs, &trash, Control::default(), ConflictPolicy::Skip),
     );
 
-    assert_eq!(report.skipped, 1, "Skip must count the pack batch: {report:?}");
+    assert_eq!(
+        report.skipped, 1,
+        "Skip must count the pack batch: {report:?}"
+    );
     assert!(report.failures.is_empty(), "{report:?}");
     assert_eq!(
         read_all(&vfs, &dest),
@@ -608,4 +614,122 @@ fn pack_through_the_engine_reports_member_byte_progress_exactly() {
         "every planned pack member must be counted done"
     );
     assert_eq!(summary.progress.items_total, 2);
+}
+
+// -------------------------------------------- staging tag on pack publish ---
+
+/// Simulates a mid-publish kill: open the write with whatever options the
+/// caller supplied, accept bytes, then leak the handle so Drop never abandons
+/// the staging slot — exactly what `SIGKILL` leaves on a real medium.
+struct LeakOnWrite {
+    inner: FakeVfs,
+}
+
+impl VfsProvider for LeakOnWrite {
+    fn capabilities(&self) -> helm_vfs::Capabilities {
+        self.inner.capabilities()
+    }
+
+    fn list(&self, path: &VPath, opts: ListOptions) -> Result<helm_vfs::ListingStream, VfsError> {
+        self.inner.list(path, opts)
+    }
+
+    fn metadata(&self, path: &VPath) -> Result<helm_vfs::Metadata, VfsError> {
+        self.inner.metadata(path)
+    }
+
+    fn read(&self, path: &VPath) -> Result<helm_vfs::ReadHandle, VfsError> {
+        self.inner.read(path)
+    }
+
+    fn write(&self, path: &VPath, opts: WriteOptions) -> Result<helm_vfs::WriteHandle, VfsError> {
+        let mut handle = self.inner.write(path, opts)?;
+        handle
+            .write_all(b"partial-archive-bytes")
+            .expect("bytes land in the staging slot before the kill");
+        // The kill: no abandon, no Drop — the staging slot survives.
+        std::mem::forget(handle);
+        Err(VfsError::Io {
+            message: "killed mid-publish".to_owned(),
+        })
+    }
+
+    fn discard_incomplete(&self, dest: &VPath, tag: &StagingTag) -> Result<(), VfsError> {
+        self.inner.discard_incomplete(dest, tag)
+    }
+
+    fn mkdir(&self, path: &VPath) -> Result<(), VfsError> {
+        self.inner.mkdir(path)
+    }
+
+    fn delete(&self, path: &VPath, mode: helm_vfs::DeleteMode) -> Result<(), VfsError> {
+        self.inner.delete(path, mode)
+    }
+
+    fn rename(
+        &self,
+        from: &VPath,
+        to: &VPath,
+        opts: helm_vfs::RenameOptions,
+    ) -> Result<(), VfsError> {
+        self.inner.rename(from, to, opts)
+    }
+}
+
+/// Pack publish must stage under `ctx.staging_tag` the same way copy does.
+///
+/// A mid-publish kill leaves an orphan only recovery can see. If pack opens
+/// the write with `WriteOptions::default()`, that orphan is untagged and
+/// `discard_incomplete` cannot find it — the bug this test guards.
+#[test]
+fn pack_publish_stages_under_ctx_tag_so_discard_incomplete_cleans_a_mid_publish_orphan() {
+    let vfs = LeakOnWrite {
+        inner: pack_sources_tree(),
+    };
+    let dest = vp("/dst/backup.zip");
+    let tag = StagingTag::new("j1-i0").expect("tag");
+    let a_bytes = vfs.metadata(&vp("/src/a.txt")).expect("a").size;
+    let item = PlanItem::pack_member(vp("/src/a.txt"), dest.clone(), a_bytes);
+    let trash = FakeTrash::new();
+    let ctx = ItemContext {
+        provider: &vfs,
+        policy: ConflictPolicy::Fail,
+        control: Control::default(),
+        progress: None,
+        staging_tag: Some(tag.clone()),
+        trash: &trash,
+    };
+
+    let outcome = execute(&item, &ctx);
+    assert!(
+        matches!(outcome, helm_ops::Executed::Failed(_)),
+        "the leaked write must surface as a failed pack, got {outcome:?}"
+    );
+    assert_eq!(
+        vfs.inner
+            .inspect(&vp("/dst"))
+            .expect("inspect")
+            .staged
+            .len(),
+        1,
+        "precondition: the kill must have left a staging orphan, or this test \
+         proves nothing about discarding it"
+    );
+    assert!(
+        vfs.metadata(&dest).is_err(),
+        "the kill must not have published the destination"
+    );
+
+    vfs.discard_incomplete(&dest, &tag)
+        .expect("discard under the journaled tag");
+    assert!(
+        vfs.inner
+            .inspect(&vp("/dst"))
+            .expect("inspect")
+            .staged
+            .is_empty(),
+        "recovery must release the pack orphan when it was staged under the \
+         journaled tag — an untagged publish leaves nothing discard_incomplete \
+         can match"
+    );
 }

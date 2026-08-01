@@ -76,10 +76,7 @@ impl RarArchiveProvider {
     }
 
     /// Stage archive bytes to a tempfile so `unrar` can open a path.
-    fn with_staged_archive<T>(
-        inner: &RarInner,
-        f: impl FnOnce(&Path) -> Result<T>,
-    ) -> Result<T> {
+    fn with_staged_archive<T>(inner: &RarInner, f: impl FnOnce(&Path) -> Result<T>) -> Result<T> {
         let bytes = Self::load_bytes(inner)?;
         let mut tmp = tempfile::Builder::new()
             .prefix("helm-rar-")
