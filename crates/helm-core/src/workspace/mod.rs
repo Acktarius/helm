@@ -54,7 +54,7 @@ pub use tab::{Tab, TabId};
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use helm_vfs::{MountTable, VPath};
+use helm_vfs::{MountTable, MountedProvider, VPath};
 
 use crate::clock::{Clock, SystemClock};
 use crate::command::PaneSide;
@@ -70,7 +70,7 @@ use crate::session::ListingSession;
 /// this. Kept as a plain function (not a `&self` method) so
 /// [`Workspace::new_with_clock`] can call it before a `Workspace` exists yet.
 ///
-/// [`MountTable::resolve`] hands back a PROVIDER-RELATIVE path (segments
+/// [`MountedProvider::resolve`] hands back a PROVIDER-RELATIVE path (segments
 /// past the mount point stripped — see its doc comment), and that is what
 /// gets passed to [`ListingSession::open_with_watch`], so `session.path()`
 /// is that relative path, not necessarily `path` itself. For
@@ -88,7 +88,7 @@ use crate::session::ListingSession;
 /// itself fails), so this is safe to call unconditionally rather than
 /// branching on `provider.capabilities().watch` here too.
 fn open_session(
-    mounts: &MountTable,
+    mounts: &MountedProvider,
     path: &VPath,
     clock: &Arc<dyn Clock>,
 ) -> Result<ListingSession> {
@@ -110,7 +110,9 @@ fn side_label(side: PaneSide) -> &'static str {
 /// side is active. The dispatch context navigation/tab/history/hotlist/
 /// filter commands run against (see [`commands::build_registry`]).
 pub struct Workspace {
-    mounts: MountTable,
+    /// Shared mounted facade — same interior table a frontend will pass to
+    /// `Engine::open` via [`Self::mounted_provider`] / [`Self::vfs_provider`].
+    mounts: MountedProvider,
     left: PaneColumn,
     right: PaneColumn,
     active_side: PaneSide,
@@ -162,7 +164,7 @@ impl Workspace {
     /// different [`Clock`] (deterministic tests).
     ///
     /// # Errors
-    /// Whatever [`MountTable::resolve`]/[`ListingSession::open_with_watch`]
+    /// Whatever [`MountedProvider::resolve`]/[`ListingSession::open_with_watch`]
     /// returns for either path — no `Workspace` is constructed if either
     /// initial tab fails to open.
     pub fn new(mounts: MountTable, left_path: VPath, right_path: VPath) -> Result<Self> {
@@ -185,6 +187,7 @@ impl Workspace {
         right_path: VPath,
         clock: Arc<dyn Clock>,
     ) -> Result<Self> {
+        let mounts = MountedProvider::new(mounts);
         let bus = EventBus::new();
         let mut next_tab_id = 0u64;
 
@@ -211,6 +214,18 @@ impl Workspace {
             size_jobs: HashMap::new(),
             clock,
         })
+    }
+
+    /// Shared mounted facade for `Engine::open` (task 1.4): same interior
+    /// mount table this workspace resolves through.
+    pub fn mounted_provider(&self) -> MountedProvider {
+        self.mounts.share()
+    }
+
+    /// `Arc<dyn VfsProvider>` over [`Self::mounted_provider`] — drop-in for
+    /// `Engine::open(provider, …)`.
+    pub fn vfs_provider(&self) -> Arc<dyn helm_vfs::VfsProvider + Send + Sync> {
+        self.mounts.as_provider()
     }
 
     /// Which side is currently active. Pane-relative commands
@@ -387,7 +402,7 @@ mod tests {
         // active tab" mutation.
         let vfs2 = FakeVfs::builder().dir("/a").dir("/a/sub").build();
         let session = open_session(
-            &mounts(vfs2),
+            &MountedProvider::new(mounts(vfs2)),
             &vp("/a/sub"),
             &(Arc::new(SystemClock) as Arc<dyn Clock>),
         )
@@ -403,6 +418,29 @@ mod tests {
             &right_path_before,
             "the right column's active tab must be untouched by a left-column change"
         );
+    }
+
+    /// Task 1.1: a handle obtained via [`Workspace::mounted_provider`] must
+    /// see mounts inserted on the workspace's facade after open — the same
+    /// Arc Engine will receive in task 1.4.
+    #[test]
+    fn mounted_provider_share_sees_mounts_added_after_workspace_open() {
+        let ws = sample_workspace();
+        let for_engine = ws.mounted_provider();
+
+        let archive: Arc<dyn helm_vfs::VfsProvider + Send + Sync> =
+            Arc::new(FakeVfs::builder().file("/inner.txt", 1).build());
+        ws.mounted_provider()
+            .mount(vp("/a/backup.zip"), Arc::clone(&archive));
+
+        let (resolved, relative) = for_engine
+            .resolve(&vp("/a/backup.zip/inner.txt"))
+            .expect("engine-facing share must see workspace mounts");
+        assert!(
+            Arc::ptr_eq(&resolved, &archive),
+            "engine share and workspace must resolve to the same provider Arc"
+        );
+        assert_eq!(relative.display(), "/inner.txt");
     }
 
     #[test]

@@ -1,6 +1,6 @@
 //! [`MountTable`]: resolves a [`VPath`] to a provider by longest mount-point prefix.
 
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, OnceLock, RwLock};
 
 use helm_platform::drives::{DriveCache, DriveEntry, DriveSnapshot};
 
@@ -53,6 +53,14 @@ impl MountTable {
     /// registration order.
     pub fn mount(&mut self, at: VPath, provider: Arc<dyn VfsProvider + Send + Sync>) {
         self.mounts.push(Mount { at, provider });
+    }
+
+    /// Remove the mount registered at exactly `at`.
+    ///
+    /// Only an exact mount-point match is removed — this is not a subtree wipe
+    /// of nested mounts under `at`. Unknown `at` is a no-op.
+    pub fn unmount(&mut self, at: &VPath) {
+        self.mounts.retain(|mount| &mount.at != at);
     }
 
     /// Resolve `path` to the mount with the longest matching prefix, returning
@@ -198,7 +206,25 @@ fn is_segment_prefix(prefix: &[crate::name::VfsName], segments: &[crate::name::V
     prefix.len() <= segments.len() && prefix == &segments[..prefix.len()]
 }
 
-/// A [`VfsProvider`] that routes every call through a [`MountTable`].
+/// Conservative merge: a flag is true only when both sides report true.
+fn intersect_capabilities(
+    a: crate::provider::Capabilities,
+    b: crate::provider::Capabilities,
+) -> crate::provider::Capabilities {
+    crate::provider::Capabilities {
+        list: a.list && b.list,
+        metadata: a.metadata && b.metadata,
+        read: a.read && b.read,
+        write: a.write && b.write,
+        mkdir: a.mkdir && b.mkdir,
+        delete: a.delete && b.delete,
+        rename: a.rename && b.rename,
+        watch: a.watch && b.watch,
+        atomic_publish: a.atomic_publish && b.atomic_publish,
+    }
+}
+
+/// A [`VfsProvider`] that routes every call through a shared [`MountTable`].
 ///
 /// Absolute paths — including Windows drive segments (`/C/Users/…`) — stay
 /// absolute. Each method resolves the mount, strips the prefix, and forwards
@@ -206,39 +232,116 @@ fn is_segment_prefix(prefix: &[crate::name::VfsName], segments: &[crate::name::V
 /// speaks, and the one the operation engine must speak when its jobs come
 /// from pane state rather than from `wire_path`-stripped CLI arguments.
 ///
+/// The table is held behind `Arc<RwLock<_>>` so [`Self::share`] can hand the
+/// same dynamic mounts to Workspace and `Engine::open` (task 1.1). Resolve and
+/// mount mutations take a short lock and clone the provider `Arc` out before
+/// any list/read I/O — the lock is never held across provider calls.
+///
 /// Cross-mount [`Self::rename`] is refused: a rename that spans two
 /// `LocalProvider`s is a copy-then-delete at the engine layer, not a VFS
 /// rename, and pretending otherwise would leave half a tree on each side.
+#[derive(Clone)]
 pub struct MountedProvider {
-    table: MountTable,
+    table: Arc<RwLock<MountTable>>,
 }
 
 impl MountedProvider {
-    /// Route every call through `table`.
+    /// Route every call through `table`, wrapped in a fresh shared interior.
+    ///
+    /// Does not touch [`MountTable::platform_local`]'s process-wide cache —
+    /// callers that start from platform mounts pass a **clone** of that
+    /// table (via [`Self::platform_local`]) so dynamic mounts stay local to
+    /// this Arc.
     pub fn new(table: MountTable) -> Self {
-        Self { table }
+        Self {
+            table: Arc::new(RwLock::new(table)),
+        }
     }
 
-    /// Route through [`MountTable::platform_local`].
+    /// Route through a clone of [`MountTable::platform_local`] in a new Arc.
     pub fn platform_local() -> Self {
         Self::new(MountTable::platform_local())
     }
 
+    /// Second handle over the same interior mount table — for `Engine::open`
+    /// (wired in task 1.4 via [`Self::as_provider`] or this clone).
+    pub fn share(&self) -> Self {
+        Self {
+            table: Arc::clone(&self.table),
+        }
+    }
+
+    /// `Arc<dyn VfsProvider>` over a shared handle — what `Engine::open` takes.
+    pub fn as_provider(&self) -> Arc<dyn VfsProvider + Send + Sync> {
+        Arc::new(self.share())
+    }
+
+    /// Register `provider` under `at` on the shared table.
+    pub fn mount(&self, at: VPath, provider: Arc<dyn VfsProvider + Send + Sync>) {
+        self.with_table_mut(|table| table.mount(at, provider));
+    }
+
+    /// Remove the mount at exactly `at` on the shared table.
+    pub fn unmount(&self, at: &VPath) {
+        self.with_table_mut(|table| table.unmount(at));
+    }
+
+    /// Resolve `path` under a short read lock; the returned provider `Arc` is
+    /// cloned out before the lock drops so callers can list/read without
+    /// holding the table.
+    pub fn resolve(&self, path: &VPath) -> Result<(Arc<dyn VfsProvider + Send + Sync>, VPath)> {
+        self.with_table(|table| table.resolve(path))
+    }
+
+    /// Capabilities of the provider selected by resolving `path`.
+    ///
+    /// Short read lock only for resolve — capability flags are read from the
+    /// cloned provider `Arc` after the lock drops.
+    pub fn capabilities_at(&self, path: &VPath) -> Result<crate::provider::Capabilities> {
+        let (provider, _) = self.resolve(path)?;
+        Ok(provider.capabilities())
+    }
+
+    fn with_table<R>(&self, f: impl FnOnce(&MountTable) -> R) -> R {
+        let guard = self.table.read().unwrap_or_else(|poisoned| poisoned.into_inner());
+        f(&guard)
+    }
+
+    fn with_table_mut<R>(&self, f: impl FnOnce(&mut MountTable) -> R) -> R {
+        let mut guard = self
+            .table
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        f(&mut guard)
+    }
+
     fn route(&self, path: &VPath) -> Result<(Arc<dyn VfsProvider + Send + Sync>, VPath)> {
-        self.table.resolve(path)
+        self.resolve(path)
     }
 }
 
 impl VfsProvider for MountedProvider {
     fn capabilities(&self) -> crate::provider::Capabilities {
-        // Every platform-local mount is a `LocalProvider` with the same flags.
-        // A hand-built table could differ per mount; take the first one's
-        // report rather than inventing a merge the engine does not need yet.
-        self.table
-            .mounts
-            .first()
-            .map(|mount| mount.provider.capabilities())
-            .unwrap_or_default()
+        // Conservative aggregate: never claim a flag any registered mount lacks.
+        // Clone provider Arcs under a short read lock, then query flags after
+        // the lock drops (same discipline as route/list).
+        // Path-honest queries use [`Self::capabilities_at`].
+        let providers: Vec<_> = self.with_table(|table| {
+            table
+                .mounts
+                .iter()
+                .map(|mount| Arc::clone(&mount.provider))
+                .collect()
+        });
+        let mut providers = providers.into_iter();
+        let Some(first) = providers.next() else {
+            return crate::provider::Capabilities::default();
+        };
+        let mut caps = first.capabilities();
+        for provider in providers {
+            caps = intersect_capabilities(caps, provider.capabilities());
+        }
+        caps
     }
 
     fn list(
@@ -327,6 +430,52 @@ mod tests {
 
     fn stub() -> Arc<dyn VfsProvider + Send + Sync> {
         Arc::new(StubProvider)
+    }
+
+    /// Stub that reports fixed capability flags — discriminates watch/write
+    /// across mounts for path-scoped and intersection tests.
+    struct CapStub(Capabilities);
+
+    impl VfsProvider for CapStub {
+        fn capabilities(&self) -> Capabilities {
+            self.0
+        }
+    }
+
+    fn stub_caps(caps: Capabilities) -> Arc<dyn VfsProvider + Send + Sync> {
+        Arc::new(CapStub(caps))
+    }
+
+    /// Local-like flags with watch on — the "first mount" that must not win
+    /// pathless aggregation when a stricter mount is also registered.
+    fn local_like_caps() -> Capabilities {
+        Capabilities {
+            list: true,
+            metadata: true,
+            read: true,
+            write: true,
+            mkdir: true,
+            delete: true,
+            rename: true,
+            watch: true,
+            atomic_publish: true,
+        }
+    }
+
+    /// Archive-like flags: writable but no watch — stricter than local-like
+    /// on `watch`, so intersection and path-scoped queries must surface it.
+    fn archive_like_caps() -> Capabilities {
+        Capabilities {
+            list: true,
+            metadata: true,
+            read: true,
+            write: true,
+            mkdir: true,
+            delete: true,
+            rename: true,
+            watch: false,
+            atomic_publish: false,
+        }
     }
 
     fn vp(s: &str) -> VPath {
@@ -623,5 +772,233 @@ mod tests {
     fn an_empty_mounted_provider_reports_default_capabilities() {
         let mounted = MountedProvider::new(MountTable::new());
         assert_eq!(mounted.capabilities(), Capabilities::default());
+    }
+
+    /// Task 1.1: two facade handles must share dynamic mounts. A by-value
+    /// `MountTable` clone (today's Workspace vs Engine split) makes a mount
+    /// inserted on handle A invisible to handle B — observed RED when
+    /// `share` cloned the table: resolve on B returned the root stub (longest
+    /// remaining prefix), so `Arc::ptr_eq` against the archive stub failed.
+    /// Passes only when both handles hold the same `Arc<RwLock<MountTable>>`.
+    #[test]
+    fn shared_mounted_handles_observe_the_same_dynamic_mounts() {
+        let root = stub();
+        let archive = stub();
+
+        let mut table = MountTable::new();
+        table.mount(vp("/"), Arc::clone(&root));
+        let a = MountedProvider::new(table);
+        let b = a.share();
+
+        a.mount(vp("/data/backup.zip"), Arc::clone(&archive));
+
+        let (provider, relative) = b
+            .resolve(&vp("/data/backup.zip/photos/a.jpg"))
+            .expect("handle B must see mounts inserted via handle A");
+
+        assert!(
+            Arc::ptr_eq(&provider, &archive),
+            "resolve on the shared handle must return the provider mounted via the other handle"
+        );
+        assert_eq!(relative.display(), "/photos/a.jpg");
+    }
+
+    /// Task 1.2: unmount removes an exact mount point so a member path no
+    /// longer selects that provider. Fixture discriminates: root vs archive
+    /// stubs differ (`Arc::ptr_eq`); after unmount the shorter `/` prefix must
+    /// win — not a silent keep of the archive mount.
+    #[test]
+    fn unmount_removes_exact_mount_point_so_shorter_prefix_wins() {
+        let root = stub();
+        let archive = stub();
+
+        let mut table = MountTable::new();
+        table.mount(vp("/"), Arc::clone(&root));
+        table.mount(vp("/data/backup.zip"), Arc::clone(&archive));
+
+        let member = vp("/data/backup.zip/photos");
+        let (before, relative) = table.resolve(&member).expect("archive mount covers member");
+        assert!(Arc::ptr_eq(&before, &archive));
+        assert_eq!(relative.display(), "/photos");
+
+        table.unmount(&vp("/data/backup.zip"));
+
+        let (after, relative) = table
+            .resolve(&member)
+            .expect("shorter root mount still covers the path");
+        assert!(
+            Arc::ptr_eq(&after, &root),
+            "after unmount, resolve must fall back to the shorter prefix, not keep the archive"
+        );
+        assert_eq!(relative.display(), "/data/backup.zip/photos");
+    }
+
+    /// Task 1.2 nested: outer + inner mounts; unmount inner only. Outer still
+    /// resolves (including the former inner member path via the shorter
+    /// prefix). Discriminating stubs prove which provider wins.
+    #[test]
+    fn unmount_inner_leaves_outer_mount_resolving() {
+        let outer = stub();
+        let inner = stub();
+
+        let mut table = MountTable::new();
+        table.mount(vp("/data"), Arc::clone(&outer));
+        table.mount(vp("/data/backup.zip"), Arc::clone(&inner));
+
+        let member = vp("/data/backup.zip/photos");
+        let (before, _) = table.resolve(&member).expect("inner covers member");
+        assert!(Arc::ptr_eq(&before, &inner));
+
+        table.unmount(&vp("/data/backup.zip"));
+
+        let (after_member, relative) = table
+            .resolve(&member)
+            .expect("outer still covers former inner path");
+        assert!(
+            Arc::ptr_eq(&after_member, &outer),
+            "unmounting inner must leave outer as the longest remaining prefix"
+        );
+        assert_eq!(relative.display(), "/backup.zip/photos");
+
+        let (sibling, _) = table
+            .resolve(&vp("/data/other"))
+            .expect("outer still covers sibling paths");
+        assert!(Arc::ptr_eq(&sibling, &outer));
+    }
+
+    /// Task 1.2: unmount matches the exact `at` path only — removing an outer
+    /// mount must not wipe a nested mount registered under it.
+    #[test]
+    fn unmount_is_exact_match_not_a_subtree_wipe() {
+        let outer = stub();
+        let inner = stub();
+
+        let mut table = MountTable::new();
+        table.mount(vp("/data"), Arc::clone(&outer));
+        table.mount(vp("/data/backup.zip"), Arc::clone(&inner));
+
+        table.unmount(&vp("/data"));
+
+        let (still_inner, relative) = table
+            .resolve(&vp("/data/backup.zip/photos"))
+            .expect("nested mount survives unmount of outer");
+        assert!(
+            Arc::ptr_eq(&still_inner, &inner),
+            "exact-match unmount must not remove mounts under the unmounted path"
+        );
+        assert_eq!(relative.display(), "/photos");
+
+        match table.resolve(&vp("/data/other")) {
+            Err(VfsError::NoMount { .. }) => {}
+            Err(other) => panic!("outer gone => sibling path must be NoMount, got {other:?}"),
+            Ok(_) => panic!("outer gone => sibling path must be NoMount"),
+        }
+    }
+
+    /// Task 1.2: Workspace calls unmount via the shared facade without unlocking
+    /// the table by hand.
+    #[test]
+    fn mounted_provider_unmount_tears_down_shared_archive_mount() {
+        let root = stub();
+        let archive = stub();
+
+        let mut table = MountTable::new();
+        table.mount(vp("/"), Arc::clone(&root));
+        let mounted = MountedProvider::new(table);
+        let peer = mounted.share();
+
+        mounted.mount(vp("/data/backup.zip"), Arc::clone(&archive));
+
+        let member = vp("/data/backup.zip/photos");
+        let (before, _) = peer.resolve(&member).expect("shared handle sees mount");
+        assert!(Arc::ptr_eq(&before, &archive));
+
+        mounted.unmount(&vp("/data/backup.zip"));
+
+        let (after, relative) = peer
+            .resolve(&member)
+            .expect("root remains after facade unmount");
+        assert!(
+            Arc::ptr_eq(&after, &root),
+            "MountedProvider::unmount must remove the mount on the shared table"
+        );
+        assert_eq!(relative.display(), "/data/backup.zip/photos");
+    }
+
+    /// Task 1.3: path-scoped caps follow the resolved mount. Fixture mounts a
+    /// local-like (watch true) first and an archive-like (watch false) second;
+    /// a path under the zip must report the archive stub's flags, not the
+    /// local's — proves selection, not merely that some caps were returned.
+    #[test]
+    fn capabilities_at_reports_the_resolved_mounts_flags() {
+        let local = stub_caps(local_like_caps());
+        let archive = stub_caps(archive_like_caps());
+        let expected_archive = archive.capabilities();
+        let expected_local = local.capabilities();
+        assert_ne!(
+            expected_archive.watch, expected_local.watch,
+            "fixture must discriminate: archive watch differs from local"
+        );
+
+        let mut table = MountTable::new();
+        table.mount(vp("/"), Arc::clone(&local));
+        table.mount(vp("/data/backup.zip"), Arc::clone(&archive));
+        let mounted = MountedProvider::new(table);
+
+        let under_zip = mounted
+            .capabilities_at(&vp("/data/backup.zip/photos/a.jpg"))
+            .expect("zip mount covers member path");
+        assert_eq!(under_zip, expected_archive);
+        assert!(!under_zip.watch);
+
+        let under_root = mounted
+            .capabilities_at(&vp("/other/file.txt"))
+            .expect("root mount covers sibling path");
+        assert_eq!(under_root, expected_local);
+        assert!(under_root.watch);
+    }
+
+    /// Task 1.3: pathless `capabilities()` is the intersection of registered
+    /// mounts — never equal solely to the first mount when another is
+    /// stricter. First mount has watch true; second has watch false; pathless
+    /// watch must be false (and must not equal the first mount's full set).
+    #[test]
+    fn pathless_capabilities_are_intersection_not_first_mount_only() {
+        let first = local_like_caps();
+        let second = archive_like_caps();
+        assert!(first.watch && !second.watch);
+        assert!(first.atomic_publish && !second.atomic_publish);
+
+        let mut table = MountTable::new();
+        table.mount(vp("/"), stub_caps(first));
+        table.mount(vp("/data/backup.zip"), stub_caps(second));
+        let mounted = MountedProvider::new(table);
+
+        let pathless = mounted.capabilities();
+        assert_ne!(
+            pathless, first,
+            "pathless must not report solely the first mount when another is stricter"
+        );
+        assert!(!pathless.watch, "intersection must clear watch when any mount lacks it");
+        assert!(
+            !pathless.atomic_publish,
+            "intersection must clear atomic_publish when any mount lacks it"
+        );
+        // Shared true flags stay true.
+        assert!(pathless.list && pathless.write && pathless.read);
+    }
+
+    /// Task 1.3: no covering mount → typed NoMount from capabilities_at.
+    #[test]
+    fn capabilities_at_missing_path_returns_no_mount() {
+        let mut table = MountTable::new();
+        table.mount(vp("/data"), stub_caps(local_like_caps()));
+        let mounted = MountedProvider::new(table);
+
+        match mounted.capabilities_at(&vp("/other")) {
+            Err(VfsError::NoMount { path }) => assert_eq!(path, "/other"),
+            Err(other) => panic!("expected NoMount, got {other:?}"),
+            Ok(_) => panic!("uncovered path must not report capabilities"),
+        }
     }
 }

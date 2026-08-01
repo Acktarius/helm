@@ -1,0 +1,24 @@
+{
+  "change": "phase-4-archives-as-directories",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "archive-provider-unit",
+      "cmd": "cargo test -p helm-vfs -- archive -- --nocapture 2>&1 | tee /tmp/e2e-archive-vfs.txt; rg -q 'test result: ok' /tmp/e2e-archive-vfs.txt && ! rg -q 'FAILED' /tmp/e2e-archive-vfs.txt && echo ARCHIVE_VFS_OK",
+      "expect": "ARCHIVE_VFS_OK",
+      "timeoutMs": 600000
+    },
+    {
+      "name": "workspace-enter-archive",
+      "cmd": "cargo test -p helm-core -- enter_archive -- --nocapture 2>&1 | tee /tmp/e2e-archive-enter.txt; rg -q 'test result: ok' /tmp/e2e-archive-enter.txt && ! rg -q 'FAILED' /tmp/e2e-archive-enter.txt && echo ARCHIVE_ENTER_OK",
+      "expect": "ARCHIVE_ENTER_OK",
+      "timeoutMs": 600000
+    },
+    {
+      "name": "cli-archive-copy-loop",
+      "cmd": "bash openspec/changes/phase-4-archives-as-directories/scripts/e2e-archive-copy.sh",
+      "expect": "ARCHIVE_COPY_OK",
+      "timeoutMs": 600000
+    }
+  ]
+}

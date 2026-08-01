@@ -68,7 +68,7 @@ use helm_core::{
     build_registry, default_keymap, handle_command, handle_query, to_api_event, Keymap, Registry,
     Workspace,
 };
-use helm_vfs::{MountTable, MountedProvider, VPath, VfsError, VfsName, VfsProvider, WriteOptions};
+use helm_vfs::{MountTable, VPath, VfsError, VfsName, VfsProvider, WriteOptions};
 use thiserror::Error;
 
 /// Errors from CLI argument handling and the ls stack.
@@ -1659,7 +1659,7 @@ pub fn run_workspace(root: &Path, input: impl BufRead) -> Result<(), CliError> {
     // `_ephemeral` last).
     let queue_dir = ephemeral_queue_dir()?;
     let (mut ws, ctx) = open_workspace_pair(root)?;
-    let engine = open_engine(queue_dir.path(), ws.job_event_sink(), None)?;
+    let engine = open_engine(queue_dir.path(), &ws, None)?;
     ws.attach_engine(Arc::new(engine));
     wait_workspace_ready(&ws, &ctx)?;
     // The watermark [`settle_workspace_queue`] carries across directives, so a
@@ -2229,8 +2229,8 @@ fn ephemeral_queue_dir() -> Result<tempfile::TempDir, CliError> {
     tempfile::tempdir().map_err(|err| CliError::Msg(format!("cannot make a queue: {err}")))
 }
 
-/// Build an engine over the local mount table with a journal at `dir`,
-/// reporting its job events to `sink`.
+/// Build an engine over `workspace`'s shared mount table with a journal at
+/// `dir`, reporting job events to that workspace's sink.
 ///
 /// Constructing the engine here is the sanctioned half of the layering rule —
 /// `Workspace::job_event_sink`'s own doc comment says it exists to be handed
@@ -2238,19 +2238,19 @@ fn ephemeral_queue_dir() -> Result<tempfile::TempDir, CliError> {
 /// queue subcommands and the workspace's `file.*` commands are two callers of
 /// one queue". *Driving* it is the other half, and that goes over the wire —
 /// see [`QueueSession`].
+///
+/// The provider is [`Workspace::vfs_provider`] (task 1.4): the same Arc
+/// interior the workspace resolves through, so archive mounts registered on
+/// the workspace stay visible to queued copy/mkdir/delete jobs.
 fn open_engine(
     dir: &Path,
-    sink: impl Fn(helm_ops::JobEvent) + Send + Sync + 'static,
+    workspace: &Workspace,
     trash: Option<Arc<dyn helm_platform::trash::Trash>>,
 ) -> Result<helm_ops::Engine, CliError> {
     let journal = helm_ops::Journal::open(dir.join("queue.jsonl"))
         .map_err(|err| CliError::Msg(err.to_string()))?;
-    // Route absolute VPaths (including Windows drive segments) the same way
-    // a Workspace does. Binding a single LocalProvider to cwd — or even to
-    // the queue directory — left `file.*` jobs from pane state looking up
-    // `/C/Users/…` on a provider rooted at `C:\`, which resolves as
-    // `C:\C\Users\…`. `MountedProvider` strips the mount prefix per call.
-    let provider: Arc<dyn VfsProvider + Send + Sync> = Arc::new(MountedProvider::platform_local());
+    let provider = workspace.vfs_provider();
+    let sink = workspace.job_event_sink();
     // Default trash is OsTrash inside Engine::open; tests inject FakeTrash via
     // `QueueSession::open_with_trash` so 4.2 can settle without a real bin.
     let engine = helm_ops::Engine::open(provider, journal, sink)
@@ -2502,14 +2502,14 @@ impl QueueSession {
         };
 
         // The working directory only seeds the workspace's listing panes —
-        // queue subcommands never read them. The engine routes absolute
-        // paths through `MountedProvider` (see `open_engine`), so a queue
-        // under `%TEMP%` on another Windows drive than cwd still sees the
-        // paths `wire_path` submits.
+        // queue subcommands never read them. The engine shares the
+        // workspace mount table (see `open_engine`), so a queue under
+        // `%TEMP%` on another Windows drive than cwd still sees the paths
+        // `wire_path` submits — and so do dynamic archive mounts.
         let cwd = std::env::current_dir()
             .map_err(|err| CliError::Msg(format!("cannot read the working directory: {err}")))?;
         let (mut ws, ctx) = open_workspace_pair(&cwd)?;
-        let engine = open_engine(dir, ws.job_event_sink(), trash)?;
+        let engine = open_engine(dir, &ws, trash)?;
         ws.attach_engine(Arc::new(engine));
         Ok(Self {
             ws,
@@ -3484,6 +3484,40 @@ mod tests {
             moved.len(),
             1,
             "moved count must match the single fixture target"
+        );
+    }
+
+    /// Task 1.4: `open_engine` must route through the workspace's shared mount
+    /// table. Mount after open; if the engine still held a separate
+    /// `platform_local` facade, metadata under the mount would miss.
+    #[test]
+    fn open_engine_sees_mounts_registered_on_workspace() {
+        use std::ffi::OsStr;
+
+        let fixture = tempfile::tempdir().expect("fixture");
+        std::fs::write(fixture.path().join("a.txt"), b"a").expect("seed pane root");
+
+        let archive_root = tempfile::tempdir().expect("archive content");
+        std::fs::write(archive_root.path().join("inner.txt"), b"x").expect("archive member");
+
+        let queue = tempfile::tempdir().expect("queue");
+        let (ws, _) = open_workspace_pair(fixture.path()).expect("workspace");
+        let engine = open_engine(queue.path(), &ws, None).expect("engine");
+
+        let mount_at =
+            VPath::from_os_path(&fixture.path().join("backup.zip")).expect("mount vpath");
+        let local: Arc<dyn VfsProvider + Send + Sync> =
+            Arc::new(helm_vfs::LocalProvider::new(archive_root.path().to_path_buf()));
+        ws.mounted_provider().mount(mount_at.clone(), Arc::clone(&local));
+
+        let mut member = mount_at;
+        member.push(VfsName::from(OsStr::new("inner.txt")));
+
+        let meta = engine.provider().metadata(&member);
+        assert!(
+            meta.is_ok(),
+            "engine provider must share the workspace mount table so a \
+             post-open mount is visible; got {meta:?}"
         );
     }
 }
