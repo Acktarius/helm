@@ -357,6 +357,25 @@ expression: rendered
     "bindings": []
   },
   {
+    "id": "locations.discover",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "Optional timeout for `locations.discover`.\n\nOmitted → default one-shot browse timeout of 2000 ms.",
+      "properties": {
+        "timeout_ms": {
+          "default": 2000,
+          "description": "Browse timeout in milliseconds (default 2000).",
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": "integer"
+        }
+      },
+      "title": "LocationsDiscoverArgs",
+      "type": "object"
+    },
+    "bindings": []
+  },
+  {
     "id": "locations.list",
     "args_schema": {
       "$schema": "http://json-schema.org/draft-07/schema#",

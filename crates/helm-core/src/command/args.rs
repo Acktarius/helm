@@ -398,3 +398,17 @@ pub struct LocationsDisconnectArgs {
     /// Stable location id from `locations.list` / `locations.connect`.
     pub id: String,
 }
+
+/// Optional timeout for `locations.discover`.
+///
+/// Omitted → default one-shot browse timeout of 2000 ms.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LocationsDiscoverArgs {
+    /// Browse timeout in milliseconds (default 2000).
+    #[serde(default = "default_discover_timeout_ms")]
+    pub timeout_ms: u64,
+}
+
+fn default_discover_timeout_ms() -> u64 {
+    2000
+}

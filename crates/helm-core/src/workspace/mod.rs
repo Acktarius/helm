@@ -28,8 +28,9 @@
 //!   [`crate::phase2a_commands`]'s ids (Task 5.4's registry half).
 //! - [`locations`] — OS drive + connected-remote Locations registry
 //!   (`locations.list` / `locations.open` / `locations.connect` /
-//!   `locations.disconnect`) fed by an injectable [`helm_platform::drives::DriveCache`]
-//!   plus in-process remote mounts.
+//!   `locations.disconnect` / `locations.discover`) fed by an injectable
+//!   [`helm_platform::drives::DriveCache`] plus in-process remote mounts and
+//!   an injectable [`helm_platform::discovery::DiscoveryProbe`].
 //!
 //! # What this module deliberately does not implement
 //! - `panel.drive_menu` / `nav.history_list` — both surface a menu. Drive
@@ -54,6 +55,7 @@ pub mod commands;
 pub use events::{EventBus, EventSubscription, TaggedEvent, WorkspaceEvent};
 pub use history::History;
 pub use hotlist::{Hotlist, HotlistEntry};
+pub use locations::DiscoverServicesResult;
 pub use pane::PaneColumn;
 pub use tab::{Tab, TabId};
 
@@ -171,6 +173,10 @@ pub struct Workspace {
     remote_locations: HashMap<String, Location>,
     /// Credential store for remote passwords (OS keychain in production).
     credentials: Arc<dyn helm_platform::credentials::CredentialStore>,
+    /// LAN discovery probe behind `locations.discover`.
+    /// Production uses [`helm_platform::discovery::MdnsDiscoveryProbe`];
+    /// tests inject [`helm_platform::discovery::FakeDiscovery`].
+    discovery: Arc<dyn helm_platform::discovery::DiscoveryProbe>,
 }
 
 impl std::fmt::Debug for Workspace {
@@ -279,6 +285,7 @@ impl Workspace {
             drives,
             remote_locations: HashMap::new(),
             credentials: Arc::new(helm_platform::credentials::OsKeychain),
+            discovery: Arc::new(helm_platform::discovery::MdnsDiscoveryProbe::new()),
         })
     }
 
@@ -293,6 +300,19 @@ impl Workspace {
     /// Borrow the workspace credential store.
     pub fn credentials(&self) -> &dyn helm_platform::credentials::CredentialStore {
         self.credentials.as_ref()
+    }
+
+    /// Replace the discovery probe (tests inject [`helm_platform::discovery::FakeDiscovery`]).
+    pub fn set_discovery_probe(
+        &mut self,
+        probe: Arc<dyn helm_platform::discovery::DiscoveryProbe>,
+    ) {
+        self.discovery = probe;
+    }
+
+    /// Borrow the workspace discovery probe.
+    pub fn discovery_probe(&self) -> &dyn helm_platform::discovery::DiscoveryProbe {
+        self.discovery.as_ref()
     }
 
     /// Shared mounted facade for `Engine::open` (task 1.4): same interior

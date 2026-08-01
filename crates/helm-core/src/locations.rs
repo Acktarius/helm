@@ -9,8 +9,11 @@
 
 use std::path::{Path, PathBuf};
 
+use helm_platform::discovery::{DiscoveredService, SERVICE_TYPE_SFTP_SSH, SERVICE_TYPE_SMB};
 use helm_platform::drives::{DriveEntry, DriveSnapshot, VolumeKind};
 use helm_vfs::VPath;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
 
 /// Coarse classification of a browsable location root.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -133,6 +136,122 @@ fn normalize_remote_root(root: &str) -> String {
     } else {
         format!("/{trimmed}")
     }
+}
+
+/// Coarse kind of a discovered LAN service (SMB vs SFTP).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum DiscoveredKind {
+    /// `_smb._tcp` — OS-mount hint; optional network Location correlation.
+    Smb,
+    /// `_sftp-ssh._tcp` — connect-target metadata for `locations.connect`.
+    Sftp,
+}
+
+/// One discovered service mapped into a product-facing connect/mount candidate.
+///
+/// Candidates are **not** Locations — discover never auto-registers them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct DiscoveredLocationCandidate {
+    /// DNS-SD instance label.
+    pub instance_name: String,
+    /// Full DNS-SD type (e.g. `_smb._tcp.local.`).
+    pub service_type: String,
+    /// Hostname or address usable for connect / mount hints.
+    pub host: String,
+    /// Service port.
+    pub port: u16,
+    /// SMB vs SFTP product mapping.
+    pub kind: DiscoveredKind,
+    /// When SMB correlates with an existing [`LocationKind::Network`] Location,
+    /// that Location's id; otherwise `None`.
+    pub location_id: Option<String>,
+    /// Human-facing next-step hint (connect vs OS-mount).
+    pub hint: String,
+}
+
+/// Map a platform [`DiscoveredService`] into a candidate, correlating SMB
+/// against current network Locations (best-effort label/host contains).
+///
+/// Returns `None` for unrecognized service types.
+pub fn candidate_from_service(
+    service: &DiscoveredService,
+    network_locations: &[Location],
+) -> Option<DiscoveredLocationCandidate> {
+    if service.service_type == SERVICE_TYPE_SFTP_SSH
+        || service
+            .service_type
+            .trim_end_matches('.')
+            .ends_with("_sftp-ssh._tcp")
+    {
+        return Some(DiscoveredLocationCandidate {
+            instance_name: service.instance_name.clone(),
+            service_type: service.service_type.clone(),
+            host: service.host.clone(),
+            port: service.port,
+            kind: DiscoveredKind::Sftp,
+            location_id: None,
+            hint: "SFTP connect target for locations.connect (host/port; no credentials)"
+                .to_owned(),
+        });
+    }
+    if service.service_type == SERVICE_TYPE_SMB
+        || service
+            .service_type
+            .trim_end_matches('.')
+            .ends_with("_smb._tcp")
+    {
+        let location_id = correlate_smb_network_location(service, network_locations);
+        let hint = if location_id.is_some() {
+            "SMB share matches an OS-mounted network Location (mount via OS; not auto-registered)"
+                .to_owned()
+        } else {
+            "SMB share: mount via OS; not registered as a Location until mounted".to_owned()
+        };
+        return Some(DiscoveredLocationCandidate {
+            instance_name: service.instance_name.clone(),
+            service_type: service.service_type.clone(),
+            host: service.host.clone(),
+            port: service.port,
+            kind: DiscoveredKind::Smb,
+            location_id,
+            hint,
+        });
+    }
+    None
+}
+
+/// Best-effort: case-insensitive contains of instance name or host in a
+/// Network Location's label or root. First match wins.
+fn correlate_smb_network_location(
+    service: &DiscoveredService,
+    network_locations: &[Location],
+) -> Option<String> {
+    let needles: Vec<String> = [service.instance_name.as_str(), service.host.as_str()]
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_ascii_lowercase())
+        // Strip trailing DNS dots so `nas.lan.local.` can still match paths.
+        .map(|s| s.trim_end_matches('.').to_owned())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if needles.is_empty() {
+        return None;
+    }
+    for loc in network_locations {
+        if loc.kind != LocationKind::Network {
+            continue;
+        }
+        let haystack = format!(
+            "{} {}",
+            loc.label.to_ascii_lowercase(),
+            loc.root.to_string_lossy().to_ascii_lowercase()
+        );
+        if needles.iter().any(|n| haystack.contains(n)) {
+            return Some(loc.id.clone());
+        }
+    }
+    None
 }
 
 #[cfg(test)]

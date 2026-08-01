@@ -25,8 +25,8 @@
 //! selection-or-cursor → other-pane archive path).
 //! Phase 3B adds `queue.resume_recovered` beside them (job-id arg, unbound).
 //! Phase 5 adds `locations.list` / `locations.open` /
-//! `locations.connect` / `locations.disconnect` (drive-menu + remote
-//! connect product path).
+//! `locations.connect` / `locations.disconnect` / `locations.discover`
+//! (drive-menu + remote connect + LAN discovery product path).
 //!
 //! # Deliberately left unwired (fail closed)
 //! - `panel.drive_menu` — Alt+F1/F2 chord placeholder. Drive selection's
@@ -37,7 +37,7 @@
 //! - `nav.history_list` — surfaces a menu, a frontend concern.
 //! - `palette.open` — the command palette itself is a frontend concern.
 //!
-//! 30 + 8 file + 1 queue-control + 4 locations wired + 3 explicitly deferred
+//! 30 + 8 file + 1 queue-control + 5 locations wired + 3 explicitly deferred
 //! above (`drive_menu` + `history_list` + `palette.open`) accounts for the
 //! catalog.
 //!
@@ -62,8 +62,8 @@ use helm_vfs::{SftpConnectOptions, VPath, VfsName};
 
 use crate::command::{
     phase2a_commands, CommandId, CursorToArgs, HotlistTargetArgs, JobIdArgs, LocationsConnectArgs,
-    LocationsDisconnectArgs, LocationsListArgs, LocationsOpenArgs, NameArgs, NoArgs, PageArgs,
-    PaneArgs, PatternArgs, Registry, SortArgs,
+    LocationsDisconnectArgs, LocationsDiscoverArgs, LocationsListArgs, LocationsOpenArgs, NameArgs,
+    NoArgs, PageArgs, PaneArgs, PatternArgs, Registry, SortArgs,
 };
 use crate::error::{CoreError, Result};
 
@@ -301,6 +301,13 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
     registry.attach_handler::<LocationsDisconnectArgs, _>(
         CommandId::new("locations.disconnect"),
         |ws, args: LocationsDisconnectArgs| ws.disconnect_location(&args.id),
+    )?;
+    registry.attach_handler::<LocationsDiscoverArgs, _>(
+        CommandId::new("locations.discover"),
+        |ws, args: LocationsDiscoverArgs| {
+            let _ = ws.discover_services(args.timeout_ms);
+            Ok(())
+        },
     )?;
 
     Ok(())

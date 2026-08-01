@@ -48,8 +48,8 @@
 
 use super::args::{
     CursorToArgs, HotlistTargetArgs, JobIdArgs, LocationsConnectArgs, LocationsDisconnectArgs,
-    LocationsListArgs, LocationsOpenArgs, NameArgs, NoArgs, PageArgs, PaneArgs, PatternArgs,
-    SortArgs,
+    LocationsDiscoverArgs, LocationsListArgs, LocationsOpenArgs, NameArgs, NoArgs, PageArgs,
+    PaneArgs, PatternArgs, SortArgs,
 };
 use super::meta::{Category, CommandId, CommandMeta};
 
@@ -389,6 +389,12 @@ pub fn phase2a_commands() -> Vec<CommandMeta> {
             Category::Navigation,
             None,
         ),
+        CommandMeta::new::<LocationsDiscoverArgs>(
+            CommandId::new("locations.discover"),
+            "Discover LAN Services",
+            Category::Navigation,
+            None,
+        ),
     ]
 }
 
@@ -449,6 +455,7 @@ mod tests {
             "locations.open",
             "locations.connect",
             "locations.disconnect",
+            "locations.discover",
         ] {
             assert!(
                 ids.contains(expected),
@@ -702,7 +709,8 @@ mod tests {
     }
 
     /// Phase 5: `locations.list` / `locations.open` / `locations.connect` /
-    /// `locations.disconnect` are discoverable with their argument schemas.
+    /// `locations.disconnect` / `locations.discover` are discoverable with
+    /// their argument schemas.
     #[test]
     fn locations_commands_are_enumerable_with_expected_schemas() {
         let registry = build_registry();
@@ -756,6 +764,23 @@ mod tests {
             disconnect.args_schema,
             schemars::gen::SchemaGenerator::default()
                 .into_root_schema_for::<LocationsDisconnectArgs>()
+        );
+
+        let discover = enumerated
+            .iter()
+            .find(|m| m.id.as_str() == "locations.discover")
+            .expect("locations.discover missing");
+        assert_eq!(discover.category, Category::Navigation);
+        assert_eq!(
+            discover.args_schema,
+            schemars::gen::SchemaGenerator::default()
+                .into_root_schema_for::<LocationsDiscoverArgs>()
+        );
+        let discover_rendered =
+            serde_json::to_string(&discover.args_schema).expect("schema serializes");
+        assert!(
+            discover_rendered.contains("\"timeout_ms\""),
+            "locations.discover schema must name timeout_ms, got {discover_rendered}"
         );
     }
 }

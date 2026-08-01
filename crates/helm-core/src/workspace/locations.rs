@@ -3,20 +3,37 @@
 //! `locations.list` / `locations.open` are the product path for Alt+F1/F2
 //! drive selection (frontends render the menu from the list).
 //! `locations.connect` / `locations.disconnect` mount and unmount remote
-//! providers (SFTP). See `commands` module docs for how that relates to
-//! `panel.drive_menu`.
+//! providers (SFTP). `locations.discover` browses LAN DNS-SD via an injected
+//! [`helm_platform::discovery::DiscoveryProbe`] and returns connect/mount
+//! *candidates* without registering Locations. See `commands` module docs
+//! for how that relates to `panel.drive_menu`.
 
 use std::sync::Arc;
+use std::time::Duration;
 
+use helm_platform::discovery::DiscoveryError;
 use helm_platform::drives::DriveCache;
 use helm_vfs::{SftpConnectOptions, SftpProvider, VPath, VfsProvider};
 
 use crate::command::PaneSide;
 use crate::error::{CoreError, Result};
-use crate::locations::{locations_from_snapshot, Location, LocationKind};
+use crate::locations::{
+    candidate_from_service, locations_from_snapshot, DiscoveredLocationCandidate, Location,
+    LocationKind,
+};
 
 use super::history::HistoryMode;
 use super::Workspace;
+
+/// Result of [`Workspace::discover_services`]: mapped candidates plus any
+/// typed browse errors from the probe (successes are never dropped).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiscoverServicesResult {
+    /// Product-facing connect / mount candidates.
+    pub candidates: Vec<DiscoveredLocationCandidate>,
+    /// Per-type (or daemon) browse failures from the probe.
+    pub errors: Vec<DiscoveryError>,
+}
 
 impl Workspace {
     /// List browsable locations from the drive cache plus connected remotes.
@@ -164,6 +181,30 @@ impl Workspace {
     /// Borrow the workspace drive cache (tests / injectors).
     pub fn drives(&self) -> &DriveCache {
         &self.drives
+    }
+
+    /// One-shot LAN discovery via the injected [`DiscoveryProbe`](helm_platform::discovery::DiscoveryProbe).
+    ///
+    /// Maps SMB/SFTP services to [`DiscoveredLocationCandidate`] values.
+    /// Does **not** register Locations. SMB may include a network Location id
+    /// when label/host correlation succeeds; SFTP is always a connect target
+    /// (no auth, no credential storage).
+    pub fn discover_services(&self, timeout_ms: u64) -> DiscoverServicesResult {
+        let snapshot = self.discovery.browse(Duration::from_millis(timeout_ms));
+        let network: Vec<Location> = self
+            .list_locations(false)
+            .into_iter()
+            .filter(|l| l.kind == LocationKind::Network)
+            .collect();
+        let candidates = snapshot
+            .services
+            .iter()
+            .filter_map(|svc| candidate_from_service(svc, &network))
+            .collect();
+        DiscoverServicesResult {
+            candidates,
+            errors: snapshot.errors,
+        }
     }
 }
 
@@ -417,6 +458,13 @@ mod tests {
                 .iter()
                 .any(|m| m.id.as_str() == "locations.disconnect"),
             "locations.disconnect must be offered"
+        );
+        assert!(
+            registry
+                .enumerate()
+                .iter()
+                .any(|m| m.id.as_str() == "locations.discover"),
+            "locations.discover must be offered"
         );
     }
 
@@ -795,11 +843,10 @@ mod tests {
                 known_hosts_path: None,
             })
             .expect("connect via keychain");
-        assert!(
-            ws.list_locations(false)
-                .iter()
-                .any(|l| l.id == id && l.kind == LocationKind::Remote)
-        );
+        assert!(ws
+            .list_locations(false)
+            .iter()
+            .any(|l| l.id == id && l.kind == LocationKind::Remote));
     }
 
     #[test]
@@ -895,5 +942,275 @@ mod tests {
             store2.get(SFTP_SERVICE, &account).is_err(),
             "failed auth must not write keychain"
         );
+    }
+
+    // --- locations.discover (mDNS / FakeDiscovery) ---------------------------
+
+    fn smb_service(
+        instance_name: &str,
+        host: &str,
+        port: u16,
+    ) -> helm_platform::discovery::DiscoveredService {
+        helm_platform::discovery::DiscoveredService {
+            instance_name: instance_name.to_owned(),
+            service_type: helm_platform::discovery::SERVICE_TYPE_SMB.to_owned(),
+            host: host.to_owned(),
+            port,
+            txt: std::collections::HashMap::new(),
+        }
+    }
+
+    fn sftp_service(
+        instance_name: &str,
+        host: &str,
+        port: u16,
+    ) -> helm_platform::discovery::DiscoveredService {
+        helm_platform::discovery::DiscoveredService {
+            instance_name: instance_name.to_owned(),
+            service_type: helm_platform::discovery::SERVICE_TYPE_SFTP_SSH.to_owned(),
+            host: host.to_owned(),
+            port,
+            txt: std::collections::HashMap::new(),
+        }
+    }
+
+    #[test]
+    fn discover_maps_fixture_sftp_to_connect_target_fields() {
+        use crate::locations::DiscoveredKind;
+        use helm_platform::discovery::FakeDiscovery;
+
+        let sftp = sftp_service("dev-box", "dev.lan.local.", 22);
+        let expected_host = sftp.host.clone();
+        let expected_port = sftp.port;
+        let expected_instance = sftp.instance_name.clone();
+
+        let probe = FixedProbe {
+            snapshot: Mutex::new(DriveSnapshot {
+                entries: vec![entry("/", "/", VolumeKind::System)],
+                errors: Vec::new(),
+            }),
+            calls: AtomicUsize::new(0),
+        };
+        let vfs = FakeVfs::builder().dir("/").build();
+        let mut ws = workspace_with_drives(vfs, "/", "/", DriveCache::new(Box::new(probe)));
+        ws.set_discovery_probe(Arc::new(FakeDiscovery::with_services(vec![sftp])));
+
+        let result = ws.discover_services(1);
+        assert!(
+            result.errors.is_empty(),
+            "fixture browse must not invent errors, got {:?}",
+            result.errors
+        );
+        assert_eq!(result.candidates.len(), 1);
+        let cand = &result.candidates[0];
+        assert_eq!(cand.kind, DiscoveredKind::Sftp);
+        assert_eq!(cand.host, expected_host);
+        assert_eq!(cand.port, expected_port);
+        assert_eq!(cand.instance_name, expected_instance);
+        assert!(
+            cand.location_id.is_none(),
+            "SFTP discovery must not invent a Location id, got {:?}",
+            cand.location_id
+        );
+        assert!(
+            cand.hint.to_lowercase().contains("connect"),
+            "SFTP hint should point at locations.connect, got {}",
+            cand.hint
+        );
+    }
+
+    #[test]
+    fn discover_smb_without_matching_network_location_is_hint_only() {
+        use crate::locations::DiscoveredKind;
+        use helm_platform::discovery::FakeDiscovery;
+
+        let smb = smb_service("office-nas", "nas.lan.local.", 445);
+        let expected_host = smb.host.clone();
+        let expected_port = smb.port;
+
+        let probe = FixedProbe {
+            snapshot: Mutex::new(DriveSnapshot {
+                entries: vec![
+                    entry("/", "/", VolumeKind::System),
+                    // Discriminating loser: Network location that does NOT
+                    // contain instance_name or host — prove we don't pick
+                    // the only Network loc blindly.
+                    entry("/mnt/other", "other-share", VolumeKind::Network),
+                ],
+                errors: Vec::new(),
+            }),
+            calls: AtomicUsize::new(0),
+        };
+        let vfs = FakeVfs::builder()
+            .dir("/")
+            .dir("/mnt")
+            .dir("/mnt/other")
+            .build();
+        let mut ws = workspace_with_drives(vfs, "/", "/", DriveCache::new(Box::new(probe)));
+        let before = ws.list_locations(false);
+        ws.set_discovery_probe(Arc::new(FakeDiscovery::with_services(vec![smb])));
+
+        let result = ws.discover_services(1);
+        assert_eq!(result.candidates.len(), 1);
+        let cand = &result.candidates[0];
+        assert_eq!(cand.kind, DiscoveredKind::Smb);
+        assert_eq!(cand.host, expected_host);
+        assert_eq!(cand.port, expected_port);
+        assert!(
+            cand.location_id.is_none(),
+            "unmatched SMB must not link a Location id, got {:?}",
+            cand.location_id
+        );
+        assert!(
+            cand.hint.to_lowercase().contains("mount") || cand.hint.to_lowercase().contains("os"),
+            "SMB hint should describe OS mount, got {}",
+            cand.hint
+        );
+
+        let after = ws.list_locations(false);
+        assert_eq!(after, before, "discover must not auto-register Locations");
+    }
+
+    #[test]
+    fn discover_smb_correlates_matching_network_location_id() {
+        use crate::locations::DiscoveredKind;
+        use helm_platform::discovery::FakeDiscovery;
+
+        // Discriminating fixture: two Network locations; only one label
+        // case-insensitively contains the instance name. Winner differs
+        // from loser so we prove correlation, not "first Network wins".
+        let instance = "Office-NAS";
+        let smb = smb_service(instance, "nas.lan.local.", 445);
+        let matching_root = "/mnt/office-nas";
+        let loser_root = "/mnt/backup";
+
+        let probe = FixedProbe {
+            snapshot: Mutex::new(DriveSnapshot {
+                entries: vec![
+                    entry("/", "/", VolumeKind::System),
+                    entry(loser_root, "backup-share", VolumeKind::Network),
+                    entry(matching_root, "office-nas media", VolumeKind::Network),
+                ],
+                errors: Vec::new(),
+            }),
+            calls: AtomicUsize::new(0),
+        };
+        let vfs = FakeVfs::builder()
+            .dir("/")
+            .dir("/mnt")
+            .dir(matching_root)
+            .dir(loser_root)
+            .build();
+        let mut ws = workspace_with_drives(vfs, "/", "/", DriveCache::new(Box::new(probe)));
+
+        let expected_id = ws
+            .list_locations(false)
+            .into_iter()
+            .find(|l| l.root == Path::new(matching_root))
+            .expect("matching network location")
+            .id;
+        let loser_id = ws
+            .list_locations(false)
+            .into_iter()
+            .find(|l| l.root == Path::new(loser_root))
+            .expect("loser network location")
+            .id;
+        assert_ne!(
+            expected_id, loser_id,
+            "fixture must discriminate winner from loser"
+        );
+
+        let before = ws.list_locations(false);
+        ws.set_discovery_probe(Arc::new(FakeDiscovery::with_services(vec![smb])));
+
+        let result = ws.discover_services(1);
+        assert_eq!(result.candidates.len(), 1);
+        let cand = &result.candidates[0];
+        assert_eq!(cand.kind, DiscoveredKind::Smb);
+        assert_eq!(
+            cand.location_id.as_deref(),
+            Some(expected_id.as_str()),
+            "must link the correlated Network Location, not {loser_id}"
+        );
+
+        let after = ws.list_locations(false);
+        assert_eq!(after, before, "discover must not mutate the Locations list");
+    }
+
+    #[test]
+    fn discover_keeps_successes_when_browse_reports_partial_errors() {
+        use crate::locations::DiscoveredKind;
+        use helm_platform::discovery::{DiscoveryError, FakeDiscovery, SERVICE_TYPE_SFTP_SSH};
+
+        let smb = smb_service("office-nas", "nas.lan.local.", 445);
+        let expected_host = smb.host.clone();
+        let fail_type = SERVICE_TYPE_SFTP_SSH;
+
+        let probe = FixedProbe {
+            snapshot: Mutex::new(DriveSnapshot {
+                entries: vec![entry("/", "/", VolumeKind::System)],
+                errors: Vec::new(),
+            }),
+            calls: AtomicUsize::new(0),
+        };
+        let vfs = FakeVfs::builder().dir("/").build();
+        let mut ws = workspace_with_drives(vfs, "/", "/", DriveCache::new(Box::new(probe)));
+        ws.set_discovery_probe(Arc::new(FakeDiscovery::with_services_and_errors(
+            vec![smb],
+            vec![DiscoveryError::BrowseFailed {
+                service_type: fail_type.to_owned(),
+                reason: "simulated browse failure".to_owned(),
+            }],
+        )));
+
+        let result = ws.discover_services(1);
+        assert_eq!(result.candidates.len(), 1);
+        assert_eq!(result.candidates[0].kind, DiscoveredKind::Smb);
+        assert_eq!(result.candidates[0].host, expected_host);
+        assert_eq!(result.errors.len(), 1);
+        match &result.errors[0] {
+            DiscoveryError::BrowseFailed { service_type, .. } => {
+                assert_eq!(service_type, fail_type);
+            }
+        }
+    }
+
+    #[test]
+    fn locations_discover_is_discoverable_and_wired() {
+        use helm_platform::discovery::FakeDiscovery;
+
+        let registry = build_registry().expect("registry must build");
+        assert!(
+            registry
+                .enumerate()
+                .iter()
+                .any(|m| m.id.as_str() == "locations.discover"),
+            "locations.discover must be offered"
+        );
+
+        let smb = smb_service("office-nas", "nas.lan.local.", 445);
+        let sftp = sftp_service("dev-box", "dev.lan.local.", 22);
+        let expected_len = 2usize;
+
+        let probe = FixedProbe {
+            snapshot: Mutex::new(DriveSnapshot {
+                entries: vec![entry("/", "/", VolumeKind::System)],
+                errors: Vec::new(),
+            }),
+            calls: AtomicUsize::new(0),
+        };
+        let vfs = FakeVfs::builder().dir("/").build();
+        let mut ws = workspace_with_drives(vfs, "/", "/", DriveCache::new(Box::new(probe)));
+        ws.set_discovery_probe(Arc::new(FakeDiscovery::with_services(vec![smb, sftp])));
+
+        let before = ws.list_locations(false);
+        registry
+            .dispatch(&mut ws, "locations.discover", json!({}))
+            .expect("locations.discover must be wired");
+        // Handler discards Vec like locations.list; prove side-effect-free
+        // listing and that the Workspace method still sees fixture results.
+        let after = ws.list_locations(false);
+        assert_eq!(after, before);
+        assert_eq!(ws.discover_services(1).candidates.len(), expected_len);
     }
 }

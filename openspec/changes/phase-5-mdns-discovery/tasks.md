@@ -9,11 +9,11 @@
 
 ## 2. Core discover surface
 
-- [ ] 2.1 Add `locations.discover` (or `discover.list`) command args + catalog
+- [x] 2.1 Add `locations.discover` (or `discover.list`) command args + catalog
       entry returning discovered services as JSON-serializable results
-- [ ] 2.2 Wire Workspace inject/browse of `DiscoveryProbe`; SFTP → connect-target
+- [x] 2.2 Wire Workspace inject/browse of `DiscoveryProbe`; SFTP → connect-target
       fields; SMB → OS-mount hint + optional network Location id match
-- [ ] 2.3 Unit tests with FakeDiscovery (no network)
+- [x] 2.3 Unit tests with FakeDiscovery (no network)
 
 ## 3. helm-cli product loop
 
