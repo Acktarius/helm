@@ -1,0 +1,24 @@
+{
+  "change": "phase-5-locations-os-network",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "platform-drives (multi-mount + Network kind)",
+      "library": "helm-platform DriveProbe / DriveCache",
+      "runtimeOwner": "locations.list refresh → DriveCache::read/refresh",
+      "writes": "N/A (enumeration)",
+      "reads": "OS mount table / drive letters",
+      "uiConsumer": "core Location registry",
+      "evidence": "platform unit tests with fixtures; FakeDriveProbe"
+    },
+    {
+      "capability": "locations (list/open)",
+      "library": "helm-core Location registry + command handlers",
+      "runtimeOwner": "locations.list / locations.open commands",
+      "writes": "pane/tab cwd on open",
+      "reads": "DriveCache snapshot",
+      "uiConsumer": "helm-cli; desktop/TUI Alt+F1 via list+open",
+      "evidence": "core tests; e2e list→open path assert"
+    }
+  ]
+}

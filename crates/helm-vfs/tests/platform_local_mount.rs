@@ -161,7 +161,7 @@ fn from_drive_snapshot_mounts_come_from_the_snapshot_not_a_hardcoded_real_os_pat
         entries: vec![DriveEntry {
             root: dir.path().to_path_buf(),
             label: entry_label,
-            kind: VolumeKind::Other,
+            kind: VolumeKind::Local,
         }],
         errors: Vec::new(),
     };
