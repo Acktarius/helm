@@ -229,6 +229,10 @@ chord = "F5"
 command = "file.copy"
 
 [[binding]]
+chord = "Alt+F5"
+command = "file.pack"
+
+[[binding]]
 chord = "F6"
 command = "file.move"
 

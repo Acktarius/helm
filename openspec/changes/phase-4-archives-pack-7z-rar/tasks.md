@@ -7,9 +7,9 @@
 
 ## 2. file.pack + Alt+F5
 
-- [ ] 2.1 Register `file.pack` (`NameArgs`) in catalog + workspace handler (selection-or-cursor → other pane dest)
-- [ ] 2.2 Bind `Alt+F5` → `file.pack` in default keymap; update snapshots
-- [ ] 2.3 Core/CLI tests for `file.pack` dispatch
+- [x] 2.1 Register `file.pack` (`NameArgs`) in catalog + workspace handler (selection-or-cursor → other pane dest)
+- [x] 2.2 Bind `Alt+F5` → `file.pack` in default keymap; update snapshots
+- [x] 2.3 Core/CLI tests for `file.pack` dispatch
 
 ## 3. SevenZ read-only
 

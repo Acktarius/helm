@@ -41,7 +41,9 @@ use helm_core::{
 };
 use helm_platform::trash::FakeTrash;
 use helm_testkit::FakeVfs;
-use helm_vfs::{ListOptions, LocalProvider, MountTable, VPath, VfsProvider};
+use helm_vfs::{
+    ListOptions, LocalProvider, MountTable, VPath, VfsProvider, ZipArchiveProvider,
+};
 use serde_json::{json, Value};
 
 // ------------------------------------------------------------- fixtures ---
@@ -529,6 +531,125 @@ fn create_creates_an_empty_file_in_the_active_pane() {
     );
 }
 
+/// `file.pack` with a selection: every selected entry into one archive named
+/// by the argument, written into the OTHER pane's directory.
+///
+/// Destination pane + archive members are the whole test. A handler that
+/// packed into the active pane, or that copied instead of packing, would
+/// still queue a job and report success.
+#[test]
+fn pack_packs_the_selection_into_the_other_panes_directory() {
+    let mut panel = Panel::open();
+    panel.select("*.txt");
+
+    panel
+        .exec("file.pack", json!({ "name": "bundle.zip" }))
+        .expect("file.pack must dispatch");
+    panel.one_completed_job("pack");
+
+    assert_eq!(
+        names(&panel.vfs, RIGHT),
+        set(&["delta.dat", "bundle.zip"]),
+        "the archive must land beside what the other pane already held"
+    );
+    assert_eq!(
+        names(&panel.vfs, LEFT),
+        set(&["alpha.txt", "beta.txt", "gamma.log", NESTED]),
+        "a pack leaves its sources where they were"
+    );
+
+    let zip = ZipArchiveProvider::new(
+        Arc::clone(&panel.vfs) as Arc<dyn VfsProvider + Send + Sync>,
+        vp("/right/bundle.zip"),
+    );
+    let mut members: Vec<String> = zip
+        .list(&vp("/"), ListOptions::default())
+        .expect("list archive root")
+        .map(|entry| entry.expect("entry").name.display())
+        .collect();
+    members.sort();
+    assert_eq!(members, vec!["alpha.txt".to_owned(), "beta.txt".to_owned()]);
+    assert_eq!(
+        zip.read(&vp("/alpha.txt"))
+            .expect("open alpha")
+            .read_to_end()
+            .expect("drain alpha"),
+        b"alpha"
+    );
+    assert_eq!(
+        zip.read(&vp("/beta.txt"))
+            .expect("open beta")
+            .read_to_end()
+            .expect("drain beta"),
+        b"beta"
+    );
+}
+
+/// With nothing selected, `file.pack` acts on the entry under the cursor —
+/// that one, and not the whole view.
+#[test]
+fn pack_with_nothing_selected_takes_the_cursor_entry_alone() {
+    let mut panel = Panel::open();
+    panel.focus(PaneSide::Left, "gamma.log");
+
+    panel
+        .exec("file.pack", json!({ "name": "one.zip" }))
+        .expect("file.pack must dispatch");
+    panel.one_completed_job("pack");
+
+    assert_eq!(
+        names(&panel.vfs, RIGHT),
+        set(&["delta.dat", "one.zip"]),
+        "exactly one archive named by the argument must appear in the other pane"
+    );
+
+    let zip = ZipArchiveProvider::new(
+        Arc::clone(&panel.vfs) as Arc<dyn VfsProvider + Send + Sync>,
+        vp("/right/one.zip"),
+    );
+    let members: Vec<String> = zip
+        .list(&vp("/"), ListOptions::default())
+        .expect("list archive root")
+        .map(|entry| entry.expect("entry").name.display())
+        .collect();
+    assert_eq!(
+        members,
+        vec!["gamma.log".to_owned()],
+        "exactly the cursor entry was packed — not the two `.txt` files beside it"
+    );
+}
+
+/// Missing name is refused before anything reaches the queue — same typed
+/// refusal as every other NameArgs command, and the empty-queue half is what
+/// proves validation ran before submit.
+#[test]
+fn pack_without_a_name_is_rejected_and_queues_nothing() {
+    let mut panel = Panel::open();
+    panel.focus(PaneSide::Left, "alpha.txt");
+
+    for bad in [Value::Null, json!({}), json!({ "name": 42 })] {
+        let err = match panel.exec("file.pack", bad.clone()) {
+            Err(err) => err,
+            Ok(()) => panic!("file.pack must refuse {bad}, not accept it"),
+        };
+        assert_eq!(
+            err.kind,
+            ApiErrorKind::InvalidArguments,
+            "file.pack with {bad} must be a typed argument refusal, got {err:?}"
+        );
+    }
+    assert!(
+        panel.jobs().is_empty(),
+        "a refused pack must not have queued work: {:?}",
+        panel.jobs()
+    );
+    assert_eq!(
+        names(&panel.vfs, RIGHT),
+        set(&["delta.dat"]),
+        "and nothing landed in the other pane either"
+    );
+}
+
 /// Desktop create-file submits under `ConflictPolicy::Fail`: an occupied name
 /// ends the job with errors and leaves the occupant untouched — never parks
 /// on `AwaitingDecision` the way Ask would.
@@ -837,6 +958,7 @@ fn no_file_operation_command_lacks_an_implementation() {
         "file.move",
         "file.rename",
         "file.mkdir",
+        "file.pack",
         "file.create",
         "file.delete_permanent",
         "file.trash",
@@ -852,7 +974,13 @@ fn no_file_operation_command_lacks_an_implementation() {
         // and the next command must not inherit the last one's leftovers.
         let mut panel = Panel::open();
         panel.focus(PaneSide::Left, "alpha.txt");
-        let name = format!("made-by-{}", id.replace('.', "-"));
+        // Pack destinations need a packable extension; other NameArgs commands
+        // accept any name. Keep the id in the stem so collisions stay unique.
+        let name = if id.as_str() == "file.pack" {
+            format!("made-by-{}.zip", id.replace('.', "-"))
+        } else {
+            format!("made-by-{}", id.replace('.', "-"))
+        };
 
         if let Err(err) = dispatch_with_registered_args(&mut panel, id, &name) {
             panic!(
@@ -964,6 +1092,7 @@ fn a_dispatch_with_nothing_chosen_is_refused_and_queues_nothing() {
         ("file.delete_permanent", Value::Null),
         ("file.trash", Value::Null),
         ("file.rename", json!({ "name": "whatever" })),
+        ("file.pack", json!({ "name": "bundle.zip" })),
     ] {
         let err = panel
             .exec(id, args)

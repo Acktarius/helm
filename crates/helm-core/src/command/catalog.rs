@@ -326,6 +326,12 @@ pub fn phase2a_commands() -> Vec<CommandMeta> {
             Some("F7"),
         ),
         CommandMeta::new::<NameArgs>(
+            CommandId::new("file.pack"),
+            "Pack to Other Pane",
+            Category::File,
+            Some("Alt+F5"),
+        ),
+        CommandMeta::new::<NameArgs>(
             CommandId::new("file.create"),
             "New File",
             Category::File,
@@ -434,6 +440,7 @@ mod tests {
             "file.move",
             "file.rename",
             "file.mkdir",
+            "file.pack",
             "file.create",
             "file.delete_permanent",
             "file.trash",
@@ -468,6 +475,26 @@ mod tests {
         assert!(
             rendered.contains("\"name\""),
             "file.create's schema must mention its `name` field, got {rendered}"
+        );
+    }
+
+    /// archive-pack / command-registry: `file.pack` is discoverable with NameArgs.
+    #[test]
+    fn file_pack_is_enumerable_with_name_args_schema() {
+        let registry = build_registry();
+        let meta = registry
+            .enumerate()
+            .into_iter()
+            .find(|m| m.id.as_str() == "file.pack")
+            .expect("file.pack must be in the catalog");
+        assert_eq!(meta.title, "Pack to Other Pane");
+        assert_eq!(meta.category, Category::File);
+        assert_eq!(meta.default_binding, Some("Alt+F5"));
+        let name_args_schema =
+            schemars::gen::SchemaGenerator::default().into_root_schema_for::<NameArgs>();
+        assert_eq!(
+            meta.args_schema, name_args_schema,
+            "file.pack must require a NameArgs name field"
         );
     }
 

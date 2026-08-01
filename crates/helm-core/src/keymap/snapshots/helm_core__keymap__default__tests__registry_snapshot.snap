@@ -1,5 +1,6 @@
 ---
 source: crates/helm-core/src/keymap/default.rs
+assertion_line: 307
 expression: rendered
 ---
 [
@@ -187,6 +188,26 @@ expression: rendered
     },
     "bindings": [
       "F6"
+    ]
+  },
+  {
+    "id": "file.pack",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "A single name — the new name for a rename, or the name of a directory to create.\n\nA *name*, deliberately not a path: `Shift+F6` renames in place and `F7` creates a directory beside the cursor, both relative to the tab the command was dispatched against. Accepting a path would let a keystroke write anywhere on the disk.",
+      "properties": {
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "NameArgs",
+      "type": "object"
+    },
+    "bindings": [
+      "Alt+F5"
     ]
   },
   {

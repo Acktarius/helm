@@ -1,12 +1,12 @@
-//! `helm-cli workspace` driving the five `file.*` commands — the keystroke
-//! path, end to end, from a shell (FINDING-11).
+//! `helm-cli workspace` driving the `file.*` commands — the keystroke path,
+//! end to end, from a shell (FINDING-11).
 //!
 //! `tests/queue_ops.rs` drives the *queue* subcommands, which carry their
 //! sources and destination as arguments. Nothing here does. Every path below is
 //! chosen by the handler out of pane state — the selection, the cursor, where
 //! the other pane is standing — from a script that never names a file to the
 //! operation at all. That is the half `helm-cli copy a b` cannot reach, and it
-//! is the half a user actually presses `F5` for.
+//! is the half a user actually presses `F5` / `Alt+F5` for.
 //!
 //! Asserted on the real filesystem afterwards (P2's "assert the domain side
 //! effect, not that a string printed"): the process exiting 0 proves only that
@@ -20,6 +20,9 @@ use std::fs;
 use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
+use std::sync::Arc;
+
+use helm_vfs::{ListOptions, LocalProvider, VPath, VfsProvider, ZipArchiveProvider};
 
 fn helm_cli() -> Command {
     Command::new(env!("CARGO_BIN_EXE_helm-cli"))
@@ -199,6 +202,63 @@ fn shift_f6_renames_the_cursor_entry_inside_the_active_pane() {
     assert!(
         names(&dir.path().join("outbox")).is_empty(),
         "a rename in place never reaches the other pane"
+    );
+}
+
+/// `Alt+F5`: the selection, packed into one archive named by the argument,
+/// written into the directory the other pane is standing in.
+///
+/// Destination pane + archive members are the whole test. A handler that
+/// packed into the active pane, or that copied instead of packing, would
+/// still exit 0.
+#[test]
+fn alt_f5_packs_the_selection_into_the_other_panes_directory() {
+    let dir = two_directories();
+    run_ok(
+        dir.path(),
+        &format!(
+            "{PANES_APART}\
+             exec select.pattern {{\"pattern\":\"*.txt\"}}\n\
+             exec file.pack {{\"name\":\"bundle.zip\"}}\n"
+        ),
+    );
+
+    assert_eq!(
+        names(&dir.path().join("outbox")),
+        set(&["bundle.zip"]),
+        "exactly one archive named by the argument must land in the other pane"
+    );
+    assert_eq!(
+        names(&dir.path().join("inbox")),
+        set(&["alpha.txt", "beta.txt", "gamma.log"]),
+        "a pack leaves its sources where they were"
+    );
+
+    let archive = dir.path().join("outbox").join("bundle.zip");
+    let parent = Arc::new(LocalProvider::new(
+        archive
+            .parent()
+            .expect("archive has a parent")
+            .to_path_buf(),
+    ));
+    let zip = ZipArchiveProvider::new(
+        Arc::clone(&parent) as Arc<dyn VfsProvider + Send + Sync>,
+        VPath::parse("/bundle.zip").expect("archive vpath"),
+    );
+    let mut members: Vec<String> = zip
+        .list(&VPath::parse("/").expect("root"), ListOptions::default())
+        .expect("list archive root")
+        .map(|entry| entry.expect("entry").name.display())
+        .collect();
+    members.sort();
+    assert_eq!(members, vec!["alpha.txt".to_owned(), "beta.txt".to_owned()]);
+    assert_eq!(
+        zip.read(&VPath::parse("/alpha.txt").expect("alpha"))
+            .expect("open alpha")
+            .read_to_end()
+            .expect("drain alpha"),
+        b"alpha",
+        "and the member bytes arrived, not just the names"
     );
 }
 

@@ -313,6 +313,7 @@ mod tests {
         let keymap = default_keymap().expect("load");
         for (chord, id) in [
             ("F5", "file.copy"),
+            ("Alt+F5", "file.pack"),
             ("F6", "file.move"),
             ("Shift+F6", "file.rename"),
             ("F7", "file.mkdir"),

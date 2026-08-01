@@ -21,7 +21,8 @@
 //! rather than in the block below because each one turns pane state into a
 //! list of paths before it submits: `file.copy`, `file.move`,
 //! `file.rename`, `file.mkdir`, `file.create`, `file.trash`,
-//! `file.delete_permanent` — 7 ids.
+//! `file.delete_permanent` — 7 ids. Phase 4 adds `file.pack` (NameArgs;
+//! selection-or-cursor → other-pane archive path).
 //! Phase 3B adds `queue.resume_recovered` beside them (job-id arg, unbound).
 //!
 //! # Deliberately left unwired (fail closed)
@@ -31,9 +32,9 @@
 //!   stub-with-success this project's runtime-integrity rule forbids.
 //! - `palette.open` — the command palette itself is a frontend concern.
 //!
-//! 30 + 7 file + 1 queue-control wired + 3 explicitly deferred above
+//! 30 + 8 file + 1 queue-control wired + 3 explicitly deferred above
 //! (`drive_menu` + `history_list` + `palette.open`) accounts
-//! for all 41 catalog entries.
+//! for all 42 catalog entries.
 //!
 //! # `view.sort`'s direction (Task 5.10 follow-up)
 //! [`crate::SortArgs::direction`] is `Option`-al: an explicit direction is
@@ -133,6 +134,18 @@ fn attach_file_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
             let mut path = ws.active_tab_path();
             path.push(VfsName::from(args.name.as_str()));
             ws.submit_job(helm_ops::JobRequest::Mkdir { path })
+        },
+    )?;
+    registry.attach_handler::<NameArgs, _>(
+        CommandId::new("file.pack"),
+        |ws, args: NameArgs| {
+            let sources = ws.chosen_paths()?;
+            let mut destination = ws.other_pane_path();
+            destination.push(VfsName::from(args.name.as_str()));
+            ws.submit_job(helm_ops::JobRequest::Pack {
+                sources,
+                destination,
+            })
         },
     )?;
     registry.attach_handler::<NameArgs, _>(
