@@ -24,17 +24,20 @@
 //! `file.delete_permanent` — 7 ids. Phase 4 adds `file.pack` (NameArgs;
 //! selection-or-cursor → other-pane archive path).
 //! Phase 3B adds `queue.resume_recovered` beside them (job-id arg, unbound).
+//! Phase 5 adds `locations.list` / `locations.open` (drive-menu product path).
 //!
 //! # Deliberately left unwired (fail closed)
-//! - `panel.drive_menu` / `nav.history_list` — both surface a menu, a
-//!   frontend concern; there is no meaningful core-side action to wire yet,
-//!   and inventing one just to make a dispatch succeed would be exactly the
-//!   stub-with-success this project's runtime-integrity rule forbids.
+//! - `panel.drive_menu` — Alt+F1/F2 chord placeholder. Drive selection's
+//!   product contract is `locations.list` + `locations.open` (frontend
+//!   renders the menu). Leaving `panel.drive_menu` unwired is intentional
+//!   until a UI shell forwards that chord; it must not be the only
+//!   documented drive-selection path.
+//! - `nav.history_list` — surfaces a menu, a frontend concern.
 //! - `palette.open` — the command palette itself is a frontend concern.
 //!
-//! 30 + 8 file + 1 queue-control wired + 3 explicitly deferred above
-//! (`drive_menu` + `history_list` + `palette.open`) accounts
-//! for all 42 catalog entries.
+//! 30 + 8 file + 1 queue-control + 2 locations wired + 3 explicitly deferred
+//! above (`drive_menu` + `history_list` + `palette.open`) accounts for the
+//! catalog.
 //!
 //! # `view.sort`'s direction (Task 5.10 follow-up)
 //! [`crate::SortArgs::direction`] is `Option`-al: an explicit direction is
@@ -56,8 +59,8 @@
 use helm_vfs::{VPath, VfsName};
 
 use crate::command::{
-    phase2a_commands, CommandId, CursorToArgs, HotlistTargetArgs, JobIdArgs, NameArgs, NoArgs,
-    PageArgs, PaneArgs, PatternArgs, Registry, SortArgs,
+    phase2a_commands, CommandId, CursorToArgs, HotlistTargetArgs, JobIdArgs, LocationsListArgs,
+    LocationsOpenArgs, NameArgs, NoArgs, PageArgs, PaneArgs, PatternArgs, Registry, SortArgs,
 };
 use crate::error::{CoreError, Result};
 
@@ -260,6 +263,18 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
     })?;
     registry
         .attach_handler::<NoArgs, _>(CommandId::new("select.all"), |ws, NoArgs| ws.select_all())?;
+
+    registry.attach_handler::<LocationsListArgs, _>(
+        CommandId::new("locations.list"),
+        |ws, args: LocationsListArgs| {
+            let _ = ws.list_locations(args.refresh);
+            Ok(())
+        },
+    )?;
+    registry.attach_handler::<LocationsOpenArgs, _>(
+        CommandId::new("locations.open"),
+        |ws, args: LocationsOpenArgs| ws.open_location(&args.id, args.pane),
+    )?;
 
     Ok(())
 }
@@ -766,24 +781,56 @@ mod tests {
         );
     }
 
-    /// Every command id this group does NOT implement must keep failing
-    /// closed — the group brief's hard requirement: no handler may be
-    /// attached "to make a test pass" for a command this group doesn't own.
+    /// Frontend-only menu/palette ids remain fail-closed. Drive *selection*
+    /// itself is no longer permanently CommandNotWired-only: use
+    /// `locations.list` / `locations.open` (see locations module tests).
+    /// `panel.drive_menu` stays unwired as the Alt+F1/F2 chord placeholder
+    /// until a UI shell forwards it onto those commands.
     #[test]
-    fn unimplemented_command_ids_still_fail_closed_with_command_not_wired() {
+    fn frontend_menu_placeholders_still_fail_closed_with_command_not_wired() {
         let registry = build_registry().expect("registry must build");
         let vfs = FakeVfs::builder().dir("/a").build();
         let mut ws = workspace(vfs, "/a", "/a");
 
         for id in ["panel.drive_menu", "nav.history_list", "palette.open"] {
+            let args = if id == "panel.drive_menu" {
+                json!({"pane": "left"})
+            } else {
+                serde_json::Value::Null
+            };
             let err = registry
-                .dispatch(&mut ws, id, serde_json::Value::Null)
+                .dispatch(&mut ws, id, args)
                 .expect_err(&format!("`{id}` must fail closed, not silently succeed"));
             assert!(
                 matches!(&err, CoreError::CommandNotWired(unwired) if unwired == id),
                 "`{id}` must fail closed with CommandNotWired, got {err:?}"
             );
         }
+    }
+
+    /// Drive selection product path must be wired — the Phase 5 contract
+    /// that retires "drive menu is permanently CommandNotWired-only".
+    #[test]
+    fn locations_open_is_not_permanently_command_not_wired() {
+        let registry = build_registry().expect("registry must build");
+        assert!(
+            registry
+                .enumerate()
+                .iter()
+                .any(|m| m.id.as_str() == "locations.open"),
+            "locations.open must be registered"
+        );
+        // A missing-id dispatch must be InvalidArguments (handler attached),
+        // never CommandNotWired.
+        let vfs = FakeVfs::builder().dir("/a").build();
+        let mut ws = workspace(vfs, "/a", "/a");
+        let err = registry
+            .dispatch(&mut ws, "locations.open", json!({"pane": "left"}))
+            .expect_err("missing id must fail args validation");
+        assert!(
+            matches!(&err, CoreError::InvalidArguments { id, .. } if id == "locations.open"),
+            "locations.open must be wired (InvalidArguments), got {err:?}"
+        );
     }
 
     /// `select.toggle` through the registry must really toggle the cursor

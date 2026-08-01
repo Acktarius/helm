@@ -115,6 +115,10 @@ pub enum CoreError {
     /// `hotlist.add` (or added under a different label).
     #[error("no hotlist entry named `{0}`")]
     UnknownHotlistEntry(String),
+    /// `locations.open` named an id that is not in the current locations
+    /// registry (drive cache mapping). The pane path is left unchanged.
+    #[error("no location is registered under id `{0}`")]
+    UnknownLocation(String),
     /// Group 5 follow-up (cursor movement): `cursor.to` named a row index
     /// that isn't in the active tab's active view right now — rejected
     /// rather than silently clamped, per the workspace-session spec's
@@ -256,6 +260,11 @@ fn classify(err: &CoreError) -> (helm_api::ApiErrorKind, Option<String>, Option<
             Some(name.clone()),
             Some("add the entry with hotlist.add first"),
         ),
+        CoreError::UnknownLocation(id) => (
+            Kind::UnknownLocation,
+            Some(id.clone()),
+            Some("re-run locations.list and pick a current id"),
+        ),
         CoreError::CursorIndexOutOfRange { index, .. } => (
             Kind::CursorIndexOutOfRange,
             Some(index.to_string()),
@@ -373,6 +382,7 @@ mod tests {
                 count: 1,
             },
             CoreError::UnknownHotlistEntry("x".into()),
+            CoreError::UnknownLocation("x".into()),
             CoreError::CursorIndexOutOfRange { index: 1, total: 1 },
             CoreError::NoWorkspace,
         ];

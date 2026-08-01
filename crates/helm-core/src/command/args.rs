@@ -288,3 +288,22 @@ pub struct JobIdArgs {
     /// The job to act on.
     pub job: helm_api::JobId,
 }
+
+/// Optional refresh flag for `locations.list`.
+///
+/// Omitted / false reuses the drive cache; `true` re-probes before listing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LocationsListArgs {
+    /// When true, force a fresh platform probe before listing.
+    #[serde(default)]
+    pub refresh: bool,
+}
+
+/// Target location + pane for `locations.open`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LocationsOpenArgs {
+    /// Stable location id from `locations.list`.
+    pub id: String,
+    /// Pane whose active tab should navigate to the location root.
+    pub pane: PaneSide,
+}

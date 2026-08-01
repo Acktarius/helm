@@ -1,5 +1,6 @@
 ---
 source: crates/helm-api/src/lib.rs
+assertion_line: 1838
 expression: rendered
 ---
 {
@@ -214,6 +215,13 @@ expression: rendered
           "type": "string",
           "enum": [
             "UnknownHotlistEntry"
+          ]
+        },
+        {
+          "description": "`locations.open` named an id not in the current locations registry.",
+          "type": "string",
+          "enum": [
+            "UnknownLocation"
           ]
         },
         {

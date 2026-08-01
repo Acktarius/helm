@@ -26,11 +26,14 @@
 //! - [`commands`] — [`commands::build_registry`]: wires the navigation/
 //!   lifecycle/hotlist/filter/selection methods above onto
 //!   [`crate::phase2a_commands`]'s ids (Task 5.4's registry half).
+//! - [`locations`] — OS drive Locations registry (`locations.list` /
+//!   `locations.open`) fed by an injectable [`helm_platform::drives::DriveCache`].
 //!
 //! # What this module deliberately does not implement
-//! - `panel.drive_menu` / `nav.history_list` — both surface a menu, a
-//!   frontend concern with no core-side action to wire yet; see
-//!   [`commands`]'s module docs.
+//! - `panel.drive_menu` / `nav.history_list` — both surface a menu. Drive
+//!   selection's product path is `locations.list` + `locations.open`
+//!   (frontend-rendered); `panel.drive_menu` remains a chord placeholder
+//!   that fails closed until a UI shell wires Alt+F1/F2 to those commands.
 //! - `palette.open` — the command palette itself is a frontend concern.
 
 mod cursor;
@@ -38,6 +41,7 @@ mod events;
 mod history;
 mod hotlist;
 mod lifecycle;
+mod locations;
 mod navigation;
 mod pane;
 mod selection;
@@ -54,6 +58,7 @@ pub use tab::{Tab, TabId};
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use helm_platform::drives::DriveCache;
 use helm_vfs::{MountTable, MountedProvider, VPath};
 
 use crate::clock::{Clock, SystemClock};
@@ -143,6 +148,10 @@ pub struct Workspace {
     /// [`Self::new_with_clock`] lets a caller (tests wanting deterministic
     /// watch-debounce timing) supply their own.
     clock: Arc<dyn Clock>,
+    /// Platform drive / mount enumeration cache behind `locations.*`.
+    /// Production uses [`DriveCache::native`]; tests inject a fake probe via
+    /// [`Self::new_with_drives`].
+    drives: DriveCache,
 }
 
 impl std::fmt::Debug for Workspace {
@@ -187,6 +196,41 @@ impl Workspace {
         right_path: VPath,
         clock: Arc<dyn Clock>,
     ) -> Result<Self> {
+        Self::new_with_clock_and_drives(mounts, left_path, right_path, clock, DriveCache::native())
+    }
+
+    /// Like [`Self::new`], but with an injectable [`DriveCache`] for
+    /// `locations.list` / `locations.open` (tests substitute a fake
+    /// [`helm_platform::drives::DriveProbe`]).
+    ///
+    /// # Errors
+    /// Same as [`Self::new`].
+    pub fn new_with_drives(
+        mounts: MountTable,
+        left_path: VPath,
+        right_path: VPath,
+        drives: DriveCache,
+    ) -> Result<Self> {
+        Self::new_with_clock_and_drives(
+            mounts,
+            left_path,
+            right_path,
+            Arc::new(SystemClock),
+            drives,
+        )
+    }
+
+    /// Full constructor: explicit clock and drive cache.
+    ///
+    /// # Errors
+    /// Same as [`Self::new`].
+    pub fn new_with_clock_and_drives(
+        mounts: MountTable,
+        left_path: VPath,
+        right_path: VPath,
+        clock: Arc<dyn Clock>,
+        drives: DriveCache,
+    ) -> Result<Self> {
         let mounts = MountedProvider::new(mounts);
         let bus = EventBus::new();
         let mut next_tab_id = 0u64;
@@ -213,6 +257,7 @@ impl Workspace {
             next_tab_id,
             size_jobs: HashMap::new(),
             clock,
+            drives,
         })
     }
 

@@ -47,8 +47,8 @@
 //! inside that popup rather than via its own top-level chord.
 
 use super::args::{
-    CursorToArgs, HotlistTargetArgs, JobIdArgs, NameArgs, NoArgs, PageArgs, PaneArgs, PatternArgs,
-    SortArgs,
+    CursorToArgs, HotlistTargetArgs, JobIdArgs, LocationsListArgs, LocationsOpenArgs, NameArgs,
+    NoArgs, PageArgs, PaneArgs, PatternArgs, SortArgs,
 };
 use super::meta::{Category, CommandId, CommandMeta};
 
@@ -359,6 +359,23 @@ pub fn phase2a_commands() -> Vec<CommandMeta> {
             Category::File,
             None,
         ),
+        // --- Locations (Phase 5 Tier 1) ---------------------------------
+        // Product path for Alt+F1/F2 drive selection: list mounts, then open
+        // one into a pane. Frontends render the menu; `panel.drive_menu`
+        // remains the keymap chord id and stays unwired until a shell maps
+        // it onto these commands.
+        CommandMeta::new::<LocationsListArgs>(
+            CommandId::new("locations.list"),
+            "List Locations",
+            Category::Navigation,
+            None,
+        ),
+        CommandMeta::new::<LocationsOpenArgs>(
+            CommandId::new("locations.open"),
+            "Open Location",
+            Category::Navigation,
+            None,
+        ),
     ]
 }
 
@@ -415,6 +432,8 @@ mod tests {
             "select.pattern_deselect",
             "select.invert",
             "select.all",
+            "locations.list",
+            "locations.open",
         ] {
             assert!(
                 ids.contains(expected),
@@ -665,5 +684,37 @@ mod tests {
             .find(|m| m.id.as_str() == "queue.resume_recovered")
             .expect("queue.resume_recovered missing from the catalog");
         assert_eq!(meta.default_binding, None);
+    }
+
+    /// Phase 5: `locations.list` / `locations.open` are discoverable with
+    /// their argument schemas (optional refresh; required id + pane).
+    #[test]
+    fn locations_commands_are_enumerable_with_expected_schemas() {
+        let registry = build_registry();
+        let enumerated = registry.enumerate();
+
+        let list = enumerated
+            .iter()
+            .find(|m| m.id.as_str() == "locations.list")
+            .expect("locations.list missing");
+        assert_eq!(list.category, Category::Navigation);
+        assert_eq!(
+            list.args_schema,
+            schemars::gen::SchemaGenerator::default().into_root_schema_for::<LocationsListArgs>()
+        );
+
+        let open = enumerated
+            .iter()
+            .find(|m| m.id.as_str() == "locations.open")
+            .expect("locations.open missing");
+        assert_eq!(open.category, Category::Navigation);
+        let open_schema =
+            schemars::gen::SchemaGenerator::default().into_root_schema_for::<LocationsOpenArgs>();
+        assert_eq!(open.args_schema, open_schema);
+        let rendered = serde_json::to_string(&open.args_schema).expect("schema serializes");
+        assert!(
+            rendered.contains("\"id\"") && rendered.contains("\"pane\""),
+            "locations.open schema must name id and pane, got {rendered}"
+        );
     }
 }

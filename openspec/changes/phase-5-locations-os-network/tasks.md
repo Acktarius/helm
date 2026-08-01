@@ -8,10 +8,10 @@
 
 ## 2. Core Locations + commands
 
-- [ ] 2.1 `Location` type + registry mapping from DriveSnapshot; stable ids
-- [ ] 2.2 Register + implement `locations.list` (optional refresh) and `locations.open`
-- [ ] 2.3 Wire workspace DriveCache/native inject for tests; unknown-id refuse
-- [ ] 2.4 Resolve `panel.drive_menu` fail-closed vs locations.* contract (tests/docs)
+- [x] 2.1 `Location` type + registry mapping from DriveSnapshot; stable ids
+- [x] 2.2 Register + implement `locations.list` (optional refresh) and `locations.open`
+- [x] 2.3 Wire workspace DriveCache/native inject for tests; unknown-id refuse
+- [x] 2.4 Resolve `panel.drive_menu` fail-closed vs locations.* contract (tests/docs)
 
 ## 3. CLI + docs + product loop
 

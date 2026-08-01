@@ -864,6 +864,8 @@ pub enum ApiErrorKind {
     TabIndexOutOfRange,
     /// `hotlist.go` named an entry that was never added.
     UnknownHotlistEntry,
+    /// `locations.open` named an id not in the current locations registry.
+    UnknownLocation,
     /// `cursor.to` named a row index outside the active view.
     CursorIndexOutOfRange,
     /// A workspace-scoped query (`Query::ListWindow`/`Workspace`/`Hotlist`)

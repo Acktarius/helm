@@ -13,6 +13,7 @@ unrar = ["helm-vfs/unrar"]
 helm-api = { path = "../helm-api" }
 helm-vfs = { path = "../helm-vfs" }
 helm-ops = { path = "../helm-ops" }
+helm-platform = { path = "../helm-platform" }
 thiserror = { workspace = true }
 # Task 3.1: command argument schemas (`command::CommandMeta::args_schema`)
 # are generated via `schemars`, exactly like `helm-api`'s wire types — see
@@ -27,7 +28,6 @@ toml = "0.8"
 
 [dev-dependencies]
 helm-testkit = { path = "../helm-testkit" }
-helm-platform = { path = "../helm-platform" }
 proptest = "1.6"
 criterion = "0.5"
 tempfile = "3"
