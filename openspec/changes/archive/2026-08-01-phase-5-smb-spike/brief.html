@@ -1,0 +1,56 @@
+<!-- forge-brief-specs-hash:2187614577190b71 -->
+<!-- forge-brief-specs-hash:PLACEHOLDER -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Brief — phase-5-smb-spike</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 48rem; margin: 2rem auto; padding: 0 1rem; line-height: 1.45; color: #111; }
+    h1 { font-size: 1.35rem; }
+    h2 { font-size: 1.1rem; margin-top: 1.5rem; }
+    .stamp { color: #066; font-weight: 600; }
+    code { font-size: 0.9em; }
+    ul { padding-left: 1.2rem; }
+  </style>
+</head>
+<body>
+  <p class="stamp">APPROVED (user: autonomous Phase 5 slice 3a/3b; approvals waived)</p>
+  <h1>Phase 5 R1 — SMB viability spike → assisted OS mount</h1>
+
+  <h2>TL;DR</h2>
+  <p>
+    After this change, Helm’s MVP “browse a NAS” path is explicit: mount the
+    share with the OS, then open it as a <code>kind=network</code> Location.
+    No in-app SMB client and no GPL/libsmbclient in the default build. An ADR
+    records why; docs and a thin CLI verify finish the product loop.
+  </p>
+
+  <h2>What you'll get</h2>
+  <ul>
+    <li>Spike notes under <code>spikes/smb-viability/</code> + ADR-0038</li>
+    <li>MVP-PLAN Tier 3 marked as assisted OS mount (in-app SMB deferred)</li>
+    <li><code>helm-cli drives --kind network [--require-network]</code></li>
+    <li>Assisted-mount recipes in <code>docs/running-helm.md</code></li>
+    <li>Fixture-backed e2e for network Location list→open</li>
+  </ul>
+
+  <h2>How it works</h2>
+  <pre>
+  OS mounts SMB/NFS  →  DriveCache (Network)  →  LocationKind::Network
+         →  locations.open  →  LocalProvider listing (deadlines already shipped)
+  </pre>
+  <p>
+    Pure-Rust crates (<code>smb</code>, <code>smb2</code>) are not clearly
+    production-ready; <code>pavao</code> pulls libsmbclient. Spike chose
+    assisted mount quickly rather than shipping a fragile provider.
+  </p>
+
+  <h2>Out of scope</h2>
+  <ul>
+    <li>In-app <code>SmbProvider</code> / wire SMB</li>
+    <li>mDNS discovery, connection-manager UI</li>
+    <li>GPL-linked SMB in default builds</li>
+  </ul>
+</body>
+</html>

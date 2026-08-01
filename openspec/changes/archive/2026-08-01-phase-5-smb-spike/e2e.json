@@ -1,0 +1,24 @@
+{
+  "change": "phase-5-smb-spike",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "cli-drives-kind-unit",
+      "cmd": "cargo test -p helm-cli --test drives_kind -- --nocapture 2>&1 | tee /tmp/e2e-smb-drives.txt; rg -q 'test result: ok' /tmp/e2e-smb-drives.txt && ! rg -q 'FAILED' /tmp/e2e-smb-drives.txt && echo DRIVES_KIND_OK",
+      "expect": "DRIVES_KIND_OK",
+      "timeoutMs": 300000
+    },
+    {
+      "name": "cli-workspace-network-locations",
+      "cmd": "cargo test -p helm-cli --test workspace_locations -- --nocapture 2>&1 | tee /tmp/e2e-smb-locations.txt; rg -q 'test result: ok' /tmp/e2e-smb-locations.txt && ! rg -q 'FAILED' /tmp/e2e-smb-locations.txt && echo NETWORK_LOCATIONS_OK",
+      "expect": "NETWORK_LOCATIONS_OK",
+      "timeoutMs": 300000
+    },
+    {
+      "name": "cli-assisted-network-loop",
+      "cmd": "bash openspec/changes/phase-5-smb-spike/scripts/e2e-assisted-network.sh",
+      "expect": "ASSISTED_NETWORK_E2E_OK",
+      "timeoutMs": 600000
+    }
+  ]
+}
