@@ -1,0 +1,24 @@
+{
+  "change": "phase-5-network-listing-budgets",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "listing-deadlines (policy + non-blocking open)",
+      "library": "helm-core ListingSession worker + Clock",
+      "runtimeOwner": "ListingSession::open / enumeration worker",
+      "writes": "session phase/error; partial table on abort",
+      "reads": "VfsProvider::list / ListingStream",
+      "uiConsumer": "API phase fields; desktop/TUI spinner later",
+      "evidence": "TestClock + FakeVfs hang tests; e2e"
+    },
+    {
+      "capability": "frontend-api enumeration phase",
+      "library": "helm-api WindowResult / events",
+      "runtimeOwner": "ListWindow / Workspace queries",
+      "writes": "N/A",
+      "reads": "ListingSession phase",
+      "uiConsumer": "helm-cli / frontends",
+      "evidence": "API snapshot + query tests"
+    }
+  ]
+}

@@ -1,0 +1,77 @@
+<!-- forge-brief-specs-hash:0ee4811af5baac81 -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Helm — Phase 5 listing deadlines</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 48rem; margin: 2rem auto; line-height: 1.5; padding: 0 1rem; color: #111; }
+    h1 { font-size: 1.4rem; }
+    h2 { font-size: 1.1rem; margin-top: 1.6rem; }
+    code { background: #f4f4f4; padding: 0.1em 0.35em; border-radius: 3px; }
+    ul { padding-left: 1.2rem; }
+    .meta { color: #555; font-size: 0.9rem; }
+    pre.mermaid { background: #fafafa; padding: 1rem; overflow-x: auto; border: 1px solid #eee; }
+  </style>
+</head>
+<body>
+  <p class="meta">Change <code>phase-5-network-listing-budgets</code> · Tier 1 follow-up · pace standard</p>
+  <h1>Slow-mount listing deadlines</h1>
+
+  <h2>TL;DR</h2>
+  <p>
+    After this change, opening a hung network folder cannot freeze Helm’s listing path:
+    sessions get slow/timeout signals on an injected clock, and window queries stay responsive.
+    SFTP still comes later.
+  </p>
+
+  <h2>What you'll get</h2>
+  <ul>
+    <li>Open returns even if the provider’s <code>list</code> hangs</li>
+    <li>Slow phase (~50 ms policy) then first-batch timeout (~200 ms policy) under test clock</li>
+    <li>Hard abort that keeps any rows that already landed</li>
+    <li>API-visible enumeration phase for spinners/errors</li>
+  </ul>
+
+  <h2>How it works</h2>
+  <p>
+    The listing worker owns <code>list</code> + stream pulls and checks a clock between waits.
+    Frontends read phase from queries/events; CI proves behavior with FakeVfs delays, not real NAS timing.
+  </p>
+  <pre class="mermaid">
+flowchart LR
+  Open[open session] --> Worker[Worker: list + stream]
+  Worker --> Slow[Slow phase]
+  Slow --> Batch[First batch or timeout]
+  Batch --> Query[query_window never blocks]
+  </pre>
+
+  <h2>What changes for you</h2>
+  <ul>
+    <li>Hung mounts fail closed with a typed timeout instead of wedging navigation</li>
+    <li>UI can show a spinner from the slow phase without guessing</li>
+  </ul>
+
+  <h2>Risks and open questions</h2>
+  <ul>
+    <li><code>open</code> may stop returning sync <code>NotFound</code> in some paths — errors become session Failed</li>
+    <li>Hard deadline length is a product knob; defaults should be reviewed in the brief</li>
+  </ul>
+
+  <h2>Out of scope</h2>
+  <ul>
+    <li>SFTP / SMB client / mDNS / keychain</li>
+    <li>Wall-clock CI gates for 50/200 ms</li>
+  </ul>
+
+  <h2>Work overview</h2>
+  <ul>
+    <li>Session deadlines + non-blocking open — 4 tasks</li>
+    <li>API + faults + docs — 3 tasks</li>
+    <li>Product loop — 2 tasks</li>
+  </ul>
+
+  <script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+  <script>mermaid.initialize({ startOnLoad: true });</script>
+</body>
+</html>

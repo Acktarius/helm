@@ -19,7 +19,8 @@ path. SFTP/SMB clients come later; OS-mounted network volumes must show up now.
 - Core owns a `Location` registry (stable id from normalized root) mapped from
   DriveCache; product commands are `locations.list` / `locations.open`.
 - All OS roots still use LocalProvider; no remote VFS provider in this slice.
-- Listing deadlines / SFTP / in-app SMB / mDNS / keychain remain deferred.
+- SFTP / in-app SMB / mDNS / keychain remain deferred. Listing deadlines:
+  ADR-0033.
 
 ## Alternatives considered
 
@@ -34,7 +35,8 @@ path. SFTP/SMB clients come later; OS-mounted network volumes must show up now.
 - Remotes later plug into the same Location shape.
 
 ### Negative
-- Opening a hung network root can still block listing (budgets deferred).
+- Hung `metadata`/`stat` on navigate can still block (listing `list` hang is
+  covered by ADR-0033).
 - `panel.drive_menu` remains a chord placeholder; UI uses `locations.*`.
 
 ### Neutral
