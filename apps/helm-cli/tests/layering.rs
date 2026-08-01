@@ -116,6 +116,10 @@ const ALLOWED: &[(&str, &str)] = &[
     // what `write` published, at the same layer, so a shell test of the
     // provider's streaming contract does not have to trust a second path.
     ("lib.rs::run_read", CALLS),
+    // Product-loop fixture host: starts an embedded SFTP FixtureServer and
+    // keeps it alive for e2e (browse/transfer). Resolves fixture types from
+    // `helm_vfs::sftp_fixture` only — never drives a live panel provider.
+    ("lib.rs::run_sftp_fixture", HANDS_ON),
     // The narrowed exception, half two: `helm-cli write` streams stdin into a
     // file to exercise the provider's write contract — atomic publish,
     // abandonment mid-stream (`--fail-after-bytes`). Not an operation the

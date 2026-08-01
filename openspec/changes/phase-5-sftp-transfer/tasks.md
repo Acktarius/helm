@@ -12,6 +12,6 @@
 
 ## 3. CLI e2e + docs
 
-- [ ] 3.1 helm-cli e2e script: fixture → connect → dual-pane → `file.copy` both directions → assert markers
-- [ ] 3.2 Docs: MVP-PLAN Tier 2 transfer status; running-helm local↔SFTP copy note
-- [ ] 3.3 Product-loop acceptance: green `forge e2e run`
+- [x] 3.1 helm-cli e2e script: fixture → connect → dual-pane → `file.copy` both directions → assert markers
+- [x] 3.2 Docs: MVP-PLAN Tier 2 transfer status; running-helm local↔SFTP copy note
+- [x] 3.3 Product-loop acceptance: green `forge e2e run`

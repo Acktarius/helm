@@ -322,9 +322,16 @@ In-app SFTP connections are **Locations** with `kind=remote` (mount roots under
    - `exec locations.open {"id":"loc:sftp:…","pane":"left"}`
    - `query window left` — remote marker file names appear in the listing
 
-Write/transfer/watch and OS keychain/TOFU are follow-ups; this slice is browse/read only.
+**Local↔SFTP copy:** keep one pane on the local `--root` and open the remote
+Location on the other (`locations.open` with `"pane":"right"`). Select (or
+cursor) a file on the active pane, then `exec file.copy` — same as any dual-pane
+F5; the session settles the op-queue job before the next directive. Switch +
+`nav.refresh` + `query window` to assert the other side. Product loop:
+`openspec/changes/phase-5-sftp-transfer/scripts/e2e-sftp-transfer.sh`.
 
-Status: **shipped** (provider + connect/open + fixture e2e).
+Watch and OS keychain/TOFU remain follow-ups.
+
+Status: **shipped** (provider + connect/open + write/transfer via op queue + fixture e2e).
 
 ### Listing budgets / slow mounts (Phase 5 Tier 1)
 

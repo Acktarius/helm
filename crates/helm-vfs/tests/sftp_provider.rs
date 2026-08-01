@@ -54,7 +54,9 @@ fn sftp_write_in_flight_is_invisible_at_final_name() {
     );
 
     handle.finish().expect("finish");
-    let mut reader = provider.read(&vp("/pending.bin")).expect("read after finish");
+    let mut reader = provider
+        .read(&vp("/pending.bin"))
+        .expect("read after finish");
     assert_eq!(reader.read_to_end().expect("bytes"), payload);
 }
 
@@ -136,7 +138,11 @@ fn sftp_discard_incomplete_removes_orphaned_staging() {
         .map(|e| e.expect("entry").file_name().to_string_lossy().into_owned())
         .filter(|name| !before.contains(name))
         .collect();
-    assert_eq!(orphans.len(), 1, "expected one staging orphan, got {orphans:?}");
+    assert_eq!(
+        orphans.len(),
+        1,
+        "expected one staging orphan, got {orphans:?}"
+    );
     assert!(
         orphans[0].starts_with(".helm-staging."),
         "orphan must be a staging name, got {:?}",
@@ -200,6 +206,23 @@ fn sftp_delete_missing_maps_to_not_found() {
     match provider.delete(&vp("/no-such-file"), DeleteMode::Single) {
         Err(VfsError::NotFound { path }) => assert!(path.contains("no-such-file")),
         other => panic!("expected NotFound, got {other:?}"),
+    }
+}
+
+#[test]
+fn sftp_delete_single_empty_dir_succeeds_despite_dot_entries() {
+    // Fixture readdir emits "." / ".." like OpenSSH. Empty dirs must still
+    // delete under DeleteMode::Single (dir_has_children must skip dots).
+    let server = FixtureServer::start(&[]);
+    let provider = server.connect_provider();
+
+    provider.mkdir(&vp("/empty")).expect("mkdir empty");
+    provider
+        .delete(&vp("/empty"), DeleteMode::Single)
+        .expect("Single delete of empty dir must succeed even when readdir includes . and ..");
+    match provider.metadata(&vp("/empty")) {
+        Err(VfsError::NotFound { .. }) => {}
+        other => panic!("expected NotFound after empty dir delete, got {other:?}"),
     }
 }
 

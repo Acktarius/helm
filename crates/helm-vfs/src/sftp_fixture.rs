@@ -390,7 +390,13 @@ impl russh_sftp::server::Handler for FsSftp {
         if !meta.is_dir() {
             return Err(StatusCode::Failure);
         }
-        let mut entries = Vec::new();
+        // OpenSSH emits "." / ".." on every readdir; do the same so CI catches
+        // clients that treat those as real children (e.g. empty-dir Single delete).
+        let dir_attrs = Self::attrs_for(&meta);
+        let mut entries = vec![
+            File::new(".", dir_attrs.clone()),
+            File::new("..", dir_attrs),
+        ];
         for ent in fs::read_dir(&real).map_err(map_io)? {
             let ent = ent.map_err(map_io)?;
             let name = ent.file_name().to_string_lossy().into_owned();

@@ -762,12 +762,27 @@ async fn delete_remote(
     }
 }
 
+/// OpenSSH (and [`crate::sftp_fixture::FixtureServer`]) emit these on every
+/// readdir. They are not real children — an empty dir still lists `.` / `..`.
+fn is_dot_or_dotdot(name: &str) -> bool {
+    name == "." || name == ".."
+}
+
+#[cfg(test)]
+fn listing_has_children<'a>(names: impl IntoIterator<Item = &'a str>) -> bool {
+    names.into_iter().any(|name| !is_dot_or_dotdot(name))
+}
+
 async fn dir_has_children(sftp: &SftpSession, path: &VPath, remote: &str) -> Result<bool> {
     let entries = sftp
         .read_dir(remote)
         .await
         .map_err(|err| SftpProvider::map_sftp_err(err, path))?;
-    Ok(entries.into_iter().next().is_some())
+    // Skip "." / ".." even if a future client stops filtering them (russh-sftp
+    // ReadDir already drops dots today; FixtureServer still emits them).
+    Ok(entries
+        .into_iter()
+        .any(|entry| !is_dot_or_dotdot(&entry.file_name())))
 }
 
 async fn delete_dir_recursive(sftp: &SftpSession, path: &VPath, remote: &str) -> Result<()> {
@@ -777,7 +792,7 @@ async fn delete_dir_recursive(sftp: &SftpSession, path: &VPath, remote: &str) ->
         .map_err(|err| SftpProvider::map_sftp_err(err, path))?;
     for entry in entries {
         let name = entry.file_name();
-        if name == "." || name == ".." {
+        if is_dot_or_dotdot(&name) {
             continue;
         }
         let child_remote = if remote == "/" {
@@ -964,7 +979,20 @@ fn parent_remote_path(remote: &str) -> Option<&str> {
 
 #[cfg(test)]
 mod tests {
-    use super::{parent_remote_path, rename_aside_remote_path, SftpConnectOptions};
+    use super::{
+        listing_has_children, parent_remote_path, rename_aside_remote_path, SftpConnectOptions,
+    };
+
+    #[test]
+    fn listing_with_only_dot_entries_is_empty() {
+        // Regression: OpenSSH readdir includes "." / ".." for empty dirs.
+        // DeleteMode::Single must treat that as empty (not DirectoryNotEmpty).
+        assert!(!listing_has_children([".", ".."]));
+        assert!(!listing_has_children(["."]));
+        assert!(!listing_has_children([]));
+        assert!(listing_has_children([".", "..", "child.txt"]));
+        assert!(listing_has_children(["child.txt"]));
+    }
 
     #[test]
     fn connect_options_debug_redacts_password() {
