@@ -1,23 +1,31 @@
-//! [`SftpProvider`]: a browse/read [`VfsProvider`] over SFTP (`russh` / `russh-sftp`).
+//! [`SftpProvider`]: a [`VfsProvider`] over SFTP (`russh` / `russh-sftp`).
 //!
-//! `VfsProvider` is synchronous (ADR-0005). Async russh I/O is driven on a
-//! dedicated multi-thread tokio runtime owned by the provider.
+//! Browse/read plus write with staging+rename atomic publish (same
+//! `.helm-staging.` contract as [`crate::LocalProvider`]). `VfsProvider` is
+//! synchronous (ADR-0005); async russh I/O is driven on a dedicated
+//! multi-thread tokio runtime owned by the provider.
 
 use std::ffi::OsStr;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use russh::keys::ssh_key::PublicKey;
 use russh_sftp::client::SftpSession;
-use russh_sftp::protocol::StatusCode;
-use tokio::io::AsyncReadExt;
+use russh_sftp::protocol::{OpenFlags, StatusCode};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::Mutex;
 
+/// Counter for unique rename-aside temporary names within this process.
+static RENAME_ASIDE_COUNTER: AtomicU64 = AtomicU64::new(0);
+
 use crate::error::{Result, VfsError};
+use crate::local_write::{is_staging_name, staging_basename, staging_prefix_for};
 use crate::name::VfsName;
 use crate::provider::{
-    unsupported, Capabilities, DirEntry, FileType, ListOptions, ListingStream, Metadata,
-    ReadHandle, ReadSource, TargetKind, VfsProvider,
+    unsupported, Capabilities, DeleteMode, DirEntry, FileType, ListOptions, ListingStream,
+    Metadata, ReadHandle, ReadSource, RenameOptions, StagingTag, TargetKind, VfsProvider,
+    WriteHandle, WriteOptions, WriteSink,
 };
 use crate::vpath::VPath;
 
@@ -59,9 +67,11 @@ impl std::fmt::Debug for SftpConnectOptions {
     }
 }
 
-/// SFTP-backed [`VfsProvider`] supporting `list` / `metadata` / `read`.
+/// SFTP-backed [`VfsProvider`] supporting browse plus write-side mutations.
 ///
-/// Write-side operations and `watch` report [`VfsError::Unsupported`].
+/// Writes stage beside the destination under `.helm-staging.*` and rename into
+/// place on `finish` (`atomic_publish: true`). `watch` reports
+/// [`VfsError::Unsupported`].
 pub struct SftpProvider {
     rt: tokio::runtime::Runtime,
     state: Mutex<SftpState>,
@@ -71,7 +81,7 @@ pub struct SftpProvider {
 struct SftpState {
     /// Kept alive so the SFTP channel's SSH session is not torn down.
     _ssh: russh::client::Handle<HostKeyHandler>,
-    sftp: SftpSession,
+    sftp: Arc<SftpSession>,
 }
 
 /// SSH client handler that verifies (or optionally skips) the server host key.
@@ -169,6 +179,8 @@ impl SftpProvider {
                 StatusCode::PermissionDenied => VfsError::Io {
                     message: format!("{}: permission denied", path.display()),
                 },
+                // SFTP has no FileAlreadyExists / DirectoryNotEmpty codes —
+                // callers that need those variants probe before/after Failure.
                 other => VfsError::Io {
                     message: format!("{}: SFTP {other}: {}", path.display(), status.error_message),
                 },
@@ -244,7 +256,10 @@ async fn connect_sftp(opts: SftpConnectOptions) -> Result<SftpState> {
             message: format!("SFTP session init failed: {err}"),
         })?;
 
-    Ok(SftpState { _ssh: ssh, sftp })
+    Ok(SftpState {
+        _ssh: ssh,
+        sftp: Arc::new(sftp),
+    })
 }
 
 fn map_ssh_connect_err(err: russh::Error, host: &str, port: u16) -> VfsError {
@@ -279,16 +294,17 @@ impl VfsProvider for SftpProvider {
             list: true,
             metadata: true,
             read: true,
-            write: false,
-            mkdir: false,
-            delete: false,
-            rename: false,
+            write: true,
+            mkdir: true,
+            delete: true,
+            rename: true,
             watch: false,
-            atomic_publish: false,
+            atomic_publish: true,
         }
     }
 
     fn list(&self, path: &VPath, _opts: ListOptions) -> Result<ListingStream> {
+        refuse_staging_path(path)?;
         let remote = self.remote_path(path)?;
         let entries = self.rt.block_on(async {
             let state = self.state.lock().await;
@@ -314,6 +330,9 @@ impl VfsProvider for SftpProvider {
             let mut out = Vec::new();
             for entry in read_dir {
                 let name = entry.file_name();
+                if is_staging_name(OsStr::new(&name)) {
+                    continue;
+                }
                 let meta = Self::map_meta(&entry.metadata(), &name);
                 out.push(DirEntry {
                     name: VfsName::from(name),
@@ -326,6 +345,7 @@ impl VfsProvider for SftpProvider {
     }
 
     fn metadata(&self, path: &VPath) -> Result<Metadata> {
+        refuse_staging_path(path)?;
         let remote = self.remote_path(path)?;
         self.rt.block_on(async {
             let state = self.state.lock().await;
@@ -344,6 +364,7 @@ impl VfsProvider for SftpProvider {
     }
 
     fn read(&self, path: &VPath) -> Result<ReadHandle> {
+        refuse_staging_path(path)?;
         if path.segments().is_empty() {
             return Err(VfsError::IsADirectory {
                 path: path.display(),
@@ -383,29 +404,413 @@ impl VfsProvider for SftpProvider {
         unsupported("watch")
     }
 
-    fn write(
-        &self,
-        path: &VPath,
-        opts: crate::provider::WriteOptions,
-    ) -> Result<crate::provider::WriteHandle> {
-        let _ = (path, opts);
-        unsupported("write")
+    fn write(&self, path: &VPath, opts: WriteOptions) -> Result<WriteHandle> {
+        refuse_staging_path(path)?;
+        if path.segments().is_empty() {
+            return Err(VfsError::InvalidInput {
+                message: "cannot write over the provider root".to_owned(),
+            });
+        }
+        let remote = self.remote_path(path)?;
+        let display = path.display();
+        let staging = staging_remote_path(&remote, opts.staging_tag.as_ref());
+        let (file, sftp) = self.rt.block_on(async {
+            let state = self.state.lock().await;
+
+            match state.sftp.symlink_metadata(&remote).await {
+                Ok(attrs) if attrs.is_dir() => {
+                    return Err(VfsError::IsADirectory {
+                        path: path.display(),
+                    });
+                }
+                Ok(_) => {}
+                Err(russh_sftp::client::error::Error::Status(status))
+                    if status.status_code == StatusCode::NoSuchFile => {}
+                Err(err) => return Err(Self::map_sftp_err(err, path)),
+            }
+
+            if let Some(parent) = parent_remote_path(&remote) {
+                let parent_attrs =
+                    state
+                        .sftp
+                        .symlink_metadata(parent)
+                        .await
+                        .map_err(|err| match err {
+                            russh_sftp::client::error::Error::Status(status)
+                                if status.status_code == StatusCode::NoSuchFile =>
+                            {
+                                VfsError::NotFound {
+                                    path: parent.to_owned(),
+                                }
+                            }
+                            other => Self::map_sftp_err(other, path),
+                        })?;
+                if !parent_attrs.is_dir() {
+                    return Err(VfsError::NotADirectory {
+                        path: parent.to_owned(),
+                    });
+                }
+            }
+
+            // Exclusive create: never truncate someone else's in-flight stage.
+            let file = state
+                .sftp
+                .open_with_flags(
+                    &staging,
+                    OpenFlags::CREATE | OpenFlags::EXCLUDE | OpenFlags::WRITE,
+                )
+                .await
+                .map_err(|err| Self::map_sftp_err(err, path))?;
+            Ok((file, Arc::clone(&state.sftp)))
+        })?;
+
+        let handle = self.rt.handle().clone();
+        Ok(WriteHandle::new(Box::new(SftpWriteSink {
+            handle,
+            sftp,
+            file: Mutex::new(Some(file)),
+            staging_remote: staging,
+            dest_remote: remote,
+            path_display: display,
+        })))
+    }
+
+    fn discard_incomplete(&self, dest: &VPath, tag: &StagingTag) -> Result<()> {
+        refuse_staging_path(dest)?;
+        let remote = self.remote_path(dest)?;
+        let Some(parent) = parent_remote_path(&remote) else {
+            return Ok(());
+        };
+        let prefix = staging_prefix_for(tag);
+        self.rt.block_on(async {
+            let state = self.state.lock().await;
+            let entries = match state.sftp.read_dir(parent).await {
+                Ok(entries) => entries,
+                Err(russh_sftp::client::error::Error::Status(status))
+                    if status.status_code == StatusCode::NoSuchFile =>
+                {
+                    return Ok(());
+                }
+                Err(err) => {
+                    return Err(VfsError::Io {
+                        message: format!(
+                            "cannot scan {parent} for an incomplete write to {}: {err}",
+                            dest.display()
+                        ),
+                    });
+                }
+            };
+            for entry in entries {
+                let name = entry.file_name();
+                if !name.starts_with(&prefix) {
+                    continue;
+                }
+                let child = if parent == "/" {
+                    format!("/{name}")
+                } else {
+                    format!("{parent}/{name}")
+                };
+                match state.sftp.remove_file(&child).await {
+                    Ok(()) => {}
+                    Err(russh_sftp::client::error::Error::Status(status))
+                        if status.status_code == StatusCode::NoSuchFile => {}
+                    Err(err) => {
+                        return Err(VfsError::Io {
+                            message: format!(
+                                "cannot discard the incomplete write to {}: {err}",
+                                dest.display()
+                            ),
+                        });
+                    }
+                }
+            }
+            Ok(())
+        })
     }
 
     fn mkdir(&self, path: &VPath) -> Result<()> {
-        let _ = path;
-        unsupported("mkdir")
+        refuse_staging_path(path)?;
+        if path.segments().is_empty() {
+            return Err(VfsError::AlreadyExists {
+                path: path.display(),
+            });
+        }
+        let remote = self.remote_path(path)?;
+        self.rt.block_on(async {
+            let state = self.state.lock().await;
+
+            if let Some(parent) = parent_remote_path(&remote) {
+                let parent_attrs =
+                    state
+                        .sftp
+                        .symlink_metadata(parent)
+                        .await
+                        .map_err(|err| match err {
+                            russh_sftp::client::error::Error::Status(status)
+                                if status.status_code == StatusCode::NoSuchFile =>
+                            {
+                                VfsError::NotFound {
+                                    path: parent.to_owned(),
+                                }
+                            }
+                            other => Self::map_sftp_err(other, path),
+                        })?;
+                if !parent_attrs.is_dir() {
+                    return Err(VfsError::NotADirectory {
+                        path: parent.to_owned(),
+                    });
+                }
+            }
+
+            match state.sftp.create_dir(&remote).await {
+                Ok(()) => Ok(()),
+                Err(russh_sftp::client::error::Error::Status(status))
+                    if status.status_code == StatusCode::Failure =>
+                {
+                    // Probe: Failure is the SFTP catch-all for "already exists".
+                    match state.sftp.symlink_metadata(&remote).await {
+                        Ok(_) => Err(VfsError::AlreadyExists {
+                            path: path.display(),
+                        }),
+                        Err(_) => Err(Self::map_sftp_err(
+                            russh_sftp::client::error::Error::Status(status),
+                            path,
+                        )),
+                    }
+                }
+                Err(err) => Err(Self::map_sftp_err(err, path)),
+            }
+        })
     }
 
-    fn delete(&self, path: &VPath, mode: crate::provider::DeleteMode) -> Result<()> {
-        let _ = (path, mode);
-        unsupported("delete")
+    fn delete(&self, path: &VPath, mode: DeleteMode) -> Result<()> {
+        refuse_staging_path(path)?;
+        if path.segments().is_empty() {
+            return Err(VfsError::InvalidInput {
+                message: "cannot delete the provider root".to_owned(),
+            });
+        }
+        let remote = self.remote_path(path)?;
+        self.rt.block_on(async {
+            let state = self.state.lock().await;
+            delete_remote(&state.sftp, path, &remote, mode).await
+        })
     }
 
-    fn rename(&self, from: &VPath, to: &VPath, opts: crate::provider::RenameOptions) -> Result<()> {
-        let _ = (from, to, opts);
-        unsupported("rename")
+    fn rename(&self, from: &VPath, to: &VPath, opts: RenameOptions) -> Result<()> {
+        refuse_staging_path(from)?;
+        refuse_staging_path(to)?;
+        if from.segments().is_empty() || to.segments().is_empty() {
+            return Err(VfsError::InvalidInput {
+                message: "cannot rename the provider root".to_owned(),
+            });
+        }
+        if is_descendant(from, to) {
+            return Err(VfsError::InvalidInput {
+                message: format!(
+                    "cannot move {} into its own descendant {}",
+                    from.display(),
+                    to.display()
+                ),
+            });
+        }
+        let remote_from = self.remote_path(from)?;
+        let remote_to = self.remote_path(to)?;
+        self.rt.block_on(async {
+            let state = self.state.lock().await;
+
+            // Same path: no-op success if source exists.
+            if remote_from == remote_to {
+                state
+                    .sftp
+                    .symlink_metadata(&remote_from)
+                    .await
+                    .map(|_| ())
+                    .map_err(|err| Self::map_sftp_err(err, from))?;
+                return Ok(());
+            }
+
+            let from_attrs = state
+                .sftp
+                .symlink_metadata(&remote_from)
+                .await
+                .map_err(|err| Self::map_sftp_err(err, from))?;
+
+            let dest_exists = match state.sftp.symlink_metadata(&remote_to).await {
+                Ok(existing) => {
+                    if existing.is_dir() || !opts.overwrite || from_attrs.is_dir() {
+                        return Err(VfsError::AlreadyExists { path: to.display() });
+                    }
+                    true
+                }
+                Err(russh_sftp::client::error::Error::Status(status))
+                    if status.status_code == StatusCode::NoSuchFile =>
+                {
+                    false
+                }
+                Err(err) => return Err(Self::map_sftp_err(err, to)),
+            };
+
+            if let Some(parent) = parent_remote_path(&remote_to) {
+                let parent_attrs =
+                    state
+                        .sftp
+                        .symlink_metadata(parent)
+                        .await
+                        .map_err(|err| match err {
+                            russh_sftp::client::error::Error::Status(status)
+                                if status.status_code == StatusCode::NoSuchFile =>
+                            {
+                                VfsError::NotFound {
+                                    path: parent.to_owned(),
+                                }
+                            }
+                            other => Self::map_sftp_err(other, to),
+                        })?;
+                if !parent_attrs.is_dir() {
+                    return Err(VfsError::NotADirectory {
+                        path: parent.to_owned(),
+                    });
+                }
+            }
+
+            if dest_exists {
+                // SFTP rename does not replace; use rename-aside so a failed
+                // source→dest move can restore the original destination.
+                rename_overwrite_aside(&state.sftp, &remote_from, &remote_to, to).await
+            } else {
+                state
+                    .sftp
+                    .rename(&remote_from, &remote_to)
+                    .await
+                    .map_err(|err| Self::map_sftp_err(err, to))
+            }
+        })
     }
+}
+
+/// Replace an existing file destination without `remove_file` first.
+///
+/// Moves `remote_to` aside, renames `remote_from` into place, then deletes the
+/// aside. If the source rename fails, restores the aside back to `remote_to`
+/// so the destination is not left destroyed.
+async fn rename_overwrite_aside(
+    sftp: &SftpSession,
+    remote_from: &str,
+    remote_to: &str,
+    to: &VPath,
+) -> Result<()> {
+    let aside = rename_aside_remote_path(remote_to);
+    sftp.rename(remote_to, &aside)
+        .await
+        .map_err(|err| SftpProvider::map_sftp_err(err, to))?;
+
+    match sftp.rename(remote_from, remote_to).await {
+        Ok(()) => {
+            // Best-effort cleanup; source is already at dest.
+            let _ = sftp.remove_file(&aside).await;
+            Ok(())
+        }
+        Err(err) => {
+            // Restore original destination before surfacing the failure.
+            let _ = sftp.rename(&aside, remote_to).await;
+            Err(SftpProvider::map_sftp_err(err, to))
+        }
+    }
+}
+
+/// Sibling temporary path for rename-aside (`.helm-rename-aside.<pid>.<n>`).
+fn rename_aside_remote_path(remote_to: &str) -> String {
+    let n = RENAME_ASIDE_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let pid = std::process::id();
+    let name = format!(".helm-rename-aside.{pid}.{n}");
+    match parent_remote_path(remote_to) {
+        Some("/") | None => format!("/{name}"),
+        Some(parent) => format!("{parent}/{name}"),
+    }
+}
+
+async fn delete_remote(
+    sftp: &SftpSession,
+    path: &VPath,
+    remote: &str,
+    mode: DeleteMode,
+) -> Result<()> {
+    let attrs = sftp
+        .symlink_metadata(remote)
+        .await
+        .map_err(|err| SftpProvider::map_sftp_err(err, path))?;
+
+    if attrs.is_dir() {
+        match mode {
+            DeleteMode::Single => {
+                if dir_has_children(sftp, path, remote).await? {
+                    return Err(VfsError::DirectoryNotEmpty {
+                        path: path.display(),
+                    });
+                }
+                sftp.remove_dir(remote)
+                    .await
+                    .map_err(|err| SftpProvider::map_sftp_err(err, path))
+            }
+            DeleteMode::Recursive => delete_dir_recursive(sftp, path, remote).await,
+        }
+    } else {
+        sftp.remove_file(remote)
+            .await
+            .map_err(|err| SftpProvider::map_sftp_err(err, path))
+    }
+}
+
+async fn dir_has_children(sftp: &SftpSession, path: &VPath, remote: &str) -> Result<bool> {
+    let entries = sftp
+        .read_dir(remote)
+        .await
+        .map_err(|err| SftpProvider::map_sftp_err(err, path))?;
+    Ok(entries.into_iter().next().is_some())
+}
+
+async fn delete_dir_recursive(sftp: &SftpSession, path: &VPath, remote: &str) -> Result<()> {
+    let entries = sftp
+        .read_dir(remote)
+        .await
+        .map_err(|err| SftpProvider::map_sftp_err(err, path))?;
+    for entry in entries {
+        let name = entry.file_name();
+        if name == "." || name == ".." {
+            continue;
+        }
+        let child_remote = if remote == "/" {
+            format!("/{name}")
+        } else {
+            format!("{remote}/{name}")
+        };
+        // Child VPath for typed errors: append segment under `path`.
+        let child_display = if path.segments().is_empty() {
+            format!("/{name}")
+        } else {
+            format!("{}/{name}", path.display().trim_end_matches('/'))
+        };
+        let child_path = VPath::parse(&child_display).map_err(|_| VfsError::Other {
+            message: format!("invalid child path {child_display}"),
+        })?;
+        let child_attrs = entry.metadata();
+        if child_attrs.is_dir() {
+            Box::pin(delete_dir_recursive(sftp, &child_path, &child_remote)).await?;
+        } else {
+            sftp.remove_file(&child_remote)
+                .await
+                .map_err(|err| SftpProvider::map_sftp_err(err, &child_path))?;
+        }
+    }
+    sftp.remove_dir(remote)
+        .await
+        .map_err(|err| SftpProvider::map_sftp_err(err, path))
+}
+
+fn is_descendant(from: &VPath, to: &VPath) -> bool {
+    let (from, to) = (from.segments(), to.segments());
+    to.len() > from.len() && to[..from.len()] == *from
 }
 
 struct SftpReadSource {
@@ -428,9 +833,138 @@ impl ReadSource for SftpReadSource {
     }
 }
 
+struct SftpWriteSink {
+    handle: tokio::runtime::Handle,
+    sftp: Arc<SftpSession>,
+    file: Mutex<Option<russh_sftp::client::fs::File>>,
+    staging_remote: String,
+    dest_remote: String,
+    path_display: String,
+}
+
+impl WriteSink for SftpWriteSink {
+    fn write_chunk(&mut self, buf: &[u8]) -> Result<usize> {
+        self.handle.block_on(async {
+            let mut guard = self.file.lock().await;
+            let file = guard.as_mut().ok_or_else(|| VfsError::Other {
+                message: format!(
+                    "write handle for {} used after it was completed or abandoned",
+                    self.path_display
+                ),
+            })?;
+            match file.write(buf).await {
+                Ok(n) => Ok(n),
+                Err(err) => Err(VfsError::Io {
+                    message: format!("{}: {err}", self.path_display),
+                }),
+            }
+        })
+    }
+
+    fn finish(&mut self) -> Result<()> {
+        self.handle.block_on(async {
+            let mut guard = self.file.lock().await;
+            let mut file = guard.take().ok_or_else(|| VfsError::Other {
+                message: format!("write handle for {} completed twice", self.path_display),
+            })?;
+            if let Err(err) = file.flush().await {
+                let _ = self.sftp.remove_file(&self.staging_remote).await;
+                return Err(VfsError::Io {
+                    message: format!("flushing {}: {err}", self.path_display),
+                });
+            }
+            if let Err(err) = file.shutdown().await {
+                let _ = self.sftp.remove_file(&self.staging_remote).await;
+                return Err(VfsError::Io {
+                    message: format!("closing {}: {err}", self.path_display),
+                });
+            }
+            drop(guard);
+
+            // Refuse to replace a directory at the destination.
+            if let Ok(attrs) = self.sftp.symlink_metadata(&self.dest_remote).await {
+                if attrs.is_dir() {
+                    let _ = self.sftp.remove_file(&self.staging_remote).await;
+                    return Err(VfsError::IsADirectory {
+                        path: self.path_display.clone(),
+                    });
+                }
+                // Existing file: rename-aside publish so a failed move can restore.
+                let dest_vpath = VPath::parse(&self.path_display).map_err(|_| VfsError::Other {
+                    message: format!("invalid destination path {}", self.path_display),
+                })?;
+                return rename_overwrite_aside(
+                    &self.sftp,
+                    &self.staging_remote,
+                    &self.dest_remote,
+                    &dest_vpath,
+                )
+                .await;
+            }
+
+            match self
+                .sftp
+                .rename(&self.staging_remote, &self.dest_remote)
+                .await
+            {
+                Ok(()) => Ok(()),
+                Err(err) => {
+                    let _ = self.sftp.remove_file(&self.staging_remote).await;
+                    Err(VfsError::Io {
+                        message: format!("publishing {}: {err}", self.path_display),
+                    })
+                }
+            }
+        })
+    }
+
+    fn abandon(&mut self) {
+        self.handle.block_on(async {
+            if let Some(mut file) = self.file.lock().await.take() {
+                let _ = file.shutdown().await;
+            }
+            let _ = self.sftp.remove_file(&self.staging_remote).await;
+        });
+    }
+}
+
+/// Staging name is not on this provider's surface — same contract as local.
+fn refuse_staging_path(path: &VPath) -> Result<()> {
+    for segment in path.segments() {
+        if is_staging_name(segment.as_os_str()) {
+            return Err(VfsError::NotFound {
+                path: path.display(),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Sibling staging path beside `remote_dest` (`.helm-staging…`).
+fn staging_remote_path(remote_dest: &str, tag: Option<&StagingTag>) -> String {
+    let name = staging_basename(tag);
+    match parent_remote_path(remote_dest) {
+        Some("/") | None => format!("/{name}"),
+        Some(parent) => format!("{parent}/{name}"),
+    }
+}
+
+/// Parent directory of an absolute remote SFTP path (`"/a/b"` → `"/a"`).
+fn parent_remote_path(remote: &str) -> Option<&str> {
+    let trimmed = remote.trim_end_matches('/');
+    if trimmed.is_empty() || trimmed == "/" {
+        return None;
+    }
+    match trimmed.rfind('/') {
+        Some(0) => Some("/"),
+        Some(i) => Some(&trimmed[..i]),
+        None => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::SftpConnectOptions;
+    use super::{parent_remote_path, rename_aside_remote_path, SftpConnectOptions};
 
     #[test]
     fn connect_options_debug_redacts_password() {
@@ -451,6 +985,27 @@ mod tests {
         assert!(
             !rendered.contains("super-secret"),
             "Debug must not leak password, got {rendered}"
+        );
+    }
+
+    #[test]
+    fn parent_remote_path_splits_absolute_paths() {
+        assert_eq!(parent_remote_path("/a/b"), Some("/a"));
+        assert_eq!(parent_remote_path("/a"), Some("/"));
+        assert_eq!(parent_remote_path("/"), None);
+    }
+
+    #[test]
+    fn rename_aside_path_is_sibling_under_parent() {
+        let aside = rename_aside_remote_path("/dir/dst.txt");
+        assert!(
+            aside.starts_with("/dir/.helm-rename-aside."),
+            "aside must sit beside dest under parent, got {aside}"
+        );
+        let root_aside = rename_aside_remote_path("/dst.txt");
+        assert!(
+            root_aside.starts_with("/.helm-rename-aside."),
+            "root-sibling aside expected, got {root_aside}"
         );
     }
 }

@@ -1,0 +1,78 @@
+<!-- forge-brief-specs-hash:b9afceb2f4d55921 -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Brief — phase-5-sftp-transfer</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 48rem; margin: 2rem auto; padding: 0 1rem; line-height: 1.45; color: #111; }
+    h1 { font-size: 1.35rem; }
+    h2 { font-size: 1.1rem; margin-top: 1.5rem; }
+    .stamp { color: #066; font-weight: 600; }
+    code { font-size: 0.9em; }
+    ul { padding-left: 1.2rem; }
+  </style>
+</head>
+<body>
+  <p class="stamp">APPROVED (user: finish Phase 5 without further prompts)</p>
+  <h1>Phase 5 Tier 2b — SFTP transfer</h1>
+
+  <h2>TL;DR</h2>
+  <p>
+    After this change, an SFTP remote is not browse-only: Helm can create, write,
+    delete, and rename on it, and copy files both ways between a local folder and
+    that remote through the normal operation queue — same F5 / <code>file.copy</code>
+    path as two local panes.
+  </p>
+
+  <h2>What you'll get</h2>
+  <ul>
+    <li>Write / mkdir / delete / rename on connected SFTP mounts</li>
+    <li>Local → SFTP and SFTP → local copy as ordinary jobs</li>
+    <li>CLI product-loop proof against the embedded fixture (no internet)</li>
+    <li>Watch still unsupported; reconnect / keychain still deferred</li>
+  </ul>
+
+  <h2>How it works</h2>
+  <p>
+    The existing SFTP provider gains write-side VFS methods. The ops engine already
+    copies by reading one path and writing another through the mount table — once
+    SFTP advertises write, cross-mount jobs just work. A short e2e script starts the
+    fixture, connects, opens local + remote panes, copies a marker both ways, and
+    asserts it shows up.
+  </p>
+  <pre class="mermaid">
+flowchart LR
+  Local[Local pane] -->|file.copy| Queue[Ops Engine]
+  Remote[SFTP pane] -->|file.copy| Queue
+  Queue -->|VFS write| SftpProv[SftpProvider]
+  Queue -->|VFS write| LocalProv[LocalProvider]
+  </pre>
+  <script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+  <script>mermaid.initialize({ startOnLoad: true });</script>
+
+  <h2>What changes for you</h2>
+  <ul>
+    <li>Same connect / open flow as browse; then <code>file.copy</code> across panes works</li>
+    <li>Fixture e2e still needs insecure host-key accept (ephemeral keys only)</li>
+  </ul>
+
+  <h2>Risks and open questions</h2>
+  <ul>
+    <li>Single SFTP session may serialize large transfers — fine for MVP</li>
+    <li>Atomic publish depends on remote rename-after-staging; may be false if unreliable</li>
+  </ul>
+
+  <h2>Out of scope</h2>
+  <ul>
+    <li>Reconnect pool, resume-after-disconnect, OS keychain, TOFU UX, SMB, mDNS</li>
+  </ul>
+
+  <h2>Work overview</h2>
+  <ul>
+    <li>SFTP write surface (3 tasks)</li>
+    <li>Conformance + cross-mount ops (3 tasks)</li>
+    <li>CLI e2e + docs (3 tasks)</li>
+  </ul>
+</body>
+</html>

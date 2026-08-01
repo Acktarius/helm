@@ -1,0 +1,24 @@
+{
+  "change": "phase-5-sftp-transfer",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "sftp-provider write surface",
+      "library": "helm-vfs SftpProvider write/mkdir/delete/rename",
+      "runtimeOwner": "SftpProvider VfsProvider impl + WriteHandle",
+      "writes": "remote SFTP tree (staged publish when atomic)",
+      "reads": "existing browse/read path",
+      "uiConsumer": "MountTable → Engine / helm-cli file.copy",
+      "evidence": "cargo test -p helm-vfs -- sftp; conformance or fixture harness"
+    },
+    {
+      "capability": "operation-engine cross-mount SFTP copy",
+      "library": "helm-ops Engine + MountTable Local↔Sftp",
+      "runtimeOwner": "Engine copy job execute via VFS",
+      "writes": "destination mount (local or SFTP)",
+      "reads": "source mount (local or SFTP)",
+      "uiConsumer": "helm-cli workspace file.copy; desktop later",
+      "evidence": "ops/core cross-mount tests; e2e-sftp-transfer.sh"
+    }
+  ]
+}

@@ -106,17 +106,26 @@ static STAGING_COUNTER: AtomicU64 = AtomicU64::new(0);
 /// contain its own terminator, so this prefix matches `t-<tag>` and nothing
 /// that merely starts with those characters. Without the trailing separator,
 /// discarding tag `ab` would take tag `abc`'s artefact with it.
-fn staging_prefix_for(tag: &StagingTag) -> String {
+pub(crate) fn staging_prefix_for(tag: &StagingTag) -> String {
     format!("{STAGING_PREFIX}{TAG_MARKER}{tag}.")
 }
 
-fn staging_path(parent: &Path, tag: Option<&StagingTag>) -> PathBuf {
+/// Basename of a new staging artefact (no parent directory).
+///
+/// Shared with [`crate::sftp`] so remote staging uses the same tag/pid/counter
+/// spelling as the local provider — required for matching
+/// [`discard_incomplete`](crate::VfsProvider::discard_incomplete) contracts.
+pub(crate) fn staging_basename(tag: Option<&StagingTag>) -> String {
     let n = STAGING_COUNTER.fetch_add(1, Ordering::Relaxed);
     let pid = process::id();
     match tag {
-        Some(tag) => parent.join(format!("{}{pid}.{n}", staging_prefix_for(tag))),
-        None => parent.join(format!("{STAGING_PREFIX}{pid}.{n}")),
+        Some(tag) => format!("{}{pid}.{n}", staging_prefix_for(tag)),
+        None => format!("{STAGING_PREFIX}{pid}.{n}"),
     }
+}
+
+fn staging_path(parent: &Path, tag: Option<&StagingTag>) -> PathBuf {
+    parent.join(staging_basename(tag))
 }
 
 /// Remove every artefact staged under `tag` beside `dest`.

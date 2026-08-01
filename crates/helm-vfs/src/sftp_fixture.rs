@@ -36,7 +36,7 @@ pub const FIXTURE_PASS: &str = "helm-test-pass";
 pub struct FixtureServer {
     addr: SocketAddr,
     host_public_key: PublicKey,
-    _root: TempDir,
+    root: TempDir,
     _join: std::thread::JoinHandle<()>,
 }
 
@@ -84,7 +84,7 @@ impl FixtureServer {
         Self {
             addr,
             host_public_key,
-            _root: root,
+            root,
             _join: join,
         }
     }
@@ -92,6 +92,11 @@ impl FixtureServer {
     /// Bound address of the fixture listener.
     pub fn addr(&self) -> SocketAddr {
         self.addr
+    }
+
+    /// Local filesystem root the fixture serves (for asserting staging orphans).
+    pub fn root_path(&self) -> &Path {
+        self.root.path()
     }
 
     /// Server host public key (for known_hosts pinning tests).
@@ -465,14 +470,31 @@ impl russh_sftp::server::Handler for FsSftp {
         _attrs: FileAttributes,
     ) -> Result<Handle, Self::Error> {
         let real = self.resolve(&filename)?;
-        let meta = fs::symlink_metadata(&real).map_err(map_io)?;
-        if meta.is_dir() {
-            return Err(StatusCode::Failure);
+        match fs::symlink_metadata(&real) {
+            Ok(meta) if meta.is_dir() => return Err(StatusCode::Failure),
+            Ok(_) => {}
+            Err(err) if pflags.contains(OpenFlags::CREATE) => {
+                // Path may be created below; only fail closed on permission.
+                if err.kind() == std::io::ErrorKind::PermissionDenied {
+                    return Err(StatusCode::PermissionDenied);
+                }
+            }
+            Err(err) => return Err(map_io(err)),
         }
-        if !pflags.contains(OpenFlags::READ) {
+
+        let file = if pflags.contains(OpenFlags::WRITE)
+            || pflags.contains(OpenFlags::CREATE)
+            || pflags.contains(OpenFlags::TRUNCATE)
+            || pflags.contains(OpenFlags::APPEND)
+        {
+            let options = fs::OpenOptions::from(pflags);
+            options.open(&real).map_err(map_io)?
+        } else if pflags.contains(OpenFlags::READ) {
+            fs::File::open(&real).map_err(map_io)?
+        } else {
             return Err(StatusCode::PermissionDenied);
-        }
-        let file = fs::File::open(&real).map_err(map_io)?;
+        };
+
         let handle = self.alloc_handle("file");
         self.files.insert(handle.clone(), file);
         Ok(Handle { id, handle })
@@ -495,12 +517,62 @@ impl russh_sftp::server::Handler for FsSftp {
         buf.truncate(n);
         Ok(Data { id, data: buf })
     }
+
+    async fn write(
+        &mut self,
+        id: u32,
+        handle: String,
+        offset: u64,
+        data: Vec<u8>,
+    ) -> Result<Status, Self::Error> {
+        let file = self.files.get_mut(&handle).ok_or(StatusCode::Failure)?;
+        file.seek(SeekFrom::Start(offset)).map_err(map_io)?;
+        file.write_all(&data).map_err(map_io)?;
+        Ok(Self::ok(id))
+    }
+
+    async fn mkdir(
+        &mut self,
+        id: u32,
+        path: String,
+        _attrs: FileAttributes,
+    ) -> Result<Status, Self::Error> {
+        let real = self.resolve(&path)?;
+        fs::create_dir(&real).map_err(map_io)?;
+        Ok(Self::ok(id))
+    }
+
+    async fn remove(&mut self, id: u32, filename: String) -> Result<Status, Self::Error> {
+        let real = self.resolve(&filename)?;
+        fs::remove_file(&real).map_err(map_io)?;
+        Ok(Self::ok(id))
+    }
+
+    async fn rmdir(&mut self, id: u32, path: String) -> Result<Status, Self::Error> {
+        let real = self.resolve(&path)?;
+        fs::remove_dir(&real).map_err(map_io)?;
+        Ok(Self::ok(id))
+    }
+
+    async fn rename(
+        &mut self,
+        id: u32,
+        oldpath: String,
+        newpath: String,
+    ) -> Result<Status, Self::Error> {
+        let from = self.resolve(&oldpath)?;
+        let to = self.resolve(&newpath)?;
+        fs::rename(&from, &to).map_err(map_io)?;
+        Ok(Self::ok(id))
+    }
 }
 
 fn map_io(err: std::io::Error) -> StatusCode {
     match err.kind() {
         std::io::ErrorKind::NotFound => StatusCode::NoSuchFile,
         std::io::ErrorKind::PermissionDenied => StatusCode::PermissionDenied,
+        std::io::ErrorKind::AlreadyExists => StatusCode::Failure,
+        std::io::ErrorKind::DirectoryNotEmpty => StatusCode::Failure,
         _ => StatusCode::Failure,
     }
 }
