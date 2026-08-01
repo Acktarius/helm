@@ -94,11 +94,18 @@ impl Workspace {
                 Arc::new(TarArchiveProvider::new(parent, relative, kind))
             }
             ArchiveKind::SevenZ => Arc::new(SevenZArchiveProvider::new(parent, relative)),
-            // Rar waits on the `unrar` feature (task 4.x).
             ArchiveKind::Rar => {
-                return Err(CoreError::Vfs(helm_vfs::VfsError::Unsupported {
-                    op: "enter",
-                }));
+                #[cfg(feature = "unrar")]
+                {
+                    Arc::new(helm_vfs::RarArchiveProvider::new(parent, relative))
+                }
+                #[cfg(not(feature = "unrar"))]
+                {
+                    // Sniff never returns Rar without the feature; keep a typed refuse.
+                    return Err(CoreError::Vfs(helm_vfs::VfsError::Unsupported {
+                        op: "enter",
+                    }));
+                }
             }
         };
         self.mounts.mount(archive_abs.clone(), provider);

@@ -4,6 +4,11 @@ version = "0.1.0"
 edition = "2021"
 description = "Helm VFS: VfsProvider trait and providers"
 
+[features]
+default = []
+# R5: unrar (RARLab freeware license) stays opt-in; default builds never link it.
+unrar = ["dep:unrar", "dep:tempfile"]
+
 [dependencies]
 notify = "8"
 thiserror = { workspace = true }
@@ -12,6 +17,8 @@ zip = "8"
 tar = "0.4"
 flate2 = "1"
 sevenz-rust = "0.6.1"
+unrar = { version = "0.5.8", optional = true }
+tempfile = { version = "3", optional = true }
 
 [dev-dependencies]
 proptest = "1.6"

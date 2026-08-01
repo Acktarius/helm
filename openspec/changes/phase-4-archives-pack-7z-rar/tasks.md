@@ -19,9 +19,9 @@
 
 ## 4. Rar behind `unrar` feature
 
-- [ ] 4.1 Add default-off `unrar` feature + optional provider; sniff/enter only when enabled
-- [ ] 4.2 Tests: feature-off refuse; feature-on list/read fixture (cfg)
-- [ ] 4.3 Docs note license/R5 + how to enable
+- [x] 4.1 Add default-off `unrar` feature + optional provider; sniff/enter only when enabled
+- [x] 4.2 Tests: feature-off refuse; feature-on list/read fixture (cfg)
+- [x] 4.3 Docs note license/R5 + how to enable
 
 ## 5. Docs + product loop
 

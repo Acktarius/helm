@@ -4,6 +4,11 @@ version = "0.1.0"
 edition = "2021"
 description = "Helm core: session, commands, listing engine, keymaps, config"
 
+[features]
+default = []
+# Forwards helm-vfs `unrar` (R5 license isolation — default off).
+unrar = ["helm-vfs/unrar"]
+
 [dependencies]
 helm-api = { path = "../helm-api" }
 helm-vfs = { path = "../helm-vfs" }

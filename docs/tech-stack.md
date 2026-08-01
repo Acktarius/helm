@@ -37,7 +37,7 @@
 | Test harness | `helm-testkit` | FakeVfs, fixtures (`toml`), fault injection |
 | Property tests | `proptest` | Where present (e.g. core, vfs) |
 | FS watching (planned) | `notify` | Debounced per-pane subscriptions |
-| Archives (planned) | `zip`, `tar`/`flate2`, `sevenz-rust`, `unrar` bindings | Behind VFS |
+| Archives | `zip`, `tar`/`flate2`, `sevenz-rust`, `unrar` (optional) | Behind VFS. `unrar` is a **default-off** `helm-vfs` feature (`unrar = ["dep:unrar", "dep:tempfile"]`) — R5 license isolation; enable with `cargo build -p helm-vfs --features unrar` (or `helm-cli`/`helm-core` `unrar` feature). Without it, `.rar` is not enterable. |
 | Remote (later) | `russh` / `russh-sftp` | VFS providers |
 
 ### Apps

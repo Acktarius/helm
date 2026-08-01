@@ -314,12 +314,29 @@ printf 'exec palette.open\n'    | ./target/release/helm-cli workspace --root /tm
 
 ### Entering an archive
 
-`nav.enter` / `Ctrl+PgDn` also opens allowlisted archives (`.zip`, `.tar`, `.tar.gz`, `.tgz`)
-when the cursor is on the archive file: core sniffs magic bytes, mounts a zip/tar provider at
-that path, and navigates into the archive root. Members list and copy like ordinary directory
-entries. `nav.parent` from the archive root returns to the parent directory and unmounts the
-archive when no other tab still uses that mount. Wrong magic fails with a typed error and leaves
-no mount behind. (Pack/`Alt+F5`, 7z, and rar are not in this slice.)
+`nav.enter` / `Ctrl+PgDn` also opens allowlisted archives (`.zip`, `.tar`, `.tar.gz`,
+`.tgz`, `.7z`, and optionally `.rar`) when the cursor is on the archive file: core sniffs
+magic bytes, mounts a format provider at that path, and navigates into the archive root.
+Members list and copy like ordinary directory entries. Zip/tar are read-write
+(rewrite-on-commit); 7z is read-only. `nav.parent` from the archive root returns to the
+parent directory and unmounts the archive when no other tab still uses that mount. Wrong
+magic fails with a typed error and leaves no mount behind.
+
+**Rar / R5 (`unrar` feature).** RARLab's UnRAR library is freeware (not FOSS). Helm keeps it
+behind a default-off Cargo feature so default and CI builds never link it:
+
+```bash
+# Library / tests only
+cargo build -p helm-vfs --features unrar
+cargo test  -p helm-vfs --features unrar
+
+# Product path (enter `.rar` via workspace / helm-cli)
+cargo build -p helm-cli --features unrar
+```
+
+Without the feature, `.rar` is not allowlisted: Enter does not mount, and sniff returns a
+typed refusal. With it enabled, rar mounts are read-only (list/read; mutations
+`Unsupported`), same shape as 7z.
 
 ### Pressing F5 from a shell
 
@@ -370,7 +387,7 @@ Total Commander keymap and are snapshot-guarded in CI (ADR-0009).
 | `panel.switch` | `Tab` | Switch active pane |
 | `panel.swap` | `Ctrl+U` | Swap the two panes |
 | `panel.drive_menu` | `Alt+F1` `Alt+F2` | **Not wired** — needs a frontend menu |
-| `nav.enter` | `Enter` `Ctrl+PgDn` | Enter the directory under the cursor, or mount+enter an allowlisted archive (`.zip` / `.tar` / `.tar.gz` / `.tgz`) after magic sniff |
+| `nav.enter` | `Enter` `Ctrl+PgDn` | Enter the directory under the cursor, or mount+enter an allowlisted archive (`.zip` / `.tar` / `.tar.gz` / `.tgz` / `.7z`; `.rar` only with `--features unrar`) after magic sniff |
 | `nav.parent` | `Backspace` `Ctrl+PgUp` | Parent directory; leaving an unused archive mount root unmounts it |
 | `nav.root` | `Ctrl+\` | Mount root |
 | `nav.refresh` | `Ctrl+R` | Re-read the directory |

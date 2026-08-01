@@ -70,8 +70,10 @@ fn candidate_kind(name: &str) -> Option<ArchiveKind> {
         Some(ArchiveKind::Zip)
     } else if lower.ends_with(".7z") {
         Some(ArchiveKind::SevenZ)
+    } else if cfg!(feature = "unrar") && lower.ends_with(".rar") {
+        Some(ArchiveKind::Rar)
     } else {
-        // `.rar` is intentionally absent until the `unrar` feature wires it.
+        // `.rar` is allowlisted only when the `unrar` feature is on (R5).
         None
     }
 }
@@ -111,8 +113,13 @@ fn magic_matches(kind: ArchiveKind, header: &[u8]) -> bool {
         ArchiveKind::TarGz => header.len() >= 2 && header[0] == 0x1f && header[1] == 0x8b,
         ArchiveKind::Tar => is_ustar_magic(header),
         ArchiveKind::SevenZ => is_sevenz_magic(header),
-        ArchiveKind::Rar => false,
+        ArchiveKind::Rar => is_rar_magic(header),
     }
+}
+
+fn is_rar_magic(header: &[u8]) -> bool {
+    // RAR 1.5–4: `Rar!\x1a\x07\x00`; RAR 5: `Rar!\x1a\x07\x01` (+ trailing `\x00`).
+    header.len() >= 7 && header[..6] == *b"Rar!\x1a\x07" && matches!(header[6], 0x00 | 0x01)
 }
 
 fn is_sevenz_magic(header: &[u8]) -> bool {
@@ -269,8 +276,41 @@ mod tests {
         assert!(!is_archive_extension("a.txt"));
         assert!(!is_archive_extension("a.gz"));
         assert!(!is_archive_extension("notar"));
-        // rar is feature-gated (task 4.x) — default build must not allowlist it
+        // rar is feature-gated (R5) — default build must not allowlist it
+        #[cfg(not(feature = "unrar"))]
         assert!(!is_archive_extension("old.rar"));
+        #[cfg(feature = "unrar")]
+        assert!(is_archive_extension("old.rar"));
+    }
+
+    #[cfg(feature = "unrar")]
+    fn rar_magic_prefix() -> Vec<u8> {
+        let mut bytes = b"Rar!\x1a\x07\x00".to_vec();
+        bytes.extend_from_slice(&[0u8; 26]);
+        bytes
+    }
+
+    #[cfg(feature = "unrar")]
+    #[test]
+    fn rar_magic_confirms_rar() {
+        let bytes = rar_magic_prefix();
+        let vfs = BytesProvider::with_file("/old.rar", bytes);
+        assert_eq!(
+            sniff_archive(&vfs, &vp("/old.rar")).expect("rar sniff"),
+            ArchiveKind::Rar
+        );
+    }
+
+    #[cfg(feature = "unrar")]
+    #[test]
+    fn rar_extension_with_wrong_magic_fails() {
+        let garbage = b"not a rar archive".to_vec();
+        let vfs = BytesProvider::with_file("/fake.rar", garbage);
+        let err = sniff_archive(&vfs, &vp("/fake.rar")).expect_err("wrong magic");
+        assert!(
+            matches!(err, VfsError::InvalidInput { .. }),
+            "wrong magic must be typed InvalidInput, got {err:?}"
+        );
     }
 
     /// 7z signature header: `'7' 'z' BC AF 27 1C` (six bytes).

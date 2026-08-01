@@ -20,6 +20,8 @@ pub use archive::{
     sniff_archive, ArchiveKind, PackInput, SevenZArchiveProvider, TarArchiveProvider,
     ZipArchiveProvider,
 };
+#[cfg(feature = "unrar")]
+pub use archive::RarArchiveProvider;
 pub use error::{Result, VfsError};
 pub use local::LocalProvider;
 pub use mount::{MountTable, MountedProvider};
