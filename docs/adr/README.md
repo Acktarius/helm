@@ -31,3 +31,5 @@ Canonical index of ADRs for this project. See [decisions.md](../decisions.md) fo
 | 0025 | Recoverable delete is OS trash via platform; never VFS delete | Accepted | 2026-07-31 |
 | 0026 | Shift+F4 creates an empty file via the engine; Fail on exists; no editor yet | Accepted | 2026-07-31 |
 | 0027 | Second frontend is in-process helm-tui over the same core | Accepted | 2026-07-31 |
+| 0028 | Archives auto-mount as path-keyed VFS providers on a shared MountTable | Accepted | 2026-08-01 |
+| 0029 | Trash falls back to VFS delete when to_os_path is Unsupported | Accepted | 2026-08-01 |

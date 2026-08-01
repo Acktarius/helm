@@ -32,3 +32,7 @@ Phase 4 proves the VFS mount abstraction: archives must behave like directories 
 - **Apps:** `helm-cli` product-loop evidence (workspace + ls/copy); desktop/TUI get Enter-into-archive via core with no UI redesign required.
 - **Deps:** `zip`, `tar`, `flate2` (tech-stack); fuzz tooling per ARCHITECTURE.
 - **Docs:** `docs/running-helm.md`, MVP-PLAN Phase 4 slice status; ADR likely for mount lifecycle / rewrite-on-commit if not covered by ADR-0012 alone.
+
+## Decision record
+
+This change is recorded as ADR-0028 (docs/adr/0028-archives-auto-mount-path-keyed-shared-table.md) and ADR-0029 (docs/adr/0029-trash-unsupported-fallback-to-vfs-delete.md). ADR-0025 is partially superseded by ADR-0029 for `to_os_path` Unsupported only.

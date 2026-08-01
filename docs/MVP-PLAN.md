@@ -185,10 +185,10 @@ This is cheap *because* of P2 — panes, cursor, selection, sorting, and the que
 
 The first proof that the VFS abstraction earns its keep.
 
-**STATUS 2026-08-01 — slice (i) in progress.** Zip / tar / tar.gz providers list/read/write
-(rewrite-on-commit), workspace `nav.enter` / parent mount lifecycle, trash-as-member-delete, and
-a `cargo-fuzz` + in-repo corpus with Linux CI corpus-replay smoke are landed. Remaining in this
-slice: product-loop e2e (enter → ls → copy out/in → parent). **Slice (ii) deferred:** pack job /
+**STATUS 2026-08-01 — slice (i) done.** Zip / tar / tar.gz providers list/read/write
+(rewrite-on-commit), workspace `nav.enter` / parent mount lifecycle, trash-as-member-delete,
+`cargo-fuzz` + corpus with Linux CI corpus-replay smoke, and product-loop e2e
+(enter → ls → copy out/in → parent) are landed. **Slice (ii) next:** pack job /
 Alt+F5, 7z, rar/`unrar`, extract wizards, encrypted archives.
 
 - Zip and tar/gz providers: browse (Enter/Ctrl+PgDn descends into the archive), read, and write (pack via Alt+F5-style command, add/delete entries where format allows).
