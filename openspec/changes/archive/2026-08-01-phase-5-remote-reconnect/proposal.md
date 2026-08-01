@@ -40,3 +40,7 @@ provider (SMB) would re-invent that wheel.
 - **Deps:** existing `russh` / `russh-sftp` (no new major deps expected).
 - **ADR:** connection-handle + provider-transparent resume likely warrants an ADR
   at archive (supersedes deferred note in ADR-0035).
+
+## Decision record
+
+- ADR: [`docs/adr/0036-sftp-reconnect-transparent-offset-resume.md`](../../../../docs/adr/0036-sftp-reconnect-transparent-offset-resume.md)
