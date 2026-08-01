@@ -1,0 +1,88 @@
+<!-- forge-brief-specs-hash:b51f303e900004a1 -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Brief — phase-5-credentials-keychain</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 48rem; margin: 2rem auto; padding: 0 1rem; line-height: 1.45; color: #111; }
+    h1 { font-size: 1.35rem; }
+    h2 { font-size: 1.1rem; margin-top: 1.5rem; }
+    .stamp { color: #066; font-weight: 600; }
+    code { font-size: 0.9em; }
+    ul { padding-left: 1.2rem; }
+  </style>
+</head>
+<body>
+  <p class="stamp">APPROVED (user: autonomous finish Phase 5 slice 2d; approvals waived)</p>
+  <h1>Phase 5 Tier 2d — credentials &amp; host-key TOFU</h1>
+
+  <h2>TL;DR</h2>
+  <p>
+    After this change, SFTP passwords live in the OS keychain (not Helm config
+    files), and first-time host keys can be accepted deliberately. A later
+    changed host key is refused with a clear typed error and fingerprint —
+    proven headless without requiring a live Secret Service in CI.
+  </p>
+
+  <h2>What you'll get</h2>
+  <ul>
+    <li>OS keychain store/retrieve for SFTP passwords (<code>helm.sftp</code>)</li>
+    <li>Connect prefers keychain when password is omitted; fixtures keep CLI/env password</li>
+    <li>Optional store-on-success after a good connect</li>
+    <li>Accept-new records unknown host keys; mismatch refuses with fingerprint</li>
+    <li>Fake in-memory credential store for tests</li>
+  </ul>
+
+  <h2>How it works</h2>
+  <p>
+    A small credential port in the platform crate wraps the OS keychain (and a
+    fake store for tests). Connect resolves password from explicit args first,
+    then the keychain. Host-key checks use the usual OpenSSH known_hosts file:
+    accept-new learns an unknown key; a changed key never gets overwritten by
+    accept-new.
+  </p>
+  <pre class="mermaid">
+flowchart LR
+  CLI[helm-cli / locations.connect]
+  Res[password resolve]
+  KC[OS keychain / fake store]
+  HK[host-key check]
+  KH[known_hosts]
+  SFTP[SFTP session]
+  CLI --> Res
+  Res -->|explicit or lookup| KC
+  Res --> HK
+  HK --> KH
+  HK -->|ok / accept-new learn| SFTP
+  </pre>
+  <script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+  <script>mermaid.initialize({ startOnLoad: true });</script>
+
+  <h2>What changes for you</h2>
+  <ul>
+    <li>New flags: store-password and accept-new-host-key (plus env twins)</li>
+    <li>Omitting password on connect uses the keychain when an entry exists</li>
+    <li>Mismatch errors carry a fingerprint you can show in a future UI prompt</li>
+  </ul>
+
+  <h2>Risks and open questions</h2>
+  <ul>
+    <li>CI must not depend on dbus Secret Service — fake store + tempfile known_hosts</li>
+    <li>Accept-new does not override a changed key (by design)</li>
+  </ul>
+
+  <h2>Out of scope</h2>
+  <ul>
+    <li>SMB, mDNS, connection-manager UI, SSH key-file auth, connection pooling</li>
+  </ul>
+
+  <h2>Work overview</h2>
+  <ul>
+    <li>Credential port — 3 tasks</li>
+    <li>Host-key TOFU — 3 tasks</li>
+    <li>Connect wiring — 3 tasks</li>
+    <li>Docs + product loop — 3 tasks</li>
+  </ul>
+</body>
+</html>

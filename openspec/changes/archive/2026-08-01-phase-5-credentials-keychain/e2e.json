@@ -1,0 +1,24 @@
+{
+  "change": "phase-5-credentials-keychain",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "platform-credentials-unit",
+      "cmd": "cargo test -p helm-platform -- credentials -- --nocapture 2>&1 | tee /tmp/e2e-credentials-platform.txt; rg -q 'test result: ok' /tmp/e2e-credentials-platform.txt && ! rg -q 'FAILED' /tmp/e2e-credentials-platform.txt && echo CREDENTIALS_PLATFORM_OK",
+      "expect": "CREDENTIALS_PLATFORM_OK",
+      "timeoutMs": 300000
+    },
+    {
+      "name": "vfs-host-key-tofu-unit",
+      "cmd": "cargo test -p helm-vfs -- sftp -- --nocapture 2>&1 | tee /tmp/e2e-credentials-vfs.txt; rg -q 'test result: ok' /tmp/e2e-credentials-vfs.txt && ! rg -q 'FAILED' /tmp/e2e-credentials-vfs.txt && echo CREDENTIALS_VFS_OK",
+      "expect": "CREDENTIALS_VFS_OK",
+      "timeoutMs": 600000
+    },
+    {
+      "name": "cli-sftp-credentials-loop",
+      "cmd": "bash openspec/changes/phase-5-credentials-keychain/scripts/e2e-sftp-credentials.sh",
+      "expect": "SFTP_CREDENTIALS_E2E_OK",
+      "timeoutMs": 600000
+    }
+  ]
+}

@@ -1,0 +1,24 @@
+{
+  "change": "phase-5-credentials-keychain",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "credentials-keychain OS store",
+      "library": "helm-platform credentials CredentialStore / OsKeychain / FakeCredentialStore",
+      "runtimeOwner": "locations.connect password resolve + store_password",
+      "writes": "OS keychain (or fake map) entry helm.sftp user@host:port",
+      "reads": "same keychain entry when connect password omitted",
+      "uiConsumer": "helm-cli workspace locations.connect",
+      "evidence": "cargo test -p helm-platform; cargo test -p helm-core credentials; e2e-sftp-credentials.sh"
+    },
+    {
+      "capability": "remote-connect / sftp-provider host-key TOFU",
+      "library": "helm-vfs SftpConnection HostKeyHandler + learn_known_hosts",
+      "runtimeOwner": "SftpProvider::connect / locations.connect accept_new_host_key",
+      "writes": "OpenSSH known_hosts entry on accept-new",
+      "reads": "known_hosts verify; HostKeyUntrusted / HostKeyMismatch",
+      "uiConsumer": "helm-cli --sftp-accept-new-host-key",
+      "evidence": "cargo test -p helm-vfs -- sftp; e2e-sftp-credentials.sh"
+    }
+  ]
+}
