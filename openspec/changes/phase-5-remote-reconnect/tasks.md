@@ -16,6 +16,6 @@
 
 ## 4. Cross-mount / product loop
 
-- [ ] 4.1 Engine/cross-mount or provider test: kill fixture connection mid-copy → job completes with matching bytes
+- [x] 4.1 Engine/cross-mount or provider test: kill fixture connection mid-copy → job completes with matching bytes
 - [x] 4.2 helm-cli e2e script: mid-transfer disconnect during dual-pane `file.copy`; assert markers / content; record in spine/e2e
 - [x] 4.3 Update MVP-PLAN Tier 2 + running-helm notes for reconnect; product-loop acceptance green via `forge e2e run`
