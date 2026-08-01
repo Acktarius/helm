@@ -24,7 +24,7 @@ separate mount-table clone — so a mount on one side was invisible to jobs.
   (ADR-0012).
 - Nested Enter mounts another prefix; parent from an unused archive root unmounts
   that exact mount. `.tar.gz`/`.tgz` are one provider kind.
-- Pack / Alt+F5 / 7z / rar are deferred to a later slice.
+- Pack / Alt+F5 / 7z / rar were deferred to slice (ii); see ADR-0030 and ADR-0031.
 
 ## Alternatives considered
 

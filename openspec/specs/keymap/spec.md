@@ -117,3 +117,14 @@ The default keymap SHALL bind `Shift+F4` to `file.create`. That chord MUST NOT b
 - **WHEN** the terminal variant adds an alternate chord for a command already bound in the base
 - **THEN** both the base chord and the alternate resolve to that command
 
+### Requirement: Alt+F5 binds pack
+The default keymap SHALL bind `Alt+F5` to `file.pack`. That chord MUST NOT bind to `file.copy`.
+
+#### Scenario: Alt+F5 resolves to pack
+- **WHEN** `Alt+F5` is resolved against the default map
+- **THEN** it yields `file.pack`
+
+#### Scenario: F5 remains copy
+- **WHEN** `F5` is resolved against the default map
+- **THEN** it yields `file.copy`
+

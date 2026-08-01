@@ -33,3 +33,7 @@ Slice (i) made zip/tar browsable and copyable, but Phase 4’s exit still requir
 - **Crates:** `helm-ops` (Pack job), `helm-vfs` (7z/rar + pack encode helpers), `helm-core` (command/keymap/enter), possibly `helm-api` snapshots if job kinds are exported, apps for CLI/keymap.
 - **Deps:** `sevenz-rust`; `unrar` behind feature (tech-stack).
 - **Docs / ADR:** likely pack job + extension dest; `unrar` default-off (R5).
+
+## Decision record
+
+This change is recorded as ADR-0030 (docs/adr/0030-pack-job-format-from-destination-extension.md) and ADR-0031 (docs/adr/0031-rar-behind-default-off-unrar-feature.md). ADR-0028 notes pack/7z/rar are no longer deferred.

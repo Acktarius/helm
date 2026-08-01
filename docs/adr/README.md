@@ -33,3 +33,5 @@ Canonical index of ADRs for this project. See [decisions.md](../decisions.md) fo
 | 0027 | Second frontend is in-process helm-tui over the same core | Accepted | 2026-07-31 |
 | 0028 | Archives auto-mount as path-keyed VFS providers on a shared MountTable | Accepted | 2026-08-01 |
 | 0029 | Trash falls back to VFS delete when to_os_path is Unsupported | Accepted | 2026-08-01 |
+| 0030 | Pack is a first-class job; format from destination extension | Accepted | 2026-08-01 |
+| 0031 | Rar support is an opt-in unrar Cargo feature (default off) | Accepted | 2026-08-01 |
