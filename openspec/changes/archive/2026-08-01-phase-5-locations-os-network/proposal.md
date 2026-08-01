@@ -28,3 +28,7 @@ Phase 5’s differentiator starts with “everything is a Location,” but today
 
 - **Crates:** `helm-platform`, `helm-core`, possibly `helm-api` DTOs, `helm-cli`; desktop/TUI optional thin consumers.
 - **Docs / ADR:** likely Locations + VolumeKind Network; mount-table filtering policy.
+
+## Decision record
+
+This change is recorded as ADR-0032 (docs/adr/0032-locations-registry-from-os-drives.md).
