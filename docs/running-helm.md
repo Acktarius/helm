@@ -85,7 +85,7 @@ These open a directory, do one thing, print, and exit.
 | `helm-cli sort [PATH] --key <name\|ext\|size\|mtime> [--desc]` | Re-sort and print |
 | `helm-cli filter <PATH> <PATTERN>` | Filter and print |
 | `helm-cli watch [PATH] [--take N]` | Print live `ListingUpdated` events as the directory changes |
-| `helm-cli drives` | Enumerate mount roots |
+| `helm-cli drives` | Enumerate mount roots (`--kind`, `--require-network`, optional `--drives-fixture`) |
 | `helm-cli keymap resolve '<CHORD>'` | Print the command a key chord is bound to |
 | `helm-cli commands list [--query <q>]` | List every command with its bindings |
 | `helm-cli bench [--check]` | Run the performance budget suite |
@@ -293,7 +293,7 @@ Optional `--sftp-host` / `--sftp-port` / `--sftp-user` / `--sftp-password` /
 `exec locations.connect`. When `--sftp-password` is omitted, connect looks up
 `helm.sftp` / `user@host:port` in the OS keychain.
 
-### Locations (Phase 5 Tier 1)
+### Locations (Phase 5 Tier 1 + Tier 3 assisted NAS)
 
 OS drives and network mounts are **Locations**. Product path:
 
@@ -304,6 +304,47 @@ OS drives and network mounts are **Locations**. Product path:
 
 `panel.drive_menu` (Alt+F1/F2) remains an unwired frontend-menu placeholder; frontends call
 `locations.list` + `locations.open` instead.
+
+Operator verify without a workspace session:
+
+```bash
+helm-cli drives --kind network
+helm-cli drives --kind network --require-network   # non-zero if none
+```
+
+Optional `--drives-fixture <FILE>` on `drives` (same JSON as workspace) keeps CI
+fixture-backed.
+
+### Assisted NAS mount (Phase 5 Tier 3 — ADR-0038)
+
+MVP browses a NAS by **mounting with the OS**, then opening the Network Location
+in Helm. There is no in-app SMB client in the default build (spike:
+`spikes/smb-viability/`; decision: ADR-0038).
+
+**Linux (CIFS/SMB example):**
+
+```bash
+sudo mkdir -p /mnt/nas
+sudo mount -t cifs //nas.example/media /mnt/nas \
+  -o username=YOU,uid=$(id -u),gid=$(id -g)
+helm-cli drives --kind network --require-network
+# then in workspace: query locations → locations.open on the network id
+```
+
+NFS is the same Locations path once mounted (`mount -t nfs …`).
+
+**macOS:** connect via Finder → Go → Connect to Server (`smb://nas/share`), or
+`mount_smbfs`. The volume under `/Volumes/…` should appear as `kind=network`.
+
+**Windows:** Map Network Drive or open a UNC path the OS already attaches;
+Helm classifies mapped/UNC roots as Network (see known canonicalize note for
+mapped drives under `drives` / workspace docs).
+
+Contrast with **SFTP** (Tier 2): in-app `locations.connect` — Helm owns the
+session. For SMB/NFS MVP, the OS owns the mount; Helm only opens it.
+
+Status: **shipped** (Tier 1 Locations + ADR-0038 assisted-mount decision + CLI
+verify + docs). In-app SmbProvider deferred.
 
 ### SFTP remotes (Phase 5 Tier 2 browse + transfer + reconnect + credentials)
 

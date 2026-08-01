@@ -11,6 +11,7 @@ root, and nothing here ships.
 | Spike | Question it answers | Status |
 | ----- | ------------------- | ------ |
 | [`r9-webview-fps`](r9-webview-fps/) | Can WebKitGTK scroll a virtualized 100k-row list at 60 fps on Linux? (risk **R9**, gates Phase 2B) | **Awaiting a run on real hardware** |
+| [`smb-viability`](smb-viability/) | R1: pure-Rust SMB vs libsmbclient vs assisted OS mount for MVP NAS? | **Closed — assisted mount (ADR-0038)** |
 
 ## Rules
 

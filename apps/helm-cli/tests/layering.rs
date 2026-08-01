@@ -211,8 +211,8 @@ const PROVIDER_HANDOFF: &[&str] = &["VfsProvider", "MountTable", "MountedProvide
 const READ_WRITE_RECEIVERS: &[&str] = &[
     // Not a provider: a cached snapshot of the platform's drive list, behind
     // `helm-platform`. The clearest illustration of why `.read(` cannot be
-    // banned outright.
-    "lib.rs::run_drives — helm_platform::drives::DriveCache::native().read(…)",
+    // banned outright. (`cache` may be native or a drives-fixture probe.)
+    "lib.rs::run_drives — cache.read(…)",
     // The exception: `helm-cli read` reads back what `write` published, at
     // the same layer, so a shell test of the provider's streaming contract
     // need not trust a second path.

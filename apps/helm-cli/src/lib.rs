@@ -589,7 +589,19 @@ pub enum Commands {
         action: CommandsAction,
     },
     /// Enumerate mounted drives/mount roots via `helm-platform`.
-    Drives,
+    Drives {
+        /// Only print entries of this volume kind (`system` | `local` | `network`).
+        #[arg(long, value_parser = parse_drive_kind_arg)]
+        kind: Option<VolumeKind>,
+        /// Exit non-zero when no network mounts remain (implies `--kind network`
+        /// when `--kind` is omitted).
+        #[arg(long)]
+        require_network: bool,
+        /// Injectable drive list for CI / assisted-network product loops
+        /// (same JSON shape as `workspace --drives-fixture`).
+        #[arg(long, value_name = "FILE")]
+        drives_fixture: Option<PathBuf>,
+    },
     /// Write stdin to `path`, replacing it atomically if it exists.
     Write {
         /// Destination. Its parent directory must already exist.
@@ -857,8 +869,12 @@ pub fn run_main() -> Result<(), CliError> {
             print!("{out}");
             Ok(())
         }
-        Commands::Drives => {
-            let out = run_drives()?;
+        Commands::Drives {
+            kind,
+            require_network,
+            drives_fixture,
+        } => {
+            let out = run_drives(kind, require_network, drives_fixture.as_deref())?;
             print!("{out}");
             Ok(())
         }
@@ -2405,10 +2421,45 @@ pub fn run_commands_list(query: Option<&str>) -> Result<String, CliError> {
 /// truth `MountTable::platform_local` itself builds from, so this calls it
 /// directly rather than inventing a resolve-every-plausible-root workaround
 /// through `MountTable`.
-pub fn run_drives() -> Result<String, CliError> {
-    let snapshot = helm_platform::drives::DriveCache::native().read();
+fn parse_drive_kind_arg(raw: &str) -> Result<VolumeKind, String> {
+    match raw {
+        "system" => Ok(VolumeKind::System),
+        "local" => Ok(VolumeKind::Local),
+        "network" => Ok(VolumeKind::Network),
+        other => Err(format!(
+            "unknown kind `{other}` (expected system|local|network)"
+        )),
+    }
+}
+
+/// Enumerate drive roots, optionally filtered by [`VolumeKind`].
+///
+/// When `require_network` is set, only network entries are considered and an
+/// empty result is a hard error (operator verify for assisted OS mounts).
+pub fn run_drives(
+    kind: Option<VolumeKind>,
+    require_network: bool,
+    drives_fixture: Option<&Path>,
+) -> Result<String, CliError> {
+    let cache = match drives_fixture {
+        Some(path) => load_drives_fixture(path)?,
+        None => DriveCache::native(),
+    };
+    let snapshot = cache.read();
+    let filter = if require_network {
+        Some(VolumeKind::Network)
+    } else {
+        kind
+    };
     let mut out = String::new();
+    let mut matched = 0usize;
     for entry in &snapshot.entries {
+        if let Some(want) = filter {
+            if entry.kind != want {
+                continue;
+            }
+        }
+        matched += 1;
         out.push_str(&entry.root.display().to_string());
         out.push('\n');
     }
@@ -2417,6 +2468,14 @@ pub fn run_drives() -> Result<String, CliError> {
         // contract: a single unqueryable candidate must not discard the
         // ones that did enumerate) — still surfaced, not silently dropped.
         eprintln!("warning: {err}");
+    }
+    if require_network && matched == 0 {
+        return Err(CliError::Msg(
+            "no network mounts found — mount the share with the OS \
+             (e.g. mount.cifs / Finder / Map Network Drive), then re-run \
+             `helm-cli drives --kind network`"
+                .to_owned(),
+        ));
     }
     Ok(out)
 }
