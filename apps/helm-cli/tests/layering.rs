@@ -95,8 +95,9 @@ const ALLOWED: &[(&str, &str)] = &[
     // command path).
     ("lib.rs::open_engine_sees_mounts_registered_on_workspace", CALLS),
     // Builds the `MountTable` a `Workspace` needs; the workspace, not this
-    // function, decides what is ever read.
-    ("lib.rs::open_workspace_pair", HANDS_ON),
+    // function, decides what is ever read. (Native + fixture DriveCache
+    // variants share this helper.)
+    ("lib.rs::open_workspace_pair_with_drives", HANDS_ON),
     // `bench`'s path resolution, split from `resolve_write_target` because
     // `bench` lists an existing tree rather than creating anything
     // (`dev-fixtures` only).
@@ -645,9 +646,9 @@ fn the_scanner_can_still_read_this_crate() {
     // The detectors find what is there…
     assert_eq!(reach(&write), Some(CALLS), "run_write calls provider.write");
     assert_eq!(
-        reach(&body("lib.rs::open_workspace_pair")),
+        reach(&body("lib.rs::open_workspace_pair_with_drives")),
         Some(HANDS_ON),
-        "open_workspace_pair builds a MountTable for a Workspace"
+        "open_workspace_pair_with_drives builds a MountTable for a Workspace"
     );
     assert_eq!(
         reach(&body("lib.rs::run_mkdir")),

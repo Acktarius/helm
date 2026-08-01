@@ -68,6 +68,7 @@ use helm_core::{
     build_registry, default_keymap, handle_command, handle_query, to_api_event, Keymap, Registry,
     Workspace,
 };
+use helm_platform::drives::{DriveCache, DriveEntry, DriveProbe, DriveSnapshot, VolumeKind};
 use helm_vfs::{MountTable, VPath, VfsError, VfsName, VfsProvider, WriteOptions};
 use thiserror::Error;
 
@@ -393,6 +394,11 @@ pub enum Commands {
         /// OS path both panes' initial tab open at.
         #[arg(long)]
         root: PathBuf,
+        /// JSON drive-fixture file injected as the workspace [`DriveCache`]
+        /// probe (CI / product-loop without a real NAS). Omitted → native OS
+        /// enumeration. See [`load_drives_fixture`].
+        #[arg(long, value_name = "FILE")]
+        drives_fixture: Option<PathBuf>,
     },
     /// Keymap operations (Task 8.4).
     Keymap {
@@ -627,9 +633,12 @@ pub fn run_main() -> Result<(), CliError> {
         }
         Commands::Watch { path, take } => run_watch_local(&path, take),
         Commands::Bench { check, entries } => run_bench(check, entries),
-        Commands::Workspace { root } => {
+        Commands::Workspace {
+            root,
+            drives_fixture,
+        } => {
             let stdin = io::stdin();
-            run_workspace(&root, stdin.lock())
+            run_workspace(&root, drives_fixture.as_deref(), stdin.lock())
         }
         Commands::Keymap {
             action: KeymapAction::Resolve { chord },
@@ -1050,11 +1059,106 @@ impl DispatchContext {
 }
 
 fn open_workspace_pair(os_path: &Path) -> Result<(Workspace, DispatchContext), CliError> {
+    open_workspace_pair_with_drives(os_path, DriveCache::native())
+}
+
+fn open_workspace_pair_with_drives(
+    os_path: &Path,
+    drives: DriveCache,
+) -> Result<(Workspace, DispatchContext), CliError> {
     let vpath = canonicalize_to_vpath(os_path)?;
     let mounts = MountTable::platform_local();
-    let ws = Workspace::new(mounts, vpath.clone(), vpath)?;
+    let ws = Workspace::new_with_drives(mounts, vpath.clone(), vpath, drives)?;
     let ctx = DispatchContext::new()?;
     Ok((ws, ctx))
+}
+
+/// Fixed [`DriveProbe`] loaded from a JSON fixture — see [`load_drives_fixture`].
+struct FixtureDriveProbe {
+    snapshot: DriveSnapshot,
+}
+
+impl DriveProbe for FixtureDriveProbe {
+    fn probe(&self) -> DriveSnapshot {
+        self.snapshot.clone()
+    }
+}
+
+/// Load a JSON drives fixture into a [`DriveCache`].
+///
+/// Expected shape: a JSON array of objects with `root` (string path),
+/// `label` (string), and `kind` (`system` | `local` | `network`). Used by
+/// `helm-cli workspace --drives-fixture` so product-loop / CI never needs a
+/// real NAS mount.
+fn load_drives_fixture(path: &Path) -> Result<DriveCache, CliError> {
+    let text = std::fs::read_to_string(path).map_err(|e| {
+        CliError::Msg(format!(
+            "cannot read drives fixture {}: {e}",
+            path.display()
+        ))
+    })?;
+    let value: serde_json::Value = serde_json::from_str(&text).map_err(|e| {
+        CliError::Msg(format!(
+            "invalid drives fixture JSON {}: {e}",
+            path.display()
+        ))
+    })?;
+    let arr = value.as_array().ok_or_else(|| {
+        CliError::Msg(format!(
+            "drives fixture {}: expected a JSON array",
+            path.display()
+        ))
+    })?;
+    let mut entries = Vec::with_capacity(arr.len());
+    for (i, item) in arr.iter().enumerate() {
+        let obj = item.as_object().ok_or_else(|| {
+            CliError::Msg(format!(
+                "drives fixture {}: entry {i} must be an object",
+                path.display()
+            ))
+        })?;
+        let root = obj.get("root").and_then(|v| v.as_str()).ok_or_else(|| {
+            CliError::Msg(format!(
+                "drives fixture {}: entry {i} missing string `root`",
+                path.display()
+            ))
+        })?;
+        let label = obj.get("label").and_then(|v| v.as_str()).ok_or_else(|| {
+            CliError::Msg(format!(
+                "drives fixture {}: entry {i} missing string `label`",
+                path.display()
+            ))
+        })?;
+        let kind_str = obj.get("kind").and_then(|v| v.as_str()).ok_or_else(|| {
+            CliError::Msg(format!(
+                "drives fixture {}: entry {i} missing string `kind`",
+                path.display()
+            ))
+        })?;
+        let kind = match kind_str {
+            "system" => VolumeKind::System,
+            "local" => VolumeKind::Local,
+            "network" => VolumeKind::Network,
+            other => {
+                return Err(CliError::Msg(format!(
+                    "drives fixture {}: entry {i} unknown kind `{other}` \
+                     (expected system|local|network)",
+                    path.display()
+                )));
+            }
+        };
+        entries.push(DriveEntry {
+            root: PathBuf::from(root),
+            label: label.to_owned(),
+            kind,
+        });
+    }
+    Ok(DriveCache::new(Box::new(FixtureDriveProbe {
+        snapshot: DriveSnapshot {
+            entries,
+            errors: Vec::new(),
+        },
+    })))
 }
 
 /// Every currently open tab's window, addressed by [`TabId`] via
@@ -1388,6 +1492,12 @@ enum Directive {
     QuerySelection { pane: PaneSide },
     /// `query cursor <pane>`: print `cursor: <name>` or `cursor: (none)`.
     QueryCursor { pane: PaneSide },
+    /// `query path <pane>`: print `path: <vpath>` for the pane's active tab.
+    QueryPath { pane: PaneSide },
+    /// `query locations`: print each Location via [`Workspace::list_locations`]
+    /// (ids/labels/kinds/roots). Does **not** go through `locations.list`'s
+    /// command handler, which discards the `Vec`.
+    QueryLocations,
 }
 
 fn parse_pane(text: &str) -> Result<PaneSide, CliError> {
@@ -1430,13 +1540,27 @@ fn parse_directive(line: &str) -> Result<Directive, CliError> {
         "query" => {
             let mut it = rest.splitn(2, char::is_whitespace);
             let sub = it.next().unwrap_or("");
-            let pane = parse_pane(it.next().unwrap_or("").trim())?;
             match sub {
-                "window" => Ok(Directive::QueryWindow { pane }),
-                "selection" => Ok(Directive::QuerySelection { pane }),
-                "cursor" => Ok(Directive::QueryCursor { pane }),
+                "locations" => {
+                    if !it.next().unwrap_or("").trim().is_empty() {
+                        return Err(CliError::Msg(
+                            "query locations takes no pane (got trailing tokens)".into(),
+                        ));
+                    }
+                    Ok(Directive::QueryLocations)
+                }
+                "window" | "selection" | "cursor" | "path" => {
+                    let pane = parse_pane(it.next().unwrap_or("").trim())?;
+                    Ok(match sub {
+                        "window" => Directive::QueryWindow { pane },
+                        "selection" => Directive::QuerySelection { pane },
+                        "cursor" => Directive::QueryCursor { pane },
+                        "path" => Directive::QueryPath { pane },
+                        _ => unreachable!("matched known query sub"),
+                    })
+                }
                 other => Err(CliError::Msg(format!(
-                    "unknown query `{other}` (expected `window`, `selection`, or `cursor`)"
+                    "unknown query `{other}` (expected `window`, `selection`, `cursor`, `path`, or `locations`)"
                 ))),
             }
         }
@@ -1600,6 +1724,55 @@ fn window_for_pane(
     }
 }
 
+/// Active tab path for `pane` through `Query::Workspace` — same wire surface
+/// as [`active_tab_id`], so a headless script can assert `locations.open`
+/// moved the pane without reaching into `Workspace` internals.
+fn path_for_pane(
+    ws: &Workspace,
+    ctx: &DispatchContext,
+    pane: PaneSide,
+) -> Result<String, CliError> {
+    let result = handle_query(Some(ws), &ctx.registry, &ctx.keymap, Query::Workspace)
+        .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
+    let snapshot = match result {
+        QueryResult::Workspace(snapshot) => snapshot,
+        other => unreachable!(
+            "Query::Workspace always answers with QueryResult::Workspace, got {other:?}"
+        ),
+    };
+    let column = match pane {
+        PaneSide::Left => &snapshot.left,
+        PaneSide::Right => &snapshot.right,
+    };
+    let tab = column
+        .tabs
+        .iter()
+        .find(|t| t.tab == column.active_tab)
+        .ok_or_else(|| CliError::Msg("active tab missing from workspace snapshot".into()))?;
+    Ok(tab.path.as_str().to_owned())
+}
+
+fn format_location_kind(kind: helm_core::LocationKind) -> &'static str {
+    match kind {
+        helm_core::LocationKind::System => "system",
+        helm_core::LocationKind::Local => "local",
+        helm_core::LocationKind::Network => "network",
+    }
+}
+
+/// Print one Location line for `query locations`. Field values are
+/// space-free by convention in fixtures; roots may still contain spaces and
+/// are therefore last.
+fn print_location(loc: &helm_core::Location) {
+    println!(
+        "location: id={} kind={} label={} root={}",
+        loc.id,
+        format_location_kind(loc.kind),
+        loc.label,
+        loc.root.display()
+    );
+}
+
 /// Run a scripted `helm-cli workspace --root <DIR>` session (Tasks 8.1-8.3):
 /// open one real [`Workspace`] with both panes' initial tab at `root`, then
 /// read newline-delimited directives from `input` against it, one line at a
@@ -1616,6 +1789,14 @@ fn window_for_pane(
 ///   `selection: (none)`.
 /// - `query cursor <pane>` — `cursor: <name>`, or `cursor: (none)` when
 ///   absent (unset, or filtered out of the active view).
+/// - `query path <pane>` — `path: <vpath>` for the pane's active tab.
+/// - `query locations` — one `location: id=… kind=… label=… root=…` line per
+///   Location from [`Workspace::list_locations`] (not the discarding
+///   `locations.list` command handler).
+///
+/// Optional `drives_fixture` injects a JSON drive probe (see
+/// [`load_drives_fixture`]) so locations list/open can be proven without a
+/// real NAS.
 ///
 /// Every directive goes through `helm_core::dispatch` (`Command::Execute`,
 /// `Query::Workspace`, `Query::ListWindow`) — see [`active_tab_id`] for why
@@ -1647,7 +1828,11 @@ fn window_for_pane(
 /// Adding it changes nothing for a script that does not dispatch a file
 /// operation: the grammar is unchanged, the queue starts empty, and
 /// [`settle_workspace_queue`] returns immediately when there is nothing in it.
-pub fn run_workspace(root: &Path, input: impl BufRead) -> Result<(), CliError> {
+pub fn run_workspace(
+    root: &Path,
+    drives_fixture: Option<&Path>,
+    input: impl BufRead,
+) -> Result<(), CliError> {
     // Bound BEFORE the workspace, and therefore dropped after it: locals drop
     // in reverse declaration order, and `ws` owns the `Arc<Engine>` whose
     // journal holds an open file inside this directory and whose `Drop` lets
@@ -1658,7 +1843,11 @@ pub fn run_workspace(root: &Path, input: impl BufRead) -> Result<(), CliError> {
     // `QueueSession` orders its fields for the same reason (`ws` first,
     // `_ephemeral` last).
     let queue_dir = ephemeral_queue_dir()?;
-    let (mut ws, ctx) = open_workspace_pair(root)?;
+    let drives = match drives_fixture {
+        Some(path) => load_drives_fixture(path)?,
+        None => DriveCache::native(),
+    };
+    let (mut ws, ctx) = open_workspace_pair_with_drives(root, drives)?;
     let engine = open_engine(queue_dir.path(), &ws, None)?;
     ws.attach_engine(Arc::new(engine));
     wait_workspace_ready(&ws, &ctx)?;
@@ -1710,6 +1899,17 @@ pub fn run_workspace(root: &Path, input: impl BufRead) -> Result<(), CliError> {
                 match name {
                     Some(name) => println!("cursor: {name}"),
                     None => println!("cursor: (none)"),
+                }
+            }
+            Directive::QueryPath { pane } => {
+                let path = path_for_pane(&ws, &ctx, pane)?;
+                println!("path: {path}");
+            }
+            Directive::QueryLocations => {
+                // Group-2 note: `locations.list`'s command handler discards the
+                // Vec — surface results through the workspace method.
+                for loc in ws.list_locations(false) {
+                    print_location(&loc);
                 }
             }
         }

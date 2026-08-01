@@ -278,8 +278,26 @@ one-shot command cannot express.
 | `query window <pane>` | Print the pane's active tab window, one entry name per line |
 | `query selection <pane>` | Print `selection: <name> <name> …` sorted, or `selection: (none)` |
 | `query cursor <pane>` | Print `cursor: <name>`, or `cursor: (none)` |
+| `query path <pane>` | Print `path: <vpath>` for the pane's active tab |
+| `query locations` | Print each Location as `location: id=… kind=… label=… root=…` (via `Workspace::list_locations`) |
 
 `<pane>` is `left` or `right`.
+
+Optional `--drives-fixture <FILE>` injects a JSON array of `{root,label,kind}` drive
+entries (`kind` is `system` | `local` | `network`) so `locations.list` / `locations.open`
+can be driven in CI without a real NAS. Omitted → native OS mount enumeration.
+
+### Locations (Phase 5 Tier 1)
+
+OS drives and network mounts are **Locations**. Product path:
+
+1. `query locations` — list ids/labels/kinds/roots (do **not** rely on `exec locations.list`
+   alone; that command refreshes the cache but discards the result vector).
+2. `exec locations.open {"id":"loc:…","pane":"left"}` — navigate that pane to the Location root.
+3. `query path left` — assert the pane path; `query window left` — assert listing contents.
+
+`panel.drive_menu` (Alt+F1/F2) remains an unwired frontend-menu placeholder; frontends call
+`locations.list` + `locations.open` instead.
 
 ### Try it
 
@@ -410,7 +428,9 @@ Total Commander keymap and are snapshot-guarded in CI (ADR-0009).
 | --- | --- | --- |
 | `panel.switch` | `Tab` | Switch active pane |
 | `panel.swap` | `Ctrl+U` | Swap the two panes |
-| `panel.drive_menu` | `Alt+F1` `Alt+F2` | **Not wired** — needs a frontend menu |
+| `panel.drive_menu` | `Alt+F1` `Alt+F2` | **Not wired** — frontend menu placeholder; product path is `locations.list` + `locations.open` |
+| `locations.list` | — | Refresh/list OS Locations (optional `{"refresh":true}`); CLI surfaces results via `query locations` |
+| `locations.open` | — | `{"id":"loc:…","pane":"left"\|"right"}` — navigate pane to that Location root |
 | `nav.enter` | `Enter` `Ctrl+PgDn` | Enter the directory under the cursor, or mount+enter an allowlisted archive (`.zip` / `.tar` / `.tar.gz` / `.tgz` / `.7z`; `.rar` only with `--features unrar`) after magic sniff |
 | `nav.parent` | `Backspace` `Ctrl+PgUp` | Parent directory; leaving an unused archive mount root unmounts it |
 | `nav.root` | `Ctrl+\` | Mount root |
@@ -444,7 +464,9 @@ Total Commander keymap and are snapshot-guarded in CI (ADR-0009).
 **Three commands deliberately fail closed** (`panel.drive_menu`, `nav.history_list`,
 `palette.open`). Each surfaces a menu or overlay that only a frontend can draw, so there is no
 core-side action to perform. They are registered so a frontend can *discover* them; inventing
-handlers that returned success would be worse than leaving them honest.
+handlers that returned success would be worse than leaving them honest. For drive selection,
+use **`locations.list` + `locations.open`** (Phase 5 Tier 1) instead of waiting on
+`panel.drive_menu`.
 
 **The `file.*` commands are registered, bound and wired** (trash in Phase 3C; create in Phase 3D;
 pack in Phase 4), and they do not all read the same thing. `file.copy` and `file.move` act on

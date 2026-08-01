@@ -15,6 +15,6 @@
 
 ## 3. CLI + docs + product loop
 
-- [ ] 3.1 `helm-cli` locations list/open (or workspace exec) with injectable probe/fixtures
-- [ ] 3.2 Docs: running-helm + MVP-PLAN Phase 5 Tier 1 status
-- [ ] 3.3 Spine + `e2e.json` + script; green `forge e2e run`
+- [x] 3.1 `helm-cli` locations list/open (or workspace exec) with injectable probe/fixtures
+- [x] 3.2 Docs: running-helm + MVP-PLAN Phase 5 Tier 1 status
+- [x] 3.3 Spine + `e2e.json` + script; green `forge e2e run`
