@@ -15,9 +15,9 @@
 
 ## 3. Workspace enter / leave
 
-- [ ] 3.1 `nav.enter` / open-in-other-pane: allowlist → sniff → mount → navigate; bad magic typed error
-- [ ] 3.2 Parent from archive root unmounts when unused; nested leave keeps outer mount
-- [ ] 3.3 Unit/integration tests for enter/leave/nested
+- [x] 3.1 `nav.enter` / open-in-other-pane: allowlist → sniff → mount → navigate; bad magic typed error
+- [x] 3.2 Parent from archive root unmounts when unused; nested leave keeps outer mount
+- [x] 3.3 Unit/integration tests for enter/leave/nested
 
 ## 4. Fuzz + docs
 
