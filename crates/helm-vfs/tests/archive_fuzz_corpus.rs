@@ -1,8 +1,8 @@
 //! Corpus replay for archive list parsers (ci-reliability bounded smoke).
 //!
-//! Walks the checked-in `fuzz/corpus/{zip_list,tar_list}/` seeds and calls the
-//! same `list` path as the cargo-fuzz targets. A panic fails the test; typed
-//! errors are expected for hostile/truncated inputs.
+//! Walks the checked-in `fuzz/corpus/{zip_list,tar_list,sevenz_list}/` seeds
+//! and calls the same `list` path as the cargo-fuzz targets. A panic fails the
+//! test; typed errors are expected for hostile/truncated inputs.
 //!
 //! Stable-toolchain CI uses this instead of `cargo fuzz` (nightly + libFuzzer).
 //! See `fuzz/README.md`.
@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 use helm_vfs::{
     ArchiveKind, Capabilities, ListOptions, ReadHandle, ReadSource, Result as VfsResult,
-    TarArchiveProvider, VPath, VfsError, VfsProvider, ZipArchiveProvider,
+    SevenZArchiveProvider, TarArchiveProvider, VPath, VfsError, VfsProvider, ZipArchiveProvider,
 };
 
 fn vp(s: &str) -> VPath {
@@ -124,6 +124,22 @@ fn tar_list_corpus_never_panics() {
             ArchiveKind::Tar,
         );
         let _ = tar.list(&vp("/"), ListOptions::default());
+        let _ = name;
+    }
+}
+
+#[test]
+fn sevenz_list_corpus_never_panics() {
+    let seeds = load_seeds("sevenz_list");
+    for (name, bytes) in seeds {
+        let mut files = HashMap::new();
+        files.insert("/data/fuzz.7z".to_owned(), bytes);
+        let parent = Arc::new(BytesProvider { files });
+        let sevenz = SevenZArchiveProvider::new(
+            parent as Arc<dyn VfsProvider + Send + Sync>,
+            vp("/data/fuzz.7z"),
+        );
+        let _ = sevenz.list(&vp("/"), ListOptions::default());
         let _ = name;
     }
 }

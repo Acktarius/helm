@@ -136,18 +136,15 @@ fn attach_file_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
             ws.submit_job(helm_ops::JobRequest::Mkdir { path })
         },
     )?;
-    registry.attach_handler::<NameArgs, _>(
-        CommandId::new("file.pack"),
-        |ws, args: NameArgs| {
-            let sources = ws.chosen_paths()?;
-            let mut destination = ws.other_pane_path();
-            destination.push(VfsName::from(args.name.as_str()));
-            ws.submit_job(helm_ops::JobRequest::Pack {
-                sources,
-                destination,
-            })
-        },
-    )?;
+    registry.attach_handler::<NameArgs, _>(CommandId::new("file.pack"), |ws, args: NameArgs| {
+        let sources = ws.chosen_paths()?;
+        let mut destination = ws.other_pane_path();
+        destination.push(VfsName::from(args.name.as_str()));
+        ws.submit_job(helm_ops::JobRequest::Pack {
+            sources,
+            destination,
+        })
+    })?;
     registry.attach_handler::<NameArgs, _>(
         CommandId::new("file.create"),
         |ws, args: NameArgs| {

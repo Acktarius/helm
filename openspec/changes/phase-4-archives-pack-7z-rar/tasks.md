@@ -13,9 +13,9 @@
 
 ## 3. SevenZ read-only
 
-- [ ] 3.1 Add `sevenz-rust`; extend `ArchiveKind` + sniffer for `.7z`
-- [ ] 3.2 `SevenZArchiveProvider` list/read; mutations Unsupported; enter/mount wiring
-- [ ] 3.3 Conformance + fixture tests; fuzz target + corpus; CI corpus replay includes 7z
+- [x] 3.1 Add `sevenz-rust`; extend `ArchiveKind` + sniffer for `.7z`
+- [x] 3.2 `SevenZArchiveProvider` list/read; mutations Unsupported; enter/mount wiring
+- [x] 3.3 Conformance + fixture tests; fuzz target + corpus; CI corpus replay includes 7z
 
 ## 4. Rar behind `unrar` feature
 

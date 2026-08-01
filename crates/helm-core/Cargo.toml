@@ -29,8 +29,9 @@ tempfile = "3"
 # Task 4.6: the default-keymap snapshot guard, same pattern as helm-api's
 # public API schema snapshot.
 insta = { workspace = true }
-# Archive-enter fixtures: build stored zip bytes for FakeVfs (task 3.1).
+# Archive-enter fixtures: build stored zip / 7z bytes for FakeVfs.
 zip = "8"
+sevenz-rust = "0.6.1"
 
 [[bench]]
 name = "listing"

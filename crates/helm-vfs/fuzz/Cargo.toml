@@ -29,3 +29,10 @@ path = "fuzz_targets/tar_list.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "sevenz_list"
+path = "fuzz_targets/sevenz_list.rs"
+test = false
+doc = false
+bench = false

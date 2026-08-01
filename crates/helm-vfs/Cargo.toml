@@ -11,6 +11,7 @@ helm-platform = { path = "../helm-platform" }
 zip = "8"
 tar = "0.4"
 flate2 = "1"
+sevenz-rust = "0.6.1"
 
 [dev-dependencies]
 proptest = "1.6"

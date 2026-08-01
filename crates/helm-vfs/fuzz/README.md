@@ -1,8 +1,8 @@
 # helm-vfs archive fuzz targets
 
-`cargo-fuzz` targets for zip/tar `list` (same provider parse path as production).
-In-repo corpus under `corpus/{zip_list,tar_list}/` includes truncated and hostile
-fixtures.
+`cargo-fuzz` targets for zip/tar/7z `list` (same provider parse path as production).
+In-repo corpus under `corpus/{zip_list,tar_list,sevenz_list}/` includes truncated
+and hostile fixtures.
 
 ## Prerequisites
 
@@ -20,6 +20,7 @@ From this directory (`crates/helm-vfs/fuzz`):
 ```bash
 cargo +nightly fuzz run zip_list -- -max_total_time=60
 cargo +nightly fuzz run tar_list -- -max_total_time=60
+cargo +nightly fuzz run sevenz_list -- -max_total_time=60
 ```
 
 Corpus-only replay (no mutation budget) uses `-runs=0` after the seed corpus loads.

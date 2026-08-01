@@ -128,6 +128,14 @@ pub fn pack_and_publish(
             let tar = encode_tar(&members)?;
             encode_gzip(&tar, destination)?
         }
+        ArchiveKind::SevenZ | ArchiveKind::Rar => {
+            return Err(VfsError::InvalidInput {
+                message: format!(
+                    "pack does not support {:?} destinations (zip/tar/tar.gz only)",
+                    kind
+                ),
+            });
+        }
     };
 
     if interrupt() {
@@ -255,6 +263,8 @@ mod tests {
         assert_eq!(pack_kind_from_name("x.tgz"), Some(ArchiveKind::TarGz));
         assert_eq!(pack_kind_from_name("x.tar"), Some(ArchiveKind::Tar));
         assert_eq!(pack_kind_from_name("x.zip"), Some(ArchiveKind::Zip));
+        assert_eq!(pack_kind_from_name("x.7z"), None);
+        assert_eq!(pack_kind_from_name("x.rar"), None);
         assert_eq!(pack_kind_from_name("x.7z"), None);
     }
 }

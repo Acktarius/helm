@@ -13,6 +13,10 @@ pub enum ArchiveKind {
     Tar,
     /// Gzip-compressed tar as a single kind (`.tar.gz` / `.tgz`).
     TarGz,
+    /// 7z container (`.7z`) — read-only provider.
+    SevenZ,
+    /// RAR container (`.rar`) — sniff/enter only when the `unrar` feature is on.
+    Rar,
 }
 
 /// Returns `true` when `name`'s extension is in the archive enter allowlist.
@@ -64,7 +68,10 @@ fn candidate_kind(name: &str) -> Option<ArchiveKind> {
         Some(ArchiveKind::Tar)
     } else if lower.ends_with(".zip") {
         Some(ArchiveKind::Zip)
+    } else if lower.ends_with(".7z") {
+        Some(ArchiveKind::SevenZ)
     } else {
+        // `.rar` is intentionally absent until the `unrar` feature wires it.
         None
     }
 }
@@ -77,6 +84,10 @@ fn magic_read_len(kind: ArchiveKind) -> usize {
         ArchiveKind::TarGz => 2,
         // ustar magic lives at offset 257 (`ustar\0` or `ustar `).
         ArchiveKind::Tar => 262,
+        // 7z signature header is 6 bytes (`7z BC AF 27 1C`).
+        ArchiveKind::SevenZ => 6,
+        // RAR 1.5+ signature is 7 bytes — only reachable once feature sniff lands.
+        ArchiveKind::Rar => 7,
     }
 }
 
@@ -99,7 +110,13 @@ fn magic_matches(kind: ArchiveKind, header: &[u8]) -> bool {
         ArchiveKind::Zip => is_zip_magic(header),
         ArchiveKind::TarGz => header.len() >= 2 && header[0] == 0x1f && header[1] == 0x8b,
         ArchiveKind::Tar => is_ustar_magic(header),
+        ArchiveKind::SevenZ => is_sevenz_magic(header),
+        ArchiveKind::Rar => false,
     }
+}
+
+fn is_sevenz_magic(header: &[u8]) -> bool {
+    header.len() >= 6 && header[..6] == [b'7', b'z', 0xBC, 0xAF, 0x27, 0x1C]
 }
 
 fn is_zip_magic(header: &[u8]) -> bool {
@@ -247,9 +264,47 @@ mod tests {
         assert!(is_archive_extension("a.tar"));
         assert!(is_archive_extension("a.tar.gz"));
         assert!(is_archive_extension("a.tgz"));
+        assert!(is_archive_extension("bundle.7z"));
+        assert!(is_archive_extension("BUNDLE.7Z"));
         assert!(!is_archive_extension("a.txt"));
         assert!(!is_archive_extension("a.gz"));
         assert!(!is_archive_extension("notar"));
+        // rar is feature-gated (task 4.x) — default build must not allowlist it
+        assert!(!is_archive_extension("old.rar"));
+    }
+
+    /// 7z signature header: `'7' 'z' BC AF 27 1C` (six bytes).
+    fn sevenz_magic_prefix() -> Vec<u8> {
+        let mut bytes = vec![b'7', b'z', 0xBC, 0xAF, 0x27, 0x1C];
+        bytes.extend_from_slice(&[0u8; 26]);
+        bytes
+    }
+
+    #[test]
+    fn sevenz_magic_confirms_sevenz() {
+        let bytes = sevenz_magic_prefix();
+        assert_eq!(
+            &bytes[..6],
+            &[b'7', b'z', 0xBC, 0xAF, 0x27, 0x1C],
+            "fixture must carry 7z magic"
+        );
+        let vfs = BytesProvider::with_file("/bundle.7z", bytes);
+        assert_eq!(
+            sniff_archive(&vfs, &vp("/bundle.7z")).expect("7z sniff"),
+            ArchiveKind::SevenZ
+        );
+    }
+
+    #[test]
+    fn sevenz_extension_with_wrong_magic_fails() {
+        let garbage = b"not a seven-zip archive".to_vec();
+        assert_ne!(&garbage[..2], b"7z", "fixture must not look like 7z magic");
+        let vfs = BytesProvider::with_file("/fake.7z", garbage);
+        let err = sniff_archive(&vfs, &vp("/fake.7z")).expect_err("wrong magic");
+        assert!(
+            matches!(err, VfsError::InvalidInput { .. }),
+            "wrong magic must be typed InvalidInput, got {err:?}"
+        );
     }
 
     #[test]

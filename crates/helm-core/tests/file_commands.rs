@@ -41,9 +41,7 @@ use helm_core::{
 };
 use helm_platform::trash::FakeTrash;
 use helm_testkit::FakeVfs;
-use helm_vfs::{
-    ListOptions, LocalProvider, MountTable, VPath, VfsProvider, ZipArchiveProvider,
-};
+use helm_vfs::{ListOptions, LocalProvider, MountTable, VPath, VfsProvider, ZipArchiveProvider};
 use serde_json::{json, Value};
 
 // ------------------------------------------------------------- fixtures ---

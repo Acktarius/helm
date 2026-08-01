@@ -8,8 +8,8 @@ use std::sync::Arc;
 
 use helm_api::{SortDirection as ApiSortDirection, SortKey as ApiSortKey};
 use helm_vfs::{
-    is_archive_extension, sniff_archive, ArchiveKind, MountedProvider, TarArchiveProvider, VPath,
-    VfsName, VfsProvider, ZipArchiveProvider,
+    is_archive_extension, sniff_archive, ArchiveKind, MountedProvider, SevenZArchiveProvider,
+    TarArchiveProvider, VPath, VfsName, VfsProvider, ZipArchiveProvider,
 };
 
 use crate::command::PaneSide;
@@ -92,6 +92,13 @@ impl Workspace {
             ArchiveKind::Zip => Arc::new(ZipArchiveProvider::new(parent, relative)),
             ArchiveKind::Tar | ArchiveKind::TarGz => {
                 Arc::new(TarArchiveProvider::new(parent, relative, kind))
+            }
+            ArchiveKind::SevenZ => Arc::new(SevenZArchiveProvider::new(parent, relative)),
+            // Rar waits on the `unrar` feature (task 4.x).
+            ArchiveKind::Rar => {
+                return Err(CoreError::Vfs(helm_vfs::VfsError::Unsupported {
+                    op: "enter",
+                }));
             }
         };
         self.mounts.mount(archive_abs.clone(), provider);
@@ -564,6 +571,28 @@ mod tests {
         cursor.into_inner()
     }
 
+    /// Minimal 7z with one top-level member — fixture bytes drive expected names.
+    fn fixture_sevenz_with_member(member_name: &str, member_bytes: &[u8]) -> Vec<u8> {
+        use sevenz_rust::{SevenZArchiveEntry, SevenZWriter};
+        use std::io::Cursor;
+
+        let mut sz = SevenZWriter::new(Cursor::new(Vec::new())).expect("sevenz writer");
+        sz.set_encrypt_header(false);
+        let mut entry = SevenZArchiveEntry::new();
+        entry.name = member_name.to_owned();
+        entry.has_stream = true;
+        sz.push_archive_entry(entry, Some(Cursor::new(member_bytes)))
+            .expect("push member");
+        let cursor = sz.finish().expect("finish 7z");
+        let bytes = cursor.into_inner();
+        assert_eq!(
+            &bytes[..6],
+            &[b'7', b'z', 0xBC, 0xAF, 0x27, 0x1C],
+            "fixture must start with 7z magic"
+        );
+        bytes
+    }
+
     fn cursor_to_row_named(ws: &mut Workspace, side: PaneSide, name: &str) {
         let tab = ws.column(side).active();
         let total = tab.session().query_window(0, u32::MAX).total;
@@ -615,6 +644,42 @@ mod tests {
         );
         assert!(
             is_exact_mount(&ws, &vp("/data/backup.zip")),
+            "archive must be mounted at its absolute VPath"
+        );
+    }
+
+    /// workspace-session: enter on a valid `.7z` mounts and navigates to it.
+    #[test]
+    fn enter_archive_sevenz_navigates_to_root_and_lists_members() {
+        let member_name = "readme.txt";
+        let member_bytes = b"hello-from-7z";
+        let sevenz_bytes = fixture_sevenz_with_member(member_name, member_bytes);
+        let vfs = FakeVfs::builder()
+            .dir("/data")
+            .file_with_content("/data/bundle.7z", sevenz_bytes)
+            .build();
+        let mut ws = workspace(vfs, "/data", "/data");
+        cursor_to_row_named(&mut ws, PaneSide::Left, "bundle.7z");
+
+        ws.enter().expect("enter on valid 7z must succeed");
+        wait_tab_complete(&ws, PaneSide::Left);
+
+        let tab = ws.column(PaneSide::Left).active();
+        assert_eq!(tab.path(), &vp("/data/bundle.7z"));
+        let names: Vec<String> = tab
+            .session()
+            .query_window(0, 10)
+            .rows
+            .into_iter()
+            .map(|r| r.name)
+            .collect();
+        assert_eq!(
+            names,
+            vec![member_name.to_owned()],
+            "listing must show the fixture's top-level member"
+        );
+        assert!(
+            is_exact_mount(&ws, &vp("/data/bundle.7z")),
             "archive must be mounted at its absolute VPath"
         );
     }
