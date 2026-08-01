@@ -1,0 +1,86 @@
+<!-- forge-brief-specs-hash:7cee10130fac2337 -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Helm — Phase 4 slice (ii) Pack, 7z, rar</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 48rem; margin: 2rem auto; line-height: 1.5; padding: 0 1rem; color: #111; }
+    h1 { font-size: 1.4rem; }
+    h2 { font-size: 1.1rem; margin-top: 1.6rem; }
+    code { background: #f4f4f4; padding: 0.1em 0.35em; border-radius: 3px; }
+    ul { padding-left: 1.2rem; }
+    .meta { color: #555; font-size: 0.9rem; }
+    pre.mermaid { background: #fafafa; padding: 1rem; overflow-x: auto; border: 1px solid #eee; }
+  </style>
+</head>
+<body>
+  <p class="meta">Change <code>phase-4-archives-pack-7z-rar</code> · slice (ii) · pace standard</p>
+  <h1>Phase 4 — Pack archives + 7z/rar browse</h1>
+
+  <h2>TL;DR</h2>
+  <p>
+    After this change you can pack a selection into a new zip or tar with Alt+F5,
+    browse 7z files like folders, and optionally enable rar support behind a build flag.
+    Extract wizards and encrypted archives stay deferred.
+  </p>
+
+  <h2>What you'll get</h2>
+  <ul>
+    <li><code>Alt+F5</code> / <code>file.pack</code>: name a new <code>.zip</code>, <code>.tar</code>, or <code>.tar.gz</code> in the other pane</li>
+    <li>Pack runs as a real background job (progress, cancel, conflicts like copy)</li>
+    <li>Enter into <code>.7z</code>; copy members out with ordinary F5</li>
+    <li>Rar only when built with the <code>unrar</code> feature (off by default for licensing)</li>
+    <li>CI keeps fuzzing zip/tar/7z parsers so bad files don’t panic</li>
+  </ul>
+
+  <h2>How it works</h2>
+  <p>
+    Pack is its own job kind: it reads the selected files through the VFS, builds a new archive
+    beside the destination, then replaces the final file atomically. 7z (and optional rar) plug
+    into the same Enter → mount path as zip/tar from the previous slice, but read-only.
+  </p>
+  <pre class="mermaid">
+flowchart LR
+  Sel[Selection + Alt+F5 name] --> Pack[Pack job]
+  Pack --> Temp[Build temp archive]
+  Temp --> Pub[Atomic publish to dest]
+  Enter7[Enter on .7z] --> Mount[Shared MountTable]
+  Mount --> CopyOut[F5 copy out]
+  </pre>
+
+  <h2>What changes for you</h2>
+  <ul>
+    <li>New chord: <code>Alt+F5</code> opens a name prompt (like F7), then queues pack</li>
+    <li><code>helm-cli</code> can drive pack and 7z enter for the product loop</li>
+    <li>Default builds still refuse rar; enable <code>unrar</code> only where the license is acceptable</li>
+  </ul>
+
+  <h2>Risks and open questions</h2>
+  <ul>
+    <li>Packing huge trees rewrites a whole archive — cancel before publish is the safety valve</li>
+    <li>Third-party 7z/rar crates need fuzz discipline; corrupt files must error, not crash</li>
+    <li>Distro/FOSS channels should keep <code>unrar</code> off</li>
+  </ul>
+
+  <h2>Out of scope</h2>
+  <ul>
+    <li>Extract wizards / multi-step unpack UI</li>
+    <li>Password-encrypted archives</li>
+    <li>Creating or editing 7z/rar (read-only only)</li>
+    <li>Delete sources after pack (“move into archive”)</li>
+  </ul>
+
+  <h2>Work overview</h2>
+  <ul>
+    <li>Pack job + encode — 4 tasks</li>
+    <li>file.pack + Alt+F5 — 3 tasks</li>
+    <li>SevenZ read-only + fuzz — 3 tasks</li>
+    <li>Rar feature flag — 3 tasks</li>
+    <li>Docs + product loop — 3 tasks</li>
+  </ul>
+
+  <script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+  <script>mermaid.initialize({ startOnLoad: true });</script>
+</body>
+</html>

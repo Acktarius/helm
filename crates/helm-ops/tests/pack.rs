@@ -1,0 +1,611 @@
+//! Pack job: scan (1.1) + encode/publish (1.2) + ConflictPolicy (1.3) +
+//! engine/journal progress (1.4).
+
+#![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
+
+use std::sync::Arc;
+
+use helm_ops::{
+    execute, run_plan, ConflictPolicy, Control, Engine, ItemAction, ItemContext, JobRequest,
+    JobSpec, JobState, OpsError, PlanItem,
+};
+use helm_platform::trash::FakeTrash;
+use helm_testkit::FakeVfs;
+use helm_vfs::{
+    ListOptions, TarArchiveProvider, VPath, VfsProvider, WriteOptions, ZipArchiveProvider,
+};
+
+fn vp(path: &str) -> VPath {
+    VPath::parse(path).expect("valid test path")
+}
+
+/// Fixture sizes come from the builder payloads — never from the brief.
+fn pack_sources_tree() -> FakeVfs {
+    FakeVfs::builder()
+        .dir("/src")
+        .file_with_content("/src/a.txt", b"alpha")
+        .file_with_content("/src/b.txt", b"bravo!")
+        .dir("/dst")
+        .build()
+}
+
+#[test]
+fn pack_request_names_itself_pack() {
+    let request = JobRequest::Pack {
+        sources: vec![vp("/src/a.txt")],
+        destination: vp("/dst/backup.zip"),
+    };
+    assert_eq!(request.verb(), "pack");
+}
+
+#[test]
+fn packing_to_seven_z_fails_before_any_destination_exists() {
+    let vfs = pack_sources_tree();
+    let dest = vp("/dst/backup.7z");
+    assert!(
+        vfs.metadata(&dest).is_err(),
+        "precondition: destination must not already exist"
+    );
+
+    let err = helm_ops::scan(
+        &vfs,
+        &JobSpec::new(
+            JobRequest::Pack {
+                sources: vec![vp("/src/a.txt"), vp("/src/b.txt")],
+                destination: dest.clone(),
+            },
+            ConflictPolicy::Fail,
+        ),
+    )
+    .expect_err("unsupported pack extension must fail closed");
+
+    assert!(
+        matches!(err, OpsError::InvalidRequest { .. }),
+        "expected InvalidRequest, got {err:?}"
+    );
+    assert!(
+        vfs.metadata(&dest).is_err(),
+        "scan must not create the unsupported destination"
+    );
+}
+
+#[test]
+fn packing_to_rar_fails_before_any_destination_exists() {
+    let vfs = pack_sources_tree();
+    let dest = vp("/dst/backup.rar");
+    assert!(
+        vfs.metadata(&dest).is_err(),
+        "precondition: destination must not already exist"
+    );
+
+    let err = helm_ops::scan(
+        &vfs,
+        &JobSpec::new(
+            JobRequest::Pack {
+                sources: vec![vp("/src/a.txt")],
+                destination: dest.clone(),
+            },
+            ConflictPolicy::Fail,
+        ),
+    )
+    .expect_err("rar is not a packable destination");
+
+    assert!(
+        matches!(err, OpsError::InvalidRequest { .. }),
+        "expected InvalidRequest, got {err:?}"
+    );
+    assert!(
+        vfs.metadata(&dest).is_err(),
+        "scan must not create the rar destination"
+    );
+}
+
+#[test]
+fn packing_zip_from_file_sources_plans_one_member_per_source() {
+    let vfs = pack_sources_tree();
+    let a_bytes = vfs.metadata(&vp("/src/a.txt")).expect("a.txt").size;
+    let b_bytes = vfs.metadata(&vp("/src/b.txt")).expect("b.txt").size;
+
+    let plan = helm_ops::scan(
+        &vfs,
+        &JobSpec::new(
+            JobRequest::Pack {
+                sources: vec![vp("/src/a.txt"), vp("/src/b.txt")],
+                destination: vp("/dst/backup.zip"),
+            },
+            ConflictPolicy::Fail,
+        ),
+    )
+    .expect("packable zip destination must scan");
+
+    assert_eq!(
+        plan.item_count(),
+        2,
+        "two file sources must yield two pack members, got {:?}",
+        plan.items()
+            .iter()
+            .map(|i| (
+                i.action(),
+                i.source().map(VPath::display),
+                i.target().display()
+            ))
+            .collect::<Vec<_>>()
+    );
+    assert!(
+        plan.items()
+            .iter()
+            .all(|item| item.action() == ItemAction::PackMember),
+        "pack scan must emit PackMember items, not copy/write stand-ins"
+    );
+    assert_eq!(plan.total_bytes(), a_bytes.saturating_add(b_bytes));
+
+    let sources: Vec<_> = plan
+        .items()
+        .iter()
+        .map(|item| item.source().expect("PackMember has a source").display())
+        .collect();
+    assert_eq!(sources, vec!["/src/a.txt", "/src/b.txt"]);
+    assert!(
+        plan.items()
+            .iter()
+            .all(|item| item.target().display() == "/dst/backup.zip"),
+        "each member targets the destination archive path"
+    );
+}
+
+#[test]
+fn packing_a_directory_source_expands_nested_files_like_copy() {
+    let vfs = FakeVfs::builder()
+        .dir("/src")
+        .dir("/src/nested")
+        .file_with_content("/src/a.txt", b"top")
+        .file_with_content("/src/nested/b.txt", b"deep-bytes")
+        .dir("/dst")
+        .build();
+    let a_bytes = vfs.metadata(&vp("/src/a.txt")).expect("a").size;
+    let b_bytes = vfs.metadata(&vp("/src/nested/b.txt")).expect("b").size;
+
+    let plan = helm_ops::scan(
+        &vfs,
+        &JobSpec::new(
+            JobRequest::Pack {
+                sources: vec![vp("/src")],
+                destination: vp("/dst/tree.tar"),
+            },
+            ConflictPolicy::Fail,
+        ),
+    )
+    .expect("tar is packable");
+
+    let file_members: Vec<_> = plan
+        .items()
+        .iter()
+        .filter(|item| item.action() == ItemAction::PackMember)
+        .collect();
+    assert_eq!(
+        file_members.len(),
+        2,
+        "directory pack must recurse to nested files"
+    );
+    assert_eq!(plan.total_bytes(), a_bytes.saturating_add(b_bytes));
+}
+
+fn read_all(provider: &dyn VfsProvider, path: &VPath) -> Vec<u8> {
+    let mut handle = provider.read(path).expect("open read");
+    let mut out = Vec::new();
+    let mut buf = [0u8; 4096];
+    loop {
+        let n = handle.read(&mut buf).expect("read chunk");
+        if n == 0 {
+            break;
+        }
+        out.extend_from_slice(&buf[..n]);
+    }
+    out
+}
+
+fn list_names(provider: &dyn VfsProvider, path: &VPath) -> Vec<String> {
+    provider
+        .list(path, ListOptions::default())
+        .expect("list")
+        .map(|e| e.expect("entry").name.display())
+        .collect()
+}
+
+fn item_ctx<'a>(
+    vfs: &'a dyn VfsProvider,
+    trash: &'a FakeTrash,
+    control: Control,
+    policy: ConflictPolicy,
+) -> ItemContext<'a> {
+    ItemContext {
+        provider: vfs,
+        policy,
+        control,
+        progress: None,
+        staging_tag: None,
+        trash,
+    }
+}
+
+#[test]
+fn packing_two_files_to_zip_round_trips_member_bytes() {
+    let vfs = Arc::new(pack_sources_tree());
+    let a_bytes = read_all(&*vfs, &vp("/src/a.txt"));
+    let b_bytes = read_all(&*vfs, &vp("/src/b.txt"));
+    let dest = vp("/dst/backup.zip");
+
+    let plan = helm_ops::scan(
+        &*vfs,
+        &JobSpec::new(
+            JobRequest::Pack {
+                sources: vec![vp("/src/a.txt"), vp("/src/b.txt")],
+                destination: dest.clone(),
+            },
+            ConflictPolicy::Fail,
+        ),
+    )
+    .expect("zip pack must scan");
+    let trash = FakeTrash::new();
+    let report = run_plan(
+        plan.items(),
+        &item_ctx(&*vfs, &trash, Control::default(), ConflictPolicy::Fail),
+    );
+    assert!(
+        report.is_clean(),
+        "pack must succeed cleanly, got {report:?}"
+    );
+    assert_eq!(
+        report.bytes,
+        a_bytes.len() as u64 + b_bytes.len() as u64,
+        "progress bytes must match fixture payloads"
+    );
+
+    let zip = ZipArchiveProvider::new(Arc::clone(&vfs) as Arc<dyn VfsProvider + Send + Sync>, dest);
+    let mut names = list_names(&zip, &vp("/"));
+    names.sort();
+    assert_eq!(names, vec!["a.txt".to_string(), "b.txt".to_string()]);
+    assert_eq!(read_all(&zip, &vp("/a.txt")), a_bytes);
+    assert_eq!(read_all(&zip, &vp("/b.txt")), b_bytes);
+}
+
+#[test]
+fn pack_cancel_before_publish_leaves_destination_untouched() {
+    let vfs = pack_sources_tree();
+    let dest = vp("/dst/backup.zip");
+    let preexisting = b"pre-job-archive-bytes";
+    {
+        let mut w = vfs
+            .write(&dest, WriteOptions::default())
+            .expect("seed dest");
+        w.write_all(preexisting).expect("seed write");
+        w.finish().expect("seed finish");
+    }
+    let before = read_all(&vfs, &dest);
+
+    let plan = helm_ops::scan(
+        &vfs,
+        &JobSpec::new(
+            JobRequest::Pack {
+                sources: vec![vp("/src/a.txt"), vp("/src/b.txt")],
+                destination: dest.clone(),
+            },
+            ConflictPolicy::Overwrite,
+        ),
+    )
+    .expect("scan");
+    let trash = FakeTrash::new();
+    let control = Control::default();
+    control.cancel();
+    let report = run_plan(
+        plan.items(),
+        &item_ctx(&vfs, &trash, control, ConflictPolicy::Overwrite),
+    );
+    assert_eq!(report.done, 0, "cancelled pack must not complete members");
+    assert!(
+        report.failures.is_empty(),
+        "cancel must interrupt, not fail items: {report:?}"
+    );
+    assert_eq!(
+        read_all(&vfs, &dest),
+        before,
+        "cancel before publish must leave pre-job destination bytes unchanged"
+    );
+}
+
+#[test]
+fn packing_two_files_to_tar_gz_round_trips_member_bytes() {
+    let vfs = Arc::new(pack_sources_tree());
+    let a_bytes = read_all(&*vfs, &vp("/src/a.txt"));
+    let b_bytes = read_all(&*vfs, &vp("/src/b.txt"));
+    let dest = vp("/dst/backup.tar.gz");
+
+    let plan = helm_ops::scan(
+        &*vfs,
+        &JobSpec::new(
+            JobRequest::Pack {
+                sources: vec![vp("/src/a.txt"), vp("/src/b.txt")],
+                destination: dest.clone(),
+            },
+            ConflictPolicy::Fail,
+        ),
+    )
+    .expect("tar.gz pack must scan");
+    let trash = FakeTrash::new();
+    let report = run_plan(
+        plan.items(),
+        &item_ctx(&*vfs, &trash, Control::default(), ConflictPolicy::Fail),
+    );
+    assert!(
+        report.is_clean(),
+        "tar.gz pack must succeed cleanly, got {report:?}"
+    );
+
+    let tar = TarArchiveProvider::new(
+        Arc::clone(&vfs) as Arc<dyn VfsProvider + Send + Sync>,
+        dest,
+        helm_vfs::ArchiveKind::TarGz,
+    );
+    let mut names = list_names(&tar, &vp("/"));
+    names.sort();
+    assert_eq!(names, vec!["a.txt".to_string(), "b.txt".to_string()]);
+    assert_eq!(read_all(&tar, &vp("/a.txt")), a_bytes);
+    assert_eq!(read_all(&tar, &vp("/b.txt")), b_bytes);
+}
+
+#[test]
+fn packing_a_single_pack_member_publishes_one_file_zip() {
+    let vfs = Arc::new(pack_sources_tree());
+    let a_bytes = read_all(&*vfs, &vp("/src/a.txt"));
+    let dest = vp("/dst/solo.zip");
+    let item = PlanItem::pack_member(vp("/src/a.txt"), dest.clone(), a_bytes.len() as u64);
+    let trash = FakeTrash::new();
+    match execute(
+        &item,
+        &item_ctx(&*vfs, &trash, Control::default(), ConflictPolicy::Fail),
+    ) {
+        helm_ops::Executed::Done { bytes } => assert_eq!(bytes, a_bytes.len() as u64),
+        other => panic!("single PackMember must publish, got {other:?}"),
+    }
+    let zip = ZipArchiveProvider::new(Arc::clone(&vfs) as Arc<dyn VfsProvider + Send + Sync>, dest);
+    assert_eq!(read_all(&zip, &vp("/a.txt")), a_bytes);
+}
+
+/// Seed a destination zip by packing once; bytes come from fixture payloads.
+fn seed_existing_zip(vfs: &FakeVfs, dest: &VPath, sources: Vec<VPath>) -> Vec<u8> {
+    let plan = helm_ops::scan(
+        vfs,
+        &JobSpec::new(
+            JobRequest::Pack {
+                sources,
+                destination: dest.clone(),
+            },
+            ConflictPolicy::Fail,
+        ),
+    )
+    .expect("seed pack must scan");
+    let trash = FakeTrash::new();
+    let report = run_plan(
+        plan.items(),
+        &item_ctx(vfs, &trash, Control::default(), ConflictPolicy::Fail),
+    );
+    assert!(report.is_clean(), "seed pack must succeed: {report:?}");
+    read_all(vfs, dest)
+}
+
+#[test]
+fn pack_fail_policy_leaves_existing_archive_bytes_unchanged() {
+    let vfs = FakeVfs::builder()
+        .dir("/src")
+        .file_with_content("/src/old.txt", b"old-member-bytes")
+        .file_with_content("/src/a.txt", b"alpha")
+        .dir("/dst")
+        .build();
+    let dest = vp("/dst/backup.zip");
+    let before = seed_existing_zip(&vfs, &dest, vec![vp("/src/old.txt")]);
+    assert!(
+        !before.is_empty(),
+        "precondition: existing archive must have bytes"
+    );
+
+    let plan = helm_ops::scan(
+        &vfs,
+        &JobSpec::new(
+            JobRequest::Pack {
+                sources: vec![vp("/src/a.txt")],
+                destination: dest.clone(),
+            },
+            ConflictPolicy::Fail,
+        ),
+    )
+    .expect("scan must succeed even when dest exists");
+    let trash = FakeTrash::new();
+    let report = run_plan(
+        plan.items(),
+        &item_ctx(&vfs, &trash, Control::default(), ConflictPolicy::Fail),
+    );
+
+    assert_eq!(
+        report.failures.len(),
+        1,
+        "Fail policy must refuse an existing destination: {report:?}"
+    );
+    assert_eq!(
+        read_all(&vfs, &dest),
+        before,
+        "Fail policy must leave pre-job archive bytes unchanged"
+    );
+}
+
+#[test]
+fn pack_overwrite_replaces_entire_archive_with_new_members_only() {
+    let vfs = Arc::new(
+        FakeVfs::builder()
+            .dir("/src")
+            .file_with_content("/src/old.txt", b"old-member-bytes")
+            .file_with_content("/src/a.txt", b"alpha")
+            .file_with_content("/src/b.txt", b"bravo!")
+            .dir("/dst")
+            .build(),
+    );
+    let dest = vp("/dst/backup.zip");
+    let a_bytes = read_all(&*vfs, &vp("/src/a.txt"));
+    let b_bytes = read_all(&*vfs, &vp("/src/b.txt"));
+    let _before = seed_existing_zip(&vfs, &dest, vec![vp("/src/old.txt")]);
+
+    // Precondition: existing archive has only the old member.
+    {
+        let zip =
+            ZipArchiveProvider::new(Arc::clone(&vfs) as Arc<dyn VfsProvider + Send + Sync>, dest.clone());
+        let names = list_names(&zip, &vp("/"));
+        assert_eq!(names, vec!["old.txt".to_string()]);
+        assert_eq!(read_all(&zip, &vp("/old.txt")), b"old-member-bytes");
+    }
+
+    let plan = helm_ops::scan(
+        &*vfs,
+        &JobSpec::new(
+            JobRequest::Pack {
+                sources: vec![vp("/src/a.txt"), vp("/src/b.txt")],
+                destination: dest.clone(),
+            },
+            ConflictPolicy::Overwrite,
+        ),
+    )
+    .expect("overwrite pack must scan");
+    let trash = FakeTrash::new();
+    let report = run_plan(
+        plan.items(),
+        &item_ctx(&*vfs, &trash, Control::default(), ConflictPolicy::Overwrite),
+    );
+    assert!(
+        report.is_clean(),
+        "Overwrite must replace the whole archive: {report:?}"
+    );
+
+    let zip = ZipArchiveProvider::new(Arc::clone(&vfs) as Arc<dyn VfsProvider + Send + Sync>, dest);
+    let mut names = list_names(&zip, &vp("/"));
+    names.sort();
+    assert_eq!(
+        names,
+        vec!["a.txt".to_string(), "b.txt".to_string()],
+        "overwrite must publish new members only — not a mix with old.txt"
+    );
+    assert_eq!(read_all(&zip, &vp("/a.txt")), a_bytes);
+    assert_eq!(read_all(&zip, &vp("/b.txt")), b_bytes);
+}
+
+#[test]
+fn pack_skip_policy_leaves_existing_archive_and_skips() {
+    let vfs = FakeVfs::builder()
+        .dir("/src")
+        .file_with_content("/src/old.txt", b"old-member-bytes")
+        .file_with_content("/src/a.txt", b"alpha")
+        .dir("/dst")
+        .build();
+    let dest = vp("/dst/backup.zip");
+    let before = seed_existing_zip(&vfs, &dest, vec![vp("/src/old.txt")]);
+
+    let plan = helm_ops::scan(
+        &vfs,
+        &JobSpec::new(
+            JobRequest::Pack {
+                sources: vec![vp("/src/a.txt")],
+                destination: dest.clone(),
+            },
+            ConflictPolicy::Skip,
+        ),
+    )
+    .expect("scan");
+    let trash = FakeTrash::new();
+    let report = run_plan(
+        plan.items(),
+        &item_ctx(&vfs, &trash, Control::default(), ConflictPolicy::Skip),
+    );
+
+    assert_eq!(report.skipped, 1, "Skip must count the pack batch: {report:?}");
+    assert!(report.failures.is_empty(), "{report:?}");
+    assert_eq!(
+        read_all(&vfs, &dest),
+        before,
+        "Skip must leave pre-job archive bytes unchanged"
+    );
+}
+
+#[test]
+fn pack_ask_policy_parks_without_replacing_existing_archive() {
+    let vfs = FakeVfs::builder()
+        .dir("/src")
+        .file_with_content("/src/old.txt", b"old-member-bytes")
+        .file_with_content("/src/a.txt", b"alpha")
+        .dir("/dst")
+        .build();
+    let dest = vp("/dst/backup.zip");
+    let before = seed_existing_zip(&vfs, &dest, vec![vp("/src/old.txt")]);
+
+    let plan = helm_ops::scan(
+        &vfs,
+        &JobSpec::new(
+            JobRequest::Pack {
+                sources: vec![vp("/src/a.txt")],
+                destination: dest.clone(),
+            },
+            ConflictPolicy::Ask,
+        ),
+    )
+    .expect("scan");
+    let trash = FakeTrash::new();
+    let report = run_plan(
+        plan.items(),
+        &item_ctx(&vfs, &trash, Control::default(), ConflictPolicy::Ask),
+    );
+
+    let (target, _collision) = report.parked.expect("Ask must park on existing dest");
+    assert_eq!(target.display(), dest.display());
+    assert_eq!(
+        read_all(&vfs, &dest),
+        before,
+        "Ask must leave pre-job archive bytes unchanged until resolved"
+    );
+}
+
+// ------------------------------------------------ engine progress (1.4) ---
+
+/// Pack through the queue must surface the same progress contract as copy:
+/// verb, terminal state, and member-byte totals that match the fixtures.
+#[test]
+fn pack_through_the_engine_reports_member_byte_progress_exactly() {
+    let vfs = Arc::new(pack_sources_tree());
+    let a_bytes = vfs.metadata(&vp("/src/a.txt")).expect("a").size;
+    let b_bytes = vfs.metadata(&vp("/src/b.txt")).expect("b").size;
+    let expected = a_bytes.saturating_add(b_bytes);
+
+    let engine = Engine::new(Arc::clone(&vfs) as Arc<_>, |_| {});
+    let id = engine
+        .submit(JobSpec::new(
+            JobRequest::Pack {
+                sources: vec![vp("/src/a.txt"), vp("/src/b.txt")],
+                destination: vp("/dst/backup.zip"),
+            },
+            ConflictPolicy::Fail,
+        ))
+        .expect("submit");
+
+    assert_eq!(engine.wait(id), Some(JobState::Completed));
+    let summary = engine.job(id).expect("job");
+    assert_eq!(summary.verb, "pack");
+    assert!(summary.state.is_clean_success());
+    assert_eq!(
+        summary.progress.bytes_total, expected,
+        "bytes_total must be the sum of fixture member sizes"
+    );
+    assert_eq!(
+        summary.progress.bytes_done, expected,
+        "bytes_done must equal member bytes once — not double-count sink + remainder"
+    );
+    assert_eq!(
+        summary.progress.items_done, summary.progress.items_total,
+        "every planned pack member must be counted done"
+    );
+    assert_eq!(summary.progress.items_total, 2);
+}

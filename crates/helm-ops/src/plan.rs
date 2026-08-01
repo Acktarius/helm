@@ -32,7 +32,8 @@ use crate::job::{Collision, JobRequest, JobSpec, Plan, PlanItem, ScanError};
 /// # Errors
 ///
 /// [`OpsError::InvalidRequest`] when the request cannot mean anything — an
-/// empty source list, or a destination that is not an existing directory.
+/// empty source list, a destination that is not an existing directory, or a
+/// pack destination whose extension is not a packable archive format.
 /// Everything else that goes wrong on a *particular* path is recorded as a
 /// [`ScanError`] and the scan carries on, because one unreadable subdirectory
 /// must not stop a job from planning the other four hundred entries.
@@ -100,6 +101,25 @@ pub fn scan(provider: &dyn VfsProvider, spec: &JobSpec) -> Result<Plan> {
             }
             items.push(item);
         }
+        JobRequest::Pack {
+            sources,
+            destination,
+        } => {
+            // Extension gate first: unsupported formats must not build items
+            // that could later mutate the destination.
+            require_packable_extension(destination)?;
+            require_sources(sources)?;
+            require_pack_parent(provider, destination)?;
+            let dest_collision = look_for_collision(provider, destination);
+            for source in sources {
+                scan_pack(provider, source, destination, &mut items, &mut errors);
+            }
+            if let Some(collision) = dest_collision {
+                if let Some(first) = items.first().cloned() {
+                    items[0] = first.with_collision(collision);
+                }
+            }
+        }
     }
 
     Ok(Plan::new(items, errors))
@@ -112,6 +132,49 @@ fn require_sources(sources: &[VPath]) -> Result<()> {
         });
     }
     Ok(())
+}
+
+/// Destination filename must be a packable archive extension.
+///
+/// Checked before any plan items are built so an unsupported extension
+/// (`.7z`, `.rar`, …) fails closed without touching the destination. Pack
+/// formats are a fixed subset of enterable archives — when `.7z`/`.rar` join
+/// the enter allowlist they still must not become pack destinations.
+fn require_packable_extension(destination: &VPath) -> Result<()> {
+    let name = destination
+        .segments()
+        .last()
+        .map(helm_vfs::VfsName::display)
+        .unwrap_or_default();
+    if is_packable_extension(&name) {
+        return Ok(());
+    }
+    Err(OpsError::InvalidRequest {
+        message: format!(
+            "destination {} has an unsupported pack extension — use .zip, .tar, .tar.gz, or .tgz",
+            destination.display()
+        ),
+    })
+}
+
+fn is_packable_extension(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.ends_with(".tar.gz")
+        || lower.ends_with(".tgz")
+        || lower.ends_with(".tar")
+        || lower.ends_with(".zip")
+}
+
+/// Pack writes a file into an existing parent directory (the other pane's cwd).
+fn require_pack_parent(provider: &dyn VfsProvider, destination: &VPath) -> Result<()> {
+    let segments = destination.segments();
+    if segments.is_empty() {
+        return Err(OpsError::InvalidRequest {
+            message: "pack destination cannot be the provider root".to_owned(),
+        });
+    }
+    let parent = VPath::from_segments(segments[..segments.len() - 1].to_vec());
+    require_directory(provider, &parent)
 }
 
 /// A copy or move destination must be an existing directory.
@@ -383,6 +446,72 @@ fn scan_trash(
             path: target.clone(),
             error,
         }),
+    }
+}
+
+/// Expand one pack source into [`ItemAction::PackMember`] items.
+///
+/// Mirrors copy's recursion into real directories (never symlink-to-dir). Each
+/// file becomes a member whose `target` is the destination archive path;
+/// member path layout inside the archive is decided at encode time.
+fn scan_pack(
+    provider: &dyn VfsProvider,
+    source: &VPath,
+    destination: &VPath,
+    items: &mut Vec<PlanItem>,
+    errors: &mut Vec<ScanError>,
+) {
+    let meta = match provider.metadata(source) {
+        Ok(meta) => meta,
+        Err(error) => {
+            errors.push(ScanError {
+                path: source.clone(),
+                error,
+            });
+            return;
+        }
+    };
+
+    if !meta.is_dir() {
+        items.push(PlanItem::pack_member(
+            source.clone(),
+            destination.clone(),
+            meta.size,
+        ));
+        return;
+    }
+
+    let mut pending = vec![source.clone()];
+    while let Some(dir) = pending.pop() {
+        for entry in read_children(provider, &dir, errors) {
+            let mut child = dir.clone();
+            child.push(entry.name.clone());
+
+            match entry.metadata.file_type {
+                FileType::Dir => pending.push(child),
+                FileType::Symlink { target: link } => {
+                    if matches!(link, Some(helm_vfs::TargetKind::Dir)) {
+                        errors.push(ScanError {
+                            path: child,
+                            error: helm_vfs::VfsError::Unsupported {
+                                op: "packing a symlink to a directory",
+                            },
+                        });
+                    } else {
+                        items.push(PlanItem::pack_member(
+                            child,
+                            destination.clone(),
+                            entry.metadata.size,
+                        ));
+                    }
+                }
+                FileType::File => items.push(PlanItem::pack_member(
+                    child,
+                    destination.clone(),
+                    entry.metadata.size,
+                )),
+            }
+        }
     }
 }
 

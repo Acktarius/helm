@@ -554,6 +554,55 @@ fn every_record_is_readable_by_another_handle_as_soon_as_it_is_written() {
     engine.wait(id);
 }
 
+/// Pack must be journaled on submit the same way copy is: the `Submitted`
+/// record names `Pack` before `submit` returns, so a kill immediately after
+/// queueing still recovers a pack job rather than inventing a different verb.
+#[test]
+fn a_submitted_pack_is_durable_before_submit_returns() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let vfs = Arc::new(
+        FakeVfs::builder()
+            .dir("/src")
+            .file_with_content("/src/a.txt", payload(32))
+            .dir("/dst")
+            .build(),
+    );
+    let engine = engine_at(&vfs, &dir);
+    let id = engine
+        .submit(JobSpec::new(
+            JobRequest::Pack {
+                sources: vec![vp("/src/a.txt")],
+                destination: vp("/dst/bundle.zip"),
+            },
+            ConflictPolicy::Fail,
+        ))
+        .expect("submit");
+
+    let text = journal_text(&dir);
+    assert!(
+        text.contains("\"Submitted\""),
+        "a submitted pack must be durable before submit returns: {text}"
+    );
+    assert!(
+        text.contains("\"Pack\""),
+        "the durable submit record must name Pack, not another verb: {text}"
+    );
+    assert!(
+        text.contains("bundle.zip") || text.contains("\"bundle.zip\""),
+        "the durable submit record must carry the destination archive name: {text}"
+    );
+    assert!(
+        text.contains("\"PackMember\"") || text.contains("PackMember"),
+        "planned pack members must be durable with the submit: {text}"
+    );
+
+    // Reopen before the worker finishes (or after): the request shape survives.
+    drop(engine);
+    let reopened = engine_at(&vfs, &dir);
+    let summary = reopened.job(id).expect("pack job must survive reopen");
+    assert_eq!(summary.verb, "pack");
+}
+
 /// A journal that cannot be opened is reported, and nothing is queued.
 ///
 /// # What this does not cover, and why
@@ -732,6 +781,13 @@ fn every_request_kind_survives_a_reopen_as_itself() {
         // round-trips the request shape regardless of execute outcome.
         JobRequest::CreateFile {
             path: vp("/dst/new.txt"),
+        },
+        // Pack scan plans members; encode/publish runs as one atomic batch.
+        // Journal still round-trips the request shape. Must run before
+        // Trash removes `/src`.
+        JobRequest::Pack {
+            sources: vec![vp("/src/a.txt")],
+            destination: vp("/dst/bundle.zip"),
         },
         // Trash execute: FakeVfs has no OS path, so items fall back to VFS
         // delete (Phase 4 trash-in-archive path). The journal still

@@ -56,6 +56,17 @@ pub enum JobRequest {
     /// [`helm_vfs::VfsProvider::write`] (task 1.2); until then the runner
     /// fails the item closed so a submitted job cannot silently succeed.
     CreateFile { path: VPath },
+    /// Pack sources into a new archive at `destination`.
+    ///
+    /// `destination`'s extension selects the format (`.zip` / `.tar` /
+    /// `.tar.gz` / `.tgz`). Unknown extensions fail at scan before anything
+    /// is touched. Directory sources expand recursively like copy. The runner
+    /// batches [`ItemAction::PackMember`] items, encodes once, and publishes
+    /// atomically at the destination.
+    Pack {
+        sources: Vec<VPath>,
+        destination: VPath,
+    },
 }
 
 impl JobRequest {
@@ -69,6 +80,7 @@ impl JobRequest {
             Self::Rename { .. } => "rename",
             Self::Mkdir { .. } => "mkdir",
             Self::CreateFile { .. } => "create-file",
+            Self::Pack { .. } => "pack",
         }
     }
 }
@@ -146,12 +158,19 @@ pub enum ItemAction {
     /// exist under Fail policy. Eventual execute publishes via
     /// [`helm_vfs::VfsProvider::write`] (task 1.2).
     CreateFile,
+    /// Include one source file as a member of a pack job's destination archive.
+    ///
+    /// `source` is the file to read; `target` is the destination archive path.
+    /// Progress is member bytes. Consecutive PackMember items that share a
+    /// target are encoded together and published once (cancel before publish
+    /// leaves the destination untouched).
+    PackMember,
 }
 
 impl ItemAction {
     /// Whether this action reads from a source entry.
     pub fn has_source(self) -> bool {
-        matches!(self, Self::CopyFile | Self::MoveEntry)
+        matches!(self, Self::CopyFile | Self::MoveEntry | Self::PackMember)
     }
 
     /// Whether this action puts a directory at its target.
@@ -289,6 +308,18 @@ impl PlanItem {
             source: None,
             target,
             bytes: 0,
+            collision: None,
+            guarded: false,
+        }
+    }
+
+    /// Pack `source`'s bytes into the archive at `target` (`bytes` long).
+    pub fn pack_member(source: VPath, target: VPath, bytes: u64) -> Self {
+        Self {
+            action: ItemAction::PackMember,
+            source: Some(source),
+            target,
+            bytes,
             collision: None,
             guarded: false,
         }
@@ -465,6 +496,10 @@ mod tests {
             JobRequest::Trash {
                 targets: vec![vp("/a")],
             },
+            JobRequest::Pack {
+                sources: vec![vp("/a")],
+                destination: vp("/b.zip"),
+            },
         ];
         let verbs: Vec<_> = requests.iter().map(JobRequest::verb).collect();
         assert_eq!(
@@ -476,7 +511,8 @@ mod tests {
                 "rename",
                 "mkdir",
                 "create-file",
-                "trash"
+                "trash",
+                "pack"
             ]
         );
     }
@@ -488,6 +524,7 @@ mod tests {
         assert!(!ItemAction::CreateFile.has_source());
         assert!(ItemAction::CopyFile.has_source());
         assert!(ItemAction::MoveEntry.has_source());
+        assert!(ItemAction::PackMember.has_source());
         assert!(!ItemAction::Remove.has_source());
         assert!(!ItemAction::Trash.has_source());
     }
@@ -522,6 +559,7 @@ mod tests {
             PlanItem::create_file(vp("/a.txt")),
             PlanItem::copy_file(vp("/a"), vp("/b"), 10),
             PlanItem::move_entry(vp("/a"), vp("/b"), 10),
+            PlanItem::pack_member(vp("/a"), vp("/b.zip"), 10),
             PlanItem::remove(vp("/a"), 10),
             PlanItem::trash(vp("/a")),
         ];

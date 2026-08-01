@@ -19,7 +19,8 @@ use std::sync::Arc;
 
 use helm_platform::trash::Trash;
 use helm_vfs::{
-    DeleteMode, FileType, RenameOptions, StagingTag, VPath, VfsError, VfsProvider, WriteOptions,
+    member_names_for_sources, pack_and_publish, pack_kind_from_name, DeleteMode, FileType,
+    PackInput, RenameOptions, StagingTag, VPath, VfsError, VfsProvider, WriteOptions,
 };
 
 use helm_api::ConflictPolicy;
@@ -235,7 +236,123 @@ pub fn execute(item: &PlanItem, ctx: &ItemContext<'_>) -> Executed {
         },
         ItemAction::Trash => execute_trash(item, ctx),
         ItemAction::CreateFile => execute_create_file(item, ctx),
+        // A lone PackMember packs and publishes once. `run_plan` / the engine
+        // batch consecutive members targeting the same archive so the dest is
+        // published only after every member has been staged in memory.
+        ItemAction::PackMember => execute_pack_members(std::slice::from_ref(item), ctx),
     }
+}
+
+/// Pack every member into one archive and publish atomically at the shared target.
+///
+/// Collision policy is checked once against the destination before any encode.
+/// Source bytes are read into memory first; the destination write happens only
+/// after the full archive blob is ready — cancel/fail before that leaves the
+/// dest absent or with its pre-job bytes (provider staging abandon).
+pub(crate) fn execute_pack_members(items: &[PlanItem], ctx: &ItemContext<'_>) -> Executed {
+    if items.is_empty() {
+        return Executed::Failed(VfsError::InvalidInput {
+            message: "pack batch has no members".to_owned(),
+        });
+    }
+    // Cancel/pause wins before collision or encode so a stopped job never
+    // touches the destination — including when the dest already exists.
+    if ctx.control.interrupted() {
+        return Executed::Interrupted;
+    }
+    let mut target = items[0].target().clone();
+    for item in items {
+        if item.action() != ItemAction::PackMember {
+            return Executed::Failed(VfsError::InvalidInput {
+                message: "pack batch contains a non-PackMember item".to_owned(),
+            });
+        }
+        if item.target() != &target {
+            return Executed::Failed(VfsError::InvalidInput {
+                message: "pack batch members must share one destination".to_owned(),
+            });
+        }
+    }
+
+    if let Some(found) = occupant(ctx.provider, &target) {
+        match resolve(ctx, &target, found) {
+            Resolution::Proceed => {}
+            Resolution::Skip => return Executed::Skipped,
+            Resolution::Park(found) => return Executed::Parked(found),
+            Resolution::Refuse => {
+                return Executed::Failed(VfsError::AlreadyExists {
+                    path: target.display(),
+                });
+            }
+            Resolution::Beside(alternative) => target = alternative,
+        }
+    }
+
+    let file_name = target
+        .segments()
+        .last()
+        .map(helm_vfs::VfsName::display)
+        .unwrap_or_default();
+    let Some(kind) = pack_kind_from_name(&file_name) else {
+        return Executed::Failed(VfsError::InvalidInput {
+            message: format!(
+                "destination {} has an unsupported pack extension",
+                target.display()
+            ),
+        });
+    };
+
+    let mut sources: Vec<&VPath> = Vec::with_capacity(items.len());
+    for item in items {
+        let Some(source) = item.source() else {
+            return Executed::Failed(VfsError::InvalidInput {
+                message: format!("pack member for {} has no source", target.display()),
+            });
+        };
+        sources.push(source);
+    }
+    let names = member_names_for_sources(&sources);
+    let inputs: Vec<PackInput<'_>> = sources
+        .iter()
+        .zip(names.iter())
+        .map(|(source, name)| PackInput {
+            member_name: name.as_str(),
+            source,
+        })
+        .collect();
+
+    let interrupt = || ctx.control.interrupted();
+    match pack_and_publish(
+        ctx.provider,
+        &inputs,
+        &target,
+        kind,
+        &interrupt,
+        ctx.progress,
+    ) {
+        Ok(bytes) => Executed::Done { bytes },
+        Err(err) if is_interrupt(&err) => Executed::Interrupted,
+        Err(err) => Executed::Failed(err),
+    }
+}
+
+/// Consecutive [`ItemAction::PackMember`] items sharing `items[start]`'s target.
+pub(crate) fn pack_batch_end(items: &[PlanItem], start: usize) -> usize {
+    let Some(first) = items.get(start) else {
+        return start;
+    };
+    if first.action() != ItemAction::PackMember {
+        return start.saturating_add(1).min(items.len());
+    }
+    let target = first.target();
+    let mut end = start.saturating_add(1);
+    while end < items.len()
+        && items[end].action() == ItemAction::PackMember
+        && items[end].target() == target
+    {
+        end += 1;
+    }
+    end
 }
 
 /// Publish an empty regular file at the item target through [`VfsProvider::write`].
@@ -671,6 +788,43 @@ pub fn run_plan(items: &[PlanItem], ctx: &ItemContext<'_>) -> RunReport {
         if queue[index].is_guarded() && !(report.failures.is_empty() && report.skipped == 0) {
             report.skipped += 1;
             index += 1;
+            continue;
+        }
+        // Pack members sharing one destination encode once and publish once.
+        // Running them as independent executes would republish after each
+        // member (torn archives) or require job-local scratch across items.
+        if queue[index].action() == ItemAction::PackMember {
+            let end = pack_batch_end(&queue, index);
+            let batch = &queue[index..end];
+            match execute_pack_members(batch, ctx) {
+                Executed::Done { bytes } => {
+                    report.done = report.done.saturating_add(batch.len() as u64);
+                    report.bytes = report.bytes.saturating_add(bytes);
+                    index = end;
+                }
+                Executed::Skipped => {
+                    report.skipped = report.skipped.saturating_add(batch.len() as u64);
+                    index = end;
+                }
+                Executed::Failed(err) => {
+                    report.failures.push((queue[index].target().clone(), err));
+                    index = end;
+                }
+                Executed::Parked(collision) => {
+                    report.parked = Some((queue[index].target().clone(), collision));
+                    return report;
+                }
+                Executed::Expanded(_) => {
+                    report.failures.push((
+                        queue[index].target().clone(),
+                        VfsError::Other {
+                            message: "pack must not expand into sub-items".to_owned(),
+                        },
+                    ));
+                    index = end;
+                }
+                Executed::Interrupted => return report,
+            }
             continue;
         }
         match execute(&queue[index], ctx) {

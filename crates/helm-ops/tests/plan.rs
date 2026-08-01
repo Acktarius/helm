@@ -451,6 +451,10 @@ fn a_request_with_no_sources_is_refused_before_anything_is_queued() {
         JobRequest::Trash {
             targets: Vec::new(),
         },
+        JobRequest::Pack {
+            sources: Vec::new(),
+            destination: vp("/dst/out.zip"),
+        },
     ] {
         let verb = request.verb();
         let err = helm_ops::scan(&vfs, &JobSpec::new(request, ConflictPolicy::Fail))

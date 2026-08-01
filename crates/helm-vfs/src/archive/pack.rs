@@ -1,0 +1,260 @@
+//! Create a new zip/tar/tar.gz archive from source files on a [`VfsProvider`].
+//!
+//! Encode builds the archive in memory, then publishes through
+//! [`VfsProvider::write`] + [`WriteHandle::finish`] so a cancelled or failed
+//! pack never leaves a half-written blob at the destination path.
+
+use std::io::{Cursor, Write};
+
+use flate2::write::GzEncoder;
+use flate2::Compression;
+use tar::{Builder, EntryType, Header};
+use zip::write::SimpleFileOptions;
+use zip::{CompressionMethod, ZipWriter};
+
+use crate::error::{Result, VfsError};
+use crate::name::VfsName;
+use crate::provider::{VfsProvider, WriteOptions};
+use crate::vpath::VPath;
+
+use super::sniff::ArchiveKind;
+
+/// One source file to include under `member_name` inside the archive.
+#[derive(Debug, Clone, Copy)]
+pub struct PackInput<'a> {
+    /// Path inside the archive (`a.txt`, `nested/b.txt`, …).
+    pub member_name: &'a str,
+    /// Absolute path to read from `provider`.
+    pub source: &'a VPath,
+}
+
+/// Map a destination filename to a packable [`ArchiveKind`].
+///
+/// Returns `None` for extensions that are not pack destinations (`.7z`,
+/// `.rar`, unknown). Compound `.tar.gz` / `.tgz` wins over `.tar`.
+pub fn pack_kind_from_name(name: &str) -> Option<ArchiveKind> {
+    let lower = name.to_ascii_lowercase();
+    if lower.ends_with(".tar.gz") || lower.ends_with(".tgz") {
+        Some(ArchiveKind::TarGz)
+    } else if lower.ends_with(".tar") {
+        Some(ArchiveKind::Tar)
+    } else if lower.ends_with(".zip") {
+        Some(ArchiveKind::Zip)
+    } else {
+        None
+    }
+}
+
+/// Derive archive member names by stripping the common parent of `sources`.
+///
+/// `/src/a.txt` + `/src/b.txt` → `a.txt`, `b.txt`. Nested files keep their
+/// relative path under that parent.
+pub fn member_names_for_sources(sources: &[&VPath]) -> Vec<String> {
+    if sources.is_empty() {
+        return Vec::new();
+    }
+    let mut prefix_len = sources[0].segments().len().saturating_sub(1);
+    for source in &sources[1..] {
+        let segs = source.segments();
+        let shared = segs
+            .iter()
+            .zip(sources[0].segments())
+            .take_while(|(a, b)| a == b)
+            .count();
+        // Keep at least the final segment of each source as the member name.
+        let max_strip = segs.len().saturating_sub(1);
+        prefix_len = prefix_len.min(shared).min(max_strip);
+    }
+    sources
+        .iter()
+        .map(|source| {
+            source.segments()[prefix_len..]
+                .iter()
+                .map(VfsName::display)
+                .collect::<Vec<_>>()
+                .join("/")
+        })
+        .collect()
+}
+
+/// Read sources, encode an archive, and atomically publish at `destination`.
+///
+/// `interrupt` is polled before each source read and before publish. When it
+/// returns `true`, this returns [`VfsError::Other`] with an empty message so
+/// callers can map it to an interruption without publishing.
+///
+/// `progress` receives cumulative member bytes after each source is read.
+pub fn pack_and_publish(
+    provider: &dyn VfsProvider,
+    inputs: &[PackInput<'_>],
+    destination: &VPath,
+    kind: ArchiveKind,
+    interrupt: &dyn Fn() -> bool,
+    progress: Option<&(dyn Fn(u64) + Sync)>,
+) -> Result<u64> {
+    if inputs.is_empty() {
+        return Err(VfsError::InvalidInput {
+            message: "pack requires at least one member".to_owned(),
+        });
+    }
+
+    let mut members: Vec<(String, Vec<u8>)> = Vec::with_capacity(inputs.len());
+    let mut total: u64 = 0;
+    for input in inputs {
+        if interrupt() {
+            return Err(interrupted());
+        }
+        if input.member_name.is_empty() {
+            return Err(VfsError::InvalidInput {
+                message: "pack member name must not be empty".to_owned(),
+            });
+        }
+        let bytes = read_all(provider, input.source)?;
+        total = total.saturating_add(bytes.len() as u64);
+        members.push((input.member_name.to_owned(), bytes));
+        if let Some(sink) = progress {
+            sink(total);
+        }
+    }
+
+    if interrupt() {
+        return Err(interrupted());
+    }
+
+    let blob = match kind {
+        ArchiveKind::Zip => encode_zip(&members)?,
+        ArchiveKind::Tar => encode_tar(&members)?,
+        ArchiveKind::TarGz => {
+            let tar = encode_tar(&members)?;
+            encode_gzip(&tar, destination)?
+        }
+    };
+
+    if interrupt() {
+        return Err(interrupted());
+    }
+
+    let mut writer = provider.write(destination, WriteOptions::default())?;
+    writer.write_all(&blob)?;
+    writer.finish()?;
+    Ok(total)
+}
+
+fn interrupted() -> VfsError {
+    VfsError::Other {
+        message: String::new(),
+    }
+}
+
+fn read_all(provider: &dyn VfsProvider, path: &VPath) -> Result<Vec<u8>> {
+    let mut reader = provider.read(path)?;
+    let mut bytes = Vec::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = reader.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        bytes.extend_from_slice(&buf[..n]);
+    }
+    Ok(bytes)
+}
+
+fn encode_zip(members: &[(String, Vec<u8>)]) -> Result<Vec<u8>> {
+    let mut out = Cursor::new(Vec::new());
+    {
+        let mut writer = ZipWriter::new(&mut out);
+        let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+        for (name, bytes) in members {
+            writer
+                .start_file(name.as_str(), opts)
+                .map_err(|err| VfsError::Io {
+                    message: format!("zip member {name}: {err}"),
+                })?;
+            writer.write_all(bytes).map_err(|err| VfsError::Io {
+                message: format!("zip member {name}: {err}"),
+            })?;
+        }
+        writer.finish().map_err(|err| VfsError::Io {
+            message: format!("zip finish: {err}"),
+        })?;
+    }
+    Ok(out.into_inner())
+}
+
+fn encode_tar(members: &[(String, Vec<u8>)]) -> Result<Vec<u8>> {
+    let mut buf = Vec::new();
+    {
+        let mut builder = Builder::new(&mut buf);
+        for (name, data) in members {
+            let mut header = Header::new_gnu();
+            header.set_path(name).map_err(|err| VfsError::Io {
+                message: format!("tar member {name}: {err}"),
+            })?;
+            header.set_entry_type(EntryType::Regular);
+            header.set_size(data.len() as u64);
+            header.set_mode(0o644);
+            header.set_cksum();
+            builder
+                .append(&header, data.as_slice())
+                .map_err(|err| VfsError::Io {
+                    message: format!("tar member {name}: {err}"),
+                })?;
+        }
+        builder.finish().map_err(|err| VfsError::Io {
+            message: format!("tar finish: {err}"),
+        })?;
+    }
+    Ok(buf)
+}
+
+fn encode_gzip(tar_bytes: &[u8], destination: &VPath) -> Result<Vec<u8>> {
+    let mut out = Vec::new();
+    {
+        let mut encoder = GzEncoder::new(&mut out, Compression::default());
+        encoder.write_all(tar_bytes).map_err(|err| VfsError::Io {
+            message: format!("{}: {err}", destination.display()),
+        })?;
+        encoder.finish().map_err(|err| VfsError::Io {
+            message: format!("{}: {err}", destination.display()),
+        })?;
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::expect_used, clippy::unwrap_used)]
+
+    use super::*;
+    use crate::vpath::VPath;
+
+    fn vp(path: &str) -> VPath {
+        VPath::parse(path).expect("valid path")
+    }
+
+    #[test]
+    fn member_names_strip_common_parent() {
+        let a = vp("/src/a.txt");
+        let b = vp("/src/b.txt");
+        let names = member_names_for_sources(&[&a, &b]);
+        assert_eq!(names, vec!["a.txt".to_string(), "b.txt".to_string()]);
+    }
+
+    #[test]
+    fn member_names_keep_nested_relative_paths() {
+        let a = vp("/src/a.txt");
+        let b = vp("/src/nested/b.txt");
+        let names = member_names_for_sources(&[&a, &b]);
+        assert_eq!(names, vec!["a.txt".to_string(), "nested/b.txt".to_string()]);
+    }
+
+    #[test]
+    fn pack_kind_recognises_compound_and_zip() {
+        assert_eq!(pack_kind_from_name("x.tar.gz"), Some(ArchiveKind::TarGz));
+        assert_eq!(pack_kind_from_name("x.tgz"), Some(ArchiveKind::TarGz));
+        assert_eq!(pack_kind_from_name("x.tar"), Some(ArchiveKind::Tar));
+        assert_eq!(pack_kind_from_name("x.zip"), Some(ArchiveKind::Zip));
+        assert_eq!(pack_kind_from_name("x.7z"), None);
+    }
+}

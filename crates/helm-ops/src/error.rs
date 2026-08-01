@@ -5,8 +5,9 @@ use thiserror::Error;
 /// Errors from the operation engine.
 #[derive(Debug, Error)]
 pub enum OpsError {
-    /// The request cannot mean anything: no sources, or a destination that is
-    /// not an existing directory.
+    /// The request cannot mean anything: no sources, a destination that is
+    /// not an existing directory, or a pack destination with an unsupported
+    /// archive extension.
     ///
     /// Distinct from an item failing. This one is answered before a job is
     /// accepted, so nothing was queued and nothing was touched — which is what

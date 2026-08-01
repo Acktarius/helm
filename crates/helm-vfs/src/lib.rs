@@ -16,7 +16,8 @@ mod provider;
 mod vpath;
 
 pub use archive::{
-    is_archive_extension, sniff_archive, ArchiveKind, TarArchiveProvider, ZipArchiveProvider,
+    is_archive_extension, member_names_for_sources, pack_and_publish, pack_kind_from_name,
+    sniff_archive, ArchiveKind, PackInput, TarArchiveProvider, ZipArchiveProvider,
 };
 pub use error::{Result, VfsError};
 pub use local::LocalProvider;

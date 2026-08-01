@@ -207,6 +207,10 @@ enum RequestRecord {
     CreateFile {
         path: PathRecord,
     },
+    Pack {
+        sources: Vec<PathRecord>,
+        destination: PathRecord,
+    },
 }
 
 impl RequestRecord {
@@ -243,6 +247,13 @@ impl RequestRecord {
             },
             JobRequest::CreateFile { path } => Self::CreateFile {
                 path: PathRecord::of(path),
+            },
+            JobRequest::Pack {
+                sources,
+                destination,
+            } => Self::Pack {
+                sources: many(sources),
+                destination: PathRecord::of(destination),
             },
         }
     }
@@ -281,6 +292,13 @@ impl RequestRecord {
             Self::CreateFile { path } => JobRequest::CreateFile {
                 path: path.to_vpath(),
             },
+            Self::Pack {
+                sources,
+                destination,
+            } => JobRequest::Pack {
+                sources: many(sources),
+                destination: destination.to_vpath(),
+            },
         }
     }
 
@@ -292,6 +310,10 @@ impl RequestRecord {
                 destination,
             }
             | Self::Move {
+                sources,
+                destination,
+            }
+            | Self::Pack {
                 sources,
                 destination,
             } => all(sources) && destination.exact,
@@ -725,6 +747,11 @@ fn rebuild(
         ),
         ItemAction::Remove => PlanItem::remove(target, bytes),
         ItemAction::Trash => PlanItem::trash(target),
+        ItemAction::PackMember => PlanItem::pack_member(
+            source.map_or_else(empty_path, PathRecord::to_vpath),
+            target,
+            bytes,
+        ),
     };
     if guarded {
         item.guarded()
