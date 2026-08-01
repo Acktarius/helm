@@ -13,7 +13,7 @@ use std::io::{Read as _, Seek, SeekFrom, Write as _};
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU16, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
 use russh::keys::{Algorithm, PrivateKey, PublicKey};
@@ -32,11 +32,32 @@ pub const FIXTURE_USER: &str = "helm";
 /// Fixture SSH password.
 pub const FIXTURE_PASS: &str = "helm-test-pass";
 
+/// Tracks accepted client TCP sockets so tests can force-close them without
+/// tearing down the accept loop.
+#[derive(Default)]
+struct ClientRegistry {
+    sockets: StdMutex<Vec<std::net::TcpStream>>,
+}
+
+impl ClientRegistry {
+    fn track(&self, socket: std::net::TcpStream) {
+        self.sockets.lock().expect("client registry").push(socket);
+    }
+
+    fn disconnect_all(&self) {
+        let mut sockets = self.sockets.lock().expect("client registry");
+        for socket in sockets.drain(..) {
+            let _ = socket.shutdown(std::net::Shutdown::Both);
+        }
+    }
+}
+
 /// Embedded SFTP server serving `root` on 127.0.0.1 with an ephemeral port.
 pub struct FixtureServer {
     addr: SocketAddr,
     host_public_key: PublicKey,
     root: TempDir,
+    clients: Arc<ClientRegistry>,
     _join: std::thread::JoinHandle<()>,
 }
 
@@ -57,6 +78,8 @@ impl FixtureServer {
             .expect("nonblocking listener");
 
         let serve_root = root.path().to_path_buf();
+        let clients = Arc::new(ClientRegistry::default());
+        let clients_for_loop = Arc::clone(&clients);
         let join = std::thread::Builder::new()
             .name("helm-sftp-fixture".into())
             .spawn(move || {
@@ -68,7 +91,8 @@ impl FixtureServer {
                 rt.block_on(async move {
                     let tokio_listener =
                         tokio::net::TcpListener::from_std(listener).expect("tokio listener");
-                    run_fixture_server(tokio_listener, serve_root, host_key).await;
+                    run_fixture_server(tokio_listener, serve_root, host_key, clients_for_loop)
+                        .await;
                 });
             })
             .expect("spawn fixture thread");
@@ -85,6 +109,7 @@ impl FixtureServer {
             addr,
             host_public_key,
             root,
+            clients,
             _join: join,
         }
     }
@@ -140,6 +165,12 @@ impl FixtureServer {
         })
         .expect("connect SftpProvider")
     }
+
+    /// Force-close all active SSH/SFTP client sessions without stopping the
+    /// accept loop. The same host/port keeps accepting new connections.
+    pub fn disconnect_clients(&self) {
+        self.clients.disconnect_all();
+    }
 }
 
 pub enum FixtureNode {
@@ -170,6 +201,7 @@ async fn run_fixture_server(
     listener: tokio::net::TcpListener,
     root: PathBuf,
     host_key: PrivateKey,
+    clients: Arc<ClientRegistry>,
 ) {
     let config = russh::server::Config {
         auth_rejection_time: Duration::from_secs(0),
@@ -186,6 +218,17 @@ async fn run_fixture_server(
         };
         let config = Arc::clone(&config);
         let handler = server.new_client(Some(socket.peer_addr().ok().unwrap_or(addr_dummy())));
+        // Duplicate the fd so disconnect_clients can shutdown the connection
+        // while run_stream still owns the tokio half.
+        let std_socket = socket.into_std().expect("sftp fixture socket into_std");
+        let kill_socket = std_socket
+            .try_clone()
+            .expect("sftp fixture socket try_clone");
+        std_socket
+            .set_nonblocking(true)
+            .expect("sftp fixture socket nonblocking");
+        let socket = tokio::net::TcpStream::from_std(std_socket).expect("tokio socket");
+        clients.track(kill_socket);
         tokio::spawn(async move {
             let _ = russh::server::run_stream(config, socket, handler).await;
         });

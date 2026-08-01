@@ -6,13 +6,13 @@
 
 ## 2. Offset resume on handles
 
-- [ ] 2.1 Track byte offset on `SftpReadSource` / `SftpWriteSink`; on reconnectable failure reconnect, reopen (staging for writes), seek, continue
-- [ ] 2.2 Tests: fixture disconnect mid-read and mid-write → full content correct after resume; atomic publish still holds
+- [x] 2.1 Track byte offset on `SftpReadSource` / `SftpWriteSink`; on reconnectable failure reconnect, reopen (staging for writes), seek, continue
+- [x] 2.2 Tests: fixture disconnect mid-read and mid-write → full content correct after resume; atomic publish still holds
 
 ## 3. Fixture disconnect API
 
-- [ ] 3.1 Track active fixture sessions; add `disconnect_clients()` (or equivalent) without stopping accept loop
-- [ ] 3.2 Integration test: connect → disconnect_clients → next op reconnects successfully
+- [x] 3.1 Track active fixture sessions; add `disconnect_clients()` (or equivalent) without stopping accept loop
+- [x] 3.2 Integration test: connect → disconnect_clients → next op reconnects successfully
 
 ## 4. Cross-mount / product loop
 

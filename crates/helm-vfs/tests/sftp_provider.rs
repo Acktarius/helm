@@ -578,3 +578,217 @@ fn sftp_connection_reconnect_with_backoff_restores_working_session() {
         "session after reconnect must still see fixture marker bytes"
     );
 }
+
+/// Task 3.1: fixture can force-close active clients without stopping accept.
+///
+/// After `disconnect_clients`, a fresh `connect_provider` on the same host/port
+/// must succeed (accept loop still up). Same-provider transparent reconnect is
+/// covered by Task 3.2.
+#[test]
+fn sftp_fixture_disconnect_clients_kills_session_accept_loop_stays_up() {
+    let marker = b"fixture-disconnect-marker";
+    let server = FixtureServer::start(&[("marker.txt", FixtureNode::File(marker))]);
+    let provider = server.connect_provider();
+
+    let before = provider
+        .metadata(&vp("/marker.txt"))
+        .expect("pre-disconnect metadata");
+    assert_eq!(
+        before.size,
+        marker.len() as u64,
+        "fixture marker size must match before disconnect"
+    );
+
+    server.disconnect_clients();
+
+    let provider2 = server.connect_provider();
+    let after = provider2
+        .metadata(&vp("/marker.txt"))
+        .expect("new connect must succeed while accept loop stays up");
+    assert_eq!(
+        after.size,
+        marker.len() as u64,
+        "fresh connect after disconnect_clients must still see fixture marker bytes"
+    );
+}
+
+/// Task 3.2: same `SftpProvider` reconnects after `disconnect_clients`.
+///
+/// Connect → kill clients → next authenticated op on the *same* provider must
+/// reconnect-with-backoff and succeed with the fixture-derived marker size.
+/// Must not require a new `connect_provider()`.
+#[test]
+fn sftp_provider_reconnects_after_disconnect_clients_on_next_op() {
+    let marker = b"provider-reconnect-marker";
+    let server = FixtureServer::start(&[("marker.txt", FixtureNode::File(marker))]);
+    let provider = server.connect_provider();
+
+    let before = provider
+        .metadata(&vp("/marker.txt"))
+        .expect("pre-disconnect metadata");
+    assert_eq!(
+        before.size,
+        marker.len() as u64,
+        "fixture marker size must match before disconnect"
+    );
+
+    server.disconnect_clients();
+
+    let after = provider
+        .metadata(&vp("/marker.txt"))
+        .expect("same-provider metadata after disconnect_clients must reconnect and succeed");
+    assert_eq!(
+        after.size,
+        marker.len() as u64,
+        "reconnected same provider must still see fixture marker bytes"
+    );
+}
+
+/// Task 2.1 review: if staging→dest rename already committed but the client
+/// saw Timeout, reconnect + republish must not false-fail when staging is gone
+/// and dest is present with the written bytes.
+#[test]
+fn sftp_publish_after_reconnect_succeeds_when_rename_already_committed() {
+    let payload = b"already-published-payload-XXXX";
+    let server = FixtureServer::start(&[]);
+    let provider = server.connect_provider();
+
+    let mut handle = provider
+        .write(&vp("/committed.bin"), WriteOptions::default())
+        .expect("write open");
+    handle
+        .write_all(payload)
+        .expect("write all bytes into staging");
+
+    // Simulate the rename committing on the server while the client later
+    // observes Timeout: move staging → dest on the fixture FS before finish.
+    let staging = std::fs::read_dir(server.root_path())
+        .expect("read_dir")
+        .map(|e| e.expect("entry"))
+        .find(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .starts_with(".helm-staging.")
+        })
+        .expect("staging must exist after write");
+    std::fs::rename(staging.path(), server.root_path().join("committed.bin"))
+        .expect("simulate server-side committed rename");
+
+    server.disconnect_clients();
+
+    handle
+        .finish()
+        .expect("finish after reconnect must succeed when dest already published");
+
+    let mut reader = provider
+        .read(&vp("/committed.bin"))
+        .expect("read published dest");
+    assert_eq!(
+        reader.read_to_end().expect("bytes"),
+        payload,
+        "dest must retain the bytes that were already published"
+    );
+}
+
+/// Task 2.1 / 2.2: mid-write disconnect resumes staging and finish publishes
+/// full bytes with atomic publish (dest present, no orphaned staging).
+///
+/// Measured post-`disconnect_clients` chunk/session errors use the shape
+/// `{path}: Timeout` (russh-sftp request timeout), which `is_reconnectable`
+/// already matches via the `timeout` marker — no classifier change required.
+///
+/// Expected content is derived from the fixture halves (not a magic length).
+#[test]
+fn sftp_mid_write_disconnect_resumes_staging_and_publishes_full_content() {
+    let prefix = b"resume-prefix-chunk-AAAAAAAA";
+    let suffix = b"resume-suffix-chunk-BBBBBBBB";
+    let mut expected = Vec::with_capacity(prefix.len() + suffix.len());
+    expected.extend_from_slice(prefix);
+    expected.extend_from_slice(suffix);
+
+    let server = FixtureServer::start(&[]);
+    let provider = server.connect_provider();
+
+    let mut handle = provider
+        .write(&vp("/resume-out.bin"), WriteOptions::default())
+        .expect("write open");
+    handle
+        .write_all(prefix)
+        .expect("confirmed prefix before disconnect");
+
+    server.disconnect_clients();
+
+    handle
+        .write_all(suffix)
+        .expect("suffix after disconnect must reconnect+resume transparently");
+    handle.finish().expect("finish must publish after resume");
+
+    let mut reader = provider
+        .read(&vp("/resume-out.bin"))
+        .expect("read published dest");
+    let got = reader.read_to_end().expect("published bytes");
+    assert_eq!(
+        got, expected,
+        "published content must equal prefix||suffix from the fixture halves"
+    );
+
+    // Atomic publish still holds after mid-write resume: dest has full bytes
+    // and no orphaned `.helm-staging.*` beside it.
+    let staging_orphans: Vec<String> = std::fs::read_dir(server.root_path())
+        .expect("read_dir")
+        .map(|e| e.expect("entry").file_name().to_string_lossy().into_owned())
+        .filter(|name| name.starts_with(".helm-staging."))
+        .collect();
+    assert!(
+        staging_orphans.is_empty(),
+        "finish after resume must leave no staging orphans, got {staging_orphans:?}"
+    );
+}
+
+/// Task 2.2: mid-read disconnect resumes from offset N.
+///
+/// Seed fixture with known halves; read first half; force disconnect; continue
+/// reading; assert reassembled bytes equal the fixture payload.
+#[test]
+fn sftp_mid_read_disconnect_resumes_from_offset() {
+    let prefix = b"mid-read-prefix-AAAAAAAA";
+    let suffix = b"mid-read-suffix-BBBBBBBB";
+    let mut expected = Vec::with_capacity(prefix.len() + suffix.len());
+    expected.extend_from_slice(prefix);
+    expected.extend_from_slice(suffix);
+
+    // Seed via fixture FS so expected is owned (FixtureNode::File is &'static).
+    let server = FixtureServer::start(&[]);
+    std::fs::write(server.root_path().join("resume-in.bin"), &expected).expect("seed fixture file");
+    let provider = server.connect_provider();
+
+    let mut reader = provider.read(&vp("/resume-in.bin")).expect("read open");
+
+    // Read exactly the prefix length so offset N is known from the fixture.
+    let mut first = vec![0u8; prefix.len()];
+    let mut filled = 0usize;
+    while filled < first.len() {
+        let n = reader
+            .read(&mut first[filled..])
+            .expect("prefix chunk before disconnect");
+        assert!(n > 0, "unexpected EOF before prefix fully read");
+        filled += n;
+    }
+    assert_eq!(
+        &first[..],
+        prefix,
+        "first half must match fixture prefix before disconnect"
+    );
+
+    server.disconnect_clients();
+
+    let mut rest = reader
+        .read_to_end()
+        .expect("remaining bytes after disconnect must reconnect+resume");
+    let mut got = first;
+    got.append(&mut rest);
+    assert_eq!(
+        got, expected,
+        "full content after mid-read resume must equal fixture prefix||suffix"
+    );
+}

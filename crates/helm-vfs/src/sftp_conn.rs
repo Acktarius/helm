@@ -1,7 +1,7 @@
 //! Shared SFTP connection handle: connect, session access, reconnect-with-backoff.
 //!
-//! Owned by [`crate::SftpProvider`]. Disconnect classification lives here;
-//! mid-transfer resume wires it in later tasks.
+//! Owned (via `Arc`) by [`crate::SftpProvider`] and mid-transfer read/write sinks.
+//! Disconnect classification (`is_reconnectable`) gates transparent offset resume.
 
 use std::future::Future;
 use std::path::PathBuf;
@@ -213,6 +213,25 @@ impl SftpConnection {
         self.rt.block_on(self.reconnect_with_backoff_async())
     }
 
+    /// Run a sync provider op; on reconnectable failure, reconnect and retry once.
+    ///
+    /// Ordinary remote outcomes (`NotFound`, permission, …) propagate without
+    /// reconnect. Used by [`crate::SftpProvider`] metadata/list/open paths so a
+    /// killed TCP session still recovers without a fresh `connect`.
+    pub(crate) fn run_with_reconnect<F, T>(&self, mut op: F) -> Result<T>
+    where
+        F: FnMut() -> Result<T>,
+    {
+        match op() {
+            Ok(v) => Ok(v),
+            Err(err) if is_reconnectable(&err) => {
+                self.reconnect_with_backoff()?;
+                op()
+            }
+            Err(err) => Err(err),
+        }
+    }
+
     async fn reconnect_with_backoff_async(&self) -> Result<()> {
         // Drop the live session before attempting a fresh connect.
         {
@@ -350,10 +369,8 @@ fn map_ssh_connect_err(err: russh::Error, host: &str, port: u16) -> VfsError {
 /// Ordinary remote outcomes (`NotFound`, permission denied, SFTP status codes,
 /// auth rejection, host-key refusal) return false so callers surface them
 /// without reconnect storms. Message shapes match [`crate::SftpProvider`]
-/// mapping (`path: I/O: …`, `path: SFTP Code: …`, `path: permission denied`).
-///
-/// Wired into chunk I/O in a later task; kept `pub(crate)` for that call site.
-#[allow(dead_code)]
+/// mapping and measured post-disconnect chunk I/O (`{path}: Timeout` from
+/// russh-sftp request timeout / our chunk I/O bound).
 pub(crate) fn is_reconnectable(err: &VfsError) -> bool {
     match err {
         VfsError::Io { message } => is_reconnectable_io_message(message),
