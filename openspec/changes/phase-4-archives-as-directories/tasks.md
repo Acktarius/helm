@@ -27,5 +27,5 @@
 
 ## 5. Product loop + integrity
 
-- [ ] 5.1 Spine rows + `e2e.json` steps (enter archive → ls → copy out → copy in → parent)
-- [ ] 5.2 Green `forge e2e run` (wiring: shared mounts visible to engine copy path)
+- [x] 5.1 Spine rows + `e2e.json` steps (enter archive → ls → copy out → copy in → parent)
+- [x] 5.2 Green `forge e2e run` (wiring: shared mounts visible to engine copy path)
