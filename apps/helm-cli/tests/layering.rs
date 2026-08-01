@@ -78,8 +78,9 @@ const HANDS_ON: &str = "resolves a provider and hands it on";
 /// "Names one" is the exact scope, and [`PROVIDER_HANDOFF`] argues for it:
 /// functions that merely receive a provider from a resolver listed here and
 /// forward it — `run_bench` — are deliberately absent. `open_engine` is
-/// listed because it *constructs* the [`MountedProvider`], which is the
-/// resolve-and-hand-on act.
+/// deliberately absent too: since Phase 4 it takes [`Workspace::vfs_provider`]
+/// (no `MountedProvider` construction in the CLI), so the scanner no longer
+/// sees provider reach there.
 ///
 /// The reason each entry is here is on the line above it. A reason that has
 /// stopped being true is a bug in this list, not a detail.
@@ -89,10 +90,10 @@ const ALLOWED: &[(&str, &str)] = &[
     // dispatch, and this is the frame that hands it over (`dev-fixtures`
     // only).
     ("lib.rs::measure_bench_sample", HANDS_ON),
-    // Hands the platform mount table to the operation engine as a
-    // `MountedProvider` — absolute VPaths (Windows drive segments included)
-    // route the same way a Workspace already does.
-    ("lib.rs::open_engine", HANDS_ON),
+    // Task 1.4 regression guard: calls `engine.provider().metadata` after a
+    // post-open mount to prove the shared mount table (not a production
+    // command path).
+    ("lib.rs::open_engine_sees_mounts_registered_on_workspace", CALLS),
     // Builds the `MountTable` a `Workspace` needs; the workspace, not this
     // function, decides what is ever read.
     ("lib.rs::open_workspace_pair", HANDS_ON),

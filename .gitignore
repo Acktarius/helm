@@ -51,3 +51,5 @@ apps/helm-desktop/gen/
 # build (see frontend/scripts/generate-api-types.mjs). A committed copy could
 # be stale, and a stale copy is the exact drift the generator prevents.
 apps/helm-desktop/frontend/src/generated/
+# accidental forge session copies at repo root
+/[0-9]*T*-*/
