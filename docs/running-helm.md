@@ -288,8 +288,10 @@ entries (`kind` is `system` | `local` | `network`) so `locations.list` / `locati
 can be driven in CI without a real NAS. Omitted → native OS mount enumeration.
 
 Optional `--sftp-host` / `--sftp-port` / `--sftp-user` / `--sftp-password` /
-`--sftp-remote-root` (or `HELM_SFTP_*` env; see `apps/helm-cli/.env.example`) fill
-omitted fields on `exec locations.connect`.
+`--sftp-remote-root` / `--sftp-accept-new-host-key` / `--sftp-store-password`
+(or `HELM_SFTP_*` env; see `apps/helm-cli/.env.example`) fill omitted fields on
+`exec locations.connect`. When `--sftp-password` is omitted, connect looks up
+`helm.sftp` / `user@host:port` in the OS keychain.
 
 ### Locations (Phase 5 Tier 1)
 
@@ -303,7 +305,7 @@ OS drives and network mounts are **Locations**. Product path:
 `panel.drive_menu` (Alt+F1/F2) remains an unwired frontend-menu placeholder; frontends call
 `locations.list` + `locations.open` instead.
 
-### SFTP remotes (Phase 5 Tier 2 browse + transfer + reconnect)
+### SFTP remotes (Phase 5 Tier 2 browse + transfer + reconnect + credentials)
 
 In-app SFTP connections are **Locations** with `kind=remote` (mount roots under
 `/remote/sftp/{host}/{port}/{user}…`). Product path against a fixture (no internet):
@@ -315,7 +317,12 @@ In-app SFTP connections are **Locations** with `kind=remote` (mount roots under
    `HELM_SFTP_PASSWORD` / `HELM_SFTP_REMOTE_ROOT` (or pass `--sftp-*` flags) —
    see `apps/helm-cli/.env.example`. For the fixture only, also set
    `HELM_SFTP_INSECURE_ACCEPT_ANY_HOST_KEY=true` (ephemeral host keys).
-   Production connect verifies an OpenSSH-format known_hosts file.
+   Production connect verifies an OpenSSH-format known_hosts file; use
+   `--sftp-accept-new-host-key` / `accept_new_host_key` to record an unknown
+   key (changed keys still refuse with a typed mismatch). Passwords may be
+   stored with `--sftp-store-password` after a successful connect; omit the
+   password later to resolve from the OS keychain (Helm never writes secrets
+   to its own config files).
 3. In one `workspace` session:
    - `exec locations.connect` (JSON optional when env/flags fill host/user/password)
    - `query locations` — expect `kind=remote`
@@ -336,7 +343,7 @@ clients without stopping the accept loop (`SFTP_FIXTURE_DISCONNECT` on stdout) �
 used by the reconnect product loop:
 `openspec/changes/phase-5-remote-reconnect/scripts/e2e-sftp-reconnect.sh`.
 
-Watch and OS keychain/TOFU remain follow-ups.
+Watch remains a follow-up; keychain + host-key TOFU/accept-new are shipped.
 
 Status: **shipped** (provider + connect/open + write/transfer + reconnect/resume via op queue + fixture e2e).
 

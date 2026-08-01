@@ -119,6 +119,9 @@ pub enum CoreError {
     /// registry (drive cache mapping). The pane path is left unchanged.
     #[error("no location is registered under id `{0}`")]
     UnknownLocation(String),
+    /// `locations.connect` had no explicit password and no keychain entry.
+    #[error("no credential found for SFTP account `{0}`")]
+    CredentialMissing(String),
     /// Group 5 follow-up (cursor movement): `cursor.to` named a row index
     /// that isn't in the active tab's active view right now — rejected
     /// rather than silently clamped, per the workspace-session spec's
@@ -269,6 +272,11 @@ fn classify(err: &CoreError) -> (helm_api::ApiErrorKind, Option<String>, Option<
             Some(id.clone()),
             Some("re-run locations.list and pick a current id"),
         ),
+        CoreError::CredentialMissing(account) => (
+            Kind::CredentialMissing,
+            Some(account.clone()),
+            Some("pass a password or store one in the OS keychain"),
+        ),
         CoreError::CursorIndexOutOfRange { index, .. } => (
             Kind::CursorIndexOutOfRange,
             Some(index.to_string()),
@@ -312,7 +320,8 @@ fn vfs_target(err: &VfsError) -> Option<String> {
         // The destination is the useful half: a caller told "cannot rename
         // across a boundary" wants to know where it was trying to land.
         VfsError::CrossDevice { to, .. } => Some(to.clone()),
-        VfsError::HostKeyUntrusted { host, port } => Some(format!("{host}:{port}")),
+        VfsError::HostKeyUntrusted { host, port, .. }
+        | VfsError::HostKeyMismatch { host, port, .. } => Some(format!("{host}:{port}")),
         VfsError::InvalidInput { .. } | VfsError::Other { .. } | VfsError::Io { .. } => None,
     }
 }

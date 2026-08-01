@@ -1,6 +1,5 @@
 ---
 source: crates/helm-api/src/lib.rs
-assertion_line: 1942
 expression: rendered
 ---
 {
@@ -222,6 +221,13 @@ expression: rendered
           "type": "string",
           "enum": [
             "UnknownLocation"
+          ]
+        },
+        {
+          "description": "`locations.connect` had no password and no keychain entry.",
+          "type": "string",
+          "enum": [
+            "CredentialMissing"
           ]
         },
         {

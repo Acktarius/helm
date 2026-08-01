@@ -281,15 +281,20 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
     registry.attach_handler::<LocationsConnectArgs, _>(
         CommandId::new("locations.connect"),
         |ws, args: LocationsConnectArgs| {
-            let _id = ws.connect_sftp(SftpConnectOptions {
-                host: args.host,
-                port: args.port,
-                username: args.username,
-                password: args.password,
-                remote_root: args.remote_root,
-                insecure_accept_any_host_key: args.insecure_accept_any_host_key,
-                known_hosts_path: args.known_hosts_path.map(std::path::PathBuf::from),
-            })?;
+            let store_password = args.store_password;
+            let _id = ws.connect_sftp_with(
+                SftpConnectOptions {
+                    host: args.host,
+                    port: args.port,
+                    username: args.username,
+                    password: args.password,
+                    remote_root: args.remote_root,
+                    insecure_accept_any_host_key: args.insecure_accept_any_host_key,
+                    accept_new_host_key: args.accept_new_host_key,
+                    known_hosts_path: args.known_hosts_path.map(std::path::PathBuf::from),
+                },
+                store_password,
+            )?;
             Ok(())
         },
     )?;

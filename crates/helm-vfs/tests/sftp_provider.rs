@@ -472,15 +472,103 @@ fn sftp_unknown_host_key_is_refused_without_insecure_flag() {
         password: FIXTURE_PASS.to_owned(),
         remote_root: "/".to_owned(),
         insecure_accept_any_host_key: false,
+        accept_new_host_key: false,
         known_hosts_path: Some(empty_known.path().to_path_buf()),
     });
     match result {
         Ok(_) => panic!("unknown host key must refuse"),
-        Err(VfsError::HostKeyUntrusted { host, port }) => {
+        Err(VfsError::HostKeyUntrusted {
+            host,
+            port,
+            fingerprint,
+        }) => {
             assert_eq!(host, server.addr().ip().to_string());
             assert_eq!(port, server.addr().port());
+            assert!(
+                !fingerprint.is_empty(),
+                "untrusted error must carry a fingerprint"
+            );
         }
         Err(other) => panic!("expected HostKeyUntrusted, got {other:?}"),
+    }
+}
+
+#[test]
+fn sftp_accept_new_learns_unknown_host_key() {
+    let server = FixtureServer::start(&[("a.txt", FixtureNode::File(b"a"))]);
+    let dir = tempfile::tempdir().expect("tmpdir");
+    let known = dir.path().join("known_hosts");
+
+    let provider = SftpProvider::connect(SftpConnectOptions {
+        host: server.addr().ip().to_string(),
+        port: server.addr().port(),
+        username: FIXTURE_USER.to_owned(),
+        password: FIXTURE_PASS.to_owned(),
+        remote_root: "/".to_owned(),
+        insecure_accept_any_host_key: false,
+        accept_new_host_key: true,
+        known_hosts_path: Some(known.clone()),
+    })
+    .expect("accept-new must learn and connect");
+    drop(provider);
+
+    let recorded = std::fs::read_to_string(&known).expect("known_hosts written");
+    assert!(
+        !recorded.trim().is_empty(),
+        "accept-new must append a known_hosts entry"
+    );
+
+    let provider = SftpProvider::connect(SftpConnectOptions {
+        host: server.addr().ip().to_string(),
+        port: server.addr().port(),
+        username: FIXTURE_USER.to_owned(),
+        password: FIXTURE_PASS.to_owned(),
+        remote_root: "/".to_owned(),
+        insecure_accept_any_host_key: false,
+        accept_new_host_key: false,
+        known_hosts_path: Some(known),
+    })
+    .expect("second connect without accept-new must use learned key");
+    drop(provider);
+}
+
+#[test]
+fn sftp_host_key_mismatch_refuses_even_with_accept_new() {
+    let server_a = FixtureServer::start(&[("a.txt", FixtureNode::File(b"a"))]);
+    let server_b = FixtureServer::start(&[("b.txt", FixtureNode::File(b"b"))]);
+    let dir = tempfile::tempdir().expect("tmpdir");
+    let known = dir.path().join("known_hosts");
+    // Record server A's key under server B's host:port so B presents a mismatch.
+    let host = server_b.addr().ip().to_string();
+    let port = server_b.addr().port();
+    let openssh = server_a
+        .host_public_key()
+        .to_openssh()
+        .expect("encode foreign key");
+    std::fs::write(&known, format!("[{host}]:{port} {openssh}\n")).expect("write known_hosts");
+
+    let result = SftpProvider::connect(SftpConnectOptions {
+        host,
+        port,
+        username: FIXTURE_USER.to_owned(),
+        password: FIXTURE_PASS.to_owned(),
+        remote_root: "/".to_owned(),
+        insecure_accept_any_host_key: false,
+        accept_new_host_key: true,
+        known_hosts_path: Some(known),
+    });
+    match result {
+        Ok(_) => panic!("changed host key must refuse"),
+        Err(VfsError::HostKeyMismatch {
+            host: err_host,
+            port: err_port,
+            fingerprint,
+        }) => {
+            assert_eq!(err_host, server_b.addr().ip().to_string());
+            assert_eq!(err_port, server_b.addr().port());
+            assert!(!fingerprint.is_empty());
+        }
+        Err(other) => panic!("expected HostKeyMismatch, got {other:?}"),
     }
 }
 
@@ -498,6 +586,7 @@ fn sftp_known_hosts_match_allows_connect() {
         password: FIXTURE_PASS.to_owned(),
         remote_root: "/".to_owned(),
         insecure_accept_any_host_key: false,
+        accept_new_host_key: false,
         known_hosts_path: Some(known),
     })
     .expect("pinned known_hosts must connect");
@@ -529,6 +618,7 @@ fn sftp_connection_reconnect_with_backoff_restores_working_session() {
         password: FIXTURE_PASS.to_owned(),
         remote_root: "/".to_owned(),
         insecure_accept_any_host_key: true,
+        accept_new_host_key: false,
         known_hosts_path: None,
     })
     .expect("initial SftpConnection::connect");

@@ -5,6 +5,7 @@
 //!
 //! - [`drives`] — drive / mount enumeration (`DriveCache`, `DriveProbe`, …)
 //! - [`trash`] — OS trash / recycle-bin port (`Trash`, `OsTrash`, `FakeTrash`)
+//! - [`credentials`] — OS keychain port (`CredentialStore`, `OsKeychain`, …)
 //! - [`paths`] — Helm data-directory resolution
 //!
 //! # Consuming the trash port
@@ -19,9 +20,22 @@
 //! The port is **fail-closed**: a trash error means the path was not removed
 //! permanently. Permanent delete stays on `VfsProvider::delete` — never a
 //! fallback inside this crate. No Helm env knobs configure trash behavior.
+//!
+//! # Consuming the credential port
+//!
+//! ```ignore
+//! use helm_platform::credentials::{
+//!     FakeCredentialStore, OsKeychain, CredentialStore, SFTP_SERVICE, sftp_account,
+//! };
+//! ```
+//!
+//! Production injects [`credentials::OsKeychain`]; tests inject
+//! [`credentials::FakeCredentialStore`]. Helm must not write secrets into
+//! Helm-owned config files.
 
 use thiserror::Error;
 
+pub mod credentials;
 pub mod drives;
 pub mod paths;
 pub mod trash;

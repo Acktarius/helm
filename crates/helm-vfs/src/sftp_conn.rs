@@ -5,7 +5,7 @@
 
 use std::future::Future;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
 use russh::keys::ssh_key::PublicKey;
@@ -31,6 +31,9 @@ pub struct SftpConnectOptions {
     ///
     /// Default is false: verify against OpenSSH-format `known_hosts`.
     pub insecure_accept_any_host_key: bool,
+    /// When true, learn an **unknown** host key into `known_hosts` (OpenSSH
+    /// accept-new). A **changed** key is still refused as [`VfsError::HostKeyMismatch`].
+    pub accept_new_host_key: bool,
     /// OpenSSH-format known_hosts file. `None` → `~/.ssh/known_hosts`.
     pub known_hosts_path: Option<PathBuf>,
 }
@@ -47,6 +50,7 @@ impl std::fmt::Debug for SftpConnectOptions {
                 "insecure_accept_any_host_key",
                 &self.insecure_accept_any_host_key,
             )
+            .field("accept_new_host_key", &self.accept_new_host_key)
             .field("known_hosts_path", &self.known_hosts_path)
             .finish()
     }
@@ -266,12 +270,26 @@ impl SftpConnection {
     }
 }
 
-/// SSH client handler that verifies (or optionally skips) the server host key.
+/// SSH client handler that verifies (or optionally learns) the server host key.
 pub(crate) struct HostKeyHandler {
     host: String,
     port: u16,
     insecure_accept_any: bool,
+    accept_new: bool,
     known_hosts_path: Option<PathBuf>,
+    /// Filled when verification refuses so [`map_ssh_connect_err`] can type the failure.
+    refusal: Arc<StdMutex<Option<HostKeyRefusal>>>,
+}
+
+#[derive(Debug, Clone)]
+enum HostKeyRefusal {
+    Untrusted { fingerprint: String },
+    Mismatch { fingerprint: String },
+}
+
+fn host_key_fingerprint(key: &PublicKey) -> String {
+    key.fingerprint(russh::keys::ssh_key::HashAlg::Sha256)
+        .to_string()
 }
 
 impl russh::client::Handler for HostKeyHandler {
@@ -284,19 +302,57 @@ impl russh::client::Handler for HostKeyHandler {
         if self.insecure_accept_any {
             return Ok(true);
         }
-        // Fail closed: unknown keys, changed keys, and known_hosts I/O errors
-        // all refuse the connection (mapped to HostKeyUntrusted / Other).
+
+        let fingerprint = host_key_fingerprint(server_public_key);
         let verified = match &self.known_hosts_path {
             Some(path) => {
                 russh::keys::check_known_hosts_path(&self.host, self.port, server_public_key, path)
             }
             None => russh::keys::check_known_hosts(&self.host, self.port, server_public_key),
         };
+
         match verified {
             Ok(true) => Ok(true),
-            Ok(false) => Ok(false),
-            Err(russh::keys::Error::KeyChanged { .. }) => Ok(false),
-            Err(_) => Ok(false),
+            Ok(false) => {
+                if self.accept_new {
+                    let learn = match &self.known_hosts_path {
+                        Some(path) => russh::keys::known_hosts::learn_known_hosts_path(
+                            &self.host,
+                            self.port,
+                            server_public_key,
+                            path,
+                        ),
+                        None => russh::keys::known_hosts::learn_known_hosts(
+                            &self.host,
+                            self.port,
+                            server_public_key,
+                        ),
+                    };
+                    match learn {
+                        Ok(()) => Ok(true),
+                        Err(_) => {
+                            let mut guard =
+                                self.refusal.lock().unwrap_or_else(|e| e.into_inner());
+                            *guard = Some(HostKeyRefusal::Untrusted { fingerprint });
+                            Ok(false)
+                        }
+                    }
+                } else {
+                    let mut guard = self.refusal.lock().unwrap_or_else(|e| e.into_inner());
+                    *guard = Some(HostKeyRefusal::Untrusted { fingerprint });
+                    Ok(false)
+                }
+            }
+            Err(russh::keys::Error::KeyChanged { .. }) => {
+                let mut guard = self.refusal.lock().unwrap_or_else(|e| e.into_inner());
+                *guard = Some(HostKeyRefusal::Mismatch { fingerprint });
+                Ok(false)
+            }
+            Err(_) => {
+                let mut guard = self.refusal.lock().unwrap_or_else(|e| e.into_inner());
+                *guard = Some(HostKeyRefusal::Untrusted { fingerprint });
+                Ok(false)
+            }
         }
     }
 }
@@ -304,16 +360,25 @@ impl russh::client::Handler for HostKeyHandler {
 async fn connect_sftp(opts: SftpConnectOptions) -> Result<SftpSessionState> {
     let host = opts.host.clone();
     let port = opts.port;
+    let refusal = Arc::new(StdMutex::new(None));
     let handler = HostKeyHandler {
         host: host.clone(),
         port,
         insecure_accept_any: opts.insecure_accept_any_host_key,
+        accept_new: opts.accept_new_host_key,
         known_hosts_path: opts.known_hosts_path.clone(),
+        refusal: Arc::clone(&refusal),
     };
     let config = Arc::new(russh::client::Config::default());
     let mut ssh = russh::client::connect(config, (opts.host.as_str(), opts.port), handler)
         .await
-        .map_err(|err| map_ssh_connect_err(err, &host, port))?;
+        .map_err(|err| {
+            let taken = refusal
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take();
+            map_ssh_connect_err(err, &host, port, taken)
+        })?;
 
     let auth = ssh
         .authenticate_password(opts.username, opts.password)
@@ -352,13 +417,33 @@ async fn connect_sftp(opts: SftpConnectOptions) -> Result<SftpSessionState> {
     })
 }
 
-fn map_ssh_connect_err(err: russh::Error, host: &str, port: u16) -> VfsError {
-    match err {
-        russh::Error::UnknownKey => VfsError::HostKeyUntrusted {
+fn map_ssh_connect_err(
+    err: russh::Error,
+    host: &str,
+    port: u16,
+    refusal: Option<HostKeyRefusal>,
+) -> VfsError {
+    match (err, refusal) {
+        (russh::Error::UnknownKey, Some(HostKeyRefusal::Mismatch { fingerprint })) => {
+            VfsError::HostKeyMismatch {
+                host: host.to_owned(),
+                port,
+                fingerprint,
+            }
+        }
+        (russh::Error::UnknownKey, Some(HostKeyRefusal::Untrusted { fingerprint })) => {
+            VfsError::HostKeyUntrusted {
+                host: host.to_owned(),
+                port,
+                fingerprint,
+            }
+        }
+        (russh::Error::UnknownKey, None) => VfsError::HostKeyUntrusted {
             host: host.to_owned(),
             port,
+            fingerprint: String::new(),
         },
-        other => VfsError::Other {
+        (other, _) => VfsError::Other {
             message: format!("SFTP TCP/SSH connect failed: {other}"),
         },
     }
@@ -426,6 +511,7 @@ mod tests {
             password: "super-secret".to_owned(),
             remote_root: "/".to_owned(),
             insecure_accept_any_host_key: false,
+            accept_new_host_key: false,
             known_hosts_path: None,
         };
         let rendered = format!("{opts:?}");
@@ -522,6 +608,7 @@ mod tests {
                 VfsError::HostKeyUntrusted {
                     host: "127.0.0.1".to_owned(),
                     port: 22,
+                    fingerprint: "SHA256:test".to_owned(),
                 },
                 false,
             ),
@@ -555,6 +642,7 @@ mod tests {
                 password: "unused".to_owned(),
                 remote_root: "/".to_owned(),
                 insecure_accept_any_host_key: true,
+                accept_new_host_key: false,
                 known_hosts_path: None,
             },
             policy,
@@ -567,7 +655,10 @@ mod tests {
         assert!(
             matches!(
                 err,
-                VfsError::Other { .. } | VfsError::Io { .. } | VfsError::HostKeyUntrusted { .. }
+                VfsError::Other { .. }
+                    | VfsError::Io { .. }
+                    | VfsError::HostKeyUntrusted { .. }
+                    | VfsError::HostKeyMismatch { .. }
             ),
             "exhausted backoff must surface typed failure, got {err:?}"
         );

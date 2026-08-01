@@ -273,6 +273,8 @@ mod tests {
             password: "super-secret".into(),
             remote_root: "/".into(),
             insecure_accept_any_host_key: false,
+            accept_new_host_key: false,
+            store_password: false,
             known_hosts_path: None,
         };
         let rendered = format!("{args:?}");
@@ -341,6 +343,10 @@ pub struct LocationsConnectArgs {
     /// SSH username.
     pub username: String,
     /// Password for this capability slice (key auth is a follow-up).
+    ///
+    /// Empty / omitted → resolve from the OS keychain (`helm.sftp` /
+    /// `user@host:port`). Explicit values (including CLI/env fixtures) win.
+    #[serde(default)]
     pub password: String,
     /// Absolute remote start path (defaults to `/`).
     #[serde(default = "default_remote_root")]
@@ -348,6 +354,12 @@ pub struct LocationsConnectArgs {
     /// Accept any server host key (fixture / e2e only; default false).
     #[serde(default)]
     pub insecure_accept_any_host_key: bool,
+    /// Learn an unknown host key into known_hosts (OpenSSH accept-new).
+    #[serde(default)]
+    pub accept_new_host_key: bool,
+    /// After successful auth, store the password in the OS keychain.
+    #[serde(default)]
+    pub store_password: bool,
     /// OpenSSH-format known_hosts path. Omitted → `~/.ssh/known_hosts`.
     #[serde(default)]
     pub known_hosts_path: Option<String>,
@@ -365,6 +377,8 @@ impl std::fmt::Debug for LocationsConnectArgs {
                 "insecure_accept_any_host_key",
                 &self.insecure_accept_any_host_key,
             )
+            .field("accept_new_host_key", &self.accept_new_host_key)
+            .field("store_password", &self.store_password)
             .field("known_hosts_path", &self.known_hosts_path)
             .finish()
     }

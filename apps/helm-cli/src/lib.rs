@@ -139,6 +139,10 @@ pub struct SftpConnectDefaults {
     ///
     /// For fixture/e2e only — production connect verifies known_hosts.
     pub insecure_accept_any_host_key: bool,
+    /// Learn unknown host key (`HELM_SFTP_ACCEPT_NEW_HOST_KEY`).
+    pub accept_new_host_key: bool,
+    /// Store password in keychain after successful connect.
+    pub store_password: bool,
 }
 
 impl fmt::Debug for SftpConnectDefaults {
@@ -153,6 +157,8 @@ impl fmt::Debug for SftpConnectDefaults {
                 "insecure_accept_any_host_key",
                 &self.insecure_accept_any_host_key,
             )
+            .field("accept_new_host_key", &self.accept_new_host_key)
+            .field("store_password", &self.store_password)
             .finish()
     }
 }
@@ -197,6 +203,14 @@ fn merge_locations_connect_args(
     }
     if defaults.insecure_accept_any_host_key {
         obj.entry("insecure_accept_any_host_key")
+            .or_insert(serde_json::Value::Bool(true));
+    }
+    if defaults.accept_new_host_key {
+        obj.entry("accept_new_host_key")
+            .or_insert(serde_json::Value::Bool(true));
+    }
+    if defaults.store_password {
+        obj.entry("store_password")
             .or_insert(serde_json::Value::Bool(true));
     }
 
@@ -545,6 +559,16 @@ pub enum Commands {
             default_value_t = false
         )]
         sftp_insecure_accept_any_host_key: bool,
+        /// Learn unknown host key into known_hosts (also `HELM_SFTP_ACCEPT_NEW_HOST_KEY`).
+        #[arg(
+            long,
+            env = "HELM_SFTP_ACCEPT_NEW_HOST_KEY",
+            default_value_t = false
+        )]
+        sftp_accept_new_host_key: bool,
+        /// Store password in the OS keychain after successful connect (also `HELM_SFTP_STORE_PASSWORD`).
+        #[arg(long, env = "HELM_SFTP_STORE_PASSWORD", default_value_t = false)]
+        sftp_store_password: bool,
     },
     /// Start an embedded SFTP fixture server (CI / product loop; no Docker).
     ///
@@ -796,6 +820,8 @@ pub fn run_main() -> Result<(), CliError> {
             sftp_password,
             sftp_remote_root,
             sftp_insecure_accept_any_host_key,
+            sftp_accept_new_host_key,
+            sftp_store_password,
         } => {
             let stdin = io::stdin();
             let sftp = SftpConnectDefaults {
@@ -805,6 +831,8 @@ pub fn run_main() -> Result<(), CliError> {
                 password: sftp_password,
                 remote_root: sftp_remote_root,
                 insecure_accept_any_host_key: sftp_insecure_accept_any_host_key,
+                accept_new_host_key: sftp_accept_new_host_key,
+                store_password: sftp_store_password,
             };
             run_workspace(
                 &root,
@@ -4129,6 +4157,8 @@ mod tests {
             password: Some(RedactedString::from_str("secret").unwrap()),
             remote_root: Some("/".into()),
             insecure_accept_any_host_key: true,
+            accept_new_host_key: false,
+            store_password: false,
         };
         let merged =
             merge_locations_connect_args(serde_json::Value::Null, &defaults).expect("merge");

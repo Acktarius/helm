@@ -85,13 +85,64 @@ impl Workspace {
     /// Connect over SFTP, mount an [`SftpProvider`], and register a remote
     /// Location. Returns the Location id.
     ///
+    /// Password resolution: non-empty `opts.password` wins; otherwise the
+    /// workspace credential store is consulted for `helm.sftp` /
+    /// `user@host:port`. When `store_password` is requested via
+    /// [`Self::connect_sftp_with`], the password is written after success.
+    ///
     /// # Errors
-    /// Connection / auth failures as [`CoreError::Vfs`], or register errors.
+    /// Connection / auth failures as [`CoreError::Vfs`], credential miss as
+    /// [`CoreError::CredentialMissing`], or register errors.
     pub fn connect_sftp(&mut self, opts: SftpConnectOptions) -> Result<String> {
+        self.connect_sftp_with(opts, false)
+    }
+
+    /// Like [`Self::connect_sftp`], with optional store-on-success into the
+    /// credential store.
+    ///
+    /// # Errors
+    /// Same as [`Self::connect_sftp`].
+    pub fn connect_sftp_with(
+        &mut self,
+        mut opts: SftpConnectOptions,
+        store_password: bool,
+    ) -> Result<String> {
+        use helm_platform::credentials::{sftp_account, SFTP_SERVICE};
+
+        let account = sftp_account(&opts.username, &opts.host, opts.port);
+        if opts.password.is_empty() {
+            match self.credentials.get(SFTP_SERVICE, &account) {
+                Ok(secret) => opts.password = secret,
+                Err(helm_platform::credentials::CredentialError::NotFound { .. }) => {
+                    return Err(CoreError::CredentialMissing(account));
+                }
+                Err(err) => {
+                    return Err(CoreError::Vfs(helm_vfs::VfsError::Other {
+                        message: format!("credential store error: {err}"),
+                    }));
+                }
+            }
+        }
+
+        let password_to_store = if store_password {
+            Some(opts.password.clone())
+        } else {
+            None
+        };
+
         let location = Location::sftp(&opts.username, &opts.host, opts.port, &opts.remote_root);
         let id = location.id.clone();
         let provider = SftpProvider::connect(opts).map_err(CoreError::Vfs)?;
         self.register_remote(location, Arc::new(provider))?;
+
+        if let Some(secret) = password_to_store {
+            if let Err(err) = self.credentials.set(SFTP_SERVICE, &account, &secret) {
+                return Err(CoreError::Vfs(helm_vfs::VfsError::Other {
+                    message: format!("failed to store credential: {err}"),
+                }));
+            }
+        }
+
         Ok(id)
     }
 
@@ -619,6 +670,7 @@ mod tests {
                 password: FIXTURE_PASS.to_owned(),
                 remote_root: "/".to_owned(),
                 insecure_accept_any_host_key: true,
+                accept_new_host_key: false,
                 known_hosts_path: None,
             })
             .expect("connect_sftp");
@@ -702,5 +754,146 @@ mod tests {
             .list_locations(false)
             .iter()
             .all(|l| l.kind != LocationKind::Remote));
+    }
+
+    #[test]
+    fn connect_uses_keychain_when_password_omitted() {
+        use helm_platform::credentials::{
+            sftp_account, CredentialStore, FakeCredentialStore, SFTP_SERVICE,
+        };
+
+        let server = FixtureServer::start(&[("marker.txt", FixtureNode::File(b"m"))]);
+        let probe = FixedProbe {
+            snapshot: Mutex::new(DriveSnapshot {
+                entries: vec![entry("/", "/", VolumeKind::System)],
+                errors: Vec::new(),
+            }),
+            calls: AtomicUsize::new(0),
+        };
+        let vfs = FakeVfs::builder().dir("/").build();
+        let mut ws = workspace_with_drives(vfs, "/", "/", DriveCache::new(Box::new(probe)));
+        let store = Arc::new(FakeCredentialStore::new());
+        let account = sftp_account(
+            FIXTURE_USER,
+            &server.addr().ip().to_string(),
+            server.addr().port(),
+        );
+        store
+            .set(SFTP_SERVICE, &account, FIXTURE_PASS)
+            .expect("seed keychain");
+        ws.set_credential_store(store);
+
+        let id = ws
+            .connect_sftp(SftpConnectOptions {
+                host: server.addr().ip().to_string(),
+                port: server.addr().port(),
+                username: FIXTURE_USER.to_owned(),
+                password: String::new(),
+                remote_root: "/".to_owned(),
+                insecure_accept_any_host_key: true,
+                accept_new_host_key: false,
+                known_hosts_path: None,
+            })
+            .expect("connect via keychain");
+        assert!(
+            ws.list_locations(false)
+                .iter()
+                .any(|l| l.id == id && l.kind == LocationKind::Remote)
+        );
+    }
+
+    #[test]
+    fn connect_missing_keychain_password_is_typed() {
+        use helm_platform::credentials::FakeCredentialStore;
+
+        let probe = FixedProbe {
+            snapshot: Mutex::new(DriveSnapshot {
+                entries: vec![entry("/", "/", VolumeKind::System)],
+                errors: Vec::new(),
+            }),
+            calls: AtomicUsize::new(0),
+        };
+        let vfs = FakeVfs::builder().dir("/").build();
+        let mut ws = workspace_with_drives(vfs, "/", "/", DriveCache::new(Box::new(probe)));
+        ws.set_credential_store(Arc::new(FakeCredentialStore::new()));
+
+        let err = ws
+            .connect_sftp(SftpConnectOptions {
+                host: "127.0.0.1".to_owned(),
+                port: 9,
+                username: "nobody".to_owned(),
+                password: String::new(),
+                remote_root: "/".to_owned(),
+                insecure_accept_any_host_key: true,
+                accept_new_host_key: false,
+                known_hosts_path: None,
+            })
+            .expect_err("must miss credential");
+        assert!(matches!(err, CoreError::CredentialMissing(_)));
+    }
+
+    #[test]
+    fn connect_store_password_writes_keychain_on_success_only() {
+        use helm_platform::credentials::{
+            sftp_account, CredentialStore, FakeCredentialStore, SFTP_SERVICE,
+        };
+
+        let server = FixtureServer::start(&[("ok.txt", FixtureNode::File(b"y"))]);
+        let probe = FixedProbe {
+            snapshot: Mutex::new(DriveSnapshot {
+                entries: vec![entry("/", "/", VolumeKind::System)],
+                errors: Vec::new(),
+            }),
+            calls: AtomicUsize::new(0),
+        };
+        let vfs = FakeVfs::builder().dir("/").build();
+        let mut ws = workspace_with_drives(vfs, "/", "/", DriveCache::new(Box::new(probe)));
+        let store = Arc::new(FakeCredentialStore::new());
+        ws.set_credential_store(Arc::clone(&store) as Arc<dyn CredentialStore>);
+
+        let account = sftp_account(
+            FIXTURE_USER,
+            &server.addr().ip().to_string(),
+            server.addr().port(),
+        );
+        ws.connect_sftp_with(
+            SftpConnectOptions {
+                host: server.addr().ip().to_string(),
+                port: server.addr().port(),
+                username: FIXTURE_USER.to_owned(),
+                password: FIXTURE_PASS.to_owned(),
+                remote_root: "/".to_owned(),
+                insecure_accept_any_host_key: true,
+                accept_new_host_key: false,
+                known_hosts_path: None,
+            },
+            true,
+        )
+        .expect("store on success");
+        assert_eq!(
+            store.get(SFTP_SERVICE, &account).expect("stored"),
+            FIXTURE_PASS
+        );
+
+        // Auth failure must not store.
+        let store2 = Arc::new(FakeCredentialStore::new());
+        ws.set_credential_store(Arc::clone(&store2) as Arc<dyn CredentialStore>);
+        let _ = ws.connect_sftp_with(
+            SftpConnectOptions {
+                host: server.addr().ip().to_string(),
+                port: server.addr().port(),
+                username: FIXTURE_USER.to_owned(),
+                password: "wrong-password".to_owned(),
+                remote_root: "/".to_owned(),
+                insecure_accept_any_host_key: true,
+                accept_new_host_key: false,
+                known_hosts_path: None,
+            },
+            true,
+        );
+        assert!(
+            store2.get(SFTP_SERVICE, &account).is_err(),
+            "failed auth must not write keychain"
+        );
     }
 }

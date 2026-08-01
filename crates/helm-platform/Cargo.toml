@@ -5,6 +5,7 @@ edition = "2021"
 description = "Helm OS-specific integration behind portable traits"
 
 [dependencies]
+keyring = "3.6.3"
 thiserror = { workspace = true }
 trash = "5.2.6"
 

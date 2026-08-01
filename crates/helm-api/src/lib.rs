@@ -898,6 +898,8 @@ pub enum ApiErrorKind {
     UnknownHotlistEntry,
     /// `locations.open` named an id not in the current locations registry.
     UnknownLocation,
+    /// `locations.connect` had no password and no keychain entry.
+    CredentialMissing,
     /// `cursor.to` named a row index outside the active view.
     CursorIndexOutOfRange,
     /// A workspace-scoped query (`Query::ListWindow`/`Workspace`/`Hotlist`)

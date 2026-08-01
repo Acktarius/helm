@@ -1,6 +1,5 @@
 ---
 source: crates/helm-core/src/keymap/default.rs
-assertion_line: 307
 expression: rendered
 ---
 [
@@ -280,6 +279,11 @@ expression: rendered
       "$schema": "http://json-schema.org/draft-07/schema#",
       "description": "SFTP connection parameters for `locations.connect`.",
       "properties": {
+        "accept_new_host_key": {
+          "default": false,
+          "description": "Learn an unknown host key into known_hosts (OpenSSH accept-new).",
+          "type": "boolean"
+        },
         "host": {
           "description": "Hostname or IP.",
           "type": "string"
@@ -298,7 +302,8 @@ expression: rendered
           ]
         },
         "password": {
-          "description": "Password for this capability slice (key auth is a follow-up).",
+          "default": "",
+          "description": "Password for this capability slice (key auth is a follow-up).\n\nEmpty / omitted → resolve from the OS keychain (`helm.sftp` / `user@host:port`). Explicit values (including CLI/env fixtures) win.",
           "type": "string"
         },
         "port": {
@@ -313,6 +318,11 @@ expression: rendered
           "description": "Absolute remote start path (defaults to `/`).",
           "type": "string"
         },
+        "store_password": {
+          "default": false,
+          "description": "After successful auth, store the password in the OS keychain.",
+          "type": "boolean"
+        },
         "username": {
           "description": "SSH username.",
           "type": "string"
@@ -320,7 +330,6 @@ expression: rendered
       },
       "required": [
         "host",
-        "password",
         "username"
       ],
       "title": "LocationsConnectArgs",

@@ -169,6 +169,8 @@ pub struct Workspace {
     drives: DriveCache,
     /// Connected remote Locations (SFTP, …), keyed by Location id.
     remote_locations: HashMap<String, Location>,
+    /// Credential store for remote passwords (OS keychain in production).
+    credentials: Arc<dyn helm_platform::credentials::CredentialStore>,
 }
 
 impl std::fmt::Debug for Workspace {
@@ -276,7 +278,21 @@ impl Workspace {
             clock,
             drives,
             remote_locations: HashMap::new(),
+            credentials: Arc::new(helm_platform::credentials::OsKeychain),
         })
+    }
+
+    /// Replace the credential store (tests inject [`helm_platform::credentials::FakeCredentialStore`]).
+    pub fn set_credential_store(
+        &mut self,
+        store: Arc<dyn helm_platform::credentials::CredentialStore>,
+    ) {
+        self.credentials = store;
+    }
+
+    /// Borrow the workspace credential store.
+    pub fn credentials(&self) -> &dyn helm_platform::credentials::CredentialStore {
+        self.credentials.as_ref()
     }
 
     /// Shared mounted facade for `Engine::open` (task 1.4): same interior

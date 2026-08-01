@@ -89,6 +89,7 @@ impl WiringPanel {
                 password: FIXTURE_PASS.to_owned(),
                 remote_root: "/".to_owned(),
                 insecure_accept_any_host_key: true,
+                accept_new_host_key: false,
                 known_hosts_path: None,
             })
             .expect("connect_sftp");
