@@ -280,9 +280,11 @@ impl Panel {
 /// that category (today: `queue.resume_recovered`) are excluded: they name an
 /// existing job rather than submitting a new file operation, and the loops
 /// below assert submit-and-complete semantics that do not apply to them.
-/// Deriving the set from `file.*` under `Category::File` means a new file
+/// `file.edit` is also excluded: it launches an external editor and submits no
+/// job. Deriving the set from `file.*` under `Category::File` means a new file
 /// command registered tomorrow is dispatched by the loops below without anyone
-/// remembering to come back here.
+/// remembering to come back here — unless it is a non-job command like
+/// `file.edit`, which must be listed in the exclusion below.
 /// The non-vacuity guard lives here rather than in the callers, because every
 /// test that loops over this set is vacuous without it: a `Category::File` that
 /// matched nothing would make each of them pass by iterating zero times. One
@@ -293,7 +295,11 @@ fn file_operation_ids() -> Vec<String> {
         .expect("registry must build")
         .enumerate()
         .iter()
-        .filter(|meta| meta.category == Category::File && meta.id.as_str().starts_with("file."))
+        .filter(|meta| {
+            meta.category == Category::File
+                && meta.id.as_str().starts_with("file.")
+                && meta.id.as_str() != "file.edit"
+        })
         .map(|meta| meta.id.as_str().to_owned())
         .collect();
     assert!(

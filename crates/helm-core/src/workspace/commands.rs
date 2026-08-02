@@ -32,7 +32,8 @@
 //! Phase 6 adds `find.start` / `find.cancel` / `find.jump` /
 //! `find.feed_to_listbox` (recursive find session on the workspace) and
 //! `view.open` / `view.close` / `view.set_mode` / `view.goto` (internal
-//! viewer session) and `view.quick_toggle` (quick-view overlay).
+//! viewer session) and `view.quick_toggle` (quick-view overlay) and
+//! `file.edit` (external editor via platform launcher).
 //!
 //! # Deliberately left unwired (fail closed)
 //! - `panel.drive_menu` — Alt+F1/F2 chord placeholder. Drive selection's
@@ -44,8 +45,8 @@
 //! - `palette.open` — the command palette itself is a frontend concern.
 //!
 //! 30 + 8 file + 1 queue-control + 5 locations + 4 connections + 4 find +
-//! 5 view wired + 3 explicitly deferred (`drive_menu`, `history_list`,
-//! `palette.open`) accounts for the catalog.
+//! 5 view + 1 file.edit wired + 3 explicitly deferred (`drive_menu`,
+//! `history_list`, `palette.open`) accounts for the catalog.
 //!
 //! # `view.sort`'s direction (Task 5.10 follow-up)
 //! [`crate::SortArgs::direction`] is `Option`-al: an explicit direction is
@@ -68,10 +69,11 @@ use helm_vfs::{SftpConnectOptions, VPath, VfsName};
 
 use crate::command::{
     phase2a_commands, CommandId, ConnectionsConnectArgs, ConnectionsDeleteArgs,
-    ConnectionsSaveArgs, CursorToArgs, FindJumpArgs, FindStartArgs, HotlistTargetArgs, JobIdArgs,
-    LocationsConnectArgs, LocationsDisconnectArgs, LocationsDiscoverArgs, LocationsListArgs,
-    LocationsOpenArgs, NameArgs, NoArgs, PageArgs, PaneArgs, PatternArgs, Registry, SortArgs,
-    ViewGotoArgs, ViewModeArg, ViewOpenArgs, ViewSetModeArgs,
+    ConnectionsSaveArgs, CursorToArgs, FileEditArgs, FindJumpArgs, FindStartArgs,
+    HotlistTargetArgs, JobIdArgs, LocationsConnectArgs, LocationsDisconnectArgs,
+    LocationsDiscoverArgs, LocationsListArgs, LocationsOpenArgs, NameArgs, NoArgs, PageArgs,
+    PaneArgs, PatternArgs, Registry, SortArgs, ViewGotoArgs, ViewModeArg, ViewOpenArgs,
+    ViewSetModeArgs,
 };
 use crate::connections::{ConnectionKind, SavedConnection};
 use crate::error::{CoreError, Result};
@@ -393,6 +395,16 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
                 .map(view_mode_from_arg)
                 .unwrap_or(ViewerMode::Auto);
             ws.open_view(path, mode)
+        },
+    )?;
+    registry.attach_handler::<FileEditArgs, _>(
+        CommandId::new("file.edit"),
+        |ws, args: FileEditArgs| {
+            let path = match args.path {
+                Some(raw) if !raw.is_empty() => Some(VPath::parse(&raw)?),
+                _ => None,
+            };
+            ws.edit_file(path)
         },
     )?;
     registry

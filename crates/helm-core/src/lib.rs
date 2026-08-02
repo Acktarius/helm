@@ -19,8 +19,8 @@ mod workspace;
 pub use clock::{Clock, SystemClock};
 pub use command::{
     phase2a_commands, Category, CommandId, CommandMeta, ConnectionsConnectArgs,
-    ConnectionsDeleteArgs, ConnectionsSaveArgs, CursorToArgs, FindJumpArgs, FindStartArgs,
-    HotlistTargetArgs, JobIdArgs, LocationsConnectArgs, LocationsDisconnectArgs,
+    ConnectionsDeleteArgs, ConnectionsSaveArgs, CursorToArgs, FileEditArgs, FindJumpArgs,
+    FindStartArgs, HotlistTargetArgs, JobIdArgs, LocationsConnectArgs, LocationsDisconnectArgs,
     LocationsDiscoverArgs, LocationsListArgs, LocationsOpenArgs, NoArgs, PageArgs, PaneArgs,
     PaneSide, PatternArgs, Registry, SortArgs, ViewGotoArgs, ViewModeArg, ViewOpenArgs,
     ViewSetModeArgs,

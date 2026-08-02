@@ -215,6 +215,9 @@ command = "select.all"
 # `F3` opens the internal viewer (`view.open`). Distinct from `Ctrl+F3`
 # (`view.sort` by name) above.
 #
+# `F4` opens the external editor (`file.edit`) for the cursor file when it
+# has a local OS path. `Shift+F4` stays create-only (`file.create`).
+#
 # `Ctrl+Q` toggles quick view on the inactive pane (`view.quick_toggle`) —
 # Total Commander muscle memory.
 #
@@ -231,6 +234,10 @@ command = "select.all"
 [[binding]]
 chord = "F3"
 command = "view.open"
+
+[[binding]]
+chord = "F4"
+command = "file.edit"
 
 [[binding]]
 chord = "Ctrl+Q"

@@ -153,6 +153,19 @@ mod tests {
     }
 
     #[test]
+    fn file_edit_args_accept_null_and_empty_object() {
+        let from_null: FileEditArgs =
+            serde_json::from_value(serde_json::Value::Null).expect("null");
+        assert_eq!(from_null, FileEditArgs::default());
+        let from_obj: FileEditArgs =
+            serde_json::from_value(serde_json::json!({})).expect("empty object");
+        assert_eq!(from_obj, FileEditArgs::default());
+        let with_path: FileEditArgs =
+            serde_json::from_value(serde_json::json!({ "path": "/notes.txt" })).expect("path");
+        assert_eq!(with_path.path.as_deref(), Some("/notes.txt"));
+    }
+
+    #[test]
     fn pattern_args_round_trips_through_json() {
         let args = PatternArgs {
             pattern: "*.rs".into(),
@@ -551,6 +564,36 @@ impl<'de> Deserialize<'de> for ViewOpenArgs {
                 path: r.path,
                 mode: r.mode,
             },
+        })
+    }
+}
+
+/// Open the external editor (`file.edit`).
+///
+/// `path` omitted or empty → active pane cursor file.
+///
+/// Deserializes from JSON `null` as well as `{}` so the F4 keymap chord
+/// (no fixed args) can dispatch without a dialog.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, JsonSchema)]
+pub struct FileEditArgs {
+    /// Optional file path (display form). Omitted/empty → cursor entry.
+    #[serde(default)]
+    pub path: Option<String>,
+}
+
+impl<'de> Deserialize<'de> for FileEditArgs {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct Raw {
+            #[serde(default)]
+            path: Option<String>,
+        }
+        let raw = Option::<Raw>::deserialize(deserializer)?;
+        Ok(match raw {
+            None => Self::default(),
+            Some(r) => Self { path: r.path },
         })
     }
 }

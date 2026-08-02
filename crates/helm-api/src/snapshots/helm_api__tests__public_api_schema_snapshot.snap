@@ -1,5 +1,6 @@
 ---
 source: crates/helm-api/src/lib.rs
+assertion_line: 1964
 expression: rendered
 ---
 {
@@ -319,6 +320,27 @@ expression: rendered
           "type": "string",
           "enum": [
             "NoViewerSession"
+          ]
+        },
+        {
+          "description": "`file.edit` with neither `VISUAL` nor `EDITOR` configured.",
+          "type": "string",
+          "enum": [
+            "EditorNotConfigured"
+          ]
+        },
+        {
+          "description": "`file.edit` targeted a path without a local OS mapping.",
+          "type": "string",
+          "enum": [
+            "EditorPathUnsupported"
+          ]
+        },
+        {
+          "description": "The external editor process could not be started.",
+          "type": "string",
+          "enum": [
+            "EditorLaunch"
           ]
         }
       ]

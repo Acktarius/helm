@@ -47,10 +47,10 @@
 //! inside that popup rather than via its own top-level chord.
 
 use super::args::{
-    ConnectionsConnectArgs, ConnectionsDeleteArgs, ConnectionsSaveArgs, CursorToArgs, FindJumpArgs,
-    FindStartArgs, HotlistTargetArgs, JobIdArgs, LocationsConnectArgs, LocationsDisconnectArgs,
-    LocationsDiscoverArgs, LocationsListArgs, LocationsOpenArgs, NameArgs, NoArgs, PageArgs,
-    PaneArgs, PatternArgs, SortArgs, ViewGotoArgs, ViewOpenArgs, ViewSetModeArgs,
+    ConnectionsConnectArgs, ConnectionsDeleteArgs, ConnectionsSaveArgs, CursorToArgs, FileEditArgs,
+    FindJumpArgs, FindStartArgs, HotlistTargetArgs, JobIdArgs, LocationsConnectArgs,
+    LocationsDisconnectArgs, LocationsDiscoverArgs, LocationsListArgs, LocationsOpenArgs, NameArgs,
+    NoArgs, PageArgs, PaneArgs, PatternArgs, SortArgs, ViewGotoArgs, ViewOpenArgs, ViewSetModeArgs,
 };
 use super::meta::{Category, CommandId, CommandMeta};
 
@@ -339,6 +339,12 @@ pub fn phase2a_commands() -> Vec<CommandMeta> {
             Category::File,
             Some("Shift+F4"),
         ),
+        CommandMeta::new::<FileEditArgs>(
+            CommandId::new("file.edit"),
+            "Edit File",
+            Category::File,
+            Some("F4"),
+        ),
         CommandMeta::new::<NoArgs>(
             CommandId::new("file.trash"),
             "Delete to Trash",
@@ -546,6 +552,7 @@ mod tests {
             "find.cancel",
             "find.jump",
             "find.feed_to_listbox",
+            "file.edit",
             "view.open",
             "view.close",
             "view.set_mode",
@@ -611,6 +618,30 @@ mod tests {
         assert!(
             rendered.contains("\"name\""),
             "file.create's schema must mention its `name` field, got {rendered}"
+        );
+    }
+
+    /// command-registry / external-editor: `file.edit` is discoverable with
+    /// optional path args and F4 default binding.
+    #[test]
+    fn file_edit_is_enumerable_with_optional_path_and_f4_default() {
+        let registry = build_registry();
+        let meta = registry
+            .enumerate()
+            .into_iter()
+            .find(|m| m.id.as_str() == "file.edit")
+            .expect("file.edit must be in the catalog");
+        assert_eq!(meta.title, "Edit File");
+        assert_eq!(meta.category, Category::File);
+        assert_eq!(meta.default_binding, Some("F4"));
+        let edit_schema =
+            schemars::gen::SchemaGenerator::default().into_root_schema_for::<FileEditArgs>();
+        assert_eq!(meta.args_schema, edit_schema);
+
+        let ranked = registry.fuzzy_match("Edit");
+        assert!(
+            ranked.iter().any(|m| m.id.as_str() == "file.edit"),
+            "fuzzy must find file.edit for a subsequence of its title"
         );
     }
 

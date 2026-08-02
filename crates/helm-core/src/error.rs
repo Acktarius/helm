@@ -198,6 +198,26 @@ pub enum CoreError {
     /// active [`crate::ViewerSession`] on the workspace.
     #[error("no viewer session is active")]
     NoViewerSession,
+    /// `file.edit` ran with neither `VISUAL` nor `EDITOR` set to a non-empty
+    /// program path.
+    #[error("external editor not configured: {hint}")]
+    EditorNotConfigured {
+        /// Human-readable hint naming both env vars and what to set.
+        hint: String,
+    },
+    /// `file.edit` targeted a path whose provider has no local OS mapping
+    /// (remote, archive, FakeVfs, …).
+    #[error("cannot open `{path}` in an external editor: no local OS path")]
+    EditorPathUnsupported {
+        /// Display form of the refused VPath.
+        path: String,
+    },
+    /// The external editor process could not be started (spawn/refuse).
+    #[error("cannot launch external editor: {reason}")]
+    EditorLaunch {
+        /// Human-readable reason from the platform launcher.
+        reason: String,
+    },
 }
 
 /// Result alias for core fallible paths.
@@ -369,6 +389,21 @@ fn classify(err: &CoreError) -> (helm_api::ApiErrorKind, Option<String>, Option<
             Kind::NoViewerSession,
             None,
             Some("open a file with view.open first"),
+        ),
+        CoreError::EditorNotConfigured { .. } => (
+            Kind::EditorNotConfigured,
+            None,
+            Some("set VISUAL or EDITOR to a non-empty program path"),
+        ),
+        CoreError::EditorPathUnsupported { path } => (
+            Kind::EditorPathUnsupported,
+            Some(path.clone()),
+            Some("use a local path, or copy the file out first"),
+        ),
+        CoreError::EditorLaunch { .. } => (
+            Kind::EditorLaunch,
+            None,
+            Some("check the editor program path and try again"),
         ),
     }
 }

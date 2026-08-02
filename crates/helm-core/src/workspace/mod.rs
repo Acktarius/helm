@@ -38,6 +38,8 @@
 //!   `jump` / `feed_to_listbox`).
 //! - [`view`] — active [`crate::ViewerSession`] (`view.open` / `close` /
 //!   `set_mode` / `goto` + window queries).
+//! - [`edit`] — external editor open (`file.edit`) via injectable
+//!   [`helm_platform::editor::EditorLauncher`].
 //! - [`quick_view`] — quick-view overlay (`view.quick_toggle` + sync /
 //!   window queries), independent of the F3 [`view`] session.
 //!
@@ -50,6 +52,7 @@
 
 mod connections;
 mod cursor;
+mod edit;
 mod events;
 mod find;
 mod history;
@@ -211,6 +214,11 @@ pub struct Workspace {
     quick_view_enabled: bool,
     /// Active quick-view preview session, if any.
     quick_view_session: Option<ViewerSession>,
+    /// Injectable external-editor launcher (`file.edit`).
+    /// Production uses [`helm_platform::editor::OsEditorLauncher`]; tests
+    /// inject [`helm_platform::editor::FakeEditor`] via
+    /// [`Self::set_editor_launcher`].
+    editor_launcher: Arc<dyn helm_platform::editor::EditorLauncher>,
 }
 
 impl std::fmt::Debug for Workspace {
@@ -327,6 +335,7 @@ impl Workspace {
             viewer_offset: 0,
             quick_view_enabled: false,
             quick_view_session: None,
+            editor_launcher: edit::default_editor_launcher(),
         })
     }
 

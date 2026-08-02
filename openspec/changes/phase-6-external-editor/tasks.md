@@ -5,8 +5,8 @@
 
 ## 2. Core command + path gate
 
-- [ ] 2.1 Register `file.edit` in catalog/args/handlers; wire Workspace to resolve path → `to_os_path` → launch; refuse dirs / Unsupported with action hint; unit tests (FakeVfs local + unsupported)
-- [ ] 2.2 Bind `F4` → `file.edit` in default keymap; update resolve tests / snapshots
+- [x] 2.1 Register `file.edit` in catalog/args/handlers; wire Workspace to resolve path → `to_os_path` → launch; refuse dirs / Unsupported with action hint; unit tests (FakeVfs local + unsupported)
+- [x] 2.2 Bind `F4` → `file.edit` in default keymap; update resolve tests / snapshots
 
 ## 3. helm-cli product loop
 

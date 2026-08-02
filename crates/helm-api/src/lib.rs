@@ -928,6 +928,12 @@ pub enum ApiErrorKind {
     FindHitOutOfRange,
     /// A viewer command or query ran with no active viewer session.
     NoViewerSession,
+    /// `file.edit` with neither `VISUAL` nor `EDITOR` configured.
+    EditorNotConfigured,
+    /// `file.edit` targeted a path without a local OS mapping.
+    EditorPathUnsupported,
+    /// The external editor process could not be started.
+    EditorLaunch,
 }
 
 /// A serde- and schema-derived error every core failure converts into

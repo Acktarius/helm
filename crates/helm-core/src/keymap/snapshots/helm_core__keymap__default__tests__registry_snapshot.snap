@@ -1,5 +1,6 @@
 ---
 source: crates/helm-core/src/keymap/default.rs
+assertion_line: 307
 expression: rendered
 ---
 [
@@ -275,6 +276,28 @@ expression: rendered
     },
     "bindings": [
       "Shift+Delete"
+    ]
+  },
+  {
+    "id": "file.edit",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "Open the external editor (`file.edit`).\n\n`path` omitted or empty → active pane cursor file.\n\nDeserializes from JSON `null` as well as `{}` so the F4 keymap chord (no fixed args) can dispatch without a dialog.",
+      "properties": {
+        "path": {
+          "default": null,
+          "description": "Optional file path (display form). Omitted/empty → cursor entry.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "title": "FileEditArgs",
+      "type": "object"
+    },
+    "bindings": [
+      "F4"
     ]
   },
   {

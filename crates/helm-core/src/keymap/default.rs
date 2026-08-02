@@ -313,6 +313,7 @@ mod tests {
         let keymap = default_keymap().expect("load");
         for (chord, id) in [
             ("F3", "view.open"),
+            ("F4", "file.edit"),
             ("F5", "file.copy"),
             ("Alt+F5", "file.pack"),
             ("F6", "file.move"),
@@ -336,6 +337,28 @@ mod tests {
             command_id(&resolve_one(&keymap, "F3")),
             "view.open",
             "F3 must bind view.open"
+        );
+    }
+
+    /// keymap spec: F4 resolves to file.edit (Phase 6 external editor).
+    #[test]
+    fn f4_resolves_to_file_edit() {
+        let keymap = default_keymap().expect("load");
+        assert_eq!(
+            command_id(&resolve_one(&keymap, "F4")),
+            "file.edit",
+            "F4 must bind file.edit"
+        );
+    }
+
+    /// keymap spec: Shift+F4 stays create-only (no editor launch).
+    #[test]
+    fn shift_f4_resolves_to_file_create() {
+        let keymap = default_keymap().expect("load");
+        assert_eq!(
+            command_id(&resolve_one(&keymap, "Shift+F4")),
+            "file.create",
+            "Shift+F4 must stay file.create"
         );
     }
 
