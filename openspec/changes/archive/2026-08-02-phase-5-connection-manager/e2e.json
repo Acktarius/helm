@@ -10,7 +10,7 @@
     },
     {
       "name": "cli-connection-manager-loop",
-      "cmd": "bash openspec/changes/phase-5-connection-manager/scripts/e2e-connection-manager.sh",
+      "cmd": "bash openspec/changes/archive/2026-08-02-phase-5-connection-manager/scripts/e2e-connection-manager.sh",
       "expect": "CONNECTION_MANAGER_E2E_OK",
       "timeoutMs": 600000
     }

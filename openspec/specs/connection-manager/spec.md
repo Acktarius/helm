@@ -1,5 +1,9 @@
-## ADDED Requirements
+# connection-manager Specification
 
+## Purpose
+Saved remote connections (nickname + non-secret connect params) persisted as TOML under the platform data dir; CLI/core list/save/delete/connect-by-nickname and optional auto-reconnect on workspace open; secrets stay in the OS keychain.
+
+## Requirements
 ### Requirement: Saved connections persist non-secret fields
 Helm SHALL persist saved remote connections as structured TOML containing at
 least nickname, kind, host, port, username, optional remote_root, and optional
@@ -56,10 +60,10 @@ connections store.
 - **THEN** a typed not-found error is returned and no mount is created
 
 ### Requirement: Auto-reconnect on workspace open
-When a connections store is configured and auto-reconnect is not disabled,
-workspace open SHALL attempt to connect each saved entry with
-`auto_reconnect = true`. Failures MUST NOT prevent the workspace from opening;
-successes MUST register remote Locations as for an explicit connect.
+The workspace SHALL attempt to connect each saved entry with
+`auto_reconnect = true` when a connections store is configured and
+auto-reconnect is not disabled. Failures MUST NOT prevent the workspace from
+opening; successes MUST register remote Locations as for an explicit connect.
 
 #### Scenario: Flagged entries connect on open
 - **WHEN** the store has one auto_reconnect entry with reachable fixture

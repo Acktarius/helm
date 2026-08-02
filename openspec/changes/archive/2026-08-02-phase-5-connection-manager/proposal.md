@@ -51,3 +51,9 @@ TOML.
 - **Downstream:** frontends can later bind palette to `connections.connect`;
   P2 done via `helm-cli`.
 - **Deps:** `toml` / `serde` already used for keymap — no new DB.
+
+## Decision record
+
+This change is recorded as ADR-0040
+(`docs/adr/0040-connection-manager-toml-keychain.md`) — saved connections TOML
+under data_dir; secrets stay keychain; CLI/core vs UI chrome.

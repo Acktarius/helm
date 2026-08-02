@@ -3,7 +3,7 @@
 - **Status**: Accepted
 - **Date**: 2026-08-02
 - **Area**: helm-core / helm-cli / Phase 5 connection-manager
-- **Related**: openspec/changes/phase-5-connection-manager/, ADR-0034, ADR-0037,
+- **Related**: openspec/changes/archive/2026-08-02-phase-5-connection-manager/, ADR-0034, ADR-0037,
   ADR-0039, MVP-PLAN Phase 5 connection manager
 
 ## Context
@@ -73,8 +73,8 @@ params.
 
 ## References
 
-- Change: `openspec/changes/phase-5-connection-manager/`
-- Spec: `openspec/changes/phase-5-connection-manager/specs/connection-manager/spec.md`
+- Change: `openspec/changes/archive/2026-08-02-phase-5-connection-manager/`
+- Spec: `openspec/changes/archive/2026-08-02-phase-5-connection-manager/specs/connection-manager/spec.md`
 - Example: `crates/helm-core/examples/connections.example.toml`
-- Product loop: `openspec/changes/phase-5-connection-manager/scripts/e2e-connection-manager.sh`
+- Product loop: `openspec/changes/archive/2026-08-02-phase-5-connection-manager/scripts/e2e-connection-manager.sh`
 - Docs: `docs/running-helm.md` § Saved connections
