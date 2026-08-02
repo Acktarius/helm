@@ -10,8 +10,8 @@
 
 ## 3. Dir-size product loop (existing core)
 
-- [ ] 3.1 Add helm-cli workspace / integration coverage that `exec select.toggle_size` lands computed size in `query window` for a known local fixture
-- [ ] 3.2 Confirm cancel-on-navigate still holds (existing unit tests green; note in e2e or docs — no rewrite)
+- [x] 3.1 Add helm-cli workspace / integration coverage that `exec select.toggle_size` lands computed size in `query window` for a known local fixture
+- [x] 3.2 Confirm cancel-on-navigate still holds (existing unit tests green; note in e2e or docs — no rewrite)
 
 ## 4. helm-cli open-terminal + e2e
 

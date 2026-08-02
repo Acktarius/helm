@@ -139,11 +139,13 @@ fn locations_open_moves_pane_path_to_injected_network_root() {
         "expected path: {nas_disp} in:\n{out}"
     );
     assert!(
-        out.lines().any(|l| l == "marker-nas.txt"),
+        out.lines()
+            .any(|l| l == "marker-nas.txt" || l.starts_with("marker-nas.txt\t")),
         "expected nas listing marker in:\n{out}"
     );
     assert!(
-        !out.lines().any(|l| l == "marker-home.txt"),
+        !out.lines()
+            .any(|l| l == "marker-home.txt" || l.starts_with("marker-home.txt\t")),
         "home marker must not appear after open; got:\n{out}"
     );
 }

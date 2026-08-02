@@ -59,6 +59,7 @@ fn run_workspace_script(root: &Path, script: &str) -> Output {
 /// Run `script` (expected to end in exactly one `query window` directive)
 /// and return its printed entry names, in order — a clean, unambiguous
 /// domain assertion target since nothing else in `script` prints a window.
+/// (`query window` prints `name\tsize`; this strips the size column.)
 fn window_lines(root: &Path, script: &str) -> Vec<String> {
     let output = run_workspace_script(root, script);
     assert!(
@@ -68,7 +69,11 @@ fn window_lines(root: &Path, script: &str) -> Vec<String> {
     );
     String::from_utf8_lossy(&output.stdout)
         .lines()
-        .map(str::to_owned)
+        .map(|line| {
+            line.split_once('\t')
+                .map(|(name, _)| name.to_owned())
+                .unwrap_or_else(|| line.to_owned())
+        })
         .collect()
 }
 
