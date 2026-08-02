@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Helm — signature theme picker</title>
+    <style>
+      body {
+        margin: 0;
+        padding: 2rem;
+        background: oklch(0.16 0.01 255);
+        color: oklch(0.92 0.005 255);
+        font-family: system-ui, sans-serif;
+      }
+      h1 { font-size: 1.25rem; margin: 0 0 0.25rem; }
+      p { color: oklch(0.7 0.01 255); margin: 0 0 1.5rem; max-width: 70ch; }
+      .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 1.5rem; }
+      a.card { display: block; text-decoration: none; color: inherit; }
+      .frame {
+        height: 340px; border: 1px solid oklch(0.3 0.01 255);
+        border-radius: 8px; overflow: hidden; background: #000;
+      }
+      .frame iframe {
+        width: 200%; height: 200%; border: 0;
+        transform: scale(0.5); transform-origin: 0 0; pointer-events: none;
+      }
+      .card h2 { font-size: 1rem; margin: 0.75rem 0 0.25rem; }
+      .card p { margin: 0; font-size: 0.875rem; }
+    </style>
+  </head>
+  <body>
+    <h1>Signature theme candidates</h1>
+    <p>
+      Same shell, same data — only the palette changes. Left pane is the active
+      one (note the dimmed selection in the right pane). Click a card to open
+      the variant full-screen. "Current dark" is the baseline, not a candidate.
+    </p>
+    <div class="grid">
+      <a class="card" href="night-helm.html">
+        <div class="frame"><iframe src="night-helm.html" tabindex="-1"></iframe></div>
+        <h2>A — Night Helm</h2>
+        <p>Deep navy surfaces, brass accent. Extends the shipped amber identity; nautical without novelty.</p>
+      </a>
+      <a class="card" href="chart-room.html">
+        <div class="frame"><iframe src="chart-room.html" tabindex="-1"></iframe></div>
+        <h2>B — Chart Room</h2>
+        <p>Warm chart-paper light, navy ink, brass accents. The light-side signature option.</p>
+      </a>
+      <a class="card" href="signal.html">
+        <div class="frame"><iframe src="signal.html" tabindex="-1"></iframe></div>
+        <h2>C — Signal</h2>
+        <p>Near-black with one loud teal signal color. Most distinctive; teal takes over the directory role.</p>
+      </a>
+      <a class="card" href="current-dark.html">
+        <div class="frame"><iframe src="current-dark.html" tabindex="-1"></iframe></div>
+        <h2>Current dark (baseline)</h2>
+        <p>What shipped this morning, for comparison.</p>
+      </a>
+    </div>
+  </body>
+</html>

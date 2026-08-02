@@ -14,6 +14,7 @@ mod multi_rename;
 mod name_filter;
 mod selection;
 mod session;
+mod settings;
 mod viewer;
 mod workspace;
 
@@ -46,6 +47,10 @@ pub use multi_rename::{
     preview as multi_rename_preview, CaseTransform, MultiRenameRules, PreviewRow, PreviewStatus,
 };
 pub use session::{DirectorySizeHandle, ListingSession, ListingUpdated};
+pub use settings::{
+    default_path as settings_default_path, Settings, SettingsError, SettingsStore, ThemeChoice,
+    UiSettings, SCHEMA_VERSION,
+};
 pub use viewer::{
     DetectedEncoding, HexRow, HexWindow, ImageFormat, ImageInfo, ResolvedMode, SyntaxKind,
     SyntaxSpan, TextLine, TextWindow, ViewerMode, ViewerOpenOptions, ViewerSession,

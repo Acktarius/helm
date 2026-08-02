@@ -1,0 +1,24 @@
+{
+  "change": "phase-7-ux-polish",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "settings-store-unit",
+      "cmd": "cargo test -p helm-core -- settings -- --nocapture 2>&1 | tee /tmp/e2e-settings-core.txt; cargo test -p helm-api -- settings -- --nocapture 2>&1 | tee /tmp/e2e-settings-api.txt; rg -q 'test result: ok' /tmp/e2e-settings-core.txt && rg -q 'test result: ok' /tmp/e2e-settings-api.txt && ! rg -q 'FAILED' /tmp/e2e-settings-core.txt && ! rg -q 'FAILED' /tmp/e2e-settings-api.txt && echo SETTINGS_CORE_OK",
+      "expect": "SETTINGS_CORE_OK",
+      "timeoutMs": 300000
+    },
+    {
+      "name": "cli-settings-loop",
+      "cmd": "bash openspec/changes/phase-7-ux-polish/scripts/e2e-settings.sh",
+      "expect": "SETTINGS_E2E_OK",
+      "timeoutMs": 600000
+    },
+    {
+      "name": "desktop-theme-intro-loop",
+      "cmd": "bash openspec/changes/phase-7-ux-polish/scripts/e2e-desktop-theming.sh",
+      "expect": "DESKTOP_E2E_OK",
+      "timeoutMs": 600000
+    }
+  ]
+}

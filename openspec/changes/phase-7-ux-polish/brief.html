@@ -1,0 +1,89 @@
+<!-- forge-brief-specs-hash:0aee2220beb6d51b -->
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Phase 7 UX polish — operator brief</title>
+    <style>
+      body { max-width: 48rem; margin: 2rem auto; padding: 0 1rem; font-family: system-ui, sans-serif; line-height: 1.5; color: #1a1c1d; }
+      h1 { font-size: 1.4rem; } h2 { font-size: 1.1rem; margin-top: 2rem; }
+      li { margin: 0.3rem 0; }
+      code { background: #f0f0ee; padding: 0.1em 0.3em; border-radius: 3px; }
+    </style>
+    <script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+    <script>mermaid.initialize({ startOnLoad: true });</script>
+  </head>
+  <body>
+    <h1>Phase 7 UX polish — operator brief</h1>
+
+    <h2>TL;DR</h2>
+    <p>
+      Helm gets a real settings file, a signature "Night Helm" theme, a motion
+      pass on the window chrome, designed empty states, and a first-run
+      overlay that teaches the keymap from live data. The visible polish rides
+      on one new piece of infrastructure: a small, versioned settings store in
+      the Rust core that the upcoming config UI will build on.
+    </p>
+
+    <h2>What you'll get</h2>
+    <ul>
+      <li>A <code>settings.toml</code> you can read and hand-edit (next to <code>connections.toml</code>), holding your theme choice and whether you've seen the intro.</li>
+      <li>Three themes: dark, light, and <strong>Night Helm</strong> — deep navy with brass accents, the one you picked from the mockups. "System" follows the OS like today.</li>
+      <li><code>helm-cli settings</code> to view and change settings without opening the GUI.</li>
+      <li>Subtle motion on tabs, the queue strip, dialogs, and prompts — never on file rows, so scrolling a huge directory stays exactly as fast.</li>
+      <li>An empty folder now says "this folder is empty" instead of showing a blank list you can't tell apart from a broken one.</li>
+      <li>On first launch, an overlay shows the real keybindings (grouped, F-keys up front) straight from the running app — it can't go stale. Esc dismisses it forever.</li>
+    </ul>
+
+    <h2>How it works</h2>
+    <p>
+      The core owns a typed, versioned settings file (bad contents fail loudly;
+      a missing file just means defaults). Both the CLI and the desktop talk
+      to it through the existing API. The desktop reads your theme before it
+      draws its first frame, so you never see a flash of the wrong theme.
+    </p>
+    <pre class="mermaid">
+flowchart LR
+      S[settings.toml<br/>versioned, human-readable] --> C[helm-core<br/>settings store]
+      C --> A[helm-api<br/>Settings query / UpdateSettings command]
+      A --> CLI[helm-cli settings]
+      A --> D[helm-desktop]
+      D --> T[data-theme attribute<br/>dark / light / night-helm / system]
+      D --> I[first-run keymap intro<br/>from live command registry]
+    </pre>
+
+    <h2>What changes for you</h2>
+    <ul>
+      <li>New: <code>helm-cli settings</code> and <code>helm-cli settings set ui.theme night-helm</code>.</li>
+      <li>First launch after this lands shows the keymap intro once.</li>
+      <li>Everything else looks and behaves the same unless you change the theme.</li>
+    </ul>
+
+    <h2>Risks and open questions</h2>
+    <ul>
+      <li>Startup gains one extra local query before first paint — negligible, but measured by the existing acceptance run.</li>
+      <li>Night Helm contrast is verified against the palette before it ships, not eyeballed.</li>
+      <li>A second Helm instance running at the same time won't notice settings changes — accepted, single-instance is today's reality.</li>
+    </ul>
+
+    <h2>Out of scope</h2>
+    <ul>
+      <li>A theme picker or any config UI (its own later change — this store is its foundation).</li>
+      <li>Reopening the intro (waits for the command palette).</li>
+      <li>Custom keymap files, soak testing, packaging, user docs.</li>
+    </ul>
+
+    <h2>Work overview</h2>
+    <ul>
+      <li>Settings store in core (3 tasks)</li>
+      <li>API surface + wiring (3 tasks)</li>
+      <li>CLI show/set + end-to-end script (2 tasks)</li>
+      <li>Theme-cycle command (1 task)</li>
+      <li>Desktop theming: tokens, boot wiring, screenshots (3 tasks)</li>
+      <li>Motion pass + reduced-motion + perf check (2 tasks)</li>
+      <li>Empty states (3 tasks)</li>
+      <li>First-run intro (3 tasks)</li>
+      <li>Product-loop acceptance + docs (2 tasks)</li>
+    </ul>
+  </body>
+</html>
