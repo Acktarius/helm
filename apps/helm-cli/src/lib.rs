@@ -629,6 +629,16 @@ pub enum Commands {
         /// OS path of the file to edit.
         path: PathBuf,
     },
+    /// Open a platform terminal with cwd = a local directory (`HELM_TERMINAL`).
+    ///
+    /// Dispatches the same `shell.open_terminal` command as the F9 keymap.
+    /// Exits zero once the terminal process is started (does not wait for
+    /// terminal exit). Local directories only — non-OS-mapped panes refuse.
+    #[command(visible_alias = "open-terminal")]
+    Terminal {
+        /// OS path of the directory to open as the terminal cwd.
+        path: PathBuf,
+    },
     /// Apply multi-rename rules to the given paths (`file.multi_rename.apply`).
     ///
     /// Opens a mini workspace on the shared parent directory, selects the
@@ -1114,6 +1124,7 @@ pub fn run_main() -> Result<(), CliError> {
             Ok(())
         }
         Commands::Edit { path } => run_edit(&path),
+        Commands::Terminal { path } => run_terminal(&path),
         Commands::MultiRename {
             paths,
             search,
@@ -2052,6 +2063,34 @@ pub fn run_edit(path: &Path) -> Result<(), CliError> {
         Command::Execute {
             id: "file.edit".into(),
             args: serde_json::json!({ "path": file_vpath.display() }),
+        },
+    )
+    .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
+    Ok(())
+}
+
+/// Open a platform terminal with cwd = `path` via `shell.open_terminal`.
+///
+/// `path` must be an existing local directory. Opens a [`Workspace`] rooted
+/// there and dispatches `shell.open_terminal` — the same
+/// `TerminalLauncher` / `HELM_TERMINAL` stack as the F9 keymap. Success means
+/// the terminal process was started (does not wait for exit).
+pub fn run_terminal(path: &Path) -> Result<(), CliError> {
+    let meta = std::fs::metadata(path)
+        .map_err(|e| CliError::Path(format!("{}: {e}", path.display())))?;
+    if !meta.is_dir() {
+        return Err(CliError::Msg(format!(
+            "{}: not a directory (open a local directory as the terminal cwd)",
+            path.display()
+        )));
+    }
+    let (mut ws, ctx, _tab_id) = open_workspace_at(path)?;
+    handle_command(
+        &mut ws,
+        &ctx.registry,
+        Command::Execute {
+            id: "shell.open_terminal".into(),
+            args: serde_json::json!(null),
         },
     )
     .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
@@ -5544,6 +5583,84 @@ mod tests {
         match prev_editor {
             Some(v) => std::env::set_var("EDITOR", v),
             None => std::env::remove_var("EDITOR"),
+        }
+    }
+
+    /// Env mutations for HELM_TERMINAL are process-global; serialize.
+    static TERMINAL_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// CLI workspace open + FakeTerminal inject: `shell.open_terminal` records cwd.
+    #[test]
+    fn shell_open_terminal_with_fake_terminal_records_os_cwd() {
+        use helm_platform::terminal::{FakeTerminal, TerminalLauncher};
+        use std::sync::Arc;
+
+        let _guard = TERMINAL_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let prev = std::env::var_os("HELM_TERMINAL");
+        std::env::set_var("HELM_TERMINAL", "/fake-terminal-for-cli-test");
+
+        let fixture = tempfile::tempdir().expect("fixture");
+        let (mut ws, ctx, _) = open_workspace_at(fixture.path()).expect("workspace");
+        let fake = Arc::new(FakeTerminal::new());
+        ws.set_terminal_launcher(Arc::clone(&fake) as Arc<dyn TerminalLauncher>);
+
+        handle_command(
+            &mut ws,
+            &ctx.registry,
+            Command::Execute {
+                id: "shell.open_terminal".into(),
+                args: serde_json::json!(null),
+            },
+        )
+        .expect("shell.open_terminal must succeed with FakeTerminal");
+
+        let launched = fake.launched();
+        assert_eq!(launched.len(), 1, "FakeTerminal must record one launch");
+        assert_eq!(
+            launched[0].0,
+            PathBuf::from("/fake-terminal-for-cli-test"),
+            "terminal program must come from HELM_TERMINAL"
+        );
+        let expected_os = fixture
+            .path()
+            .canonicalize()
+            .expect("fixture must canonicalize");
+        assert_eq!(
+            launched[0].1, expected_os,
+            "FakeTerminal must record the pane OS cwd"
+        );
+
+        match prev {
+            Some(v) => std::env::set_var("HELM_TERMINAL", v),
+            None => std::env::remove_var("HELM_TERMINAL"),
+        }
+    }
+
+    /// `run_terminal` refuses a file target without spawning.
+    #[test]
+    fn run_terminal_refuses_file() {
+        let _guard = TERMINAL_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let prev = std::env::var_os("HELM_TERMINAL");
+        std::env::set_var("HELM_TERMINAL", "/fake-terminal-for-cli-test");
+
+        let fixture = tempfile::tempdir().expect("fixture");
+        let notes = fixture.path().join("notes.txt");
+        std::fs::write(&notes, b"hello\n").expect("seed");
+
+        let err = run_terminal(&notes).expect_err("file must be refused");
+        let msg = err.to_string();
+        assert!(
+            msg.to_lowercase().contains("dir") || msg.to_lowercase().contains("not a directory"),
+            "run_terminal file refuse must be actionable, got: {msg}"
+        );
+
+        match prev {
+            Some(v) => std::env::set_var("HELM_TERMINAL", v),
+            None => std::env::remove_var("HELM_TERMINAL"),
         }
     }
 }

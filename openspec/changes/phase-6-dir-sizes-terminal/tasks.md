@@ -15,9 +15,9 @@
 
 ## 4. helm-cli open-terminal + e2e
 
-- [ ] 4.1 Add `helm-cli terminal` / `open-terminal` + workspace `exec shell.open_terminal`; CLI tests with Fake or stub
-- [ ] 4.2 Add `scripts/e2e-dir-sizes-terminal.sh` covering dir-size query proof and terminal stub cwd record (plus non-local refuse)
-- [ ] 4.3 Wire `spine.json` + `e2e.json`; product-loop acceptance green `forge e2e run`
+- [x] 4.1 Add `helm-cli terminal` / `open-terminal` + workspace `exec shell.open_terminal`; CLI tests with Fake or stub
+- [x] 4.2 Add `scripts/e2e-dir-sizes-terminal.sh` covering dir-size query proof and terminal stub cwd record (plus non-local refuse)
+- [x] 4.3 Wire `spine.json` + `e2e.json`; product-loop acceptance green `forge e2e run`
 
 ## 5. Docs + Phase 6 exit
 
