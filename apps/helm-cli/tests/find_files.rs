@@ -46,7 +46,11 @@ fn fixture_tree() -> tempfile::TempDir {
     fs::write(dir.path().join("nest/target.txt"), b"name-only").expect("target");
     fs::write(dir.path().join("nest/other.txt"), b"nope").expect("other");
     fs::create_dir_all(dir.path().join("docs")).expect("docs");
-    fs::write(dir.path().join("docs/match.txt"), b"hello FIND_NEEDLE world").expect("match");
+    fs::write(
+        dir.path().join("docs/match.txt"),
+        b"hello FIND_NEEDLE world",
+    )
+    .expect("match");
     fs::write(dir.path().join("docs/miss.txt"), b"no needle here").expect("miss");
     dir
 }

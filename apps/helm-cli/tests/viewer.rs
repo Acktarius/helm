@@ -263,16 +263,8 @@ fn workspace_quick_view_live_sync_then_restore_listings() {
     let dir = tempfile::tempdir().expect("tempdir");
     let marker_a = "qv-live-sync-file-A-body";
     let marker_b = "qv-live-sync-file-B-body";
-    fs::write(
-        dir.path().join("a.txt"),
-        format!("{marker_a}\n").as_bytes(),
-    )
-    .expect("a.txt");
-    fs::write(
-        dir.path().join("b.txt"),
-        format!("{marker_b}\n").as_bytes(),
-    )
-    .expect("b.txt");
+    fs::write(dir.path().join("a.txt"), format!("{marker_a}\n").as_bytes()).expect("a.txt");
+    fs::write(dir.path().join("b.txt"), format!("{marker_b}\n").as_bytes()).expect("b.txt");
     // Name-ascending view order → index 0 = a.txt, cursor.down → b.txt.
 
     let script = "exec cursor.to {\"index\":0}\n\

@@ -318,6 +318,30 @@ pub enum CliViewMode {
     Auto,
 }
 
+/// Case transform accepted by `helm-cli multi-rename --case`.
+///
+/// Mirrors [`helm_core::command::CaseArg`] lowercase wire strings without
+/// pulling clap into helm-core.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum)]
+pub enum CliCaseTransform {
+    #[default]
+    None,
+    Upper,
+    Lower,
+    Title,
+}
+
+impl CliCaseTransform {
+    fn as_wire(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Upper => "upper",
+            Self::Lower => "lower",
+            Self::Title => "title",
+        }
+    }
+}
+
 impl From<CliSortKey> for ApiSortKey {
     fn from(key: CliSortKey) -> Self {
         match key {
@@ -604,6 +628,36 @@ pub enum Commands {
     Edit {
         /// OS path of the file to edit.
         path: PathBuf,
+    },
+    /// Apply multi-rename rules to the given paths (`file.multi_rename.apply`).
+    ///
+    /// Opens a mini workspace on the shared parent directory, selects the
+    /// named files, submits one MultiRename job, and waits for clean
+    /// completion. Paths must share a parent. Prints each destination
+    /// basename on success.
+    #[command(name = "multi-rename")]
+    MultiRename {
+        /// Paths to rename (one or more; must share a parent directory).
+        #[arg(required = true, num_args = 1.., value_name = "PATH")]
+        paths: Vec<PathBuf>,
+        /// Literal substring to find in each basename.
+        #[arg(long, default_value = "")]
+        search: String,
+        /// Replacement template; may contain `[C]` for the counter.
+        #[arg(long, default_value = "")]
+        replace: String,
+        /// Counter start value.
+        #[arg(long, default_value_t = 1)]
+        counter_start: u64,
+        /// Counter step per selected row.
+        #[arg(long, default_value_t = 1)]
+        counter_step: u64,
+        /// Zero-pad width for `[C]`.
+        #[arg(long, default_value_t = 1)]
+        counter_width: usize,
+        /// Case transform after search/replace + counter.
+        #[arg(long, value_enum, default_value_t = CliCaseTransform::None)]
+        case: CliCaseTransform,
     },
     /// Watch a real local directory, printing each `ListingUpdated`
     /// (`generation`/`total`) event on its own line as it arrives.
@@ -1060,6 +1114,23 @@ pub fn run_main() -> Result<(), CliError> {
             Ok(())
         }
         Commands::Edit { path } => run_edit(&path),
+        Commands::MultiRename {
+            paths,
+            search,
+            replace,
+            counter_start,
+            counter_step,
+            counter_width,
+            case,
+        } => run_multi_rename(
+            &paths,
+            &search,
+            &replace,
+            counter_start,
+            counter_step,
+            counter_width,
+            case,
+        ),
         Commands::Watch { path, take } => run_watch_local(&path, take),
         Commands::Bench { check, entries } => run_bench(check, entries),
         Commands::Workspace {
@@ -1984,6 +2055,123 @@ pub fn run_edit(path: &Path) -> Result<(), CliError> {
         },
     )
     .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
+    Ok(())
+}
+
+/// Apply multi-rename rules to `paths` via `file.multi_rename.apply`.
+///
+/// All paths must exist and share one parent directory. Opens a workspace
+/// rooted there, selects each basename, submits one MultiRename job through
+/// the same command stack as the keymap, waits for clean completion, and
+/// prints each destination basename. Exits non-zero on collision / job
+/// failure.
+pub fn run_multi_rename(
+    paths: &[PathBuf],
+    search: &str,
+    replace: &str,
+    counter_start: u64,
+    counter_step: u64,
+    counter_width: usize,
+    case: CliCaseTransform,
+) -> Result<(), CliError> {
+    if paths.is_empty() {
+        return Err(CliError::Msg(
+            "multi-rename requires at least one path".into(),
+        ));
+    }
+
+    let mut basenames: Vec<String> = Vec::with_capacity(paths.len());
+    let mut parent: Option<PathBuf> = None;
+    for path in paths {
+        let canonical = std::fs::canonicalize(path)
+            .map_err(|e| CliError::Path(format!("{}: {e}", path.display())))?;
+        let this_parent = canonical
+            .parent()
+            .ok_or_else(|| CliError::Msg(format!("{}: has no parent directory", path.display())))?
+            .to_path_buf();
+        match &parent {
+            None => parent = Some(this_parent),
+            Some(expected) if expected != &this_parent => {
+                return Err(CliError::Msg(
+                    "multi-rename paths must share the same parent directory".into(),
+                ));
+            }
+            Some(_) => {}
+        }
+        let name = canonical
+            .file_name()
+            .ok_or_else(|| CliError::Msg(format!("{}: has no file name", path.display())))?
+            .to_string_lossy()
+            .into_owned();
+        basenames.push(name);
+    }
+    let Some(parent) = parent else {
+        return Err(CliError::Msg(
+            "multi-rename requires at least one path".into(),
+        ));
+    };
+
+    // Bound before the workspace so the journal directory outlives the
+    // engine attached to it (same drop order as [`run_workspace`]).
+    let queue_dir = ephemeral_queue_dir()?;
+    let (mut ws, ctx, _tab_id) = open_workspace_at(&parent)?;
+    let engine = open_engine(queue_dir.path(), &ws, None)?;
+    ws.attach_engine(Arc::new(engine));
+
+    for basename in &basenames {
+        let window = window_for_pane(&ws, &ctx, PaneSide::Left)?;
+        let index = window
+            .rows
+            .iter()
+            .position(|row| row.name == *basename)
+            .ok_or_else(|| {
+                CliError::Msg(format!("`{basename}` is not visible in the parent listing"))
+            })?;
+        handle_command(
+            &mut ws,
+            &ctx.registry,
+            Command::Execute {
+                id: "cursor.to".into(),
+                args: serde_json::json!({ "index": index as u64 }),
+            },
+        )
+        .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
+        handle_command(
+            &mut ws,
+            &ctx.registry,
+            Command::Execute {
+                id: "select.toggle".into(),
+                args: serde_json::Value::Null,
+            },
+        )
+        .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
+    }
+
+    handle_command(
+        &mut ws,
+        &ctx.registry,
+        Command::Execute {
+            id: "file.multi_rename.apply".into(),
+            args: serde_json::json!({
+                "search": search,
+                "replace": replace,
+                "counter_start": counter_start,
+                "counter_step": counter_step,
+                "counter_width": counter_width,
+                "case": case.as_wire(),
+            }),
+        },
+    )
+    .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
+
+    let mut reported_through = None;
+    settle_workspace_queue(&ws, &ctx, &mut reported_through)?;
+
+    if let Some(rows) = ws.multi_rename_preview() {
+        for row in rows {
+            println!("{}", row.destination);
+        }
+    }
     Ok(())
 }
 
@@ -5210,9 +5398,7 @@ mod tests {
         let err = run_edit(&notes).expect_err("missing editor must fail");
         let msg = err.to_string();
         assert!(
-            msg.contains("EditorNotConfigured")
-                || msg.contains("VISUAL")
-                || msg.contains("EDITOR"),
+            msg.contains("EditorNotConfigured") || msg.contains("VISUAL") || msg.contains("EDITOR"),
             "missing-editor error must be actionable, got: {msg}"
         );
 

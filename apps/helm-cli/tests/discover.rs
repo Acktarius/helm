@@ -40,11 +40,8 @@ fn write_discovery_fixture(
             }
         ]
     });
-    fs::write(
-        path,
-        serde_json::to_string_pretty(&payload).expect("json"),
-    )
-    .expect("write discovery fixture");
+    fs::write(path, serde_json::to_string_pretty(&payload).expect("json"))
+        .expect("write discovery fixture");
 }
 
 fn write_drives_fixture(path: &Path, entries: &[(&str, &str, &str)]) {

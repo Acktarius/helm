@@ -16,9 +16,9 @@
 
 ## 4. helm-cli product loop
 
-- [ ] 4.1 Add `helm-cli multi-rename` (+ workspace exec); CLI/integration tests for apply domain side effects
-- [ ] 4.2 Add `scripts/e2e-multi-rename.sh` (apply → assert → undo → originals)
-- [ ] 4.3 Wire `spine.json` + `e2e.json`; product-loop acceptance green `forge e2e run`
+- [x] 4.1 Add `helm-cli multi-rename` (+ workspace exec); CLI/integration tests for apply domain side effects
+- [x] 4.2 Add `scripts/e2e-multi-rename.sh` (apply → assert → undo → originals)
+- [x] 4.3 Wire `spine.json` + `e2e.json`; product-loop acceptance green `forge e2e run`
 
 ## 5. Docs
 

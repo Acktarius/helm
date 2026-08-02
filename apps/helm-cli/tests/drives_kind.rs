@@ -68,10 +68,7 @@ fn drives_require_network_fails_when_empty() {
     let home = dir.path().join("home");
     fs::create_dir_all(&home).unwrap();
     let fixture = dir.path().join("drives.json");
-    write_fixture(
-        &fixture,
-        &[(home.to_str().unwrap(), "home", "system")],
-    );
+    write_fixture(&fixture, &[(home.to_str().unwrap(), "home", "system")]);
 
     let output = Command::new(env!("CARGO_BIN_EXE_helm-cli"))
         .args([
