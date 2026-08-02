@@ -342,6 +342,27 @@ jobs:
       - name: Crash recovery through the real binary (helm-cli, real FS)
         run: cargo test -p helm-cli --features dev-fixtures --test crash_recovery -- --nocapture
 
+      # -- Archive parser fuzz smoke (ci-reliability / Phase 4).
+      #
+      # Replays the checked-in cargo-fuzz corpus under
+      # crates/helm-vfs/fuzz/corpus/{zip_list,tar_list}/ through the same
+      # ZipArchiveProvider / TarArchiveProvider `list` path the fuzz targets
+      # use. A panic on any seed fails the job; typed errors are expected for
+      # truncated/hostile inputs.
+      #
+      # Corpus replay on stable rather than `cargo fuzz run … -max_total_time=5`
+      # on nightly: the smoke obligation is "malformed never panics on the
+      # in-repo corpus", and libFuzzer + nightly would force a second toolchain
+      # onto every PR for a budget that adds little beyond the seeds. Full
+      # `cargo fuzz` remains documented in crates/helm-vfs/fuzz/README.md for
+      # local / optional nightly use. Linux-only is enough — parsers are
+      # OS-independent; tripling the step on the OS matrix only burns minutes.
+      #
+      # `--test <name>` so a renamed suite cannot silently match nothing.
+      - name: Archive fuzz corpus replay (zip/tar list)
+        if: matrix.os == 'ubuntu-latest'
+        run: cargo test -p helm-vfs --test archive_fuzz_corpus -- --nocapture
+
       # -- Criterion smoke gate: keeps crates/helm-core/benches/listing.rs
       # compiling and its bench functions runnable (Criterion's `--test` mode
       # runs one iteration of each and exits, no statistical sampling) so the

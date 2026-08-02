@@ -5,12 +5,14 @@
 
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 
+use std::ffi::OsStr;
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use helm_api::{Query, QueryResult};
 use helm_tui::queue_dir::QUEUE_DIR_ENV;
 use helm_tui::ShellState;
+use helm_vfs::{LocalProvider, VPath, VfsName, VfsProvider};
 use tempfile::TempDir;
 
 /// Env mutations are process-global; serialize every test in this file.
@@ -159,4 +161,37 @@ fn bad_queue_dir_still_opens_for_browse() {
         }
         other => panic!("expected workspace snapshot, got {other:?}"),
     }
+}
+
+/// Task 1.4: attached engine must share the workspace mount table.
+#[test]
+fn attached_engine_sees_workspace_dynamic_mounts() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let fixture = workspace_fixture();
+    let queue = tempfile::tempdir().expect("queue");
+    let archive_root = tempfile::tempdir().expect("archive content");
+    std::fs::write(archive_root.path().join("inner.txt"), b"x").expect("archive member");
+
+    let state = open_with_queue(fixture.path(), queue.path());
+    assert!(state.writes_available(), "engine must attach for this guard");
+
+    let mount_at =
+        VPath::from_os_path(&fixture.path().join("backup.zip")).expect("mount vpath");
+    let local: Arc<dyn VfsProvider + Send + Sync> =
+        Arc::new(LocalProvider::new(archive_root.path().to_path_buf()));
+    let mut member = mount_at.clone();
+    member.push(VfsName::from(OsStr::new("inner.txt")));
+
+    let meta = state.with_workspace(|ws, _, _| {
+        ws.mounted_provider()
+            .mount(mount_at.clone(), Arc::clone(&local));
+        ws.engine()
+            .expect("engine attached")
+            .provider()
+            .metadata(&member)
+    });
+    assert!(
+        meta.is_ok(),
+        "tui open must pass workspace.vfs_provider() into Engine::open; got {meta:?}"
+    );
 }

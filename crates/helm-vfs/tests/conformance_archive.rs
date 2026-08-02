@@ -1,0 +1,192 @@
+//! Zip / tar archive providers against the shared write-side conformance suite.
+//!
+//! Each case gets a fresh empty archive on a FakeVfs parent. Archive providers
+//! report `watch: false`; the runner skips cases whose `requires` include that
+//! flag (none today). Capability obligations still assert the watch refusal.
+
+#![allow(clippy::expect_used, clippy::unwrap_used)]
+
+use std::io::{Cursor, Write};
+use std::sync::Arc;
+
+use helm_testkit::conformance::{
+    self, CaseSensitivity, Expectations, ProviderInstance, ProviderUnderTest, RenameOverExisting,
+};
+use helm_testkit::FakeVfs;
+use helm_vfs::{ArchiveKind, TarArchiveProvider, VPath, VfsProvider, ZipArchiveProvider};
+
+fn vp(s: &str) -> VPath {
+    VPath::parse(s).expect("valid path")
+}
+
+fn zip_expectations() -> Expectations {
+    Expectations {
+        case_sensitivity: CaseSensitivity::Sensitive,
+        rename_over_existing: RenameOverExisting::Refuse,
+        reserved_names: Vec::new(),
+        // ZIP member names accept the suite's ~305-character probe.
+        max_path_len: None,
+    }
+}
+
+/// ustar `Header::set_path` accepts at most 100 bytes for a file member name
+/// (measured). Display form is `"/" + name`, so the declared limit is 101.
+fn tar_expectations() -> Expectations {
+    Expectations {
+        case_sensitivity: CaseSensitivity::Sensitive,
+        rename_over_existing: RenameOverExisting::Refuse,
+        reserved_names: Vec::new(),
+        max_path_len: Some(101),
+    }
+}
+
+/// Minimal valid empty zip (central directory only).
+fn empty_zip_bytes() -> Vec<u8> {
+    let mut cursor = Cursor::new(Vec::new());
+    {
+        let writer = zip::ZipWriter::new(&mut cursor);
+        writer.finish().expect("empty zip");
+    }
+    cursor.into_inner()
+}
+
+/// Minimal valid empty ustar.
+fn empty_tar_bytes() -> Vec<u8> {
+    let mut buf = Vec::new();
+    {
+        let mut builder = tar::Builder::new(&mut buf);
+        builder.finish().expect("empty tar");
+    }
+    buf
+}
+
+fn empty_tar_gz_bytes() -> Vec<u8> {
+    let tar = empty_tar_bytes();
+    let mut out = Vec::new();
+    {
+        let mut encoder = flate2::write::GzEncoder::new(&mut out, flate2::Compression::default());
+        encoder.write_all(&tar).expect("gzip write");
+        encoder.finish().expect("gzip finish");
+    }
+    out
+}
+
+/// RED fixture: archive path is missing on the parent — list/read/write fail.
+fn broken_zip_missing_blob() -> ProviderUnderTest {
+    ProviderUnderTest::new(
+        "ZipArchiveProvider(missing blob)",
+        zip_expectations(),
+        || {
+            let parent = Arc::new(FakeVfs::empty());
+            let zip = ZipArchiveProvider::new(
+                Arc::clone(&parent) as Arc<dyn VfsProvider + Send + Sync>,
+                vp("/data/missing.zip"),
+            );
+            ProviderInstance::owning(Box::new(zip), parent)
+        },
+    )
+}
+
+fn zip_under_test() -> ProviderUnderTest {
+    ProviderUnderTest::new("ZipArchiveProvider", zip_expectations(), || {
+        let parent = Arc::new(
+            FakeVfs::builder()
+                .dir("/data")
+                .file_with_content("/data/archive.zip", empty_zip_bytes())
+                .build(),
+        );
+        let zip = ZipArchiveProvider::new(
+            Arc::clone(&parent) as Arc<dyn VfsProvider + Send + Sync>,
+            vp("/data/archive.zip"),
+        );
+        ProviderInstance::owning(Box::new(zip), parent)
+    })
+}
+
+fn tar_under_test() -> ProviderUnderTest {
+    ProviderUnderTest::new("TarArchiveProvider", tar_expectations(), || {
+        let parent = Arc::new(
+            FakeVfs::builder()
+                .dir("/data")
+                .file_with_content("/data/archive.tar", empty_tar_bytes())
+                .build(),
+        );
+        let tar = TarArchiveProvider::new(
+            Arc::clone(&parent) as Arc<dyn VfsProvider + Send + Sync>,
+            vp("/data/archive.tar"),
+            ArchiveKind::Tar,
+        );
+        ProviderInstance::owning(Box::new(tar), parent)
+    })
+}
+
+fn tar_gz_under_test() -> ProviderUnderTest {
+    ProviderUnderTest::new("TarArchiveProvider(TarGz)", tar_expectations(), || {
+        let parent = Arc::new(
+            FakeVfs::builder()
+                .dir("/data")
+                .file_with_content("/data/archive.tar.gz", empty_tar_gz_bytes())
+                .build(),
+        );
+        let tar = TarArchiveProvider::new(
+            Arc::clone(&parent) as Arc<dyn VfsProvider + Send + Sync>,
+            vp("/data/archive.tar.gz"),
+            ArchiveKind::TarGz,
+        );
+        ProviderInstance::owning(Box::new(tar), parent)
+    })
+}
+
+/// Cases the suite must skip for archive providers. Measured by running the
+/// suite — do not invent entries here without a matching skip reason.
+///
+/// Today no case requires `Capability::Watch`, so `watch: false` does not
+/// produce runner skips; watch refusal is covered inside
+/// `capability_flags_are_obligations`.
+const ARCHIVE_EXPECTED_SKIPS: &[&str] = &[];
+
+#[test]
+fn suite_rejects_a_zip_provider_whose_archive_blob_is_missing() {
+    let report = conformance::run(&broken_zip_missing_blob());
+    assert!(
+        !report.failures().is_empty(),
+        "a zip over a missing parent blob must fail the suite, not pass silently\n{}",
+        report.render()
+    );
+}
+
+#[test]
+fn zip_archive_provider_passes_the_write_side_conformance_suite() {
+    let report = conformance::run(&zip_under_test());
+    report.assert_conformant_with_skips(ARCHIVE_EXPECTED_SKIPS);
+    assert_eq!(
+        report.passed_case_names().len() + report.skipped_case_names().len(),
+        conformance::cases().len(),
+        "every case must be accounted for\n{}",
+        report.render()
+    );
+}
+
+#[test]
+fn tar_archive_provider_passes_the_write_side_conformance_suite() {
+    let report = conformance::run(&tar_under_test());
+    report.assert_conformant_with_skips(ARCHIVE_EXPECTED_SKIPS);
+    assert_eq!(
+        report.passed_case_names().len() + report.skipped_case_names().len(),
+        conformance::cases().len(),
+        "every case must be accounted for\n{}",
+        report.render()
+    );
+}
+
+#[test]
+fn tar_gz_archive_provider_passes_the_write_side_conformance_suite() {
+    let report = conformance::run(&tar_gz_under_test());
+    report.assert_conformant_with_skips(ARCHIVE_EXPECTED_SKIPS);
+    assert_eq!(
+        report.passed_case_names().len() + report.skipped_case_names().len(),
+        conformance::cases().len(),
+        "every case must be accounted for\n{}",
+        report.render()
+    );
+}

@@ -1,0 +1,85 @@
+<!-- forge-brief-specs-hash:c92c673a8be38ed3 -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Helm — Phase 4 slice (i) Archives as directories</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 48rem; margin: 2rem auto; line-height: 1.5; padding: 0 1rem; color: #111; }
+    h1 { font-size: 1.4rem; }
+    h2 { font-size: 1.1rem; margin-top: 1.6rem; }
+    code { background: #f4f4f4; padding: 0.1em 0.35em; border-radius: 3px; }
+    ul { padding-left: 1.2rem; }
+    .meta { color: #555; font-size: 0.9rem; }
+    pre.mermaid { background: #fafafa; padding: 1rem; overflow-x: auto; border: 1px solid #eee; }
+  </style>
+</head>
+<body>
+  <p class="meta">Change <code>phase-4-archives-as-directories</code> · slice (i) · pace standard</p>
+  <h1>Phase 4 — Archives as directories (browse + zip/tar)</h1>
+
+  <h2>TL;DR</h2>
+  <p>
+    After this change you can press Enter on a zip or tar file and browse inside it like a folder,
+    then copy files out or into it with the normal F5 path. Packing a new archive from a selection
+    (Alt+F5) and 7z/rar come in a follow-up slice.
+  </p>
+
+  <h2>What you'll get</h2>
+  <ul>
+    <li>Enter / Ctrl+PgDn into <code>.zip</code>, <code>.tar</code>, <code>.tar.gz</code> / <code>.tgz</code></li>
+    <li>Nested archives: Enter again on a zip inside a zip</li>
+    <li>Copy out and copy in through the existing job queue (shared mounts so the engine sees the archive)</li>
+    <li>Failed or hostile archives error cleanly; fuzz smoke in CI</li>
+    <li>Delete inside an archive removes the member (not OS trash)</li>
+  </ul>
+
+  <h2>How it works</h2>
+  <p>
+    Enter sniffs the file, mounts an archive provider on the same mount table the workspace and
+    operation engine share, and navigates into that path. Writes rebuild the archive and replace
+    the file atomically so a crash never leaves a half-written zip at the final name.
+  </p>
+  <pre class="mermaid">
+flowchart LR
+  Enter[Enter on archive] --> Sniff[Extension + magic]
+  Sniff --> Mount[Shared MountTable]
+  Mount --> Browse[List / read members]
+  Mount --> Copy[F5 copy in or out]
+  Copy --> Rewrite[Atomic rewrite of archive file]
+  </pre>
+
+  <h2>What changes for you</h2>
+  <ul>
+    <li><code>nav.enter</code> on an archive works in desktop, TUI, and <code>helm-cli workspace</code></li>
+    <li>Ordinary <code>ls</code> / <code>copy</code> against paths under a mounted archive once entered</li>
+    <li>No new pack command yet</li>
+  </ul>
+
+  <h2>Risks and open questions</h2>
+  <ul>
+    <li>Rewriting large zips on every member write can be slow — accepted for this slice</li>
+    <li>Desktop/TUI/CLI must open the engine on the workspace’s shared mounts (wiring task)</li>
+    <li>Encrypted / exotic archives are refused, not partially supported</li>
+  </ul>
+
+  <h2>Out of scope</h2>
+  <ul>
+    <li>Pack job / Alt+F5</li>
+    <li>7z and rar (and the unrar license flag)</li>
+    <li>Extract wizards, encrypted archives</li>
+  </ul>
+
+  <h2>Work overview</h2>
+  <ul>
+    <li>Shared mounts + capabilities — 4 tasks</li>
+    <li>Sniffer + zip/tar providers — 5 tasks</li>
+    <li>Workspace enter/leave — 3 tasks</li>
+    <li>Fuzz + docs — 3 tasks</li>
+    <li>Product loop + integrity — 2 tasks</li>
+  </ul>
+
+  <script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+  <script>mermaid.initialize({ startOnLoad: true });</script>
+</body>
+</html>

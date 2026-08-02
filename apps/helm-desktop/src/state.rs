@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use helm_core::{build_registry, default_keymap, EventSubscription, Keymap, Registry, Workspace};
-use helm_vfs::{MountTable, MountedProvider, VPath, VfsProvider};
+use helm_vfs::{MountTable, VPath};
 
 use crate::error::ShellError;
 use crate::queue_dir::prepare_queue_dir;
@@ -146,13 +146,13 @@ impl ShellState {
 
 /// Open the durable journal at `dir`, build one engine, attach it.
 ///
-/// Matches `helm-cli`'s `open_engine`: [`MountedProvider::platform_local`] so
-/// absolute drive-prefixed VPaths resolve correctly, and the workspace's
+/// Matches `helm-cli`'s `open_engine`: [`Workspace::vfs_provider`] so the
+/// engine shares the workspace mount table (task 1.4), and
 /// [`Workspace::job_event_sink`] so `JobUpdated` reaches the existing pump.
 fn attach_queue_engine(workspace: &mut Workspace, dir: &Path) -> Result<(), String> {
     let journal =
         helm_ops::Journal::open(dir.join("queue.jsonl")).map_err(|err| err.to_string())?;
-    let provider: Arc<dyn VfsProvider + Send + Sync> = Arc::new(MountedProvider::platform_local());
+    let provider = workspace.vfs_provider();
     let sink = workspace.job_event_sink();
     let engine = helm_ops::Engine::open(provider, journal, sink).map_err(|err| err.to_string())?;
     workspace.attach_engine(Arc::new(engine));

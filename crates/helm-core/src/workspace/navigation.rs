@@ -4,8 +4,13 @@
 //! [`super::commands`]'s module docs for why `set_sort` has no registry
 //! command id to attach to).
 
+use std::sync::Arc;
+
 use helm_api::{SortDirection as ApiSortDirection, SortKey as ApiSortKey};
-use helm_vfs::{VPath, VfsName};
+use helm_vfs::{
+    is_archive_extension, sniff_archive, ArchiveKind, MountedProvider, TarArchiveProvider, VPath,
+    VfsName, VfsProvider, ZipArchiveProvider,
+};
 
 use crate::command::PaneSide;
 use crate::dispatch::{to_core_sort_direction, to_core_sort_key};
@@ -32,11 +37,9 @@ fn parent_of(path: &VPath) -> Option<VPath> {
 /// The directory `tab`'s cursor would navigate into, or `None` if there is
 /// no cursor, its entry no longer resolves, or it isn't a directory.
 ///
-/// Phase 2A implements directory navigation only — `nav.enter` on a file
-/// (or archive) is a deliberate no-op rather than an error: there is
-/// nothing wrong with the command, there is just nothing (yet) for it to
-/// do, the same shape as parent-at-root. See `nav.enter`'s catalog title
-/// ("Enter Directory or Archive") for the archive half this doesn't cover.
+/// Directory navigation only — archives are handled separately by
+/// [`cursor_archive_path`] so plain non-allowlisted files stay a silent
+/// no-op (same shape as parent-at-root).
 fn cursor_target(tab: &Tab) -> Option<VPath> {
     let id = tab.cursor()?;
     let row = tab.session().entry(id)?;
@@ -48,7 +51,59 @@ fn cursor_target(tab: &Tab) -> Option<VPath> {
     Some(child)
 }
 
+/// Absolute `VPath` of an allowlisted archive under the cursor, or `None`
+/// when there is no cursor / the row is a directory / the name is not on
+/// the archive extension allowlist.
+fn cursor_archive_path(tab: &Tab) -> Option<VPath> {
+    let id = tab.cursor()?;
+    let row = tab.session().entry(id)?;
+    if row.is_dir || !is_archive_extension(&row.name) {
+        return None;
+    }
+    let mut child = tab.path().clone();
+    child.push(VfsName::from(row.name.as_str()));
+    Some(child)
+}
+
+/// True when `path` resolves as an exact mount point (provider-relative `/`).
+fn is_exact_mount_point(mounts: &MountedProvider, path: &VPath) -> bool {
+    match mounts.resolve(path) {
+        Ok((_, relative)) => relative.segments().is_empty(),
+        Err(_) => false,
+    }
+}
+
 impl Workspace {
+    /// Sniff `archive_abs`, mount the matching archive provider at that
+    /// path on the shared table, then navigate `(side, index)` into it.
+    ///
+    /// On sniff failure nothing is mounted. If navigate fails after a
+    /// successful mount, the mount is removed so a bad enter does not leave
+    /// a dangling prefix (parent-unmount unused cleanup is task 3.2).
+    fn mount_and_navigate_archive(
+        &mut self,
+        side: PaneSide,
+        index: usize,
+        archive_abs: VPath,
+    ) -> Result<()> {
+        let (parent, relative) = self.mounts.resolve(&archive_abs)?;
+        let kind = sniff_archive(parent.as_ref(), &relative)?;
+        let provider: Arc<dyn VfsProvider + Send + Sync> = match kind {
+            ArchiveKind::Zip => Arc::new(ZipArchiveProvider::new(parent, relative)),
+            ArchiveKind::Tar | ArchiveKind::TarGz => {
+                Arc::new(TarArchiveProvider::new(parent, relative, kind))
+            }
+        };
+        self.mounts.mount(archive_abs.clone(), provider);
+        match self.navigate_tab(side, index, archive_abs.clone(), HistoryMode::Push) {
+            Ok(()) => Ok(()),
+            Err(err) => {
+                self.mounts.unmount(&archive_abs);
+                Err(err)
+            }
+        }
+    }
+
     /// Navigate the tab at `(side, index)` to `target`, recording `mode`'s
     /// history bookkeeping.
     ///
@@ -106,28 +161,59 @@ impl Workspace {
     }
 
     /// `nav.enter`: navigate the active side's active tab into the
-    /// directory under its cursor. A no-op (see [`cursor_target`]) when
-    /// there's no cursor or it isn't on a directory.
+    /// directory under its cursor, or mount+enter an allowlisted archive.
+    /// A no-op when there's no cursor, or the cursor is on a plain
+    /// non-allowlisted file.
     pub fn enter(&mut self) -> Result<()> {
         let side = self.active_side;
         let index = self.column(side).active_index();
-        let Some(target) = cursor_target(self.column(side).active()) else {
-            return Ok(());
-        };
-        self.navigate_tab(side, index, target, HistoryMode::Push)
+        if let Some(target) = cursor_target(self.column(side).active()) {
+            return self.navigate_tab(side, index, target, HistoryMode::Push);
+        }
+        if let Some(archive) = cursor_archive_path(self.column(side).active()) {
+            return self.mount_and_navigate_archive(side, index, archive);
+        }
+        Ok(())
     }
 
     /// `nav.parent`: navigate the active side's active tab to its parent
     /// directory. A no-op at the mount root (workspace-session spec:
     /// "parent at the mount root leaves the tab at root and raises no
     /// error").
+    ///
+    /// When leaving an exact mount root (archive enter), the mount is
+    /// unmounted after a successful navigate if no tab cwd remains under
+    /// that prefix (workspace-session: parent-out unmounts when unused).
     pub fn parent(&mut self) -> Result<()> {
         let side = self.active_side;
         let index = self.column(side).active_index();
-        let Some(target) = parent_of(self.column(side).active().path()) else {
+        let current = self.column(side).active().path().clone();
+        let Some(target) = parent_of(&current) else {
             return Ok(());
         };
-        self.navigate_tab(side, index, target, HistoryMode::Push)
+        let leaving_exact_mount = is_exact_mount_point(&self.mounts, &current);
+        self.navigate_tab(side, index, target, HistoryMode::Push)?;
+        if leaving_exact_mount
+            && !current.segments().is_empty()
+            && !self.any_tab_under_prefix(&current)
+        {
+            self.mounts.unmount(&current);
+        }
+        Ok(())
+    }
+
+    /// True when any tab's path is `prefix` or a longer path under it.
+    fn any_tab_under_prefix(&self, prefix: &VPath) -> bool {
+        let prefix_segs = prefix.segments();
+        for side in [PaneSide::Left, PaneSide::Right] {
+            for tab in self.column(side).tabs() {
+                let segs = tab.path().segments();
+                if prefix_segs.len() <= segs.len() && prefix_segs == &segs[..prefix_segs.len()] {
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     /// `nav.root`: navigate the active side's active tab to the mount root.
@@ -170,19 +256,23 @@ impl Workspace {
         Ok(())
     }
 
-    /// `nav.open_in_other_pane`: open the directory under the SOURCE pane's
-    /// cursor into `target_side` — the source is structurally
-    /// `target_side.other()` (see [`PaneSide::other`]'s doc comment), not
-    /// whatever the workspace's active side happens to be, so the command
-    /// behaves the same regardless of which side is active. A no-op under
-    /// the same conditions as [`Self::enter`].
+    /// `nav.open_in_other_pane`: open the directory (or allowlisted archive)
+    /// under the SOURCE pane's cursor into `target_side` — the source is
+    /// structurally `target_side.other()` (see [`PaneSide::other`]'s doc
+    /// comment), not whatever the workspace's active side happens to be, so
+    /// the command behaves the same regardless of which side is active. A
+    /// no-op under the same conditions as [`Self::enter`].
     pub fn open_in_other_pane(&mut self, target_side: PaneSide) -> Result<()> {
         let source_side = target_side.other();
-        let Some(target) = cursor_target(self.column(source_side).active()) else {
-            return Ok(());
-        };
+        let source = self.column(source_side).active();
         let index = self.column(target_side).active_index();
-        self.navigate_tab(target_side, index, target, HistoryMode::Push)
+        if let Some(target) = cursor_target(source) {
+            return self.navigate_tab(target_side, index, target, HistoryMode::Push);
+        }
+        if let Some(archive) = cursor_archive_path(source) {
+            return self.mount_and_navigate_archive(target_side, index, archive);
+        }
+        Ok(())
     }
 
     /// `nav.history_back`: navigate the active tab to the previous entry on
@@ -455,6 +545,282 @@ mod tests {
 
         ws.enter().expect("enter on a file must not error");
         assert_eq!(ws.column(PaneSide::Left).active().path(), &vp("/a"));
+    }
+
+    /// Stored zip with one top-level member — fixture bytes drive expected names.
+    fn fixture_zip_with_member(member_name: &str, member_bytes: &[u8]) -> Vec<u8> {
+        use std::io::{Cursor, Write};
+        use zip::write::SimpleFileOptions;
+        use zip::{CompressionMethod, ZipWriter};
+
+        let mut cursor = Cursor::new(Vec::new());
+        {
+            let mut zip = ZipWriter::new(&mut cursor);
+            let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+            zip.start_file(member_name, opts).expect("start member");
+            zip.write_all(member_bytes).expect("write member");
+            zip.finish().expect("finish zip");
+        }
+        cursor.into_inner()
+    }
+
+    fn cursor_to_row_named(ws: &mut Workspace, side: PaneSide, name: &str) {
+        let tab = ws.column(side).active();
+        let total = tab.session().query_window(0, u32::MAX).total;
+        for i in 0..total {
+            if let Some(id) = tab.session().id_at(i) {
+                if tab.session().entry(id).map(|r| r.name).as_deref() == Some(name) {
+                    ws.column_mut(side).active_mut().set_cursor(Some(id));
+                    return;
+                }
+            }
+        }
+        panic!("no entry named {name:?} in the active view");
+    }
+
+    /// True when `path` is an exact mount point (resolve relative is `/`).
+    fn is_exact_mount(ws: &Workspace, path: &VPath) -> bool {
+        is_exact_mount_point(&ws.mounted_provider(), path)
+    }
+
+    /// workspace-session: enter on a valid `.zip` mounts and navigates to it.
+    #[test]
+    fn enter_archive_zip_navigates_to_root_and_lists_members() {
+        let member_name = "readme.txt";
+        let member_bytes = b"hello-from-zip";
+        let zip_bytes = fixture_zip_with_member(member_name, member_bytes);
+        let vfs = FakeVfs::builder()
+            .dir("/data")
+            .file_with_content("/data/backup.zip", zip_bytes)
+            .build();
+        let mut ws = workspace(vfs, "/data", "/data");
+        cursor_to_row_named(&mut ws, PaneSide::Left, "backup.zip");
+
+        ws.enter().expect("enter on valid zip must succeed");
+        wait_tab_complete(&ws, PaneSide::Left);
+
+        let tab = ws.column(PaneSide::Left).active();
+        assert_eq!(tab.path(), &vp("/data/backup.zip"));
+        let names: Vec<String> = tab
+            .session()
+            .query_window(0, 10)
+            .rows
+            .into_iter()
+            .map(|r| r.name)
+            .collect();
+        assert_eq!(
+            names,
+            vec![member_name.to_owned()],
+            "listing must show the fixture's top-level member"
+        );
+        assert!(
+            is_exact_mount(&ws, &vp("/data/backup.zip")),
+            "archive must be mounted at its absolute VPath"
+        );
+    }
+
+    /// workspace-session: bad magic → typed error, path unchanged, no mount.
+    #[test]
+    fn enter_archive_zip_with_bad_magic_fails_cleanly() {
+        let vfs = FakeVfs::builder()
+            .dir("/data")
+            .file_with_content("/data/fake.zip", b"not-a-zip-at-all")
+            .build();
+        let mut ws = workspace(vfs, "/data", "/data");
+        cursor_to_row_named(&mut ws, PaneSide::Left, "fake.zip");
+
+        let err = ws
+            .enter()
+            .expect_err("enter on bad-magic zip must return a typed error");
+        assert!(
+            matches!(err, CoreError::Vfs(_)),
+            "sniff failure must surface as CoreError::Vfs, got {err:?}"
+        );
+
+        assert_eq!(
+            ws.column(PaneSide::Left).active().path(),
+            &vp("/data"),
+            "tab path must be unchanged after sniff failure"
+        );
+        assert!(
+            !is_exact_mount(&ws, &vp("/data/fake.zip")),
+            "failed enter must not leave an archive mount registered"
+        );
+    }
+
+    /// workspace-session: parent from archive root unmounts when unused.
+    #[test]
+    fn parent_from_archive_root_unmounts_when_unused() {
+        let zip_bytes = fixture_zip_with_member("readme.txt", b"hello");
+        let vfs = FakeVfs::builder()
+            .dir("/data")
+            .file_with_content("/data/backup.zip", zip_bytes)
+            .build();
+        let mut ws = workspace(vfs, "/data", "/data");
+        cursor_to_row_named(&mut ws, PaneSide::Left, "backup.zip");
+        ws.enter().expect("enter zip");
+        wait_tab_complete(&ws, PaneSide::Left);
+        assert!(is_exact_mount(&ws, &vp("/data/backup.zip")));
+
+        ws.parent().expect("parent out of archive root");
+        wait_tab_complete(&ws, PaneSide::Left);
+
+        assert_eq!(ws.column(PaneSide::Left).active().path(), &vp("/data"));
+        assert!(
+            !is_exact_mount(&ws, &vp("/data/backup.zip")),
+            "unused archive mount must be removed after parent-out"
+        );
+    }
+
+    /// workspace-session: parent-out keeps the mount while another tab still uses it.
+    #[test]
+    fn parent_from_archive_root_keeps_mount_when_another_tab_uses_it() {
+        let zip_bytes = fixture_zip_with_member("readme.txt", b"hello");
+        let vfs = FakeVfs::builder()
+            .dir("/data")
+            .file_with_content("/data/backup.zip", zip_bytes)
+            .dir("/other")
+            .build();
+        let mut ws = workspace(vfs, "/data", "/other");
+        cursor_to_row_named(&mut ws, PaneSide::Left, "backup.zip");
+        ws.enter().expect("enter zip on left");
+        wait_tab_complete(&ws, PaneSide::Left);
+        ws.navigate(PaneSide::Right, vp("/data/backup.zip"))
+            .expect("right also into archive");
+        wait_tab_complete(&ws, PaneSide::Right);
+
+        ws.parent().expect("left parents out");
+        wait_tab_complete(&ws, PaneSide::Left);
+
+        assert_eq!(ws.column(PaneSide::Left).active().path(), &vp("/data"));
+        assert_eq!(
+            ws.column(PaneSide::Right).active().path(),
+            &vp("/data/backup.zip")
+        );
+        assert!(
+            is_exact_mount(&ws, &vp("/data/backup.zip")),
+            "mount must remain while right pane cwd is still under it"
+        );
+    }
+
+    /// workspace-session: nested leave unmounts inner only; outer stays.
+    #[test]
+    fn nested_archive_leave_keeps_outer_mount() {
+        let inner_bytes = fixture_zip_with_member("deep.txt", b"nested-payload");
+        let outer_bytes = fixture_zip_with_member("inner.zip", &inner_bytes);
+        let vfs = FakeVfs::builder()
+            .dir("/data")
+            .file_with_content("/data/outer.zip", outer_bytes)
+            .build();
+        let mut ws = workspace(vfs, "/data", "/data");
+        cursor_to_row_named(&mut ws, PaneSide::Left, "outer.zip");
+        ws.enter().expect("enter outer");
+        wait_tab_complete(&ws, PaneSide::Left);
+        assert_eq!(
+            ws.column(PaneSide::Left).active().path(),
+            &vp("/data/outer.zip")
+        );
+        assert!(is_exact_mount(&ws, &vp("/data/outer.zip")));
+
+        cursor_to_row_named(&mut ws, PaneSide::Left, "inner.zip");
+        ws.enter().expect("enter inner");
+        wait_tab_complete(&ws, PaneSide::Left);
+        assert_eq!(
+            ws.column(PaneSide::Left).active().path(),
+            &vp("/data/outer.zip/inner.zip")
+        );
+        assert!(is_exact_mount(&ws, &vp("/data/outer.zip/inner.zip")));
+        let names: Vec<String> = ws
+            .column(PaneSide::Left)
+            .active()
+            .session()
+            .query_window(0, 10)
+            .rows
+            .into_iter()
+            .map(|r| r.name)
+            .collect();
+        assert_eq!(names, vec!["deep.txt".to_owned()]);
+
+        ws.parent().expect("leave inner archive root");
+        wait_tab_complete(&ws, PaneSide::Left);
+
+        assert_eq!(
+            ws.column(PaneSide::Left).active().path(),
+            &vp("/data/outer.zip")
+        );
+        assert!(
+            !is_exact_mount(&ws, &vp("/data/outer.zip/inner.zip")),
+            "inner mount must unmount when unused"
+        );
+        assert!(
+            is_exact_mount(&ws, &vp("/data/outer.zip")),
+            "outer mount must remain after nested leave"
+        );
+    }
+
+    /// Nested enter then leave both levels: both mounts gone at the end.
+    #[test]
+    fn nested_archive_parent_out_of_outer_unmounts_outer() {
+        let inner_bytes = fixture_zip_with_member("deep.txt", b"nested-payload");
+        let outer_bytes = fixture_zip_with_member("inner.zip", &inner_bytes);
+        let vfs = FakeVfs::builder()
+            .dir("/data")
+            .file_with_content("/data/outer.zip", outer_bytes)
+            .build();
+        let mut ws = workspace(vfs, "/data", "/data");
+        cursor_to_row_named(&mut ws, PaneSide::Left, "outer.zip");
+        ws.enter().expect("enter outer");
+        wait_tab_complete(&ws, PaneSide::Left);
+        cursor_to_row_named(&mut ws, PaneSide::Left, "inner.zip");
+        ws.enter().expect("enter inner");
+        wait_tab_complete(&ws, PaneSide::Left);
+
+        ws.parent().expect("leave inner");
+        wait_tab_complete(&ws, PaneSide::Left);
+        ws.parent().expect("leave outer");
+        wait_tab_complete(&ws, PaneSide::Left);
+
+        assert_eq!(ws.column(PaneSide::Left).active().path(), &vp("/data"));
+        assert!(!is_exact_mount(&ws, &vp("/data/outer.zip/inner.zip")));
+        assert!(!is_exact_mount(&ws, &vp("/data/outer.zip")));
+    }
+
+    /// workspace-session: open-in-other-pane mounts when source cursor is on archive.
+    #[test]
+    fn open_in_other_pane_enters_archive_under_source_cursor() {
+        let member_name = "inside.txt";
+        let zip_bytes = fixture_zip_with_member(member_name, b"payload");
+        let vfs = FakeVfs::builder()
+            .dir("/data")
+            .file_with_content("/data/backup.zip", zip_bytes)
+            .dir("/other")
+            .build();
+        let mut ws = workspace(vfs, "/data", "/other");
+        cursor_to_row_named(&mut ws, PaneSide::Left, "backup.zip");
+
+        ws.open_in_other_pane(PaneSide::Right)
+            .expect("open-in-other-pane on zip must succeed");
+        wait_tab_complete(&ws, PaneSide::Right);
+
+        assert_eq!(
+            ws.column(PaneSide::Left).active().path(),
+            &vp("/data"),
+            "source pane must stay put"
+        );
+        assert_eq!(
+            ws.column(PaneSide::Right).active().path(),
+            &vp("/data/backup.zip")
+        );
+        let names: Vec<String> = ws
+            .column(PaneSide::Right)
+            .active()
+            .session()
+            .query_window(0, 10)
+            .rows
+            .into_iter()
+            .map(|r| r.name)
+            .collect();
+        assert_eq!(names, vec![member_name.to_owned()]);
     }
 
     #[test]

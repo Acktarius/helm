@@ -14,7 +14,10 @@ use helm_ops::{
 };
 use helm_platform::trash::{FakeTrash, Trash};
 use helm_testkit::{FakeVfs, FaultRule, OpKind};
-use helm_vfs::{ListOptions, LocalProvider, StagingTag, VPath, VfsError, VfsProvider};
+use helm_vfs::{
+    ListOptions, LocalProvider, StagingTag, VPath, VfsError, VfsProvider, WriteOptions,
+    ZipArchiveProvider,
+};
 
 fn vp(path: &str) -> VPath {
     VPath::parse(path).expect("valid test path")
@@ -344,39 +347,88 @@ fn refused_trash_leaves_the_path_and_never_calls_delete() {
     assert_eq!(counting.delete_calls(), 0);
 }
 
-/// Non-local providers cannot resolve an OS path: trash fails closed without
-/// calling delete (FakeVfs has no `to_os_path`).
+/// EOCD-only empty zip (22 bytes) — enough for [`ZipArchiveProvider`] to open
+/// and then publish members via rewrite-on-commit.
+fn empty_zip_bytes() -> Vec<u8> {
+    vec![
+        0x50, 0x4b, 0x05, 0x06, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    ]
+}
+
+/// Phase 4 task 2.5: trash of an archive member must delete via the provider
+/// when `to_os_path` is Unsupported — OS trash is unreachable inside a zip.
 #[test]
-fn unresolvable_trash_target_fails_closed_without_delete() {
-    let vfs = tree();
-    vfs.schedule(FaultRule::fail(
-        OpKind::Delete,
-        VfsError::Other {
-            message: "delete must not run for trash".into(),
-        },
-    ));
+fn trash_of_zip_member_deletes_without_os_path() {
+    let parent = Arc::new(
+        FakeVfs::builder()
+            .dir("/data")
+            .file_with_content("/data/archive.zip", empty_zip_bytes())
+            .build(),
+    );
+    let zip = ZipArchiveProvider::new(
+        Arc::clone(&parent) as Arc<dyn VfsProvider + Send + Sync>,
+        vp("/data/archive.zip"),
+    );
+
+    // Discriminating fixture: keep one member, trash the other.
+    let keep = b"keep-bytes";
+    let trash_payload = b"trash-me-member";
+    {
+        let mut w = zip
+            .write(&vp("/keep.txt"), WriteOptions::default())
+            .expect("write keep");
+        w.write_all(keep).expect("keep chunk");
+        w.finish().expect("keep publish");
+    }
+    {
+        let mut w = zip
+            .write(&vp("/victim.txt"), WriteOptions::default())
+            .expect("write victim");
+        w.write_all(trash_payload).expect("victim chunk");
+        w.finish().expect("victim publish");
+    }
+
     let trash = FakeTrash::new();
     let report = {
         let spec = JobSpec::new(
             JobRequest::Trash {
-                targets: vec![vp("/src/a.txt")],
+                targets: vec![vp("/victim.txt")],
             },
             ConflictPolicy::Fail,
         );
-        let plan = scan(&vfs, &spec).expect("scan");
-        helm_ops::run_plan(plan.items(), &ctx(&vfs, ConflictPolicy::Fail, &trash))
+        let plan = scan(&zip, &spec).expect("scan");
+        helm_ops::run_plan(
+            plan.items(),
+            &ItemContext {
+                provider: &zip,
+                policy: ConflictPolicy::Fail,
+                control: Control::default(),
+                progress: None,
+                staging_tag: None,
+                trash: &trash,
+            },
+        )
     };
 
-    assert_eq!(report.failures.len(), 1, "{report:?}");
-    assert!(exists(&vfs, "/src/a.txt"), "path must remain");
-    assert!(trash.moved_paths().is_empty());
-    let reports = vfs.fault_reports();
-    assert_eq!(reports.len(), 1);
-    assert_eq!(
-        reports[0].calls_seen, 0,
-        "trash must not touch VfsProvider::delete, saw {}",
-        reports[0]
+    assert!(
+        report.is_clean(),
+        "trash-in-archive must succeed without OS path, got {report:?}"
     );
+    assert!(
+        trash.moved_paths().is_empty(),
+        "archive trash must not invoke the OS trash port"
+    );
+    assert!(
+        zip.metadata(&vp("/victim.txt")).is_err(),
+        "trashed member must be gone"
+    );
+    let buf = zip
+        .read(&vp("/keep.txt"))
+        .expect("keep must remain")
+        .read_to_end()
+        .expect("drain keep");
+    assert_eq!(buf, keep, "unrelated member must be undisturbed");
 }
 
 /// Counting wrapper: every `delete` increments a counter so trash tests can

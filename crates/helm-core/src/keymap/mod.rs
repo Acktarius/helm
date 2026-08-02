@@ -46,5 +46,5 @@ mod terminal;
 pub use chord::{Chord, Key, Modifiers};
 pub use default::default_keymap;
 pub use loader::load as load_keymap;
-pub use terminal::{default_keymap_with_terminal, terminal_keymap};
 pub use resolve::{Binding, Keymap, Resolution, Resolver};
+pub use terminal::{default_keymap_with_terminal, terminal_keymap};

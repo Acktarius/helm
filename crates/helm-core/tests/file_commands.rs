@@ -507,13 +507,7 @@ fn create_creates_an_empty_file_in_the_active_pane() {
 
     assert_eq!(
         names(&panel.vfs, LEFT),
-        set(&[
-            "alpha.txt",
-            "beta.txt",
-            "gamma.log",
-            NESTED,
-            "fresh.txt"
-        ])
+        set(&["alpha.txt", "beta.txt", "gamma.log", NESTED, "fresh.txt"])
     );
     let meta = panel
         .vfs
@@ -547,7 +541,11 @@ fn create_refuses_an_occupied_name_under_fail_without_replacing() {
         .exec("file.create", json!({ "name": "alpha.txt" }))
         .expect("file.create must dispatch even when the name is taken");
     let jobs = panel.settle();
-    assert_eq!(jobs.len(), 1, "create must submit exactly one job, got {jobs:?}");
+    assert_eq!(
+        jobs.len(),
+        1,
+        "create must submit exactly one job, got {jobs:?}"
+    );
     let job = &jobs[0];
     assert_eq!(job.verb, "create-file");
     assert_eq!(
@@ -754,10 +752,10 @@ impl LocalTrashPanel {
 /// `F8` / `file.trash` removes exactly what was chosen — selection parity with
 /// permanent delete — settling cleanly through LocalProvider + FakeTrash.
 ///
-/// FakeVfs cannot resolve OS paths, so the FakeVfs panel above can only prove
-/// the handler submits a trash job (and fails closed). This fixture is the
-/// real settle path: the same `Engine::with_trash` inject seam ops tests use,
-/// attached to a workspace so `chosen_paths()` still drives the targets.
+/// FakeVfs cannot resolve OS paths, so the FakeVfs panel above proves trash
+/// falls back to VFS delete. This fixture is the OS-trash settle path: the
+/// same `Engine::with_trash` inject seam ops tests use, attached to a
+/// workspace so `chosen_paths()` still drives the targets.
 #[test]
 fn trash_removes_exactly_the_chosen_entries_via_fake_trash() {
     let mut panel = LocalTrashPanel::open();
@@ -766,8 +764,7 @@ fn trash_removes_exactly_the_chosen_entries_via_fake_trash() {
     // one unchosen sibling on the left; other pane holds `delta.dat`. Expected
     // survivors and FakeTrash paths are derived from that layout.
     let chosen = ["/left/alpha.txt", "/left/beta.txt"];
-    let chosen_os: Vec<std::path::PathBuf> =
-        chosen.iter().map(|p| panel.os_path(p)).collect();
+    let chosen_os: Vec<std::path::PathBuf> = chosen.iter().map(|p| panel.os_path(p)).collect();
     let expected_moved = chosen_os.len() as u64;
 
     panel.select("*.txt");
@@ -808,7 +805,8 @@ fn trash_removes_exactly_the_chosen_entries_via_fake_trash() {
          Engine::with_trash ran for the selection, not a no-op"
     );
     assert_eq!(
-        moved.len() as u64, expected_moved,
+        moved.len() as u64,
+        expected_moved,
         "moved count must match the fixture's chosen set"
     );
 }
@@ -877,18 +875,18 @@ fn no_file_operation_command_lacks_an_implementation() {
             !job.verb.is_empty(),
             "`{id}`'s job must name the operation it performs"
         );
-        // FakeVfs cannot resolve OS paths, so trash execute fails closed with
-        // CompletedWithErrors. That still proves the handler submitted a real
-        // trash job (not a no-op / CommandNotWired). Clean settle against
-        // LocalProvider + FakeTrash is
+        // FakeVfs has no OS path: trash falls back to permanent VFS delete
+        // (same path as trash-in-archive). That still proves the handler
+        // submitted a real trash job (not a no-op / CommandNotWired). Clean
+        // OS-trash settle against LocalProvider + FakeTrash is
         // `trash_removes_exactly_the_chosen_entries_via_fake_trash` above.
         if id == "file.trash" {
             assert_eq!(job.verb, "trash", "`file.trash` must submit a trash job");
             assert_eq!(
                 job.state,
-                JobState::CompletedWithErrors,
-                "`file.trash` over FakeVfs must fail closed at OS-path resolve \
-                 (CompletedWithErrors), got {:?}",
+                JobState::Completed,
+                "`file.trash` over FakeVfs must complete via delete fallback, \
+                 got {:?}",
                 job.state
             );
             continue;
@@ -1000,7 +998,8 @@ fn a_dispatch_with_nothing_chosen_is_refused_and_queues_nothing() {
         .expect("file.create takes its target from its argument, not the selection");
     let jobs = panel.settle();
     assert!(
-        jobs.iter().any(|j| j.verb == "create-file" && j.state == JobState::Completed),
+        jobs.iter()
+            .any(|j| j.verb == "create-file" && j.state == JobState::Completed),
         "file.create must complete a create-file job, got {jobs:?}"
     );
     assert!(names(&panel.vfs, LEFT).contains("fresh.txt"));

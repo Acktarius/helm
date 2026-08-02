@@ -26,9 +26,11 @@
 //! the first convenient import.
 //!
 //! Every permanent filesystem operation goes through the provider trait, and
-//! nothing here branches on which provider it holds. Trash is the one
-//! exception: it resolves a VPath to an OS path and calls the injected
-//! `helm-platform` trash port, never [`VfsProvider::delete`].
+//! nothing here branches on which provider it holds. Trash prefers the OS
+//! trash port via `to_os_path`; when that is Unsupported (e.g. archive
+//! members), it falls back to [`VfsProvider::delete`] so trash-in-archive still
+//! removes the member. Platform trash refusal after an OS path resolves still
+//! fails closed without permanent delete.
 
 mod engine;
 mod error;

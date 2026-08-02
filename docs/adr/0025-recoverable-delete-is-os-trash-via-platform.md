@@ -1,9 +1,9 @@
 # 0025. Recoverable delete is OS trash via platform; never VFS delete
 
-- **Status**: Accepted
+- **Status**: Accepted — **partially superseded by ADR-0029** for `to_os_path` Unsupported only
 - **Date**: 2026-07-31
 - **Area**: helm-platform / helm-ops / commands
-- **Related**: openspec/changes/archive/2026-07-31-phase-3c-os-trash/, ADR-0020, ADR-0021, openspec/specs/os-trash/spec.md, openspec/specs/operation-engine/spec.md
+- **Related**: openspec/changes/archive/2026-07-31-phase-3c-os-trash/, ADR-0020, ADR-0021, ADR-0029, openspec/specs/os-trash/spec.md, openspec/specs/operation-engine/spec.md
 
 ## Context
 
@@ -18,11 +18,14 @@ places in `helm-platform`, outside the VFS trait.
 - `helm-platform` owns a portable `Trash` port (`move_to_trash`). Production uses
   OS backends (via the `trash` crate); tests inject `FakeTrash`.
 - The operation engine accepts a thin `JobRequest::Trash`: one plan item per
-  target, resolve VPath → OS path, call the trash port. Trash items MUST NOT
-  call `VfsProvider::delete`. Permanent delete remains VFS-only.
-- Refusal (unsupported volume, permission, missing trash) fails the **item** with
-  an actionable message that names Shift+Delete — never falls through to
-  permanent delete.
+  target, resolve VPath → OS path, call the trash port. After a **successful**
+  OS-path resolve, trash items MUST NOT call `VfsProvider::delete`. Permanent
+  delete remains VFS-only for Shift+Delete.
+- Refusal **after** OS-path resolve (unsupported volume, permission, missing
+  trash) fails the **item** with an actionable message that names Shift+Delete —
+  never falls through to permanent delete.
+- When `to_os_path` itself is **Unsupported** (archives, FakeVfs), see
+  **ADR-0029**: trash may delete via the provider so F8 is not a dead chord.
 - Register `file.trash`; bind F8 and Delete to it. Shift+Delete stays
   `file.delete_permanent` only. `helm-cli trash` drives the same job path (P2).
 - No in-Helm trash pane / trash-as-VFS-mount in this decision.

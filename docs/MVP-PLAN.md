@@ -185,6 +185,12 @@ This is cheap *because* of P2 — panes, cursor, selection, sorting, and the que
 
 The first proof that the VFS abstraction earns its keep.
 
+**STATUS 2026-08-01 — slice (i) done.** Zip / tar / tar.gz providers list/read/write
+(rewrite-on-commit), workspace `nav.enter` / parent mount lifecycle, trash-as-member-delete,
+`cargo-fuzz` + corpus with Linux CI corpus-replay smoke, and product-loop e2e
+(enter → ls → copy out/in → parent) are landed. **Slice (ii) next:** pack job /
+Alt+F5, 7z, rar/`unrar`, extract wizards, encrypted archives.
+
 - Zip and tar/gz providers: browse (Enter/Ctrl+PgDn descends into the archive), read, and write (pack via Alt+F5-style command, add/delete entries where format allows).
 - 7z and rar providers: read-only browse + unpack.
 - Copying between an archive and anywhere else is the ordinary Phase 3 code path — zero special-casing in the UI.

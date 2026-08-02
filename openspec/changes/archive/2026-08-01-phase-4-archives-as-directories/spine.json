@@ -1,0 +1,42 @@
+{
+  "change": "phase-4-archives-as-directories",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "archive-provider (sniff + zip/tar R/W + rewrite-on-commit)",
+      "library": "helm-vfs archive sniffer + ZipArchiveProvider + TarArchiveProvider",
+      "runtimeOwner": "nav.enter mount + helm-ops copy via shared MountedProvider",
+      "writes": "archive member mutations rewrite parent archive blob",
+      "reads": "list/read members through MountTable",
+      "uiConsumer": "desktop/TUI/CLI via Workspace enter + ls/copy",
+      "evidence": "provider unit tests; conformance; e2e archive enter/copy"
+    },
+    {
+      "capability": "vfs-provider (shared mounts + path-honest capabilities + unmount)",
+      "library": "helm-vfs MountTable / MountedProvider",
+      "runtimeOwner": "Workspace + Engine sharing Arc mount table",
+      "writes": "dynamic mount/unmount of archive prefixes",
+      "reads": "resolve longest prefix",
+      "uiConsumer": "N/A",
+      "evidence": "mount unit tests; e2e shared-table copy into archive"
+    },
+    {
+      "capability": "workspace-session (enter/leave archive)",
+      "library": "helm-core workspace navigation",
+      "runtimeOwner": "nav.enter / nav.parent / open-in-other-pane",
+      "writes": "mount registration on enter; unmount on unused leave",
+      "reads": "listing after navigate",
+      "uiConsumer": "desktop/TUI key bindings; helm-cli workspace",
+      "evidence": "workspace enter/leave tests; e2e workspace directives"
+    },
+    {
+      "capability": "ci-reliability (archive fuzz smoke)",
+      "library": "cargo-fuzz targets + corpus",
+      "runtimeOwner": "CI workflow archive fuzz smoke job",
+      "writes": "N/A",
+      "reads": "corpus inputs",
+      "uiConsumer": "N/A",
+      "evidence": "CI job + local fuzz/corpus replay"
+    }
+  ]
+}

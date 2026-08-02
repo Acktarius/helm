@@ -1,6 +1,11 @@
 # Rust / Cargo
 /target/
 
+# cargo-fuzz build / crash artefacts (corpus seeds stay tracked)
+crates/helm-vfs/fuzz/target/
+crates/helm-vfs/fuzz/artifacts/
+crates/helm-vfs/fuzz/coverage/
+
 # Mutation-testing artefacts (cargo-mutants writes these into the repo root
 # unless `-o` redirects them; see docs/mutation-testing.md)
 /mutants.out/
@@ -46,3 +51,5 @@ apps/helm-desktop/gen/
 # build (see frontend/scripts/generate-api-types.mjs). A committed copy could
 # be stale, and a stale copy is the exact drift the generator prevents.
 apps/helm-desktop/frontend/src/generated/
+# accidental forge session copies at repo root
+/[0-9]*T*-*/

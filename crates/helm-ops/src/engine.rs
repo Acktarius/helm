@@ -435,6 +435,15 @@ impl Engine {
         self
     }
 
+    /// The VFS provider this engine routes jobs through.
+    ///
+    /// Frontends that attach an engine to a [`helm_core::Workspace`] must
+    /// pass that workspace's shared provider so dynamic mounts (archives)
+    /// stay visible to both sides.
+    pub fn provider(&self) -> &Arc<dyn VfsProvider + Send + Sync> {
+        &self.shared.provider
+    }
+
     /// Scan `spec` and queue it. Returns as soon as the job is accepted; the
     /// work happens on a worker thread.
     ///

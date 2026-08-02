@@ -24,17 +24,25 @@ The port MUST NOT permanently delete the path. Callers that need permanent remov
 - **THEN** the call returns a typed error and the path remains at its original location
 
 ### Requirement: Trash is a thin queued job
-The operation engine SHALL accept a trash job request naming one or more targets. It SHALL plan one item per target, resolve each to an OS path, and invoke the platform trash port. Trash execution MUST NOT call `VfsProvider::delete`.
+The operation engine SHALL accept a trash job request naming one or more targets. It SHALL plan one item per target and attempt to resolve each to an OS path for the platform trash port.
 
-Trash jobs SHALL appear in the ordinary job queries and MAY be paused or cancelled between items. Item failures SHALL be recorded; trash MUST NOT fall through to permanent deletion on failure.
+When `to_os_path` succeeds, trash execution MUST invoke the platform trash port and MUST NOT call `VfsProvider::delete`. If the platform then refuses, the item fails and the path MUST remain — no fall-through to permanent delete (ADR-0025).
+
+When `to_os_path` returns `VfsError::Unsupported`, trash execution MAY call `VfsProvider::delete` to remove the entry (ADR-0029) — required for archive members and other non-OS paths so F8 is not a dead chord. That path is not OS-recoverable trash.
+
+Trash jobs SHALL appear in the ordinary job queries and MAY be paused or cancelled between items. Item failures SHALL be recorded.
 
 #### Scenario: A trash job settles after moving every target
 - **WHEN** a trash job over two supported files runs to completion against FakeTrash
 - **THEN** both paths are gone from their originals, the job completes cleanly, and FakeTrash recorded both moves
 
 #### Scenario: A refused target does not permanently delete
-- **WHEN** a trash job includes a path the platform refuses
+- **WHEN** a trash job includes a path whose OS path resolved and the platform then refuses
 - **THEN** that item is recorded as a failure, the path still exists, and no `VfsProvider::delete` ran for it
+
+#### Scenario: Unsupported OS path deletes via the provider
+- **WHEN** a trash job targets a path whose provider reports `to_os_path` as Unsupported (for example a mounted archive member)
+- **THEN** the item completes by removing the entry through `VfsProvider::delete` without requiring FakeTrash or OS trash
 
 #### Scenario: Trash is observable on the job surface
 - **WHEN** a trash job is submitted

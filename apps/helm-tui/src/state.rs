@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use helm_core::{
     build_registry, default_keymap_with_terminal, EventSubscription, Keymap, Registry, Workspace,
 };
-use helm_vfs::{MountTable, MountedProvider, VPath, VfsProvider};
+use helm_vfs::{MountTable, VPath};
 
 use crate::error::ShellError;
 use crate::queue_dir::prepare_queue_dir;
@@ -98,7 +98,7 @@ impl ShellState {
 fn attach_queue_engine(workspace: &mut Workspace, dir: &Path) -> Result<(), String> {
     let journal =
         helm_ops::Journal::open(dir.join("queue.jsonl")).map_err(|err| err.to_string())?;
-    let provider: Arc<dyn VfsProvider + Send + Sync> = Arc::new(MountedProvider::platform_local());
+    let provider = workspace.vfs_provider();
     let sink = workspace.job_event_sink();
     let engine = helm_ops::Engine::open(provider, journal, sink).map_err(|err| err.to_string())?;
     workspace.attach_engine(Arc::new(engine));
