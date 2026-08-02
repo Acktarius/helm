@@ -2,6 +2,10 @@
 # Product loop: fixture SFTP → connections save/list/connect-by-nickname/
 # delete + workspace auto-reconnect with FakeCredentialStore.
 # Offline (127.0.0.1 only). Does not require OS Secret Service.
+#
+# Uses --connections-store for an isolated fixture TOML. Default-path attach
+# (no flag → data_dir()/connections.toml via open_default) is covered by
+# helm-cli unit tests on apply_workspace_connections.
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)"

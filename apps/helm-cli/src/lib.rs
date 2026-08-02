@@ -267,9 +267,10 @@ fn merge_connections_connect_args(
 /// Workspace open options for connections store + credential fixture injection.
 #[derive(Debug, Clone, Default)]
 pub struct WorkspaceConnectionsOptions {
-    /// Injectable connections TOML path (`--connections-store`).
+    /// Override connections TOML path (`--connections-store`). When `None`,
+    /// workspace opens [`ConnectionStore::open_default`] (`data_dir()/connections.toml`).
     pub connections_store: Option<PathBuf>,
-    /// Skip auto-reconnect even when a store is injected.
+    /// Skip auto-reconnect on workspace open (`--no-auto-reconnect`).
     pub no_auto_reconnect: bool,
     /// Use in-memory [`FakeCredentialStore`] (fixture / CI; no OS keychain).
     pub fake_credentials: bool,
@@ -630,7 +631,7 @@ pub enum Commands {
         /// OpenSSH known_hosts path for SFTP connect / auto-reconnect (also `HELM_SFTP_KNOWN_HOSTS`).
         #[arg(long, env = "HELM_SFTP_KNOWN_HOSTS")]
         sftp_known_hosts: Option<PathBuf>,
-        /// Injectable connections TOML (`--connections-store PATH`).
+        /// Connections TOML path (default: `data_dir()/connections.toml`).
         #[arg(long, value_name = "PATH")]
         connections_store: Option<PathBuf>,
         /// Skip auto-reconnect of saved connections on workspace open.
@@ -2300,8 +2301,9 @@ fn print_location(loc: &helm_core::Location) {
 /// `exec locations.connect` when the directive omits fields — so a fixture
 /// product loop can `export HELM_SFTP_HOST=…` and run
 /// `exec locations.connect` with no JSON. Host-key defaults are also merged
-/// into `exec connections.connect`. Optional `connections` injects a
-/// connections TOML store and may run auto-reconnect before directives.
+/// into `exec connections.connect`. Connections always attach a store
+/// (`--connections-store PATH` or default `data_dir()/connections.toml`) and
+/// may run auto-reconnect unless `--no-auto-reconnect`.
 ///
 /// Every directive goes through `helm_core::dispatch` (`Command::Execute`,
 /// `Query::Workspace`, `Query::ListWindow`) — see [`active_tab_id`] for why
@@ -2454,7 +2456,11 @@ pub fn run_workspace(
     Ok(())
 }
 
-/// Inject connections store / fake credentials and optionally auto-reconnect.
+/// Attach connections store / fake credentials and optionally auto-reconnect.
+///
+/// Always attaches a store: `--connections-store PATH` when set, otherwise
+/// [`ConnectionStore::open_default`] (missing file → empty list). `--no-auto-reconnect`
+/// still skips [`Workspace::run_auto_reconnect`].
 fn apply_workspace_connections(
     ws: &mut Workspace,
     sftp: &SftpConnectDefaults,
@@ -2466,16 +2472,15 @@ fn apply_workspace_connections(
         ws.set_credential_store(fake as Arc<dyn CredentialStore>);
     }
 
-    if let Some(path) = connections.connections_store.as_ref() {
-        ws.set_connection_store(ConnectionStore::at(path.clone()));
-        if !connections.no_auto_reconnect {
-            let report = ws.run_auto_reconnect(&auto_reconnect_opts_from_sftp(sftp));
-            for (nickname, err) in &report.failures {
-                eprintln!("auto-reconnect failed nickname={nickname}: {err}");
-            }
-            for nickname in &report.connected_nicknames {
-                println!("auto-reconnect: nickname={nickname}");
-            }
+    let store = connection_store_from_flag(connections.connections_store.clone())?;
+    ws.set_connection_store(store);
+    if !connections.no_auto_reconnect {
+        let report = ws.run_auto_reconnect(&auto_reconnect_opts_from_sftp(sftp));
+        for (nickname, err) in &report.failures {
+            eprintln!("auto-reconnect failed nickname={nickname}: {err}");
+        }
+        for nickname in &report.connected_nicknames {
+            println!("auto-reconnect: nickname={nickname}");
         }
     }
     Ok(())
@@ -4680,5 +4685,74 @@ mod tests {
             merged.get("password"),
             Some(&serde_json::Value::String("secret".into()))
         );
+    }
+
+    fn empty_sftp_defaults() -> SftpConnectDefaults {
+        SftpConnectDefaults {
+            host: None,
+            port: None,
+            username: None,
+            password: None,
+            remote_root: None,
+            insecure_accept_any_host_key: false,
+            accept_new_host_key: false,
+            store_password: false,
+            known_hosts_path: None,
+        }
+    }
+
+    /// When `--connections-store` is omitted, workspace still attaches
+    /// `data_dir()/connections.toml` so list/save/exec and auto-reconnect work
+    /// on the default product path (missing file → empty store).
+    #[test]
+    fn apply_workspace_connections_without_path_attaches_default_store() {
+        let fixture = tempfile::tempdir().expect("fixture");
+        std::fs::write(fixture.path().join("a.txt"), b"a").expect("seed");
+        let (mut ws, _) = open_workspace_pair(fixture.path()).expect("workspace");
+        assert!(
+            ws.connection_store().is_none(),
+            "fresh workspace must start without a store"
+        );
+
+        apply_workspace_connections(
+            &mut ws,
+            &empty_sftp_defaults(),
+            &WorkspaceConnectionsOptions {
+                connections_store: None,
+                no_auto_reconnect: true,
+                fake_credentials: false,
+            },
+        )
+        .expect("apply");
+
+        let store = ws
+            .connection_store()
+            .expect("default connections store must be attached when flag is omitted");
+        let expected = helm_core::connections_default_path().expect("data_dir");
+        assert_eq!(store.path(), expected.as_path());
+    }
+
+    /// Explicit `--connections-store PATH` must win over the default data_dir path.
+    #[test]
+    fn apply_workspace_connections_flag_path_wins_over_default() {
+        let fixture = tempfile::tempdir().expect("fixture");
+        std::fs::write(fixture.path().join("a.txt"), b"a").expect("seed");
+        let store_dir = tempfile::tempdir().expect("store");
+        let custom = store_dir.path().join("custom.toml");
+
+        let (mut ws, _) = open_workspace_pair(fixture.path()).expect("workspace");
+        apply_workspace_connections(
+            &mut ws,
+            &empty_sftp_defaults(),
+            &WorkspaceConnectionsOptions {
+                connections_store: Some(custom.clone()),
+                no_auto_reconnect: true,
+                fake_credentials: false,
+            },
+        )
+        .expect("apply");
+
+        let store = ws.connection_store().expect("store attached");
+        assert_eq!(store.path(), custom.as_path());
     }
 }
