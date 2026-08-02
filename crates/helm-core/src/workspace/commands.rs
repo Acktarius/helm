@@ -33,7 +33,8 @@
 //! `find.feed_to_listbox` (recursive find session on the workspace) and
 //! `view.open` / `view.close` / `view.set_mode` / `view.goto` (internal
 //! viewer session) and `view.quick_toggle` (quick-view overlay) and
-//! `file.edit` (external editor via platform launcher).
+//! `file.edit` (external editor via platform launcher) and
+//! `shell.open_terminal` (external terminal via platform launcher).
 //!
 //! # Deliberately left unwired (fail closed)
 //! - `panel.drive_menu` — Alt+F1/F2 chord placeholder. Drive selection's
@@ -45,8 +46,8 @@
 //! - `palette.open` — the command palette itself is a frontend concern.
 //!
 //! 30 + 8 file + 1 queue-control + 5 locations + 4 connections + 4 find +
-//! 5 view + 1 file.edit wired + 3 explicitly deferred (`drive_menu`,
-//! `history_list`, `palette.open`) accounts for the catalog.
+//! 5 view + 1 file.edit + 1 shell.open_terminal wired + 3 explicitly deferred
+//! (`drive_menu`, `history_list`, `palette.open`) accounts for the catalog.
 //!
 //! # `view.sort`'s direction (Task 5.10 follow-up)
 //! [`crate::SortArgs::direction`] is `Option`-al: an explicit direction is
@@ -422,6 +423,9 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
             ws.edit_file(path)
         },
     )?;
+    registry.attach_handler::<NoArgs, _>(CommandId::new("shell.open_terminal"), |ws, NoArgs| {
+        ws.open_terminal()
+    })?;
     registry
         .attach_handler::<NoArgs, _>(CommandId::new("view.close"), |ws, NoArgs| ws.close_view())?;
     registry.attach_handler::<ViewSetModeArgs, _>(

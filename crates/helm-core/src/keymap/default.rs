@@ -323,6 +323,7 @@ mod tests {
             ("Alt+F7", "find.start"),
             ("Shift+F4", "file.create"),
             ("F8", "file.trash"),
+            ("F9", "shell.open_terminal"),
             ("Delete", "file.trash"),
             ("Shift+Delete", "file.delete_permanent"),
         ] {
@@ -349,6 +350,28 @@ mod tests {
             command_id(&resolve_one(&keymap, "F4")),
             "file.edit",
             "F4 must bind file.edit"
+        );
+    }
+
+    /// keymap spec: F9 resolves to shell.open_terminal (Phase 6 open terminal).
+    #[test]
+    fn f9_resolves_to_shell_open_terminal() {
+        let keymap = default_keymap().expect("load");
+        assert_eq!(
+            command_id(&resolve_one(&keymap, "F9")),
+            "shell.open_terminal",
+            "F9 must bind shell.open_terminal"
+        );
+    }
+
+    /// keymap spec: Space remains select.toggle_size (not open-terminal).
+    #[test]
+    fn space_remains_select_toggle_size() {
+        let keymap = default_keymap().expect("load");
+        assert_eq!(
+            command_id(&resolve_one(&keymap, "Space")),
+            "select.toggle_size",
+            "Space must stay select.toggle_size"
         );
     }
 

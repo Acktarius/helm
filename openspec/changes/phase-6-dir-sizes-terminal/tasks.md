@@ -5,8 +5,8 @@
 
 ## 2. Core command + keymap
 
-- [ ] 2.1 Register `shell.open_terminal` in catalog/args/handlers; wire Workspace pane path → `to_os_path` → launch; refuse Unsupported with action hint; unit tests (Fake launcher + FakeVfs unsupported)
-- [ ] 2.2 Bind `F9` → `shell.open_terminal` in default keymap; keep `Space` → `select.toggle_size`; update resolve tests / snapshots
+- [x] 2.1 Register `shell.open_terminal` in catalog/args/handlers; wire Workspace pane path → `to_os_path` → launch; refuse Unsupported with action hint; unit tests (Fake launcher + FakeVfs unsupported)
+- [x] 2.2 Bind `F9` → `shell.open_terminal` in default keymap; keep `Space` → `select.toggle_size`; update resolve tests / snapshots
 
 ## 3. Dir-size product loop (existing core)
 

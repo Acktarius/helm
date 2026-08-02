@@ -347,6 +347,12 @@ pub fn phase2a_commands() -> Vec<CommandMeta> {
             Some("F4"),
         ),
         CommandMeta::new::<NoArgs>(
+            CommandId::new("shell.open_terminal"),
+            "Open Terminal Here",
+            Category::Panel,
+            Some("F9"),
+        ),
+        CommandMeta::new::<NoArgs>(
             CommandId::new("file.trash"),
             "Delete to Trash",
             Category::File,
@@ -572,6 +578,7 @@ mod tests {
             "find.jump",
             "find.feed_to_listbox",
             "file.edit",
+            "shell.open_terminal",
             "view.open",
             "view.close",
             "view.set_mode",
@@ -640,6 +647,32 @@ mod tests {
         assert!(
             rendered.contains("\"name\""),
             "file.create's schema must mention its `name` field, got {rendered}"
+        );
+    }
+
+    /// command-registry / open-terminal: `shell.open_terminal` is discoverable
+    /// with NoArgs and F9 default binding.
+    #[test]
+    fn shell_open_terminal_is_enumerable_with_no_args_and_f9_default() {
+        let registry = build_registry();
+        let meta = registry
+            .enumerate()
+            .into_iter()
+            .find(|m| m.id.as_str() == "shell.open_terminal")
+            .expect("shell.open_terminal must be in the catalog");
+        assert_eq!(meta.title, "Open Terminal Here");
+        assert_eq!(meta.category, Category::Panel);
+        assert_eq!(meta.default_binding, Some("F9"));
+        let no_args_schema =
+            schemars::gen::SchemaGenerator::default().into_root_schema_for::<NoArgs>();
+        assert_eq!(meta.args_schema, no_args_schema);
+
+        let ranked = registry.fuzzy_match("Terminal");
+        assert!(
+            ranked
+                .iter()
+                .any(|m| m.id.as_str() == "shell.open_terminal"),
+            "fuzzy must find shell.open_terminal for a subsequence of its title"
         );
     }
 

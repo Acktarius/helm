@@ -40,6 +40,8 @@
 //!   `set_mode` / `goto` + window queries).
 //! - [`edit`] — external editor open (`file.edit`) via injectable
 //!   [`helm_platform::editor::EditorLauncher`].
+//! - [`terminal`] — external terminal open (`shell.open_terminal`) via
+//!   injectable [`helm_platform::terminal::TerminalLauncher`].
 //! - [`quick_view`] — quick-view overlay (`view.quick_toggle` + sync /
 //!   window queries), independent of the F3 [`view`] session.
 //!
@@ -65,6 +67,7 @@ mod pane;
 mod quick_view;
 mod selection;
 mod tab;
+mod terminal;
 mod view;
 
 pub mod commands;
@@ -220,6 +223,11 @@ pub struct Workspace {
     /// inject [`helm_platform::editor::FakeEditor`] via
     /// [`Self::set_editor_launcher`].
     editor_launcher: Arc<dyn helm_platform::editor::EditorLauncher>,
+    /// Injectable external-terminal launcher (`shell.open_terminal`).
+    /// Production uses [`helm_platform::terminal::OsTerminalLauncher`]; tests
+    /// inject [`helm_platform::terminal::FakeTerminal`] via
+    /// [`Self::set_terminal_launcher`].
+    terminal_launcher: Arc<dyn helm_platform::terminal::TerminalLauncher>,
     /// Last multi-rename preview rows (`file.multi_rename.preview` / apply).
     multi_rename_preview: Option<Vec<crate::PreviewRow>>,
     /// Single-slot multi-rename undo armed by a successful apply submit.
@@ -341,6 +349,7 @@ impl Workspace {
             quick_view_enabled: false,
             quick_view_session: None,
             editor_launcher: edit::default_editor_launcher(),
+            terminal_launcher: terminal::default_terminal_launcher(),
             multi_rename_preview: None,
             multi_rename_undo: None,
         })
