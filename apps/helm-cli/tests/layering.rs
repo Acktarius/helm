@@ -112,6 +112,11 @@ const ALLOWED: &[(&str, &str)] = &[
     // exist yet, via its parent. `mkdir`/`delete`/`rename` use it for the
     // `VPath` alone and discard the provider — see their bodies.
     ("lib.rs::resolve_write_target", HANDS_ON),
+    // `helm-cli connections connect` opens a Workspace and mounts via
+    // `Workspace::connect_saved` (SFTP provider) — product-loop proof for
+    // nickname connect, same mount path as `locations.connect`, not a bare
+    // panel streaming exception.
+    ("lib.rs::run_connections", CALLS),
     // The narrowed exception, half one: `helm-cli read` exists to read back
     // what `write` published, at the same layer, so a shell test of the
     // provider's streaming contract does not have to trust a second path.
