@@ -10,6 +10,7 @@ mod keymap;
 mod listing;
 mod listing_deadline;
 mod locations;
+mod multi_rename;
 mod name_filter;
 mod selection;
 mod session;
@@ -40,6 +41,9 @@ pub use listing_deadline::{EnumerationPhase, ListingDeadlinePolicy};
 pub use locations::{
     candidate_from_service, location_id, locations_from_snapshot, sftp_location_id,
     sftp_mount_root, DiscoveredKind, DiscoveredLocationCandidate, Location, LocationKind,
+};
+pub use multi_rename::{
+    preview as multi_rename_preview, CaseTransform, MultiRenameRules, PreviewRow, PreviewStatus,
 };
 pub use session::{DirectorySizeHandle, ListingSession, ListingUpdated};
 pub use viewer::{

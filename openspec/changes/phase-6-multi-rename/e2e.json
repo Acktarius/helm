@@ -1,0 +1,18 @@
+{
+  "change": "phase-6-multi-rename",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "core-ops-multi-rename-unit",
+      "cmd": "cargo test -p helm-ops -- multi_rename -- --nocapture 2>&1 | tee /tmp/e2e-mr-ops.txt; cargo test -p helm-core -- multi_rename -- --nocapture 2>&1 | tee /tmp/e2e-mr-core.txt; rg -q 'test result: ok' /tmp/e2e-mr-ops.txt && rg -q 'test result: ok' /tmp/e2e-mr-core.txt && ! rg -q 'FAILED' /tmp/e2e-mr-ops.txt && ! rg -q 'FAILED' /tmp/e2e-mr-core.txt && echo MR_CORE_OK",
+      "expect": "MR_CORE_OK",
+      "timeoutMs": 300000
+    },
+    {
+      "name": "cli-multi-rename-loop",
+      "cmd": "bash openspec/changes/phase-6-multi-rename/scripts/e2e-multi-rename.sh",
+      "expect": "MULTI_RENAME_E2E_OK",
+      "timeoutMs": 600000
+    }
+  ]
+}

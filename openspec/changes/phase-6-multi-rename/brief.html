@@ -1,0 +1,84 @@
+<!-- forge-brief-specs-hash:968ba7e330a4e7fe -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Operator brief — phase-6-multi-rename</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 48rem; margin: 2rem auto; padding: 0 1rem; line-height: 1.5; color: #1a1a1a; }
+    h1 { font-size: 1.5rem; }
+    h2 { font-size: 1.15rem; margin-top: 1.75rem; }
+    ul { padding-left: 1.25rem; }
+    code { background: #f4f4f4; padding: 0.1em 0.35em; border-radius: 3px; font-size: 0.95em; }
+    .muted { color: #555; }
+  </style>
+  <script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+  <script>mermaid.initialize({ startOnLoad: true });</script>
+</head>
+<body>
+  <h1>Ctrl+M multi-rename (Phase 6e)</h1>
+
+  <h2>TL;DR</h2>
+  <p>
+    After this change you can batch-rename a selection with search/replace,
+    counters, and case transforms, see a live preview, apply everything as
+    <strong>one</strong> queued job, and undo with <strong>one</strong> reverse
+    queued job. Works anywhere VFS rename works (local, archives, remotes).
+  </p>
+
+  <h2>What you'll get</h2>
+  <ul>
+    <li>Live preview of new names before anything is written.</li>
+    <li>Search/replace, <code>[C]</code> counters, and case transforms (upper/lower/title).</li>
+    <li>Apply as a single Engine job (safe temps for swaps/chains).</li>
+    <li>Single-step undo as another single Engine job — harness-verified.</li>
+    <li><code>Ctrl+M</code> opens preview; <code>helm-cli multi-rename</code> for headless proof.</li>
+  </ul>
+
+  <h2>How it works</h2>
+  <p>
+    Core computes the preview from the selection and rules. Apply submits one
+    MultiRename job; on success Helm remembers the inverse pairs. Undo submits
+    that reverse batch as one job.
+  </p>
+  <pre class="mermaid">
+flowchart LR
+  Sel[Selection] --> Prev[preview rules]
+  Prev --> Apply[MultiRename job]
+  Apply -->|success| UndoSlot[undo pairs]
+  UndoSlot --> Undo[reverse MultiRename job]
+  Apply --> VFS[VFS rename]
+  Undo --> VFS
+  </pre>
+
+  <h2>What changes for you</h2>
+  <ul>
+    <li>Commands: <code>file.multi_rename.preview</code>, <code>apply</code>, <code>undo</code>.</li>
+    <li>Default keymap: <code>Ctrl+M</code> → preview.</li>
+    <li>CLI: <code>helm-cli multi-rename …</code> and workspace <code>exec</code> for undo.</li>
+  </ul>
+
+  <h2>Risks and open questions</h2>
+  <ul>
+    <li>Collisions (duplicate targets or existing files) refuse apply — no silent overwrite.</li>
+    <li>Desktop/TUI dialog chrome is deferred; core/CLI contract ships first.</li>
+    <li>Regex-programmable rename scripting stays post-MVP.</li>
+  </ul>
+
+  <h2>Out of scope</h2>
+  <ul>
+    <li>Regex scripting, general undo for all ops, cross-directory batch rename, UI chrome.</li>
+  </ul>
+
+  <h2>Work overview</h2>
+  <ul>
+    <li>Core preview transforms (2 tasks)</li>
+    <li>Engine MultiRename job (3 tasks)</li>
+    <li>Commands + undo + Ctrl+M (2 tasks)</li>
+    <li>helm-cli + e2e spine (3 tasks)</li>
+    <li>Docs / MVP-PLAN (2 tasks)</li>
+  </ul>
+
+  <p class="muted">Change: <code>phase-6-multi-rename</code> · Branch: <code>phase-6-multi-rename</code> · PR base: <code>phase-6-external-editor</code></p>
+</body>
+</html>

@@ -1,0 +1,51 @@
+{
+  "change": "phase-6-multi-rename",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "multi-rename preview transforms",
+      "library": "helm-core multi_rename preview module",
+      "runtimeOwner": "file.multi_rename.preview command handler",
+      "writes": "N/A (preview only)",
+      "reads": "selection basenames + MultiRenameRules",
+      "uiConsumer": "helm-cli / workspace exec preview",
+      "evidence": "cargo test -p helm-core -- multi_rename; e2e-multi-rename.sh"
+    },
+    {
+      "capability": "MultiRename engine job",
+      "library": "helm-ops JobRequest::MultiRename + plan/runner",
+      "runtimeOwner": "Engine job MultiRename",
+      "writes": "VFS rename side effects (ordered pairs / temps)",
+      "reads": "JobRequest pairs",
+      "uiConsumer": "file.multi_rename.apply → queue",
+      "evidence": "cargo test -p helm-ops -- multi_rename; e2e-multi-rename.sh"
+    },
+    {
+      "capability": "apply + single-slot undo",
+      "library": "helm-core workspace undo slot + handlers",
+      "runtimeOwner": "file.multi_rename.apply / file.multi_rename.undo",
+      "writes": "undo slot + reverse MultiRename job",
+      "reads": "selection + rules / armed undo pairs",
+      "uiConsumer": "helm-cli multi-rename + exec undo",
+      "evidence": "cargo test -p helm-core -- multi_rename; e2e-multi-rename.sh"
+    },
+    {
+      "capability": "command-registry + keymap Ctrl+M",
+      "library": "helm-core catalog + default.toml Ctrl+M",
+      "runtimeOwner": "command registry / keymap resolve",
+      "writes": "N/A",
+      "reads": "catalog + keymap data",
+      "uiConsumer": "helm-cli keymap resolve Ctrl+M",
+      "evidence": "cargo test -p helm-core -- keymap; multi_rename"
+    },
+    {
+      "capability": "helm-cli multi-rename product loop",
+      "library": "helm-cli multi-rename + workspace exec",
+      "runtimeOwner": "helm-cli",
+      "writes": "VFS renames via Engine",
+      "reads": "paths + rules",
+      "uiConsumer": "helm-cli stdout + filesystem names",
+      "evidence": "cargo test -p helm-cli -- multi_rename; e2e-multi-rename.sh"
+    }
+  ]
+}
