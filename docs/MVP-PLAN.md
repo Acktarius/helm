@@ -241,11 +241,13 @@ The remaining daily-driver TC features, all VFS-generic so they work on archives
   violation shapes); empty states; first-run keymap intro (real dismissal, driven and
   proven against a real window via `HELM_UI_AUTORUN=intro` — window-driven acceptance, not
   the headless `helm-cli` (P2) surface). One gap: the `ui.theme_cycle` command ships
-  registered but with no default keybinding and no command palette to reach it, so no user
-  input can trigger a theme change today — the persisted theme still applies correctly on
-  boot, and the live re-apply path is proven the same window-driven way, by driving
+  registered but with no default keybinding and no command palette to reach it, so no
+  desktop-window input can trigger a theme change today — the command is already reachable
+  headless via the P2 surface (`helm-cli settings set ui.theme` / `exec ui.theme_cycle` in a
+  `helm-cli workspace` session), and the persisted theme still applies correctly on boot; the
+  live re-apply path is proven the same window-driven way, by driving
   `execute("ui.theme_cycle")` directly (finding F23, left open; the picker that makes it
-  reachable is the Config UI bullet below).
+  reachable in the desktop GUI is the Config UI bullet below).
 - Config UI (keymap editor with TC-preset overlay, themes, editor/viewer settings) — config format is versioned and human-readable from Phase 2.
 - Soak: nightly suite promoted to release gate — 1M-file tree copy, watch storms, 10k-navigation leak check, hours-long remote transfers.
 - Packaging: MSI/winget, dmg + notarization, AppImage/deb/rpm/Flatpak; auto-update channel; signing pipeline.

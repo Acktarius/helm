@@ -257,7 +257,7 @@ function main() {
       }
       const ratio = contrastRatio(fg, bg);
       const pass = ratio >= floor;
-      results.push({ themeName, label, ratio, floor, pass });
+      results.push({ themeName, label, ratio, floor, pass, gated: true });
       if (!pass) {
         failures.push(
           `  [${themeName}] ${label}: ${ratio.toFixed(2)}:1 < required ${floor}:1 (--${fgRole} on --${bgRole})`,
@@ -276,6 +276,7 @@ function main() {
       ratio,
       floor: LARGE_OR_INDICATOR_FLOOR,
       pass: gated ? pass : true,
+      gated,
     });
     if (gated && !pass) {
       failures.push(
@@ -296,7 +297,17 @@ function main() {
     process.exitCode = 1;
     return;
   }
-  console.log(`\nAll ${results.length} contrast checks passed across ${Object.keys(themes).length} themes.`);
+
+  const gatedCount = results.filter((r) => r.gated).length;
+  const ungated = results.filter((r) => !r.gated);
+  const ungatedBelowFloor = ungated.filter((r) => r.ratio < r.floor).length;
+  const ungatedNote =
+    ungated.length > 0
+      ? ` (plus ${ungated.length} ungated pre-existing check${ungated.length === 1 ? "" : "s"} reported above, ${ungatedBelowFloor} below floor)`
+      : "";
+  console.log(
+    `\nAll ${gatedCount} gated contrast checks passed across ${Object.keys(themes).length} themes${ungatedNote}.`,
+  );
 }
 
 main();

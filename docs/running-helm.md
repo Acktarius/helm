@@ -90,6 +90,7 @@ These open a directory, do one thing, print, and exit.
 | `helm-cli drives` | Enumerate mount roots (`--kind`, `--require-network`, optional `--drives-fixture`) |
 | `helm-cli discover` | Browse LAN DNS-SD for SMB/SFTP (`--discovery-fixture`, optional `--drives-fixture`, `--timeout-ms`) |
 | `helm-cli connections` | Saved remotes: `list` / `save` / `delete` / `connect` (`--store`, passwords stay in keychain) |
+| `helm-cli settings [set <FIELD> <VALUE>]` | Show settings (bare) or set one field — `ui.theme` (`system\|dark\|light\|night-helm`) or `ui.first_run_seen` (`true\|false`) — against `settings.toml` (`--store`, default `data_dir()/settings.toml`); no desktop shell required (P2) |
 | `helm-cli find [--root PATH] [--name PATTERN] [--content NEEDLE]` | Recursive name (+ optional UTF-8 content) find; prints a bounded hit window |
 | `helm-cli view <PATH> [--mode text\|hex\|image\|auto] [--offset N] [--len N]` | Internal viewer window (alias `viewer`); text lines, hex rows, or image meta |
 | `helm-cli edit <PATH>` | Open a local file in the external editor (`VISUAL` then `EDITOR`; does not wait for exit) |
