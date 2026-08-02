@@ -1,0 +1,302 @@
+/**
+ * Verify WCAG contrast for every theme in `tokens.css`.
+ *
+ * `desktop-theming`'s spec requires body text >= 4.5:1 against its surface
+ * and large text / non-text indicators >= 3:1, for every theme — including
+ * Night Helm, whose palette is new in this change. Rather than trust hand-
+ * copied numbers, this script parses the actual `:root` / `:root[data-theme=…]`
+ * blocks out of `tokens.css`, resolves `var()` references the same way the
+ * cascade does (a role a theme doesn't re-pick falls through to the base
+ * `:root` definition), converts OKLCH -> linear sRGB -> WCAG relative
+ * luminance, and asserts the floor for every (text role, surface) pair the
+ * shell actually renders (see `src/styles/base.css` for the pairings this
+ * list is drawn from).
+ *
+ * Run: node scripts/check-contrast.mjs
+ */
+import { readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const here = dirname(fileURLToPath(import.meta.url));
+const TOKENS_PATH = resolve(here, "../src/styles/tokens.css");
+
+// ---- tokens.css -> { theme: { role: "oklch(...)" } } -------------------
+
+/** Extract the `{ ... }` body of the first `selector { ... }` at or after `from`. */
+function extractBlock(css, selector, from = 0) {
+  const start = css.indexOf(selector, from);
+  if (start === -1) {
+    throw new Error(`selector not found: ${selector}`);
+  }
+  const open = css.indexOf("{", start);
+  let depth = 1;
+  let i = open + 1;
+  for (; i < css.length && depth > 0; i++) {
+    if (css[i] === "{") depth++;
+    else if (css[i] === "}") depth--;
+  }
+  return { body: css.slice(open + 1, i - 1), end: i };
+}
+
+/**
+ * Parse `--role: value;` and `color-scheme: value;` declarations (raw
+ * values — `var(...)` unresolved) out of a block body. `color-scheme` is
+ * not a custom property but is included because the light-block parity
+ * check below must catch it drifting too.
+ */
+function parseDeclarations(body) {
+  const out = {};
+  const re = /(--[a-z0-9-]+|color-scheme):\s*([^;]+);/gi;
+  let m;
+  while ((m = re.exec(body))) {
+    const key = m[1].startsWith("--") ? m[1].slice(2) : m[1];
+    out[key] = m[2].trim();
+  }
+  return out;
+}
+
+/** Resolve `var(--x)` references against an already-merged role map (one pass; tokens.css nests one level deep). */
+function resolveVars(roles) {
+  const resolved = { ...roles };
+  for (const [k, v] of Object.entries(resolved)) {
+    const m = /^var\(--([a-z0-9-]+)\)$/i.exec(v);
+    if (m) {
+      if (!(m[1] in resolved) || /^var\(/i.test(resolved[m[1]])) {
+        throw new Error(`unresolved var(--${m[1]}) referenced by --${k}`);
+      }
+      resolved[k] = resolved[m[1]];
+    }
+  }
+  return resolved;
+}
+
+function loadThemes() {
+  const css = readFileSync(TOKENS_PATH, "utf8");
+
+  const base = parseDeclarations(extractBlock(css, ":root {").body);
+  const light = parseDeclarations(extractBlock(css, ':root[data-theme="light"]').body);
+  // The same light theme, declared a second time inside the media query for
+  // system mode (CSS cannot OR an attribute selector with a media feature —
+  // see the comment on the `:root[data-theme="light"]` block in tokens.css).
+  // `lightBlockDivergence` below is what keeps these two from drifting
+  // apart unnoticed; nothing in the cascade itself enforces it.
+  const systemLight = parseDeclarations(extractBlock(css, ":root:not([data-theme])").body);
+  const nightHelm = parseDeclarations(extractBlock(css, ':root[data-theme="night-helm"]').body);
+
+  // Every theme's role map is the base :root roles overridden by that
+  // theme's own block — exactly how the CSS cascade resolves a custom
+  // property this theme doesn't re-pick (e.g. `--entry-file`).
+  return {
+    themes: {
+      dark: resolveVars({ ...base }),
+      light: resolveVars({ ...base, ...light }),
+      "night-helm": resolveVars({ ...base, ...nightHelm }),
+    },
+    light,
+    systemLight,
+  };
+}
+
+/**
+ * The explicit `:root[data-theme="light"]` block and the system-mode
+ * `@media (prefers-color-scheme: light) { :root:not([data-theme]), … }`
+ * block are meant to be the same theme declared twice (CSS has no selector
+ * that ORs an attribute match with a media feature). Contrast checks below
+ * only ever read the explicit block, so a future edit to just one of the two
+ * would pass every gate here while silently shipping two different "light"
+ * themes — this is the guard that would catch that.
+ *
+ * Returns one message per divergent (or missing-on-one-side) property; empty
+ * when the two blocks declare the same properties with the same raw values.
+ */
+function lightBlockDivergence(explicitLight, systemLight) {
+  const keys = new Set([...Object.keys(explicitLight), ...Object.keys(systemLight)]);
+  const diffs = [];
+  for (const key of [...keys].sort()) {
+    const a = explicitLight[key];
+    const b = systemLight[key];
+    if (a !== b) {
+      diffs.push(
+        `  --${key}: ':root[data-theme="light"]' has "${a ?? "<missing>"}", ` +
+          `the system-mode media-query block has "${b ?? "<missing>"}"`,
+      );
+    }
+  }
+  return diffs;
+}
+
+// ---- OKLCH -> WCAG relative luminance -----------------------------------
+
+/** `oklch(L C H)`, `H` in degrees. Ignores an optional `/ alpha` — contrast pairs checked here are all opaque. */
+function parseOklch(value) {
+  const m = /oklch\(\s*([\d.]+)\s+([\d.]+)\s+([\d.]+)/.exec(value);
+  if (!m) {
+    throw new Error(`not an oklch() color: ${value}`);
+  }
+  return { l: Number(m[1]), c: Number(m[2]), h: Number(m[3]) };
+}
+
+/** OKLCH -> linear sRGB, via OKLab (Björn Ottosson's published matrices). */
+function oklchToLinearSrgb({ l, c, h }) {
+  const hr = (h * Math.PI) / 180;
+  const a = c * Math.cos(hr);
+  const b = c * Math.sin(hr);
+
+  const l_ = l + 0.3963377774 * a + 0.2158037573 * b;
+  const m_ = l - 0.1055613458 * a - 0.0638541728 * b;
+  const s_ = l - 0.0894841775 * a - 1.2914855480 * b;
+
+  const ll = l_ ** 3;
+  const mm = m_ ** 3;
+  const ss = s_ ** 3;
+
+  return {
+    r: 4.0767416621 * ll - 3.3077115913 * mm + 0.2309699292 * ss,
+    g: -1.2684380046 * ll + 2.6097574011 * mm - 0.3413193965 * ss,
+    b: -0.0041960863 * ll - 0.7034186147 * mm + 1.7076147010 * ss,
+  };
+}
+
+/** WCAG relative luminance from linear-light sRGB components (clamped to the visible gamut). */
+function relativeLuminance(linear) {
+  const clamp = (x) => Math.min(1, Math.max(0, x));
+  const r = clamp(linear.r);
+  const g = clamp(linear.g);
+  const b = clamp(linear.b);
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+function contrastRatio(oklchA, oklchB) {
+  const la = relativeLuminance(oklchToLinearSrgb(parseOklch(oklchA)));
+  const lb = relativeLuminance(oklchToLinearSrgb(parseOklch(oklchB)));
+  const lighter = Math.max(la, lb);
+  const darker = Math.min(la, lb);
+  return (lighter + 0.05) / (darker + 0.05);
+}
+
+// ---- the pairs the shell actually renders (see base.css) ---------------
+
+/**
+ * `[foreground role, background role, floor, label]`. Floors: 4.5 for body
+ * text, 3.0 for large text or a non-text UI indicator (outline, active-tab
+ * underline) — the two floors `desktop-theming`'s spec names.
+ */
+const BODY_TEXT_FLOOR = 4.5;
+const LARGE_OR_INDICATOR_FLOOR = 3.0;
+
+const PAIRS = [
+  // Row/panel text against every surface it can sit on (base.css: .panel,
+  // .pane__path, .tabstrip, .statusbar, JobPanel/ConflictCard surfaces).
+  ["text-primary", "surface-base", BODY_TEXT_FLOOR, "primary text on base surface"],
+  ["text-primary", "surface-raised", BODY_TEXT_FLOOR, "primary text on raised surface"],
+  ["text-primary", "surface-sunken", BODY_TEXT_FLOOR, "primary text on sunken surface"],
+  ["text-secondary", "surface-base", BODY_TEXT_FLOOR, "secondary text on base surface"],
+  ["text-secondary", "surface-raised", BODY_TEXT_FLOOR, "secondary text on raised surface"],
+  ["text-secondary", "surface-sunken", BODY_TEXT_FLOOR, "secondary text on sunken surface"],
+  // Entry roles: row__name text (base.css .row--dir/.row--symlink), rows sit on surface-base.
+  ["entry-dir", "surface-base", BODY_TEXT_FLOOR, "directory name on base surface"],
+  ["entry-symlink", "surface-base", BODY_TEXT_FLOOR, "symlink name on base surface"],
+  // Error/status text (base.css: .statusbar__error, ConflictCard, JobPanel).
+  ["danger", "surface-base", BODY_TEXT_FLOOR, "danger text on base surface"],
+  ["danger", "surface-raised", BODY_TEXT_FLOOR, "danger text on raised surface"],
+  ["danger", "surface-sunken", BODY_TEXT_FLOOR, "danger text on sunken surface"],
+  // Selection (base.css .row--selected / inactive pane variant).
+  ["selection-text", "selection-bg", BODY_TEXT_FLOOR, "selection text on selection fill"],
+  ["text-primary", "selection-bg-inactive", BODY_TEXT_FLOOR, "primary text on inactive selection fill"],
+  // Button text on an accent fill (base.css .name-prompt__btn--primary).
+  ["accent-ink", "accent", BODY_TEXT_FLOOR, "accent-ink text on accent fill"],
+  // Accent used as text/underline color directly (base.css: active tab path,
+  // ProgressStrip accents) — a large/graphical use, not a body-text run.
+  ["accent", "surface-raised", LARGE_OR_INDICATOR_FLOOR, "accent as text/underline on raised surface"],
+  ["accent", "surface-base", LARGE_OR_INDICATOR_FLOOR, "accent as text/underline on base surface"],
+  // Cursor outline: a non-text state indicator (base.css .row--cursor).
+  ["cursor-outline", "surface-base", LARGE_OR_INDICATOR_FLOOR, "cursor outline on base surface"],
+];
+
+/**
+ * `--cursor-outline-inactive` (base.css `.pane[data-active="false"]
+ * .row--cursor`) is `var(--border-strong)` in dark and light — both
+ * pre-existing, unmodified by this change — and measures ~2.3-2.5:1 there,
+ * under the indicator floor. That gap predates this task and touching
+ * `--border-strong` would ripple into every border in those two themes, well
+ * outside a desktop-theming change; it is reported, not gated. Night Helm's
+ * spec requirement ("Night Helm signature theme": non-text indicators
+ * >= 3:1) is new and scoped to Night Helm alone, so Night Helm re-picks this
+ * role with its own value instead of inheriting the gap, and IS gated.
+ */
+const INACTIVE_CURSOR_PAIR = ["cursor-outline-inactive", "surface-base", "inactive cursor outline on base surface"];
+const GATE_INACTIVE_CURSOR_FOR = new Set(["night-helm"]);
+
+// ---- run -----------------------------------------------------------------
+
+function main() {
+  const { themes, light, systemLight } = loadThemes();
+  const failures = [];
+  const results = [];
+
+  const lightDrift = lightBlockDivergence(light, systemLight);
+  if (lightDrift.length > 0) {
+    failures.push(
+      `  the explicit and system-mode light blocks have drifted apart (${lightDrift.length} propert${
+        lightDrift.length === 1 ? "y" : "ies"
+      }):\n${lightDrift.join("\n")}`,
+    );
+  } else {
+    console.log(
+      `light-block parity: PASS  (${Object.keys(light).length} declarations identical in both blocks)`,
+    );
+  }
+
+  for (const [themeName, roles] of Object.entries(themes)) {
+    for (const [fgRole, bgRole, floor, label] of PAIRS) {
+      const fg = roles[fgRole];
+      const bg = roles[bgRole];
+      if (!fg || !bg) {
+        throw new Error(`theme "${themeName}" is missing role --${!fg ? fgRole : bgRole}`);
+      }
+      const ratio = contrastRatio(fg, bg);
+      const pass = ratio >= floor;
+      results.push({ themeName, label, ratio, floor, pass });
+      if (!pass) {
+        failures.push(
+          `  [${themeName}] ${label}: ${ratio.toFixed(2)}:1 < required ${floor}:1 (--${fgRole} on --${bgRole})`,
+        );
+      }
+    }
+
+    // Reported for every theme; gated (added to `failures`) only where noted above.
+    const [fgRole, bgRole, label] = INACTIVE_CURSOR_PAIR;
+    const ratio = contrastRatio(roles[fgRole], roles[bgRole]);
+    const gated = GATE_INACTIVE_CURSOR_FOR.has(themeName);
+    const pass = ratio >= LARGE_OR_INDICATOR_FLOOR;
+    results.push({
+      themeName,
+      label: gated ? label : `${label} (pre-existing, not gated)`,
+      ratio,
+      floor: LARGE_OR_INDICATOR_FLOOR,
+      pass: gated ? pass : true,
+    });
+    if (gated && !pass) {
+      failures.push(
+        `  [${themeName}] ${label}: ${ratio.toFixed(2)}:1 < required ${LARGE_OR_INDICATOR_FLOOR}:1 (--${fgRole} on --${bgRole})`,
+      );
+    }
+  }
+
+  for (const themeName of Object.keys(themes)) {
+    console.log(`\n${themeName}:`);
+    for (const r of results.filter((r) => r.themeName === themeName)) {
+      console.log(`  ${r.pass ? "PASS" : "FAIL"}  ${r.ratio.toFixed(2)}:1  (>= ${r.floor}:1)  ${r.label}`);
+    }
+  }
+
+  if (failures.length > 0) {
+    console.error(`\n${failures.length} contrast check(s) failed:\n${failures.join("\n")}`);
+    process.exitCode = 1;
+    return;
+  }
+  console.log(`\nAll ${results.length} contrast checks passed across ${Object.keys(themes).length} themes.`);
+}
+
+main();

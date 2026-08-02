@@ -30,6 +30,7 @@ import { ConflictCard } from "./queue/ConflictCard";
 import { JobPanel } from "./queue/JobPanel";
 import { ProgressStrip } from "./queue/ProgressStrip";
 import { createQueueStore } from "./queue/store";
+import { applyTheme } from "./theme";
 import type { PaneSnapshot, QueryResult, WorkspaceSnapshot } from "./generated/api";
 import "./styles/tokens.css";
 import "./styles/base.css";
@@ -43,6 +44,30 @@ async function loadWorkspace(): Promise<WorkspaceSnapshot> {
     throw new Error(`expected a Workspace result, got ${Object.keys(result)[0]}`);
   }
   return result.Workspace;
+}
+
+/**
+ * Read the persisted theme and set `data-theme` on `<html>`.
+ *
+ * Used both at boot (before first render, so no frame paints in the wrong
+ * theme) and after `ui.theme_cycle` executes (so the live shell re-applies
+ * without a restart). A settings query failure must not block either path —
+ * it leaves the attribute as it was (system, on first boot) and lets the
+ * rest of the shell surface its own errors.
+ */
+async function loadAndApplyTheme(): Promise<void> {
+  try {
+    const result: QueryResult = await query("Settings");
+    if ("Settings" in result) {
+      applyTheme(result.Settings.ui.theme);
+    } else {
+      // The bridge answered a different query than the one asked (see
+      // loadWorkspace above) — logged, not thrown: boot must not block on it.
+      console.error(`expected a Settings result, got ${Object.keys(result)[0]}`);
+    }
+  } catch (err) {
+    console.error("could not load settings for theming", err);
+  }
 }
 
 /**
@@ -169,6 +194,11 @@ function App() {
         } else {
           // Path, tabs, file ops, pane switch: snapshot must catch up.
           void refetch();
+        }
+        // theme_cycle wrote the next theme to the settings store (core owns
+        // the cycle order) — the shell only knows to re-read and re-apply.
+        if (outcome.id === "ui.theme_cycle") {
+          void loadAndApplyTheme();
         }
         break;
       case "needsName":
@@ -343,17 +373,23 @@ if (!root) {
   throw new Error("#root is missing from index.html");
 }
 
-render(
-  () => (
-    <ErrorBoundary
-      fallback={(err: unknown) => (
-        <pre class="error">
-          {err instanceof Error ? `${err.name}: ${err.message}` : String(err)}
-        </pre>
-      )}
-    >
-      <App />
-    </ErrorBoundary>
-  ),
-  root,
-);
+// Settings load — and `data-theme` is set — before the first `render()` call,
+// per "the shell applies the persisted theme before first render": mounting
+// first and applying the attribute after would paint one frame in whatever
+// theme the OS default happens to be.
+void loadAndApplyTheme().then(() => {
+  render(
+    () => (
+      <ErrorBoundary
+        fallback={(err: unknown) => (
+          <pre class="error">
+            {err instanceof Error ? `${err.name}: ${err.message}` : String(err)}
+          </pre>
+        )}
+      >
+        <App />
+      </ErrorBoundary>
+    ),
+    root,
+  );
+});

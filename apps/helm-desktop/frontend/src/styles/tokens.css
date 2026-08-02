@@ -123,9 +123,54 @@
  * blue, a deepened amber so accent text keeps ≥4.5:1 on the light surface,
  * and a filled blue selection with white text. Chroma goes toward the
  * brand's blue, not toward warmth-by-default.
+ *
+ * Defined twice on purpose. `data-theme` is how an explicit choice
+ * (`ui.theme = "light"`) wins regardless of what the OS reports — that has
+ * to be a plain selector, unconditional on `prefers-color-scheme`. System
+ * mode (attribute absent, or `"system"`) has no explicit theme to key off,
+ * so it stays driven by the media query below, which the frontend does not
+ * otherwise touch. Same values, two triggers; keep them in sync.
  */
+:root[data-theme="light"] {
+  --surface-base: oklch(0.975 0.004 255);
+  --surface-raised: oklch(0.995 0.002 255);
+  --surface-sunken: oklch(0.945 0.005 255);
+  --surface-hover: oklch(0.935 0.005 255);
+
+  --border-subtle: oklch(0.885 0.006 255);
+  --border-strong: oklch(0.72 0.01 255);
+
+  --text-primary: oklch(0.26 0.012 255);
+  --text-secondary: oklch(0.465 0.015 255);
+  --text-inverse: oklch(0.98 0.003 255);
+
+  --entry-dir: oklch(0.475 0.12 260);
+  --entry-symlink: oklch(0.49 0.085 195);
+
+  --cursor-outline: oklch(0.6 0.14 60);
+  --selection-bg: oklch(0.49 0.11 264);
+  --selection-bg-inactive: oklch(0.895 0.02 264);
+  --selection-text: oklch(0.98 0.004 255);
+
+  --accent: oklch(0.46 0.11 60);
+  --accent-hover: oklch(0.5 0.11 60);
+  --accent-ink: oklch(0.985 0.005 90);
+  --focus-ring: oklch(0.46 0.11 60 / 0.35);
+  --danger: oklch(0.49 0.17 25);
+
+  --scrollbar-thumb: oklch(0.78 0.007 255);
+  --scrollbar-thumb-hover: oklch(0.66 0.01 255);
+
+  color-scheme: light;
+}
+
+/* System mode only: no `data-theme`, or `data-theme="system"` explicitly.
+   An element carrying `data-theme="dark"` (or "night-helm") must NOT be
+   re-picked here even when the OS reports light — that is what "explicit
+   theme beats the media query" means. */
 @media (prefers-color-scheme: light) {
-  :root {
+  :root:not([data-theme]),
+  :root[data-theme="system"] {
     --surface-base: oklch(0.975 0.004 255);
     --surface-raised: oklch(0.995 0.002 255);
     --surface-sunken: oklch(0.945 0.005 255);
@@ -157,4 +202,62 @@
 
     color-scheme: light;
   }
+}
+
+/**
+ * Night Helm — the signature theme (approved mockup variant A, see
+ * `design/signature-theme/build.mjs`). Deep navy surfaces (hue 258, the same
+ * blue family as the neutral themes' whisper of chroma, turned up) with the
+ * brass accent pushed slightly warmer (hue 85 vs. the neutral themes' 80) so
+ * it reads distinctly against the navy. `--entry-file`, `--entry-hidden`,
+ * and `--row-hover` are not re-picked here — they are `var()` references
+ * onto roles this block does define, and the custom-property cascade
+ * resolves them within this scope automatically (same pattern the base
+ * `:root` block and the light theme rely on).
+ *
+ * `--cursor-outline-inactive` IS re-picked here, unlike dark/light (which
+ * both leave it as `var(--border-strong)`): at `--border-strong`'s
+ * lightness the inactive-pane cursor outline measures ~2.5:1 against
+ * `--surface-base` in every theme (checked below with `scripts/check-
+ * contrast.mjs`, including dark/light, which already ship that ratio) —
+ * under this theme's own ≥3:1 indicator floor. Dark/light's existing ratio
+ * is pre-existing and out of this change's scope; Night Helm gets its own
+ * lighter value instead of inheriting the gap.
+ *
+ * Contrast verified by `scripts/check-contrast.mjs` (body text ≥4.5:1 on its
+ * surface; large text / non-text indicators ≥3:1) and by a screenshot of the
+ * running shell (task 5.3).
+ */
+:root[data-theme="night-helm"] {
+  --surface-base: oklch(0.225 0.042 258);
+  --surface-raised: oklch(0.265 0.048 258);
+  --surface-sunken: oklch(0.185 0.036 258);
+  --surface-hover: oklch(0.305 0.052 258);
+
+  --border-subtle: oklch(0.34 0.05 258);
+  --border-strong: oklch(0.47 0.055 258);
+
+  --text-primary: oklch(0.935 0.012 258);
+  --text-secondary: oklch(0.72 0.03 258);
+  --text-inverse: oklch(0.19 0.03 258);
+
+  --entry-dir: oklch(0.81 0.1 232);
+  --entry-symlink: oklch(0.82 0.09 190);
+
+  --cursor-outline: oklch(0.87 0.12 88);
+  --cursor-outline-inactive: oklch(0.53 0.05 258);
+  --selection-bg: oklch(0.5 0.11 262);
+  --selection-bg-inactive: oklch(0.36 0.05 260);
+  --selection-text: oklch(0.97 0.008 258);
+
+  --accent: oklch(0.81 0.125 85);
+  --accent-hover: oklch(0.85 0.125 85);
+  --accent-ink: oklch(0.21 0.03 85);
+  --focus-ring: oklch(0.81 0.125 85 / 0.4);
+  --danger: oklch(0.72 0.16 25);
+
+  --scrollbar-thumb: oklch(0.41 0.05 258);
+  --scrollbar-thumb-hover: oklch(0.51 0.052 258);
+
+  color-scheme: dark;
 }

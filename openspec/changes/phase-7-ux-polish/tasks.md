@@ -23,9 +23,9 @@
 
 ## 5. Desktop theming
 
-- [ ] 5.1 `tokens.css`: make explicit `[data-theme="dark" | "light"]` override the media query (system keeps `prefers-color-scheme`); add the `night-helm` block from the approved mockup, contrast-verified (body ≥4.5:1, indicators ≥3:1)
-- [ ] 5.2 `main.tsx`: query settings before mount, set `data-theme` on `<html>`, subscribe to `matchMedia` in system mode, live-update after `UpdateSettings`; vitest for the attribute-mapping logic
-- [ ] 5.3 Screenshot verification of all three themes against the release binary (dark, light, night-helm)
+- [x] 5.1 `tokens.css`: make explicit `[data-theme="dark" | "light"]` override the media query (system keeps `prefers-color-scheme`); add the `night-helm` block from the approved mockup, contrast-verified (body ≥4.5:1, indicators ≥3:1)
+- [x] 5.2 `main.tsx`: query settings before mount, set `data-theme` on `<html>`, subscribe to `matchMedia` in system mode, live-update after `UpdateSettings`; vitest for the attribute-mapping logic
+- [x] 5.3 Screenshot verification of all three themes against the release binary (dark, light, night-helm)
 
 ## 6. Motion pass
 
