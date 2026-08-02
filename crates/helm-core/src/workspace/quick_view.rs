@@ -273,6 +273,87 @@ mod tests {
         assert_eq!(window_b.lines[0].text, content_b.trim_end());
     }
 
+    /// Cursor mutation through the registry must refresh QV without a
+    /// manual `sync_quick_view` — the production hook under test.
+    #[test]
+    fn dispatching_cursor_down_while_quick_view_on_refreshes_preview() {
+        use crate::workspace::commands::build_registry;
+        use serde_json::json;
+
+        let content_a = "alpha-live-sync\n";
+        let content_b = "bravo-live-sync\n";
+        let vfs = FakeVfs::builder()
+            .dir("/")
+            .file_with_content("/a.txt", content_a)
+            .file_with_content("/b.txt", content_b)
+            .build();
+        let mut ws = workspace(vfs, "/", "/");
+        set_cursor_named(&mut ws, "a.txt");
+        let registry = build_registry().expect("registry");
+
+        registry
+            .dispatch(&mut ws, "view.quick_toggle", json!(null))
+            .expect("view.quick_toggle on");
+        let window_a = ws.query_quick_view_text_window(0, 5).expect("qv a");
+        assert_eq!(window_a.lines[0].text, content_a.trim_end());
+        assert_eq!(ws.quick_view_session().expect("qv").path(), &vp("/a.txt"));
+
+        // No manual sync — cursor.down must hook sync_quick_view itself.
+        registry
+            .dispatch(&mut ws, "cursor.down", json!(null))
+            .expect("cursor.down");
+
+        assert!(ws.quick_view_enabled());
+        assert_eq!(
+            ws.quick_view_session().expect("qv after down").path(),
+            &vp("/b.txt")
+        );
+        let window_b = ws.query_quick_view_text_window(0, 5).expect("qv b");
+        assert_eq!(window_b.lines[0].text, content_b.trim_end());
+    }
+
+    /// With QV disabled, cursor moves must not open a preview session.
+    #[test]
+    fn dispatching_cursor_down_while_quick_view_off_leaves_no_session() {
+        use crate::workspace::commands::build_registry;
+        use serde_json::json;
+
+        let content_a = "stay-off-a\n";
+        let content_b = "stay-off-b\n";
+        let vfs = FakeVfs::builder()
+            .dir("/")
+            .file_with_content("/a.txt", content_a)
+            .file_with_content("/b.txt", content_b)
+            .build();
+        let mut ws = workspace(vfs, "/", "/");
+        set_cursor_named(&mut ws, "a.txt");
+        let registry = build_registry().expect("registry");
+
+        registry
+            .dispatch(&mut ws, "view.quick_toggle", json!(null))
+            .expect("qv on");
+        assert!(ws.quick_view_session().is_some());
+        registry
+            .dispatch(&mut ws, "view.quick_toggle", json!(null))
+            .expect("qv off");
+        assert!(!ws.quick_view_enabled());
+        assert!(ws.quick_view_session().is_none());
+
+        registry
+            .dispatch(&mut ws, "cursor.down", json!(null))
+            .expect("cursor.down while off");
+
+        assert!(!ws.quick_view_enabled());
+        assert!(
+            ws.quick_view_session().is_none(),
+            "cursor move with QV off must not open a preview"
+        );
+        let err = ws
+            .query_quick_view_text_window(0, 1)
+            .expect_err("no qv session");
+        assert!(matches!(err, CoreError::NoViewerSession));
+    }
+
     #[test]
     fn quick_view_and_f3_viewer_are_independent() {
         let qv_body = "quick-view-file\n";

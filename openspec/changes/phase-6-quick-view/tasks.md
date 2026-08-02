@@ -5,8 +5,8 @@
 
 ## 2. Keymap + wiring
 
-- [ ] 2.1 Bind `Ctrl+Q` → `view.quick_toggle` in default keymap; update snapshots / resolve tests
-- [ ] 2.2 Hook cursor mutation paths to `sync_quick_view` while enabled; integration tests
+- [x] 2.1 Bind `Ctrl+Q` → `view.quick_toggle` in default keymap; update snapshots / resolve tests
+- [x] 2.2 Hook cursor mutation paths to `sync_quick_view` while enabled; integration tests
 
 ## 3. helm-cli product loop
 

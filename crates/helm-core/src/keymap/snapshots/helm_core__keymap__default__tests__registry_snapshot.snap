@@ -1,6 +1,5 @@
 ---
 source: crates/helm-core/src/keymap/default.rs
-assertion_line: 307
 expression: rendered
 ---
 [
@@ -1122,7 +1121,9 @@ expression: rendered
       "title": "NoArgs",
       "type": "null"
     },
-    "bindings": []
+    "bindings": [
+      "Ctrl+Q"
+    ]
   },
   {
     "id": "view.set_mode",

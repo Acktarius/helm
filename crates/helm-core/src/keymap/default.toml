@@ -215,6 +215,9 @@ command = "select.all"
 # `F3` opens the internal viewer (`view.open`). Distinct from `Ctrl+F3`
 # (`view.sort` by name) above.
 #
+# `Ctrl+Q` toggles quick view on the inactive pane (`view.quick_toggle`) —
+# Total Commander muscle memory.
+#
 # `F8` and `Delete` bind to `file.trash` (recoverable). To a Total Commander
 # user they mean *delete to the recycle bin* — recoverable, reflexive, pressed
 # without looking. Permanent delete is `Shift+Delete` → `file.delete_permanent`
@@ -228,6 +231,10 @@ command = "select.all"
 [[binding]]
 chord = "F3"
 command = "view.open"
+
+[[binding]]
+chord = "Ctrl+Q"
+command = "view.quick_toggle"
 
 [[binding]]
 chord = "F5"

@@ -339,6 +339,17 @@ mod tests {
         );
     }
 
+    /// keymap spec: Ctrl+Q resolves to view.quick_toggle (Phase 6 quick view).
+    #[test]
+    fn ctrl_q_resolves_to_view_quick_toggle() {
+        let keymap = default_keymap().expect("load");
+        assert_eq!(
+            command_id(&resolve_one(&keymap, "Ctrl+Q")),
+            "view.quick_toggle",
+            "Ctrl+Q must bind view.quick_toggle"
+        );
+    }
+
     /// keymap spec: Alt+F7 resolves to find.start (Phase 6 find-files).
     #[test]
     fn alt_f7_resolves_to_find_start() {
