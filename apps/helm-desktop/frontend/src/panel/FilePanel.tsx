@@ -67,6 +67,41 @@ function roleClass(row: Row): string {
   return "row--file";
 }
 
+/**
+ * The row's leading glyph: folder, link arrow, or file, matching the order
+ * `roleClass` decides (a symlinked directory gets the arrow, not the
+ * folder). Colour comes from the same role tokens as the name, via
+ * `currentColor`, so a selected row recolours its icon with its text.
+ */
+function EntryIcon(props: { row: Row }) {
+  return (
+    <svg
+      class="row__icon"
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.3"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+      aria-hidden="true"
+    >
+      {props.row.is_symlink ? (
+        <>
+          <path d="M9.5 3.5 12.5 6.5 9.5 9.5" />
+          <path d="M12.5 6.5H8a4 4 0 0 0-4 4v2" />
+        </>
+      ) : props.row.is_dir ? (
+        <path d="M2 5.2v6.2a1.1 1.1 0 0 0 1.1 1.1h9.8a1.1 1.1 0 0 0 1.1-1.1V6a1.1 1.1 0 0 0-1.1-1.1H8L6.6 3.5H3.1A1.1 1.1 0 0 0 2 4.6Z" />
+      ) : (
+        <>
+          <path d="M4.2 1.8h4.4l3.2 3.2v8.2a1 1 0 0 1-1 1H5.2a1 1 0 0 1-1-1V2.8a1 1 0 0 1 1-1Z" />
+          <path d="M8.6 1.8V5h3.2" />
+        </>
+      )}
+    </svg>
+  );
+}
+
 export interface FilePanelProps {
   /** Which tab's rows to show — opaque, per ADR-0010. */
   tab: number;
@@ -181,6 +216,7 @@ export function FilePanel(props: FilePanelProps) {
                   }}
                   style={{ height: `${ROW_HEIGHT}px` }}
                 >
+                  <EntryIcon row={entry.row} />
                   <span class="row__name">{entry.row.name}</span>
                   <span class="row__size">{formatSize(entry.row)}</span>
                 </div>

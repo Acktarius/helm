@@ -1,19 +1,30 @@
 /**
  * Design tokens.
  *
- * Structure, not polish. `MVP-PLAN.md` warns that retrofitting theming is
- * misery, so every colour, space and size the UI uses is named here from the
- * first commit — even though the actual palette is provisional and the
- * finished light/dark themes are 2B-ii.
- *
- * The rule that makes this worth having: **no component may hard-code a
- * colour, a spacing value, or a font size.** A component that reaches past
+ * `MVP-PLAN.md` warns that retrofitting theming is misery, so every colour,
+ * space and size the UI uses is named here — no component may hard-code a
+ * colour, a spacing value, or a font size. A component that reaches past
  * these tokens is the thing that makes theming a rewrite later.
  *
  * Colours are named by ROLE, never by appearance. `--surface-raised`, not
- * `--grey-800`: a role survives a theme flip, a shade does not — the token
- * called "grey" that has to become light in light mode is how theming
- * systems rot.
+ * `--grey-800`: a role survives a theme flip, a shade does not.
+ *
+ * # The palette
+ *
+ * Dark is the default theme. Helm is a cockpit tool: a power user scans
+ * dense listings for hours, often at a desk in the evening, and the
+ * category's reference points (editors, terminals, command launchers) are
+ * dark for the same reason. The light theme is a first-class theme, not an
+ * inversion — its roles are re-picked, not computed.
+ *
+ * All colours are OKLCH. Neutrals carry a whisper of chroma toward the
+ * blue of the entry/selection hues so the greys sit in the same room as
+ * the accent colours instead of reading as generic "dark mode grey".
+ *
+ * The accent is amber (the ship's-wheel brass of the provisional palette,
+ * kept as Helm's identity); directories are sky blue, symlinks teal. The
+ * selection fill is a mid blue in both themes, light enough that
+ * `selection-text` stays ≥4.5:1 against it.
  */
 
 :root {
@@ -33,6 +44,7 @@
      first frame. */
   --font-ui: system-ui, -apple-system, "Segoe UI", Roboto, Ubuntu, sans-serif;
   --font-mono: ui-monospace, "Cascadia Code", "Source Code Pro", Menlo, monospace;
+  --text-xs: 0.75rem;
   --text-sm: 0.8125rem;
   --text-base: 0.875rem;
   --text-lg: 1rem;
@@ -44,67 +56,105 @@
      make scrolling depend on layout timing. */
   --row-height: 22px;
   --row-padding-x: var(--space-2);
+  --row-icon: 14px;
+
+  /* ---- radii ----
+     Chrome rounds, data stays square-ish: rows and tabs get small radii,
+     controls a step more. Nothing here is a pill. */
+  --radius-sm: 4px;
+  --radius-md: 6px;
 
   /* ---- colour roles: dark is the default surface ---- */
-  --surface-base: #1b1d1e;
-  --surface-raised: #232628;
-  --surface-sunken: #151718;
-  --border-subtle: #32373a;
-  --border-strong: #4a5155;
+  --surface-base: oklch(0.21 0.008 255);
+  --surface-raised: oklch(0.245 0.009 255);
+  --surface-sunken: oklch(0.175 0.007 255);
+  --surface-hover: oklch(0.28 0.01 255);
 
-  --text-primary: #e6e9ea;
-  --text-secondary: #9aa4a9;
-  --text-inverse: #14171a;
+  --border-subtle: oklch(0.31 0.01 255);
+  --border-strong: oklch(0.44 0.012 255);
+
+  --text-primary: oklch(0.93 0.005 255);
+  --text-secondary: oklch(0.7 0.012 255);
+  --text-inverse: oklch(0.17 0.01 255);
 
   /* Semantic entry roles, so the panel never asks "what colour is a
      directory" — it asks for the directory role and the theme answers. */
-  --entry-dir: #7fb3ff;
+  --entry-dir: oklch(0.79 0.095 242);
   --entry-file: var(--text-primary);
-  --entry-symlink: #6fd3c7;
+  --entry-symlink: oklch(0.8 0.085 190);
   --entry-hidden: var(--text-secondary);
 
   /* Cursor and selection are different things and must never collapse into
      one colour: Total Commander users select many rows and move a cursor
      independently, and a UI that renders both the same makes the selection
-     unreadable. */
-  --cursor-outline: #ffd080;
-  --selection-bg: #3d6aab;
-  --selection-text: #ffffff;
+     unreadable. The inactive pane dims both, so the eye lands on the pane
+     the keyboard is driving. */
+  --cursor-outline: oklch(0.86 0.12 85);
+  --cursor-outline-inactive: var(--border-strong);
+  --selection-bg: oklch(0.45 0.09 264);
+  --selection-bg-inactive: oklch(0.335 0.03 264);
+  --selection-text: oklch(0.97 0.005 255);
+  --row-hover: var(--surface-hover);
 
-  --accent: #ffb454;
-  --danger: #ff6b6b;
+  --accent: oklch(0.8 0.13 80);
+  --accent-hover: oklch(0.84 0.13 80);
+  --accent-ink: oklch(0.21 0.03 80);
+  --focus-ring: oklch(0.8 0.13 80 / 0.4);
+  --danger: oklch(0.72 0.16 25);
+
+  --scrollbar-thumb: oklch(0.38 0.01 255);
+  --scrollbar-thumb-hover: oklch(0.48 0.012 255);
 
   /* ---- motion ----
      Near-zero by default. Scrolling a 100k-row list is the performance
-     budget; an animation on a row is a frame the budget cannot spare. */
+     budget; an animation on a row is a frame the budget cannot spare.
+     Motion lives on chrome (tabs, buttons, strips), never on `.row`. */
   --motion-fast: 80ms;
+  --motion-med: 160ms;
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+
+  color-scheme: dark;
 }
 
 /**
- * Light mode is declared, not implemented.
+ * Light theme.
  *
- * Only the roles are overridden, and only enough to prove the indirection
- * works end to end — if a component hard-coded a colour, this block would
- * fail to change it and the omission would be visible immediately rather
- * than in 2B-ii.
+ * Same roles, re-picked values: off-white surfaces tinted toward the same
+ * blue, a deepened amber so accent text keeps ≥4.5:1 on the light surface,
+ * and a filled blue selection with white text. Chroma goes toward the
+ * brand's blue, not toward warmth-by-default.
  */
 @media (prefers-color-scheme: light) {
   :root {
-    --surface-base: #fbfbfa;
-    --surface-raised: #ffffff;
-    --surface-sunken: #efefed;
-    --border-subtle: #dcdcd8;
-    --border-strong: #b4b4ae;
+    --surface-base: oklch(0.975 0.004 255);
+    --surface-raised: oklch(0.995 0.002 255);
+    --surface-sunken: oklch(0.945 0.005 255);
+    --surface-hover: oklch(0.935 0.005 255);
 
-    --text-primary: #1a1c1d;
-    --text-secondary: #5c6469;
-    --text-inverse: #ffffff;
+    --border-subtle: oklch(0.885 0.006 255);
+    --border-strong: oklch(0.72 0.01 255);
 
-    --entry-dir: #1c5fbe;
-    --entry-symlink: #0f7d73;
+    --text-primary: oklch(0.26 0.012 255);
+    --text-secondary: oklch(0.465 0.015 255);
+    --text-inverse: oklch(0.98 0.003 255);
 
-    --cursor-outline: #c45f00;
-    --selection-bg: #9ec0ef;
-    --selection-text: #1a1c1d;
+    --entry-dir: oklch(0.475 0.12 260);
+    --entry-symlink: oklch(0.49 0.085 195);
+
+    --cursor-outline: oklch(0.6 0.14 60);
+    --selection-bg: oklch(0.49 0.11 264);
+    --selection-bg-inactive: oklch(0.895 0.02 264);
+    --selection-text: oklch(0.98 0.004 255);
+
+    --accent: oklch(0.46 0.11 60);
+    --accent-hover: oklch(0.5 0.11 60);
+    --accent-ink: oklch(0.985 0.005 90);
+    --focus-ring: oklch(0.46 0.11 60 / 0.35);
+    --danger: oklch(0.49 0.17 25);
+
+    --scrollbar-thumb: oklch(0.78 0.007 255);
+    --scrollbar-thumb-hover: oklch(0.66 0.01 255);
+
+    color-scheme: light;
   }
 }
