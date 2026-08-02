@@ -108,9 +108,21 @@
   /* ---- motion ----
      Near-zero by default. Scrolling a 100k-row list is the performance
      budget; an animation on a row is a frame the budget cannot spare.
-     Motion lives on chrome (tabs, buttons, strips), never on `.row`. */
+     Motion lives on chrome (tabs, buttons, strips, overlays), never on
+     `.row` or anything inside the virtualized window — `scripts/
+     check-row-motion.mjs` (wired into `npm test`) enforces that
+     structurally, not just as a comment. Every chrome transition/animation
+     stays at or under `--motion-slow` (200ms) with `--ease-out`; reach for
+     a token here rather than a literal duration, so "slower for an
+     entrance" never quietly drifts past the ceiling. The two infinite
+     busy-indicators (`streaming-pulse`, `progress-strip-indeterminate`)
+     are the one deliberate exception to the 200ms figure — they signal
+     ongoing work rather than a state transition, and a 200ms *loop* would
+     read as a strobe, not a pulse. All motion (loops included) degrades to
+     instant under `prefers-reduced-motion`. */
   --motion-fast: 80ms;
   --motion-med: 160ms;
+  --motion-slow: 200ms;
   --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
 
   color-scheme: dark;

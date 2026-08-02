@@ -314,6 +314,26 @@ body {
   }
 }
 
+/* Shared chrome-entrance signature: fade + a small rise. Both properties are
+   compositor-only (no layout/paint invalidation), used by every overlay/
+   panel that mounts rather than always being present (`.empty-state`,
+   `.conflict-card`, `.name-prompt`, `.job-panel`). The keyframe's end state
+   (opacity 1, no transform) is deliberately identical to each target's
+   unanimated rest style: `animation-fill-mode` defaults to `none`, so once
+   the animation completes the element's computed style reverts to that
+   rest style anyway — matching the keyframe end means there is no visible
+   snap on that handoff, with or without `prefers-reduced-motion`. */
+@keyframes chrome-entrance {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
 /* ---- shared empty-state pattern (icon + one-line title + one-line hint) ----
    D7: one CSS class trio reused by five call sites (file-panel empty
    directory, workspace load failure, the ErrorBoundary fallback, no-active-
@@ -326,8 +346,10 @@ body {
    (`.panel`, `.pane`, `.app`'s grid row via stretch); it is a no-op where the
    parent is not a flex/grid container (e.g. the root ErrorBoundary
    fallback), which simply sizes to its content there.
-   Static by design — no `transition`/`animation` here; the empty-state
-   entrance is the motion pass's call, not this task's. */
+   The entrance animation (opacity + transform, composited) plays whenever
+   one of the five call sites mounts this markup — every site swaps it in
+   via `<Show>`/`fallback`, so "mounts" and "becomes visible" are the same
+   event and there is no separate trigger to wire. */
 .empty-state {
   display: flex;
   flex-direction: column;
@@ -339,6 +361,7 @@ body {
   padding: var(--space-6);
   text-align: center;
   color: var(--text-secondary);
+  animation: chrome-entrance var(--motion-slow) var(--ease-out);
 }
 
 .empty-state__icon {
@@ -456,8 +479,23 @@ body {
   height: 100%;
   border-radius: 999px;
   background: var(--accent);
+  /* Determinate progress updates land as discrete `width` changes (each
+     `ListWindow`/`Jobs` poll), not a continuous stream — without this the
+     bar jumps between values instead of visibly advancing. `width` is not
+     compositor-only, but this element sits in the always-on queue strip,
+     never on the scroll path, so the layout cost is not on a hot frame. */
+  transition: width var(--motion-med) var(--ease-out);
 }
 
+/* Under `prefers-reduced-motion`, the global reset below forces this to a
+   single ~0ms iteration; that does *not* strand the bar at the 100%
+   keyframe's `translateX(350%)` (fully off the track — the indicator would
+   read as gone rather than reduced). `animation-fill-mode` is left at its
+   default `none`, so once that one iteration ends the element's transform
+   reverts to the value it would have with no animation at all — `none`,
+   i.e. resting at the left edge of the track, inside it and visible.
+   Verified against the WAAPI's `fill: 'none'` semantics (same model CSS
+   animations use), not assumed. */
 .progress-strip__bar--indeterminate {
   width: 40%;
   animation: progress-strip-indeterminate 1.2s ease-in-out infinite;
@@ -518,12 +556,25 @@ body {
 
 /* ---- job panel ---- */
 
+/* Expand-only entrance: `JobPanel` renders `<Show when={props.open}>` around
+   the whole `<aside>`, so the panel is *unmounted* on close, not just
+   hidden — a pure-CSS animation cannot play on an element that is no
+   longer in the DOM to receive it. Keeping the panel mounted and driving
+   open/close from a class instead (so both halves animate) was the other
+   option; it was passed over here because it turns close into a second
+   piece of state to get right — the collapsed panel's buttons would stay
+   focusable/tabbable unless something also manages `inert`/`aria-hidden`
+   and unwinds it exactly when the collapse transition ends, which is real
+   surface area for a keyboard-first app to regress focus order on for a
+   chrome-only motion pass. So: collapse stays instant (the unmount), and
+   only the expand half animates. */
 .job-panel {
   border-top: 1px solid var(--border-subtle);
   background: var(--surface-sunken);
   max-height: 14rem;
   overflow: auto;
   padding: var(--space-2) var(--space-3);
+  animation: chrome-entrance var(--motion-slow) var(--ease-out);
 }
 
 .job-panel__badge {
@@ -616,6 +667,10 @@ body {
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
+  /* Mounts fresh via `<Show when={props.job} keyed>` for every new parked
+     job, so a plain mount-time entrance (no separate open/close state to
+     track) is all this needs. */
+  animation: chrome-entrance var(--motion-slow) var(--ease-out);
 }
 
 .conflict-card__header {
@@ -666,6 +721,9 @@ body {
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
+  /* Mounts via `<Show when={namePromptId()}>` in main.tsx — same mount-time
+     entrance as `.conflict-card`, no separate open/close state. */
+  animation: chrome-entrance var(--motion-slow) var(--ease-out);
 }
 
 .name-prompt__header {

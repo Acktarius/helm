@@ -84,9 +84,51 @@ jobs:
           npm ci
           npm run build
 
-      - name: Frontend tests
+      # Three separate steps rather than `npm test` (vitest && check:contrast
+      # && check:row-motion): a single chained step means a red vitest run
+      # short-circuits the `&&` and the two structural CSS gates never
+      # execute — so they'd sit unenforced in CI for as long as vitest was
+      # red, with no signal that they even stopped running. Each check gets
+      # its own step (still individually runnable locally via its own `npm
+      # run` script) with `continue-on-error: true`, so one failing does not
+      # stop the others from running and reporting; the gate step below then
+      # fails the job if any of the three did, and names every one that did
+      # — not just the first — so a red run always shows the full picture.
+      - name: Frontend unit tests (vitest)
+        id: vitest
         working-directory: apps/helm-desktop/frontend
-        run: npm test
+        continue-on-error: true
+        run: npx vitest run
+
+      - name: Frontend contrast check
+        id: contrast
+        working-directory: apps/helm-desktop/frontend
+        continue-on-error: true
+        run: npm run check:contrast
+
+      - name: Frontend row-motion check
+        id: row-motion
+        working-directory: apps/helm-desktop/frontend
+        continue-on-error: true
+        run: npm run check:row-motion
+
+      - name: Frontend checks gate
+        if: always()
+        run: |
+          status=0
+          if [ "${{ steps.vitest.outcome }}" != "success" ]; then
+            echo "::error::Frontend unit tests (vitest) failed"
+            status=1
+          fi
+          if [ "${{ steps.contrast.outcome }}" != "success" ]; then
+            echo "::error::Frontend contrast check failed"
+            status=1
+          fi
+          if [ "${{ steps.row-motion.outcome }}" != "success" ]; then
+            echo "::error::Frontend row-motion check failed"
+            status=1
+          fi
+          exit $status
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable

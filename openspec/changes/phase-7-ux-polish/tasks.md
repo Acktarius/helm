@@ -29,8 +29,8 @@
 
 ## 6. Motion pass
 
-- [ ] 6.1 Chrome transitions ≤200ms ease-out: tab strip, queue strip expand/collapse, conflict card + name-prompt entrance, progress-bar width, empty-state entrance; restate the zero-row-motion rule in `tokens.css`
-- [ ] 6.2 `prefers-reduced-motion` coverage for every animation; grep-verify no `transition`/`animation` targets `.row`; run `HELM_UI_AUTORUN=1` acceptance and compare frame percentiles
+- [x] 6.1 Chrome transitions ≤200ms ease-out: tab strip, queue strip expand/collapse, conflict card + name-prompt entrance, progress-bar width, empty-state entrance; restate the zero-row-motion rule in `tokens.css` — queue-strip *collapse* is instant (element unmounts); see finding F25
+- [x] 6.2 `prefers-reduced-motion` coverage for every animation; grep-verify no `transition`/`animation` targets `.row`; run `HELM_UI_AUTORUN=1` acceptance and compare frame percentiles
 
 ## 7. Empty states
 

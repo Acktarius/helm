@@ -13,9 +13,10 @@
     "build": "tsc --noEmit && vite build",
     "dev": "vite",
     "typecheck": "npm run generate:api && tsc --noEmit",
-    "test": "vitest run && npm run check:contrast",
+    "test": "vitest run && npm run check:contrast && npm run check:row-motion",
     "test:watch": "vitest",
-    "check:contrast": "node scripts/check-contrast.mjs"
+    "check:contrast": "node scripts/check-contrast.mjs",
+    "check:row-motion": "node scripts/check-row-motion.mjs"
   },
   "dependencies": {
     "@tauri-apps/api": "^2",
