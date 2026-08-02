@@ -608,7 +608,7 @@ query window right
 ```
 
 Product loop (until archive):
-`openspec/changes/phase-6-quick-view/scripts/e2e-quick-view.sh`
+`openspec/changes/archive/2026-08-02-phase-6-quick-view/scripts/e2e-quick-view.sh`
 (`forge e2e run`).
 
 Status: **shipped** (quick-view overlay + Ctrl+Q + `query quick-view` +

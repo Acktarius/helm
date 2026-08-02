@@ -3,7 +3,7 @@
 # Offline (local disk only). Asserts domain preview / listing content, not mere exit 0.
 set -euo pipefail
 
-REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)"
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../../.." && pwd)"
 cd "$REPO_ROOT"
 test -f Cargo.toml
 

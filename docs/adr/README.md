@@ -46,3 +46,4 @@ Canonical index of ADRs for this project. See [decisions.md](../decisions.md) fo
 | 0040 | Connection manager: TOML under data_dir; secrets stay keychain; CLI/core before UI | Accepted | 2026-08-02 |
 | 0041 | Find session is a virtual listing; chunked content; no global index | Accepted | 2026-08-02 |
 | 0042 | Streaming ViewerSession; no full-file load; re-open/skip; VFS-generic | Accepted | 2026-08-02 |
+| 0043 | Quick view is a second ViewerSession overlay; listings preserved | Accepted | 2026-08-02 |

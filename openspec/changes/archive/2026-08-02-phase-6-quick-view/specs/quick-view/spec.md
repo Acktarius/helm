@@ -1,0 +1,61 @@
+## ADDED Requirements
+
+### Requirement: Quick view toggles an inactive-pane preview overlay
+The system SHALL support a quick-view mode that, when enabled, maintains a
+dedicated `ViewerSession` (same streaming contract as the internal viewer)
+for the file currently under the active-pane cursor. Enabling or disabling
+MUST NOT destroy either pane's listing session. When disabled, the quick-view
+session MUST be cleared so inactive-pane presentation returns to the normal
+listing.
+
+#### Scenario: Toggle on opens preview for cursor file
+- **WHEN** `view.quick_toggle` enables quick view while the active cursor is
+  on a readable regular file
+- **THEN** a quick-view session is active for that path and a quick-view
+  window query returns content for that file
+
+#### Scenario: Toggle off clears preview and keeps listings
+- **WHEN** quick view is disabled after being enabled
+- **THEN** quick-view queries report no preview session and both panes still
+  answer listing window queries for their open directories
+
+#### Scenario: Directory under cursor leaves mode on without preview file
+- **WHEN** quick view is enabled and the active cursor is on a directory
+- **THEN** quick view remains enabled and there is no successful file preview
+  session for that cursor target
+
+### Requirement: Quick view tracks the active cursor live
+The system SHALL refresh the quick-view `ViewerSession` to the new path when,
+while quick view is enabled, the active-pane cursor moves to another readable
+file, so the inactive-pane preview stays live.
+
+#### Scenario: Cursor move updates preview
+- **WHEN** quick view is on and the active cursor moves from file A to file B
+- **THEN** a subsequent quick-view window query reflects file B's content
+
+### Requirement: F3 viewer and quick view are independent
+The system SHALL keep the F3 internal viewer session (`view.open` /
+`view.close`) and the quick-view session independently owned. Closing or
+opening one MUST NOT implicitly clear or require the other.
+
+#### Scenario: F3 open while quick view on
+- **WHEN** quick view is enabled and `view.open` opens a path
+- **THEN** both the F3 viewer session and the quick-view session may be
+  active, and closing the F3 viewer leaves quick view enabled
+
+### Requirement: helm-cli proves quick view end-to-end
+`helm-cli` SHALL expose workspace `exec view.quick_toggle` and a quick-view
+query path (e.g. `query quick-view`) that prints or returns a bounded preview
+window. A fixture-backed e2e script MUST prove toggle on, live cursor sync,
+and toggle off with listings still queryable.
+
+#### Scenario: CLI toggle and preview
+- **WHEN** a workspace script enables quick view on a text fixture under the
+  cursor
+- **THEN** the quick-view query output includes expected file content
+
+#### Scenario: CLI live sync and restore
+- **WHEN** the script moves the cursor to a second file then disables quick
+  view
+- **THEN** the preview reflected the second file while enabled, and after
+  disable the inactive pane listing remains queryable

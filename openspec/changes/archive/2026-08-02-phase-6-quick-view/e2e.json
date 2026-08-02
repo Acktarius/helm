@@ -10,7 +10,7 @@
     },
     {
       "name": "cli-quick-view-loop",
-      "cmd": "bash openspec/changes/phase-6-quick-view/scripts/e2e-quick-view.sh",
+      "cmd": "bash openspec/changes/archive/2026-08-02-phase-6-quick-view/scripts/e2e-quick-view.sh",
       "expect": "QUICK_VIEW_E2E_OK",
       "timeoutMs": 600000
     }

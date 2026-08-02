@@ -1,5 +1,8 @@
-## ADDED Requirements
+# quick-view Specification
 
+## Purpose
+TBD - created by archiving change phase-6-quick-view. Update Purpose after archive.
+## Requirements
 ### Requirement: Quick view toggles an inactive-pane preview overlay
 The system SHALL support a quick-view mode that, when enabled, maintains a
 dedicated `ViewerSession` (same streaming contract as the internal viewer)
@@ -25,18 +28,18 @@ listing.
   session for that cursor target
 
 ### Requirement: Quick view tracks the active cursor live
-While quick view is enabled, changing the active-pane cursor to another
-readable file MUST refresh the quick-view `ViewerSession` to that path so the
-inactive-pane preview stays live.
+The system SHALL refresh the quick-view `ViewerSession` to the new path when,
+while quick view is enabled, the active-pane cursor moves to another readable
+file, so the inactive-pane preview stays live.
 
 #### Scenario: Cursor move updates preview
 - **WHEN** quick view is on and the active cursor moves from file A to file B
 - **THEN** a subsequent quick-view window query reflects file B's content
 
 ### Requirement: F3 viewer and quick view are independent
-The F3 internal viewer session (`view.open` / `view.close`) and the
-quick-view session MUST be independently owned. Closing or opening one MUST
-NOT implicitly clear or require the other.
+The system SHALL keep the F3 internal viewer session (`view.open` /
+`view.close`) and the quick-view session independently owned. Closing or
+opening one MUST NOT implicitly clear or require the other.
 
 #### Scenario: F3 open while quick view on
 - **WHEN** quick view is enabled and `view.open` opens a path
@@ -59,3 +62,4 @@ and toggle off with listings still queryable.
   view
 - **THEN** the preview reflected the second file while enabled, and after
   disable the inactive pane listing remains queryable
+

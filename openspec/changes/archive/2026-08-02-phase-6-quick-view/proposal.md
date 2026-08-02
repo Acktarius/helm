@@ -45,3 +45,10 @@ QV into the F3 session field.
 - **Downstream:** frontends later render inactive pane from
   `quick_view_enabled` + QV window query; P2 done via `helm-cli`.
 - **Deps:** none new — reuse ViewerSession I/O.
+
+## Decision record
+
+This change is recorded as ADR-0043
+(`docs/adr/0043-quick-view-overlay-session.md`) — quick view is a second
+optional ViewerSession overlay beside F3; listings preserved; live sync on
+cursor/nav/find; Ctrl+Q + helm-cli product loop.

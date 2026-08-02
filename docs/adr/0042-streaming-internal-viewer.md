@@ -41,9 +41,9 @@ be overloaded.
 - **Commands:** `view.open` / `view.close` / `view.set_mode` / `view.goto`;
   default binding `F3` → `view.open` (distinct from `Ctrl+F3` → `view.sort`).
   `view.open` omits path → active-pane cursor file; omits mode → Auto.
-- **Ship CLI/core now; defer UI chrome / Ctrl+Q** (desktop/TUI viewer pane,
-  quick-view inactive pane). P2 path: `helm-cli view` (alias `viewer`) +
-  workspace `exec view.*` / `query view`.
+- **Ship CLI/core now; defer UI chrome** (desktop/TUI viewer pane). Ctrl+Q
+  quick view landed later as ADR-0043 (separate overlay session). P2 path:
+  `helm-cli view` (alias `viewer`) + workspace `exec view.*` / `query view`.
 
 ## Alternatives considered
 
@@ -70,8 +70,8 @@ be overloaded.
 - Lossy UTF-8 may mislabel legacy encodings until a detector lands.
 
 ### Neutral
-- Ctrl+Q quick view, full image decode/resize polish, and syntect themes
-  remain out of scope for this ADR.
+- Full image decode/resize polish and syntect themes remain out of scope
+  for this ADR. Ctrl+Q quick view is ADR-0043.
 - Desktop/TUI viewer UI remains a follow-up.
 
 ## References
