@@ -40,3 +40,7 @@ materialize-then-shell, separate size-without-toggle command (`view.dir_size`).
   keymap), `helm-cli` (+ tests/e2e), docs / MVP-PLAN Phase 6.
 - **Downstream:** frontends later dispatch `shell.open_terminal` / F9; P2 via CLI.
 - **Deps:** none new — `std::process::Command` behind the platform port.
+
+## Decision record
+
+- ADR: [`docs/adr/0046-terminal-launcher-platform-port.md`](../../../../docs/adr/0046-terminal-launcher-platform-port.md)

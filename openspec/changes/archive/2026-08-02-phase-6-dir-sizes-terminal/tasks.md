@@ -21,5 +21,5 @@
 
 ## 5. Docs + Phase 6 exit
 
-- [ ] 5.1 Document F9 / `shell.open_terminal` / `HELM_TERMINAL` and Space dir-size e2e in `docs/running-helm.md`
-- [ ] 5.2 Mark MVP-PLAN Phase 6 slices 6a–6f **shipped** and update Phase 6 exit for headless completeness
+- [x] 5.1 Document F9 / `shell.open_terminal` / `HELM_TERMINAL` and Space dir-size e2e in `docs/running-helm.md`
+- [x] 5.2 Mark MVP-PLAN Phase 6 slices 6a–6f **shipped** and update Phase 6 exit for headless completeness

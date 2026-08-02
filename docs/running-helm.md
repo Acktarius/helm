@@ -662,6 +662,35 @@ Product loop (until archive):
 Status: **shipped** (EditorLauncher + `file.edit` + F4 + `helm-cli edit` +
 fixture e2e). No internal editor; structured editor config deferred to Phase 7.
 
+### Directory sizes + open terminal (Phase 6 slice 6f — CLI/core)
+
+**Space / `select.toggle_size`:** toggles selection like Insert, and when the
+cursor is on a **directory**, starts an asynchronous size walk. The size lands
+in the listing cache and shows up on the next `query window` (or UI refresh).
+Navigating away cancels an in-flight walk so a slow tree cannot hostage the pane.
+
+**F9 / `shell.open_terminal`:** opens a **platform terminal** whose working
+directory is the active pane path. Resolution: **`HELM_TERMINAL`** when set,
+else a platform default (e.g. `x-terminal-emulator` on Linux). Paths must map
+through `to_os_path` — remotes/archives are refused with an action hint.
+CI/product-loop sets `HELM_TERMINAL` to a stub that records cwd.
+
+```bash
+export HELM_TERMINAL=/path/to/stub-or-terminal
+helm-cli terminal /some/local/dir
+helm-cli keymap resolve 'F9'              # → shell.open_terminal
+# workspace:
+#   exec select.toggle_size
+#   query window left
+#   exec shell.open_terminal
+```
+
+Product loop:
+`openspec/changes/archive/2026-08-02-phase-6-dir-sizes-terminal/scripts/e2e-dir-sizes-terminal.sh`
+(`forge e2e run`).
+
+Status: **shipped** (TerminalLauncher + F9 + Space dir-size + CLI e2e).
+
 ### Multi-rename (Phase 6 slice 6e — CLI/core)
 
 Total Commander–style **batch rename** on the **chosen paths** (selection, or
@@ -939,11 +968,11 @@ Total Commander keymap and are snapshot-guarded in CI (ADR-0009).
 | `tab.new` / `tab.close` | `Ctrl+T` / `Ctrl+W` | Closing the last tab in a column is refused |
 | `tab.next` / `tab.prev` | `Ctrl+Tab` / `Ctrl+Shift+Tab` | Wraps |
 | `select.toggle` | `Insert` | Toggle, then advance |
-| `select.toggle_size` | `Space` | Toggle; on a directory also computes its size |
+| `select.toggle_size` | `Space` | Toggle; on a directory also computes its size (async; cached on the listing; cancel on navigate) |
 | `select.pattern` / `_deselect` | `Num +` / `Num -` | `{"pattern":"*.txt"}` |
 | `select.invert` | `Num *` | |
 | `select.all` | `Ctrl+A` | |
-| `file.copy` / `file.move` | `F5` / `F6` | Submit the chosen paths to the other pane, as a job |
+| `shell.open_terminal` | `F9` | Open a platform terminal with cwd = active pane path (local OS only); override with `HELM_TERMINAL` || `file.copy` / `file.move` | `F5` / `F6` | Submit the chosen paths to the other pane, as a job |
 | `file.pack` | `Alt+F5` | `{"name":"…"}`; pack chosen paths into a new archive in the other pane (`.zip` / `.tar` / `.tar.gz` / `.tgz`) |
 | `file.rename` | `Shift+F6` | `{"name":"…"}`; renames the cursor entry in place |
 | `file.mkdir` | `F7` | `{"name":"…"}` |
