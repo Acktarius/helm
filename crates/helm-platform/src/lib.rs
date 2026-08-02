@@ -6,6 +6,7 @@
 //! - [`drives`] — drive / mount enumeration (`DriveCache`, `DriveProbe`, …)
 //! - [`trash`] — OS trash / recycle-bin port (`Trash`, `OsTrash`, `FakeTrash`)
 //! - [`editor`] — external editor launch port (`EditorLauncher`, `OsEditorLauncher`, …)
+//! - [`terminal`] — external terminal launch port (`TerminalLauncher`, `OsTerminalLauncher`, …)
 //! - [`credentials`] — OS keychain port (`CredentialStore`, `OsKeychain`, …)
 //! - [`discovery`] — LAN DNS-SD browse (`DiscoveryProbe`, `FakeDiscovery`, …)
 //! - [`paths`] — Helm data-directory resolution
@@ -34,6 +35,19 @@
 //! Production injects [`editor::OsEditorLauncher`]; tests inject
 //! [`editor::FakeEditor`]. Resolve the program via [`editor::resolve_editor_program`]
 //! (`VISUAL` then `EDITOR`).
+//!
+//! # Consuming the terminal port
+//!
+//! ```ignore
+//! use helm_platform::terminal::{
+//!     FakeTerminal, OsTerminalLauncher, TerminalLauncher, TerminalError,
+//!     resolve_terminal_program, default_terminal_program,
+//! };
+//! ```
+//!
+//! Production injects [`terminal::OsTerminalLauncher`]; tests inject
+//! [`terminal::FakeTerminal`]. Resolve the program via
+//! [`terminal::resolve_terminal_program`] (`HELM_TERMINAL`, then platform default).
 //!
 //! # Consuming the credential port
 //!
@@ -68,6 +82,7 @@ pub mod discovery;
 pub mod drives;
 pub mod editor;
 pub mod paths;
+pub mod terminal;
 pub mod trash;
 
 /// Errors from platform (OS) integration.

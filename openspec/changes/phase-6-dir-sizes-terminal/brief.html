@@ -1,0 +1,78 @@
+<!-- forge-brief-specs-hash:09164e91922fc247 -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Phase 6f — Dir sizes + open terminal</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 42rem; margin: 2rem auto; padding: 0 1rem; line-height: 1.45; }
+    h1 { font-size: 1.4rem; }
+    h2 { font-size: 1.1rem; margin-top: 1.6rem; }
+    code { background: #f4f4f4; padding: 0.1em 0.35em; border-radius: 3px; }
+    ul { padding-left: 1.2rem; }
+  </style>
+</head>
+<body>
+  <h1>Phase 6f — Directory sizes &amp; open terminal</h1>
+
+  <h2>TL;DR</h2>
+  <p>
+    Space already computes folder sizes in the background and caches them on the
+    listing; this slice proves that end-to-end through the CLI and documents it
+    as Phase 6f. New: press <code>F9</code> (or run a CLI command) to open a
+    real OS terminal in the current pane’s local folder — remotes/archives are
+    refused with a clear error.
+  </p>
+
+  <h2>What you'll get</h2>
+  <ul>
+    <li>Space on a folder still toggles selection and fills in the recursive size when ready (cancellable if you navigate away).</li>
+    <li><code>F9</code> / <code>shell.open_terminal</code> opens a platform terminal with cwd = pane directory (local only).</li>
+    <li><code>helm-cli</code> can drive both paths; Phase 6 marked complete in the MVP plan.</li>
+  </ul>
+
+  <h2>How it works</h2>
+  <p>
+    Dir size reuses the existing background walk and listing-row cache.
+    Open-terminal mirrors the external-editor pattern: resolve
+    <code>HELM_TERMINAL</code> (or a platform default), map the pane path to an
+    OS path, spawn detached via an injectable launcher.
+  </p>
+  <pre class="mermaid">
+flowchart LR
+  Space["Space / select.toggle_size"] --> Walk["Async dir walk"]
+  Walk --> Row["Listing row size"]
+  F9["F9 / shell.open_terminal"] --> Map["to_os_path"]
+  Map -->|local| Spawn["TerminalLauncher spawn"]
+  Map -->|remote/archive| Err["Typed refuse"]
+  </pre>
+
+  <h2>What changes for you</h2>
+  <ul>
+    <li>New binding: <code>F9</code> → open terminal here.</li>
+    <li>New CLI: <code>helm-cli terminal &lt;dir&gt;</code>; set <code>HELM_TERMINAL</code> to override the program.</li>
+    <li>Space behavior unchanged for operators; now covered by the Phase 6 product loop.</li>
+  </ul>
+
+  <h2>Risks and open questions</h2>
+  <ul>
+    <li>CI uses a stub terminal via <code>HELM_TERMINAL</code> — production depends on a real emulator being available or configured.</li>
+    <li>Spawn uses process cwd only (no emulator-specific <code>--working-directory</code> flags).</li>
+  </ul>
+
+  <h2>Out of scope</h2>
+  <ul>
+    <li>Embedded terminal panel; remote “materialize then shell.”</li>
+    <li>Separate size-without-toggle command; desktop/TUI chrome polish.</li>
+  </ul>
+
+  <h2>Work overview</h2>
+  <ul>
+    <li>Platform launcher + resolve (2 tasks)</li>
+    <li>Core command + keymap (2)</li>
+    <li>Dir-size CLI proof (2)</li>
+    <li>CLI terminal + e2e (3)</li>
+    <li>Docs + Phase 6 exit (2)</li>
+  </ul>
+</body>
+</html>

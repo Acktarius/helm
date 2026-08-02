@@ -1,0 +1,18 @@
+{
+  "change": "phase-6-dir-sizes-terminal",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "core-dir-size-terminal-unit",
+      "cmd": "cargo test -p helm-platform -- terminal -- --nocapture 2>&1 | tee /tmp/e2e-6f-plat.txt; cargo test -p helm-core -- toggle_size -- --nocapture 2>&1 | tee /tmp/e2e-6f-size.txt; cargo test -p helm-core -- open_terminal -- --nocapture 2>&1 | tee /tmp/e2e-6f-term.txt; rg -q 'test result: ok' /tmp/e2e-6f-plat.txt && rg -q 'test result: ok' /tmp/e2e-6f-size.txt && rg -q 'test result: ok' /tmp/e2e-6f-term.txt && ! rg -q 'FAILED' /tmp/e2e-6f-plat.txt && ! rg -q 'FAILED' /tmp/e2e-6f-size.txt && ! rg -q 'FAILED' /tmp/e2e-6f-term.txt && echo DIRSIZE_TERM_CORE_OK",
+      "expect": "DIRSIZE_TERM_CORE_OK",
+      "timeoutMs": 300000
+    },
+    {
+      "name": "cli-dir-sizes-terminal-loop",
+      "cmd": "bash openspec/changes/phase-6-dir-sizes-terminal/scripts/e2e-dir-sizes-terminal.sh",
+      "expect": "DIR_SIZES_TERMINAL_E2E_OK",
+      "timeoutMs": 600000
+    }
+  ]
+}
