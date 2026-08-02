@@ -15,7 +15,8 @@ mod workspace;
 
 pub use clock::{Clock, SystemClock};
 pub use command::{
-    phase2a_commands, Category, CommandId, CommandMeta, CursorToArgs, HotlistTargetArgs, JobIdArgs,
+    phase2a_commands, Category, CommandId, CommandMeta, ConnectionsConnectArgs,
+    ConnectionsDeleteArgs, ConnectionsSaveArgs, CursorToArgs, HotlistTargetArgs, JobIdArgs,
     LocationsConnectArgs, LocationsDisconnectArgs, LocationsDiscoverArgs, LocationsListArgs,
     LocationsOpenArgs, NoArgs, PageArgs, PaneArgs, PaneSide, PatternArgs, Registry, SortArgs,
 };
@@ -36,8 +37,9 @@ pub use locations::{
 };
 pub use session::{DirectorySizeHandle, ListingSession, ListingUpdated};
 pub use workspace::{
-    commands::build_registry, DiscoverServicesResult, EventBus, EventSubscription, History,
-    Hotlist, HotlistEntry, PaneColumn, Tab, TabId, TaggedEvent, Workspace, WorkspaceEvent,
+    commands::build_registry, AutoReconnectOptions, AutoReconnectReport, DiscoverServicesResult,
+    EventBus, EventSubscription, History, Hotlist, HotlistEntry, PaneColumn, Tab, TabId,
+    TaggedEvent, Workspace, WorkspaceEvent,
 };
 
 #[cfg(test)]

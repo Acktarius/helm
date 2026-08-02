@@ -47,7 +47,8 @@
 //! inside that popup rather than via its own top-level chord.
 
 use super::args::{
-    CursorToArgs, HotlistTargetArgs, JobIdArgs, LocationsConnectArgs, LocationsDisconnectArgs,
+    ConnectionsConnectArgs, ConnectionsDeleteArgs, ConnectionsSaveArgs, CursorToArgs,
+    HotlistTargetArgs, JobIdArgs, LocationsConnectArgs, LocationsDisconnectArgs,
     LocationsDiscoverArgs, LocationsListArgs, LocationsOpenArgs, NameArgs, NoArgs, PageArgs,
     PaneArgs, PatternArgs, SortArgs,
 };
@@ -395,6 +396,31 @@ pub fn phase2a_commands() -> Vec<CommandMeta> {
             Category::Navigation,
             None,
         ),
+        // --- Saved connections (Phase 5 connection manager) -------------
+        CommandMeta::new::<NoArgs>(
+            CommandId::new("connections.list"),
+            "List Saved Connections",
+            Category::Navigation,
+            None,
+        ),
+        CommandMeta::new::<ConnectionsSaveArgs>(
+            CommandId::new("connections.save"),
+            "Save Connection",
+            Category::Navigation,
+            None,
+        ),
+        CommandMeta::new::<ConnectionsDeleteArgs>(
+            CommandId::new("connections.delete"),
+            "Delete Saved Connection",
+            Category::Navigation,
+            None,
+        ),
+        CommandMeta::new::<ConnectionsConnectArgs>(
+            CommandId::new("connections.connect"),
+            "Connect Saved Location",
+            Category::Navigation,
+            None,
+        ),
     ]
 }
 
@@ -456,6 +482,10 @@ mod tests {
             "locations.connect",
             "locations.disconnect",
             "locations.discover",
+            "connections.list",
+            "connections.save",
+            "connections.delete",
+            "connections.connect",
         ] {
             assert!(
                 ids.contains(expected),
@@ -781,6 +811,65 @@ mod tests {
         assert!(
             discover_rendered.contains("\"timeout_ms\""),
             "locations.discover schema must name timeout_ms, got {discover_rendered}"
+        );
+    }
+
+    /// Phase 5 connection manager: `connections.*` enumerable + fuzzy titles.
+    #[test]
+    fn connections_commands_are_enumerable_with_expected_schemas() {
+        let registry = build_registry();
+        let enumerated = registry.enumerate();
+
+        for id in [
+            "connections.list",
+            "connections.save",
+            "connections.delete",
+            "connections.connect",
+        ] {
+            assert!(
+                enumerated.iter().any(|m| m.id.as_str() == id),
+                "missing `{id}`"
+            );
+        }
+
+        let connect = enumerated
+            .iter()
+            .find(|m| m.id.as_str() == "connections.connect")
+            .expect("connections.connect");
+        assert_eq!(connect.category, Category::Navigation);
+        assert!(
+            connect.title.to_ascii_lowercase().contains("saved"),
+            "connect title should reference saved location, got {:?}",
+            connect.title
+        );
+        let connect_schema_json =
+            serde_json::to_string(&connect.args_schema).expect("schema serializes");
+        assert!(
+            !connect_schema_json.contains("\"password\""),
+            "connections.connect must not take a password, got {connect_schema_json}"
+        );
+
+        let ranked = registry.fuzzy_match("Connect Saved");
+        assert!(
+            ranked
+                .iter()
+                .any(|m| m.id.as_str() == "connections.connect"),
+            "fuzzy must find connections.connect for 'Connect Saved'"
+        );
+
+        let save = enumerated
+            .iter()
+            .find(|m| m.id.as_str() == "connections.save")
+            .expect("connections.save");
+        let save_schema =
+            schemars::gen::SchemaGenerator::default().into_root_schema_for::<ConnectionsSaveArgs>();
+        assert_eq!(save.args_schema, save_schema);
+        let save_rendered = serde_json::to_string(&save.args_schema).expect("schema serializes");
+        assert!(
+            save_rendered.contains("\"nickname\"")
+                && save_rendered.contains("\"host\"")
+                && !save_rendered.contains("\"password\""),
+            "connections.save must name nickname/host and omit password, got {save_rendered}"
         );
     }
 }

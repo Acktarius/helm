@@ -412,3 +412,55 @@ pub struct LocationsDiscoverArgs {
 fn default_discover_timeout_ms() -> u64 {
     2000
 }
+
+fn default_connection_kind() -> String {
+    "sftp".to_owned()
+}
+
+/// Persist a saved remote connection (`connections.save`). No password field —
+/// credentials stay in the OS keychain.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ConnectionsSaveArgs {
+    /// Unique nickname within the store.
+    pub nickname: String,
+    /// Hostname or IP.
+    pub host: String,
+    /// SSH username.
+    pub username: String,
+    /// TCP port (defaults to 22).
+    #[serde(default = "default_sftp_port")]
+    pub port: u16,
+    /// Connection kind wire form (MVP: `"sftp"`).
+    #[serde(default = "default_connection_kind")]
+    pub kind: String,
+    /// Optional remote start path after connect.
+    #[serde(default)]
+    pub remote_root: Option<String>,
+    /// When true, workspace open may attempt a best-effort reconnect.
+    #[serde(default)]
+    pub auto_reconnect: bool,
+}
+
+/// Nickname for `connections.delete`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ConnectionsDeleteArgs {
+    /// Saved connection nickname to remove.
+    pub nickname: String,
+}
+
+/// Connect by saved nickname (`connections.connect`). Password is never an
+/// argument — the workspace keychain resolves it (empty password path).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ConnectionsConnectArgs {
+    /// Saved connection nickname.
+    pub nickname: String,
+    /// Accept any server host key (fixture / e2e only; default false).
+    #[serde(default)]
+    pub insecure_accept_any_host_key: bool,
+    /// Learn an unknown host key into known_hosts (OpenSSH accept-new).
+    #[serde(default)]
+    pub accept_new_host_key: bool,
+    /// OpenSSH-format known_hosts path. Omitted → `~/.ssh/known_hosts`.
+    #[serde(default)]
+    pub known_hosts_path: Option<String>,
+}

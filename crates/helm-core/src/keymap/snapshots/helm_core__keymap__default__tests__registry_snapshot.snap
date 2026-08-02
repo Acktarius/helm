@@ -1,8 +1,129 @@
 ---
 source: crates/helm-core/src/keymap/default.rs
+assertion_line: 307
 expression: rendered
 ---
 [
+  {
+    "id": "connections.connect",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "Connect by saved nickname (`connections.connect`). Password is never an argument — the workspace keychain resolves it (empty password path).",
+      "properties": {
+        "accept_new_host_key": {
+          "default": false,
+          "description": "Learn an unknown host key into known_hosts (OpenSSH accept-new).",
+          "type": "boolean"
+        },
+        "insecure_accept_any_host_key": {
+          "default": false,
+          "description": "Accept any server host key (fixture / e2e only; default false).",
+          "type": "boolean"
+        },
+        "known_hosts_path": {
+          "default": null,
+          "description": "OpenSSH-format known_hosts path. Omitted → `~/.ssh/known_hosts`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "nickname": {
+          "description": "Saved connection nickname.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "nickname"
+      ],
+      "title": "ConnectionsConnectArgs",
+      "type": "object"
+    },
+    "bindings": []
+  },
+  {
+    "id": "connections.delete",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "Nickname for `connections.delete`.",
+      "properties": {
+        "nickname": {
+          "description": "Saved connection nickname to remove.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "nickname"
+      ],
+      "title": "ConnectionsDeleteArgs",
+      "type": "object"
+    },
+    "bindings": []
+  },
+  {
+    "id": "connections.list",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "Explicit \"this command takes no arguments\" marker — Task 3.1's required \"no-args representation\".\n\nA true unit struct: `serde` derives `Deserialize` for it as expecting JSON `null`, so a call carrying any other JSON value (an object, a string, …) fails to deserialize into `NoArgs` and is rejected as a typed [`crate::CoreError::InvalidArguments`] before a handler ever runs — the command-registry spec's \"a command registered as taking no arguments MUST reject a call carrying arguments\", satisfied without a hand-written check.",
+      "title": "NoArgs",
+      "type": "null"
+    },
+    "bindings": []
+  },
+  {
+    "id": "connections.save",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "Persist a saved remote connection (`connections.save`). No password field — credentials stay in the OS keychain.",
+      "properties": {
+        "auto_reconnect": {
+          "default": false,
+          "description": "When true, workspace open may attempt a best-effort reconnect.",
+          "type": "boolean"
+        },
+        "host": {
+          "description": "Hostname or IP.",
+          "type": "string"
+        },
+        "kind": {
+          "default": "sftp",
+          "description": "Connection kind wire form (MVP: `\"sftp\"`).",
+          "type": "string"
+        },
+        "nickname": {
+          "description": "Unique nickname within the store.",
+          "type": "string"
+        },
+        "port": {
+          "default": 22,
+          "description": "TCP port (defaults to 22).",
+          "format": "uint16",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "remote_root": {
+          "default": null,
+          "description": "Optional remote start path after connect.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "username": {
+          "description": "SSH username.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "host",
+        "nickname",
+        "username"
+      ],
+      "title": "ConnectionsSaveArgs",
+      "type": "object"
+    },
+    "bindings": []
+  },
   {
     "id": "cursor.down",
     "args_schema": {

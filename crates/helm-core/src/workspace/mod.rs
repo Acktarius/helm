@@ -31,6 +31,9 @@
 //!   `locations.disconnect` / `locations.discover`) fed by an injectable
 //!   [`helm_platform::drives::DriveCache`] plus in-process remote mounts and
 //!   an injectable [`helm_platform::discovery::DiscoveryProbe`].
+//! - [`connections`] — saved-connection TOML store wiring
+//!   (`connections.list` / `save` / `delete` / `connect`) and best-effort
+//!   [`Workspace::run_auto_reconnect`].
 //!
 //! # What this module deliberately does not implement
 //! - `panel.drive_menu` / `nav.history_list` — both surface a menu. Drive
@@ -39,6 +42,7 @@
 //!   that fails closed until a UI shell wires Alt+F1/F2 to those commands.
 //! - `palette.open` — the command palette itself is a frontend concern.
 
+mod connections;
 mod cursor;
 mod events;
 mod history;
@@ -52,6 +56,7 @@ mod tab;
 
 pub mod commands;
 
+pub use connections::{AutoReconnectOptions, AutoReconnectReport};
 pub use events::{EventBus, EventSubscription, TaggedEvent, WorkspaceEvent};
 pub use history::History;
 pub use hotlist::{Hotlist, HotlistEntry};
@@ -67,6 +72,7 @@ use helm_vfs::{MountTable, MountedProvider, VPath};
 
 use crate::clock::{Clock, SystemClock};
 use crate::command::PaneSide;
+use crate::connections::ConnectionStore;
 use crate::error::{CoreError, Result};
 use crate::locations::Location;
 use crate::session::ListingSession;
@@ -177,6 +183,9 @@ pub struct Workspace {
     /// Production uses [`helm_platform::discovery::MdnsDiscoveryProbe`];
     /// tests inject [`helm_platform::discovery::FakeDiscovery`].
     discovery: Arc<dyn helm_platform::discovery::DiscoveryProbe>,
+    /// Optional saved-connections TOML store (`connections.*`). `None` means
+    /// no persistence — list is empty; save/delete refuse with a typed error.
+    connection_store: Option<ConnectionStore>,
 }
 
 impl std::fmt::Debug for Workspace {
@@ -286,6 +295,7 @@ impl Workspace {
             remote_locations: HashMap::new(),
             credentials: Arc::new(helm_platform::credentials::OsKeychain),
             discovery: Arc::new(helm_platform::discovery::MdnsDiscoveryProbe::new()),
+            connection_store: None,
         })
     }
 

@@ -26,7 +26,9 @@
 //! Phase 3B adds `queue.resume_recovered` beside them (job-id arg, unbound).
 //! Phase 5 adds `locations.list` / `locations.open` /
 //! `locations.connect` / `locations.disconnect` / `locations.discover`
-//! (drive-menu + remote connect + LAN discovery product path).
+//! (drive-menu + remote connect + LAN discovery product path) and
+//! `connections.list` / `connections.save` / `connections.delete` /
+//! `connections.connect` (saved-connection manager).
 //!
 //! # Deliberately left unwired (fail closed)
 //! - `panel.drive_menu` — Alt+F1/F2 chord placeholder. Drive selection's
@@ -37,9 +39,9 @@
 //! - `nav.history_list` — surfaces a menu, a frontend concern.
 //! - `palette.open` — the command palette itself is a frontend concern.
 //!
-//! 30 + 8 file + 1 queue-control + 5 locations wired + 3 explicitly deferred
-//! above (`drive_menu` + `history_list` + `palette.open`) accounts for the
-//! catalog.
+//! 30 + 8 file + 1 queue-control + 5 locations + 4 connections wired + 3
+//! explicitly deferred above (`drive_menu` + `history_list` + `palette.open`)
+//! accounts for the catalog.
 //!
 //! # `view.sort`'s direction (Task 5.10 follow-up)
 //! [`crate::SortArgs::direction`] is `Option`-al: an explicit direction is
@@ -61,11 +63,14 @@
 use helm_vfs::{SftpConnectOptions, VPath, VfsName};
 
 use crate::command::{
-    phase2a_commands, CommandId, CursorToArgs, HotlistTargetArgs, JobIdArgs, LocationsConnectArgs,
+    phase2a_commands, CommandId, ConnectionsConnectArgs, ConnectionsDeleteArgs,
+    ConnectionsSaveArgs, CursorToArgs, HotlistTargetArgs, JobIdArgs, LocationsConnectArgs,
     LocationsDisconnectArgs, LocationsDiscoverArgs, LocationsListArgs, LocationsOpenArgs, NameArgs,
     NoArgs, PageArgs, PaneArgs, PatternArgs, Registry, SortArgs,
 };
+use crate::connections::{ConnectionKind, SavedConnection};
 use crate::error::{CoreError, Result};
+use crate::workspace::AutoReconnectOptions;
 
 use super::Workspace;
 
@@ -306,6 +311,44 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
         CommandId::new("locations.discover"),
         |ws, args: LocationsDiscoverArgs| {
             let _ = ws.discover_services(args.timeout_ms);
+            Ok(())
+        },
+    )?;
+
+    registry.attach_handler::<NoArgs, _>(CommandId::new("connections.list"), |ws, NoArgs| {
+        let _ = ws.list_saved_connections()?;
+        Ok(())
+    })?;
+    registry.attach_handler::<ConnectionsSaveArgs, _>(
+        CommandId::new("connections.save"),
+        |ws, args: ConnectionsSaveArgs| {
+            let kind = ConnectionKind::parse(&args.kind)?;
+            ws.save_connection(SavedConnection {
+                nickname: args.nickname,
+                kind,
+                host: args.host,
+                port: args.port,
+                username: args.username,
+                remote_root: args.remote_root,
+                auto_reconnect: args.auto_reconnect,
+            })
+        },
+    )?;
+    registry.attach_handler::<ConnectionsDeleteArgs, _>(
+        CommandId::new("connections.delete"),
+        |ws, args: ConnectionsDeleteArgs| ws.delete_connection(&args.nickname),
+    )?;
+    registry.attach_handler::<ConnectionsConnectArgs, _>(
+        CommandId::new("connections.connect"),
+        |ws, args: ConnectionsConnectArgs| {
+            let _id = ws.connect_saved(
+                &args.nickname,
+                &AutoReconnectOptions {
+                    insecure_accept_any_host_key: args.insecure_accept_any_host_key,
+                    accept_new_host_key: args.accept_new_host_key,
+                    known_hosts_path: args.known_hosts_path.map(std::path::PathBuf::from),
+                },
+            )?;
             Ok(())
         },
     )?;

@@ -9,11 +9,11 @@
 
 ## 2. Commands + workspace wiring
 
-- [ ] 2.1 Add `connections.list|save|delete|connect` args, catalog entries, and
+- [x] 2.1 Add `connections.list|save|delete|connect` args, catalog entries, and
       handlers; connect resolves nickname → existing SFTP connect path
-- [ ] 2.2 Wire injectable connection store on `Workspace`; implement
+- [x] 2.2 Wire injectable connection store on `Workspace`; implement
       auto-reconnect-on-open (best-effort) with opt-out
-- [ ] 2.3 Unit/integration tests with FakeCredentialStore + temp TOML (no
+- [x] 2.3 Unit/integration tests with FakeCredentialStore + temp TOML (no
       network)
 
 ## 3. helm-cli product loop
