@@ -354,6 +354,37 @@ mod tests {
         assert!(matches!(err, CoreError::NoViewerSession));
     }
 
+    /// Regression: `navigate_tab` (via `nav.parent`) clears the cursor but
+    /// must also sync quick-view so a stale file preview does not survive.
+    #[test]
+    fn nav_parent_while_quick_view_on_clears_stale_session() {
+        let vfs = FakeVfs::builder()
+            .dir("/")
+            .dir("/docs")
+            .file_with_content("/docs/notes.txt", "preview-me\n")
+            .build();
+        let mut ws = workspace(vfs, "/docs", "/");
+        set_cursor_named(&mut ws, "notes.txt");
+        ws.toggle_quick_view().expect("qv on");
+        assert!(ws.quick_view_enabled());
+        assert!(ws.quick_view_session().is_some());
+
+        ws.parent().expect("nav.parent");
+
+        assert!(
+            ws.quick_view_enabled(),
+            "parent must leave quick-view mode enabled"
+        );
+        assert!(
+            ws.quick_view_session().is_none(),
+            "parent must clear the stale quick-view session"
+        );
+        let err = ws
+            .query_quick_view_text_window(0, 1)
+            .expect_err("no qv session after parent");
+        assert!(matches!(err, CoreError::NoViewerSession));
+    }
+
     #[test]
     fn quick_view_and_f3_viewer_are_independent() {
         let qv_body = "quick-view-file\n";

@@ -101,6 +101,9 @@ impl Workspace {
             let tab = self.column(side).active();
             if let Some(id) = entry_id_named(tab.session(), &leaf) {
                 self.column_mut(side).active_mut().set_cursor(Some(id));
+                // Direct tab set_cursor bypasses land_cursor_at; sync QV here
+                // so a jump lands on a preview when quick-view is enabled.
+                self.sync_quick_view();
                 break;
             }
             if tab.session().is_complete() || std::time::Instant::now() >= deadline {

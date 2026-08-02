@@ -164,6 +164,9 @@ impl Workspace {
         // open-in-other-pane) funnels through this one function, so this is
         // the single place that needs to know about size jobs at all.
         self.size_jobs.remove(&tab_id);
+        // Navigation clears the tab cursor; refresh (or clear) the quick-view
+        // overlay so a prior file preview cannot outlive the cwd change.
+        self.sync_quick_view();
         Ok(())
     }
 
