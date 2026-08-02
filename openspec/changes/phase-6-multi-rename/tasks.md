@@ -22,5 +22,5 @@
 
 ## 5. Docs
 
-- [ ] 5.1 Document Ctrl+M / multi-rename commands / `helm-cli multi-rename` in `docs/running-helm.md`; MVP-PLAN Phase 6e notes
-- [ ] 5.2 Docs checked against implementation; e2e confirmation at verify
+- [x] 5.1 Document Ctrl+M / multi-rename commands / `helm-cli multi-rename` in `docs/running-helm.md`; MVP-PLAN Phase 6e notes
+- [x] 5.2 Docs checked against implementation; e2e confirmation at verify

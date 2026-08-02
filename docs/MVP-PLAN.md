@@ -224,10 +224,10 @@ The remaining daily-driver TC features, all VFS-generic so they work on archives
 - **Slice 6b — F3 internal viewer** (**shipped at CLI/core** — ADR-0042; UI chrome deferred): streaming `ViewerSession` over any readable VFS path — text (sparse line index + re-open/skip, UTF-8 / lossy encoding report), hex dump windows, image magic + dimensions (optional small preview); best-effort window-local syntax spans for common extensions. Never full-file load (`ReadHandle` chunks only). Commands `view.open` / `close` / `set_mode` / `goto`; default binding `F3` → `view.open`; `helm-cli view` (alias `viewer`) + workspace `exec view.*` / `query view`. Product loop: `openspec/changes/archive/2026-08-02-phase-6-viewer/scripts/e2e-viewer.sh`. Desktop/TUI viewer chrome remains post-MVP.
 - **Slice 6c — Ctrl+Q quick view** (**shipped at CLI/core**; UI chrome deferred): inactive-pane overlay preview of the active cursor file via a dedicated quick-view `ViewerSession` (independent of F3). Listings on both panes are preserved; disable clears the overlay session. Live sync on cursor move; directories keep mode on with no file preview. Command `view.quick_toggle`; default binding `Ctrl+Q`; workspace `exec view.quick_toggle` / `query quick-view`. Product loop: `openspec/changes/archive/2026-08-02-phase-6-quick-view/scripts/e2e-quick-view.sh`. Desktop/TUI inactive-pane chrome remains post-MVP.
 - **Slice 6d — F4 external editor** (**shipped at CLI/core**): `file.edit` resolves `VISUAL` then `EDITOR`, maps the target through `to_os_path`, and launches via platform `EditorLauncher` (does not wait for exit). Local OS paths only — remotes/archives refused with an action hint; directories refused. Default binding `F4` → `file.edit`; `Shift+F4` remains create-only (`file.create`). `helm-cli edit` + workspace `exec file.edit`. No internal editor (post-MVP). Product loop: `openspec/changes/archive/2026-08-02-phase-6-external-editor/scripts/e2e-external-editor.sh`.
-- **Ctrl+M multi-rename**, basic: search/replace, counters, case transforms, live preview, undo as a single queued operation.
+- **Slice 6e — Ctrl+M multi-rename** (**shipped at CLI/core**; UI chrome deferred): literal search/replace on chosen-path basenames, `[C]` counter, case transforms, live preview (`file.multi_rename.preview`), apply as one `MultiRename` op-queue job with single-slot undo (`file.multi_rename.apply` / `file.multi_rename.undo`). Default binding `Ctrl+M` → preview; `helm-cli multi-rename` + workspace `exec file.multi_rename.*`. Product loop: `openspec/changes/phase-6-multi-rename/scripts/e2e-multi-rename.sh`.
 - Space-computed directory sizes cached per listing; "open terminal here" command.
 
-**Exit:** search/view/rename/edit drivable headless (**find + viewer + quick-view + external editor P2 complete** via CLI/core; multi-rename still open); viewer handles a 2 GB log without loading it into memory (FakeVfs + bounded buffers); multi-rename undo verified by the harness.
+**Exit:** search/view/rename/edit drivable headless (**find + viewer + quick-view + external editor + multi-rename P2 complete** via CLI/core); viewer handles a 2 GB log without loading it into memory (FakeVfs + bounded buffers); multi-rename undo verified by the harness.
 
 ### Phase 7 — Polish, hardening, release (3–4 weeks)
 
@@ -298,7 +298,7 @@ The release checklist, phrased as user capabilities (each must also pass headles
 - [ ] Copy from NAS → local → SFTP host through one identical workflow, surviving a disconnect
 - [ ] Find files by name and content anywhere, including inside archives and remote shares
 - [ ] View any file instantly (text/hex/image), quick-view in the other pane with Ctrl+Q
-- [ ] Batch-rename with live preview and single-step undo
+- [x] Batch-rename with live preview and single-step undo
 - [ ] Find any command by fuzzy name in the palette and see its keybinding
 - [ ] Restore my exact panes, tabs, and connections on restart
 - [ ] Do all of the above on Linux, Windows, and macOS with signed, installable builds

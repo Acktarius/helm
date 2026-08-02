@@ -93,6 +93,7 @@ These open a directory, do one thing, print, and exit.
 | `helm-cli find [--root PATH] [--name PATTERN] [--content NEEDLE]` | Recursive name (+ optional UTF-8 content) find; prints a bounded hit window |
 | `helm-cli view <PATH> [--mode text\|hex\|image\|auto] [--offset N] [--len N]` | Internal viewer window (alias `viewer`); text lines, hex rows, or image meta |
 | `helm-cli edit <PATH>` | Open a local file in the external editor (`VISUAL` then `EDITOR`; does not wait for exit) |
+| `helm-cli multi-rename <PATH>…` | Apply multi-rename rules to paths sharing a parent (`file.multi_rename.apply`; see § Multi-rename) |
 | `helm-cli keymap resolve '<CHORD>'` | Print the command a key chord is bound to |
 | `helm-cli commands list [--query <q>]` | List every command with its bindings |
 | `helm-cli bench [--check]` | Run the performance budget suite |
@@ -661,6 +662,74 @@ Product loop (until archive):
 Status: **shipped** (EditorLauncher + `file.edit` + F4 + `helm-cli edit` +
 fixture e2e). No internal editor; structured editor config deferred to Phase 7.
 
+### Multi-rename (Phase 6 slice 6e — CLI/core)
+
+Total Commander–style **batch rename** on the **chosen paths** (selection, or
+the cursor entry when nothing is selected): literal search/replace on each
+basename, optional `[C]` counter in the replace template, optional case
+transform, and a live preview before apply. Apply validates the preview
+(no collision or invalid rows), submits **one** `MultiRename` op-queue job,
+and arms a **single-slot** undo; undo submits the reverse job once the apply
+job completed cleanly.
+
+Default keymap: **`Ctrl+M` → `file.multi_rename.preview`**. Command ids
+`file.multi_rename.preview` / `file.multi_rename.apply` /
+`file.multi_rename.undo` are palette-ready; desktop/TUI rename dialog chrome
+remains deferred post-MVP.
+
+**Rules JSON** (preview and apply share the same shape):
+
+```json
+{
+  "search": ".txt",
+  "replace": "-[C].txt",
+  "counter_start": 1,
+  "counter_step": 1,
+  "counter_width": 1,
+  "case": "none"
+}
+```
+
+`case` is `none` | `upper` | `lower` | `title`. Preview stores rows on the
+workspace (observable after apply via the one-shot CLI stdout); it does not
+write. Apply refuses with a typed error if any row is Collision or Invalid.
+
+**CLI one-shot** (opens a mini workspace on the shared parent, selects each
+named path, applies rules, waits for the job, prints each destination
+basename):
+
+```bash
+helm-cli multi-rename \
+  --search=.txt \
+  --replace=-[C].txt \
+  --counter-start=1 \
+  --counter-step=1 \
+  --counter-width=1 \
+  --case=none \
+  /path/to/dir/alpha.txt /path/to/dir/beta.txt
+helm-cli keymap resolve 'Ctrl+M'   # → file.multi_rename.preview
+```
+
+Paths must exist and share one parent directory. Flags default to empty
+search/replace and counter start/step/width `1`; `--case` defaults to `none`.
+
+**Workspace session:**
+
+```bash
+exec select.pattern {"pattern":"*.txt"}
+exec file.multi_rename.preview {"search":".txt","replace":"-[C].txt","counter_start":1,"counter_width":1}
+exec file.multi_rename.apply {"search":".txt","replace":"-[C].txt","counter_start":1,"counter_width":1}
+exec file.multi_rename.undo
+```
+
+Product loop:
+`openspec/changes/phase-6-multi-rename/scripts/e2e-multi-rename.sh`
+(`forge e2e run`).
+
+Status: **shipped** (preview module + MultiRename job + commands + Ctrl+M +
+`helm-cli multi-rename` + undo slot + fixture e2e). UI chrome deferred
+post-MVP.
+
 ### SFTP remotes (Phase 5 Tier 2 browse + transfer + reconnect + credentials)
 
 In-app SFTP connections are **Locations** with `kind=remote` (mount roots under
@@ -844,7 +913,7 @@ printf 'exec file.copy\n' | ./target/release/helm-cli workspace --root /tmp/helm
 
 ## 4. Every command available today
 
-61 commands. `helm-cli commands list` prints this live; the bindings come from the shipped
+64 commands. `helm-cli commands list` prints this live; the bindings come from the shipped
 Total Commander keymap and are snapshot-guarded in CI (ADR-0009).
 
 | Command | Binding(s) | Notes |
@@ -880,6 +949,9 @@ Total Commander keymap and are snapshot-guarded in CI (ADR-0009).
 | `file.mkdir` | `F7` | `{"name":"…"}` |
 | `file.create` | `Shift+F4` | `{"name":"…"}`; empty file in the active pane (create-only; no editor) |
 | `file.edit` | `F4` | `{"path":"…"}?`; open local OS path in `VISUAL`/`EDITOR` (cursor file if path omitted); remotes/archives refused |
+| `file.multi_rename.preview` | `Ctrl+M` | `{"search":"…","replace":"…","counter_start":N,"counter_step":N,"counter_width":N,"case":"none\|upper\|lower\|title"}` — live preview on chosen paths; no writes |
+| `file.multi_rename.apply` | — | Same rules as preview; one MultiRename job; arms single-slot undo |
+| `file.multi_rename.undo` | — | Reverse the last successful apply (one queued job) |
 | `file.trash` | `F8` / `Delete` | Move chosen paths to the OS trash (recoverable) |
 | `file.delete_permanent` | `Shift+Delete` | Recursive and unrecoverable, which is why the id says so |
 | `hotlist.add` / `hotlist.go` | — / `Ctrl+D` | In-memory only; not persisted yet |
@@ -908,7 +980,9 @@ the *chosen paths* — everything selected, or the entry under the cursor when n
 take the **other** pane's directory as the destination. `file.pack` uses the same chosen-path
 rule and other-pane destination, but the archive filename comes from a `{"name":"…"}` argument
 (extension selects `.zip` / `.tar` / `.tar.gz` / `.tgz`). `file.trash` and `file.delete_permanent`
-take the same chosen paths and have no destination at all. `file.rename`, `file.mkdir` and
+take the same chosen paths and have no destination at all. `file.multi_rename.preview` and
+`file.multi_rename.apply` also act on the chosen paths (rules in the JSON argument).
+`file.rename`, `file.mkdir` and
 `file.create` take a `{"name":"…"}` argument and act in the **active** pane: `rename` moves the
 entry under the cursor to that name beside itself, ignoring the selection entirely, and
 `mkdir` / `create` read neither cursor nor selection. So `Shift+F6` renames in place; it does
