@@ -1,0 +1,18 @@
+{
+  "change": "phase-6-quick-view",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "core-quick-view-unit",
+      "cmd": "cargo test -p helm-core -- quick -- --nocapture 2>&1 | tee /tmp/e2e-qv-core.txt; rg -q 'test result: ok' /tmp/e2e-qv-core.txt && ! rg -q 'FAILED' /tmp/e2e-qv-core.txt && echo QV_CORE_OK",
+      "expect": "QV_CORE_OK",
+      "timeoutMs": 300000
+    },
+    {
+      "name": "cli-quick-view-loop",
+      "cmd": "bash openspec/changes/phase-6-quick-view/scripts/e2e-quick-view.sh",
+      "expect": "QUICK_VIEW_E2E_OK",
+      "timeoutMs": 600000
+    }
+  ]
+}

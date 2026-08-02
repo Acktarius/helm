@@ -38,6 +38,8 @@
 //!   `jump` / `feed_to_listbox`).
 //! - [`view`] — active [`crate::ViewerSession`] (`view.open` / `close` /
 //!   `set_mode` / `goto` + window queries).
+//! - [`quick_view`] — quick-view overlay (`view.quick_toggle` + sync /
+//!   window queries), independent of the F3 [`view`] session.
 //!
 //! # What this module deliberately does not implement
 //! - `panel.drive_menu` / `nav.history_list` — both surface a menu. Drive
@@ -56,6 +58,7 @@ mod lifecycle;
 mod locations;
 mod navigation;
 mod pane;
+mod quick_view;
 mod selection;
 mod tab;
 mod view;
@@ -202,6 +205,12 @@ pub struct Workspace {
     viewer_session: Option<ViewerSession>,
     /// Window offset for `view.goto` / scripting queries (line or hex row).
     viewer_offset: u64,
+    /// Quick-view overlay enabled (`view.quick_toggle`). Independent of
+    /// [`Self::viewer_session`]; may be true with no session when the cursor
+    /// is on a directory.
+    quick_view_enabled: bool,
+    /// Active quick-view preview session, if any.
+    quick_view_session: Option<ViewerSession>,
 }
 
 impl std::fmt::Debug for Workspace {
@@ -316,6 +325,8 @@ impl Workspace {
             find_cursor: 0,
             viewer_session: None,
             viewer_offset: 0,
+            quick_view_enabled: false,
+            quick_view_session: None,
         })
     }
 

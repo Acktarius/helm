@@ -195,9 +195,8 @@ fn workspace_view_open_and_query_view_surfaces_text() {
     let dir = fixture_dir();
     let file = fs::canonicalize(dir.path().join("notes.txt")).expect("canonicalize");
     let path_json = file.display().to_string().replace('\\', "/");
-    let script = format!(
-        "exec view.open {{\"path\":\"{path_json}\",\"mode\":\"text\"}}\nquery view\n"
-    );
+    let script =
+        format!("exec view.open {{\"path\":\"{path_json}\",\"mode\":\"text\"}}\nquery view\n");
     let output = run_workspace(dir.path(), &script);
     assert!(
         output.status.success(),
@@ -231,5 +230,27 @@ fn workspace_view_set_mode_hex_then_query() {
     assert!(
         stdout.contains("41") && stdout.contains("42") && stdout.contains("43"),
         "query view after set_mode hex must show hex bytes, got:\n{stdout}"
+    );
+}
+
+#[test]
+fn workspace_quick_toggle_and_query_quick_view_surfaces_text() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let unique = "qv-preview-unique-line\nsecond\n";
+    fs::write(dir.path().join("solo.txt"), unique.as_bytes()).expect("solo.txt");
+    // Single file → cursor index 0 is solo.txt (no sibling to confuse selection).
+    let script = "exec cursor.to {\"index\":0}\n\
+                  exec view.quick_toggle\n\
+                  query quick-view\n";
+    let output = run_workspace(dir.path(), script);
+    assert!(
+        output.status.success(),
+        "expected success, stderr:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("qv-preview-unique-line"),
+        "query quick-view must print quick-view session content, got:\n{stdout}"
     );
 }

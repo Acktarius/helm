@@ -225,9 +225,8 @@ fn merge_locations_connect_args(
             .or_insert(serde_json::Value::Bool(true));
     }
     if let Some(path) = defaults.known_hosts_path.as_ref() {
-        obj.entry("known_hosts_path").or_insert_with(|| {
-            serde_json::Value::String(path.to_string_lossy().into_owned())
-        });
+        obj.entry("known_hosts_path")
+            .or_insert_with(|| serde_json::Value::String(path.to_string_lossy().into_owned()));
     }
 
     Ok(serde_json::Value::Object(obj))
@@ -257,9 +256,8 @@ fn merge_connections_connect_args(
             .or_insert(serde_json::Value::Bool(true));
     }
     if let Some(path) = defaults.known_hosts_path.as_ref() {
-        obj.entry("known_hosts_path").or_insert_with(|| {
-            serde_json::Value::String(path.to_string_lossy().into_owned())
-        });
+        obj.entry("known_hosts_path")
+            .or_insert_with(|| serde_json::Value::String(path.to_string_lossy().into_owned()));
     }
 
     Ok(serde_json::Value::Object(obj))
@@ -671,11 +669,7 @@ pub enum Commands {
         )]
         sftp_insecure_accept_any_host_key: bool,
         /// Learn unknown host key into known_hosts (also `HELM_SFTP_ACCEPT_NEW_HOST_KEY`).
-        #[arg(
-            long,
-            env = "HELM_SFTP_ACCEPT_NEW_HOST_KEY",
-            default_value_t = false
-        )]
+        #[arg(long, env = "HELM_SFTP_ACCEPT_NEW_HOST_KEY", default_value_t = false)]
         sftp_accept_new_host_key: bool,
         /// Store password in the OS keychain after successful connect (also `HELM_SFTP_STORE_PASSWORD`).
         #[arg(long, env = "HELM_SFTP_STORE_PASSWORD", default_value_t = false)]
@@ -1933,12 +1927,7 @@ pub fn run_find(
 /// Opens a [`Workspace`] on the file's parent directory (listings need a
 /// directory root), dispatches `view.open` with the file's absolute VPath,
 /// then queries text / hex / image meta according to the resolved mode.
-pub fn run_view(
-    path: &Path,
-    mode: CliViewMode,
-    offset: u64,
-    len: u32,
-) -> Result<String, CliError> {
+pub fn run_view(path: &Path, mode: CliViewMode, offset: u64, len: u32) -> Result<String, CliError> {
     let file_vpath = canonicalize_to_vpath(path)?;
     let parent = path
         .parent()
@@ -1993,6 +1982,42 @@ fn format_active_view(ws: &mut Workspace, offset: u64, len: u32) -> Result<Strin
                 .query_view_image_info()
                 .map_err(|e| CliError::Msg(e.to_string()))?
                 .ok_or_else(|| CliError::Msg("view: no image metadata for this file".into()))?;
+            Ok(format_image_info(&info))
+        }
+    }
+}
+
+/// Format the quick-view preview session (same shapes as [`format_active_view`]).
+fn format_quick_view(ws: &mut Workspace, offset: u64, len: u32) -> Result<String, CliError> {
+    let mode = ws
+        .quick_view_session()
+        .ok_or_else(|| {
+            CliError::Msg(
+                "query quick-view: no quick-view preview session (enable with exec view.quick_toggle on a readable file)"
+                    .into(),
+            )
+        })?
+        .mode();
+    match mode {
+        ResolvedMode::Text => {
+            let window = ws
+                .query_quick_view_text_window(offset, len)
+                .map_err(|e| CliError::Msg(e.to_string()))?;
+            Ok(format_text_window(&window))
+        }
+        ResolvedMode::Hex => {
+            let window = ws
+                .query_quick_view_hex_window(offset, len)
+                .map_err(|e| CliError::Msg(e.to_string()))?;
+            Ok(format_hex_window(&window))
+        }
+        ResolvedMode::Image => {
+            let info = ws
+                .query_quick_view_image_info()
+                .map_err(|e| CliError::Msg(e.to_string()))?
+                .ok_or_else(|| {
+                    CliError::Msg("quick-view: no image metadata for this file".into())
+                })?;
             Ok(format_image_info(&info))
         }
     }
@@ -2225,6 +2250,9 @@ enum Directive {
     /// `query view`: print the active viewer window (text / hex / image meta)
     /// at the current `view.goto` offset, or fail when no session is attached.
     QueryView,
+    /// `query quick-view`: print the quick-view preview window, or fail when
+    /// quick view is off / has no file preview session.
+    QueryQuickView,
 }
 
 fn parse_pane(text: &str) -> Result<PaneSide, CliError> {
@@ -2304,6 +2332,14 @@ fn parse_directive(line: &str) -> Result<Directive, CliError> {
                     }
                     Ok(Directive::QueryView)
                 }
+                "quick-view" => {
+                    if !it.next().unwrap_or("").trim().is_empty() {
+                        return Err(CliError::Msg(
+                            "query quick-view takes no pane (got trailing tokens)".into(),
+                        ));
+                    }
+                    Ok(Directive::QueryQuickView)
+                }
                 "window" | "selection" | "cursor" | "path" | "listing-status" => {
                     let pane = parse_pane(it.next().unwrap_or("").trim())?;
                     Ok(match sub {
@@ -2316,7 +2352,7 @@ fn parse_directive(line: &str) -> Result<Directive, CliError> {
                     })
                 }
                 other => Err(CliError::Msg(format!(
-                    "unknown query `{other}` (expected `window`, `selection`, `cursor`, `path`, `listing-status`, `locations`, `find`, or `view`)"
+                    "unknown query `{other}` (expected `window`, `selection`, `cursor`, `path`, `listing-status`, `locations`, `find`, `view`, or `quick-view`)"
                 ))),
             }
         }
@@ -2557,11 +2593,13 @@ fn print_location(loc: &helm_core::Location) {
 ///   Location from [`Workspace::list_locations`] (not the discarding
 ///   `locations.list` command handler).
 /// - `query find` — one full VPath per line from the active find session
-/// - `query view` — text / hex / image meta from the active viewer session
-///   (uses the offset last set by `exec view.goto`, default 0; window length 50)
 ///   (`Workspace::query_find_window`); errors when no session is active.
 ///   After `exec find.start`, the session waits for find completion before
 ///   the next directive (same budget as listing wait).
+/// - `query view` — text / hex / image meta from the active viewer session
+///   (uses the offset last set by `exec view.goto`, default 0; window length 50)
+/// - `query quick-view` — same shapes from the quick-view preview session
+///   (offset 0; window length 50); errors when quick view has no preview
 ///
 /// Optional `drives_fixture` injects a JSON drive probe (see
 /// [`load_drives_fixture`]) so locations list/open can be proven without a
@@ -2749,6 +2787,10 @@ pub fn run_workspace(
                 let out = format_active_view(&mut ws, offset, 50)?;
                 print!("{out}");
             }
+            Directive::QueryQuickView => {
+                let out = format_quick_view(&mut ws, 0, 50)?;
+                print!("{out}");
+            }
         }
     }
     Ok(())
@@ -2796,9 +2838,11 @@ fn seed_fake_credentials_from_sftp(
     store: &FakeCredentialStore,
     sftp: &SftpConnectDefaults,
 ) -> Result<(), CliError> {
-    let (Some(host), Some(user), Some(pass)) =
-        (sftp.host.as_ref(), sftp.username.as_ref(), sftp.password.as_ref())
-    else {
+    let (Some(host), Some(user), Some(pass)) = (
+        sftp.host.as_ref(),
+        sftp.username.as_ref(),
+        sftp.password.as_ref(),
+    ) else {
         return Ok(());
     };
     let port = sftp.port.unwrap_or(22);
@@ -2902,9 +2946,8 @@ fn run_connections_connect(
     let root_path = match root {
         Some(path) => path,
         None => {
-            _ephemeral_root = tempfile::tempdir().map_err(|e| {
-                CliError::Msg(format!("temp root for connections connect: {e}"))
-            })?;
+            _ephemeral_root = tempfile::tempdir()
+                .map_err(|e| CliError::Msg(format!("temp root for connections connect: {e}")))?;
             // Seed a file so canonicalize succeeds on empty dirs where needed.
             let marker = _ephemeral_root.path().join(".helm-cli-root");
             std::fs::write(&marker, b"")?;

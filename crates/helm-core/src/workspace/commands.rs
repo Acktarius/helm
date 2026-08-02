@@ -32,7 +32,7 @@
 //! Phase 6 adds `find.start` / `find.cancel` / `find.jump` /
 //! `find.feed_to_listbox` (recursive find session on the workspace) and
 //! `view.open` / `view.close` / `view.set_mode` / `view.goto` (internal
-//! viewer session).
+//! viewer session) and `view.quick_toggle` (quick-view overlay).
 //!
 //! # Deliberately left unwired (fail closed)
 //! - `panel.drive_menu` — Alt+F1/F2 chord placeholder. Drive selection's
@@ -44,7 +44,7 @@
 //! - `palette.open` — the command palette itself is a frontend concern.
 //!
 //! 30 + 8 file + 1 queue-control + 5 locations + 4 connections + 4 find +
-//! 4 view wired + 3 explicitly deferred (`drive_menu`, `history_list`,
+//! 5 view wired + 3 explicitly deferred (`drive_menu`, `history_list`,
 //! `palette.open`) accounts for the catalog.
 //!
 //! # `view.sort`'s direction (Task 5.10 follow-up)
@@ -405,6 +405,9 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
         CommandId::new("view.goto"),
         |ws, args: ViewGotoArgs| ws.goto_view(args.offset),
     )?;
+    registry.attach_handler::<NoArgs, _>(CommandId::new("view.quick_toggle"), |ws, NoArgs| {
+        ws.toggle_quick_view()
+    })?;
 
     Ok(())
 }

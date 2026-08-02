@@ -1,0 +1,316 @@
+//! Quick-view overlay on [`Workspace`]: toggle / sync / window queries
+//! (Phase 6c). Independent of the F3 [`super::view`] session.
+
+use crate::error::{CoreError, Result};
+use crate::viewer::{HexWindow, ImageInfo, TextWindow, ViewerOpenOptions, ViewerSession};
+
+use super::Workspace;
+
+impl Workspace {
+    /// Whether quick-view mode is enabled (may have no session on a dir cursor).
+    pub fn quick_view_enabled(&self) -> bool {
+        self.quick_view_enabled
+    }
+
+    /// Borrow the quick-view preview session, if any.
+    pub fn quick_view_session(&self) -> Option<&ViewerSession> {
+        self.quick_view_session.as_ref()
+    }
+
+    /// Flip quick-view mode; sync on enable, clear session on disable.
+    ///
+    /// Enabling or disabling MUST NOT destroy either pane's listing session.
+    pub fn toggle_quick_view(&mut self) -> Result<()> {
+        self.quick_view_enabled = !self.quick_view_enabled;
+        if self.quick_view_enabled {
+            self.sync_quick_view();
+        } else {
+            self.quick_view_session = None;
+        }
+        Ok(())
+    }
+
+    /// Refresh the quick-view session from the active cursor path.
+    ///
+    /// No-op when disabled (and clears any leftover session). Directory /
+    /// unreadable cursor clears the session but leaves
+    /// [`Self::quick_view_enabled`] true.
+    pub fn sync_quick_view(&mut self) {
+        if !self.quick_view_enabled {
+            self.quick_view_session = None;
+            return;
+        }
+        let path = match self.cursor_path() {
+            Ok(p) => p,
+            Err(_) => {
+                self.quick_view_session = None;
+                return;
+            }
+        };
+        match ViewerSession::open(self.vfs_provider(), path, ViewerOpenOptions::default()) {
+            Ok(session) => self.quick_view_session = Some(session),
+            Err(_) => self.quick_view_session = None,
+        }
+    }
+
+    /// Bounded text window over the quick-view session.
+    pub fn query_quick_view_text_window(&mut self, offset: u64, len: u32) -> Result<TextWindow> {
+        let session = self
+            .quick_view_session
+            .as_mut()
+            .ok_or(CoreError::NoViewerSession)?;
+        session.query_text_window(offset, len)
+    }
+
+    /// Bounded hex window over the quick-view session.
+    pub fn query_quick_view_hex_window(&mut self, offset: u64, len: u32) -> Result<HexWindow> {
+        let session = self
+            .quick_view_session
+            .as_mut()
+            .ok_or(CoreError::NoViewerSession)?;
+        session.query_hex_window(offset, len)
+    }
+
+    /// Image metadata for the quick-view session.
+    pub fn query_quick_view_image_info(&mut self) -> Result<Option<ImageInfo>> {
+        let session = self
+            .quick_view_session
+            .as_mut()
+            .ok_or(CoreError::NoViewerSession)?;
+        session.image_info()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::command::PaneSide;
+    use crate::viewer::ViewerMode;
+    use helm_testkit::FakeVfs;
+    use helm_vfs::{MountTable, VPath};
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    fn vp(s: &str) -> VPath {
+        VPath::parse(s).expect("valid test path")
+    }
+
+    fn mounts(vfs: FakeVfs) -> MountTable {
+        let mut table = MountTable::new();
+        table.mount(VPath::from_segments(Vec::new()), Arc::new(vfs));
+        table
+    }
+
+    fn wait_listing(session: &crate::session::ListingSession) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !session.is_complete() && Instant::now() < deadline {
+            std::thread::yield_now();
+        }
+        assert!(session.is_complete(), "listing never completed");
+    }
+
+    fn workspace(vfs: FakeVfs, left: &str, right: &str) -> Workspace {
+        let ws = Workspace::new(mounts(vfs), vp(left), vp(right)).expect("workspace");
+        wait_listing(ws.column(PaneSide::Left).active().session());
+        wait_listing(ws.column(PaneSide::Right).active().session());
+        ws
+    }
+
+    fn set_cursor_named(ws: &mut Workspace, name: &str) {
+        let side = ws.active_side();
+        let tab = ws.column(side).active();
+        let total = tab.session().query_window(0, u32::MAX).total;
+        let mut found = None;
+        for i in 0..total {
+            if let Some(id) = tab.session().id_at(i) {
+                if tab.session().entry(id).map(|r| r.name).as_deref() == Some(name) {
+                    found = Some(id);
+                    break;
+                }
+            }
+        }
+        let id = found.unwrap_or_else(|| panic!("entry `{name}` not in listing"));
+        ws.column_mut(side).active_mut().set_cursor(Some(id));
+    }
+
+    fn listing_still_answers(ws: &Workspace, side: PaneSide) {
+        let window = ws.column(side).active().session().query_window(0, 10);
+        assert!(
+            window.total > 0,
+            "{side:?} listing must still answer window queries"
+        );
+    }
+
+    #[test]
+    fn quick_toggle_on_opens_preview_for_cursor_file() {
+        let content_a = "alpha-preview\n";
+        let vfs = FakeVfs::builder()
+            .dir("/")
+            .file_with_content("/a.txt", content_a)
+            .file_with_content("/b.txt", "bravo\n")
+            .build();
+        let mut ws = workspace(vfs, "/", "/");
+        set_cursor_named(&mut ws, "a.txt");
+
+        assert!(!ws.quick_view_enabled());
+        assert!(ws.quick_view_session().is_none());
+
+        ws.toggle_quick_view().expect("toggle on");
+
+        assert!(ws.quick_view_enabled());
+        assert_eq!(
+            ws.quick_view_session().expect("qv session").path(),
+            &vp("/a.txt")
+        );
+        let window = ws.query_quick_view_text_window(0, 5).expect("qv text");
+        assert_eq!(window.lines[0].text, content_a.trim_end());
+    }
+
+    /// command-registry: `view.quick_toggle` dispatch flips mode (via
+    /// registry handler, not a direct method call).
+    #[test]
+    fn dispatching_view_quick_toggle_flips_enabled_and_opens_preview() {
+        use crate::workspace::commands::build_registry;
+        use serde_json::json;
+
+        let content = "qv-via-dispatch\n";
+        let vfs = FakeVfs::builder()
+            .dir("/")
+            .file_with_content("/notes.txt", content)
+            .build();
+        let mut ws = workspace(vfs, "/", "/");
+        set_cursor_named(&mut ws, "notes.txt");
+        let registry = build_registry().expect("registry");
+
+        assert!(!ws.quick_view_enabled());
+        registry
+            .dispatch(&mut ws, "view.quick_toggle", json!(null))
+            .expect("view.quick_toggle on");
+        assert!(ws.quick_view_enabled());
+        assert_eq!(
+            ws.quick_view_session().expect("qv").path(),
+            &vp("/notes.txt")
+        );
+        let window = ws.query_quick_view_text_window(0, 5).expect("qv text");
+        assert_eq!(window.lines[0].text, content.trim_end());
+
+        registry
+            .dispatch(&mut ws, "view.quick_toggle", json!(null))
+            .expect("view.quick_toggle off");
+        assert!(!ws.quick_view_enabled());
+        assert!(ws.quick_view_session().is_none());
+    }
+
+    #[test]
+    fn quick_toggle_off_clears_preview_and_keeps_listings() {
+        let vfs = FakeVfs::builder()
+            .dir("/")
+            .file_with_content("/notes.txt", "hello\n")
+            .build();
+        let mut ws = workspace(vfs, "/", "/");
+        set_cursor_named(&mut ws, "notes.txt");
+
+        ws.toggle_quick_view().expect("on");
+        assert!(ws.quick_view_session().is_some());
+
+        ws.toggle_quick_view().expect("off");
+
+        assert!(!ws.quick_view_enabled());
+        assert!(ws.quick_view_session().is_none());
+        let err = ws
+            .query_quick_view_text_window(0, 1)
+            .expect_err("no qv session");
+        assert!(matches!(err, CoreError::NoViewerSession));
+        listing_still_answers(&ws, PaneSide::Left);
+        listing_still_answers(&ws, PaneSide::Right);
+    }
+
+    #[test]
+    fn quick_view_directory_cursor_stays_enabled_without_session() {
+        let vfs = FakeVfs::builder()
+            .dir("/")
+            .dir("/docs")
+            .file_with_content("/readme.txt", "hi\n")
+            .build();
+        let mut ws = workspace(vfs, "/", "/");
+        set_cursor_named(&mut ws, "docs");
+
+        ws.toggle_quick_view().expect("toggle on dir");
+
+        assert!(ws.quick_view_enabled());
+        assert!(
+            ws.quick_view_session().is_none(),
+            "directory must not open a file preview session"
+        );
+        let err = ws
+            .query_quick_view_text_window(0, 1)
+            .expect_err("no preview");
+        assert!(matches!(err, CoreError::NoViewerSession));
+    }
+
+    #[test]
+    fn quick_view_cursor_sync_refreshes_preview_to_new_file() {
+        let content_a = "file-A-body\n";
+        let content_b = "file-B-body\n";
+        let vfs = FakeVfs::builder()
+            .dir("/")
+            .file_with_content("/a.txt", content_a)
+            .file_with_content("/b.txt", content_b)
+            .build();
+        let mut ws = workspace(vfs, "/", "/");
+        set_cursor_named(&mut ws, "a.txt");
+        ws.toggle_quick_view().expect("on");
+
+        let window_a = ws.query_quick_view_text_window(0, 5).expect("a");
+        assert_eq!(window_a.lines[0].text, content_a.trim_end());
+
+        set_cursor_named(&mut ws, "b.txt");
+        ws.sync_quick_view();
+
+        assert!(ws.quick_view_enabled());
+        assert_eq!(ws.quick_view_session().expect("qv").path(), &vp("/b.txt"));
+        let window_b = ws.query_quick_view_text_window(0, 5).expect("b");
+        assert_eq!(window_b.lines[0].text, content_b.trim_end());
+    }
+
+    #[test]
+    fn quick_view_and_f3_viewer_are_independent() {
+        let qv_body = "quick-view-file\n";
+        let f3_body = "f3-viewer-file\n";
+        let vfs = FakeVfs::builder()
+            .dir("/")
+            .file_with_content("/qv.txt", qv_body)
+            .file_with_content("/f3.txt", f3_body)
+            .build();
+        let mut ws = workspace(vfs, "/", "/");
+        set_cursor_named(&mut ws, "qv.txt");
+        ws.toggle_quick_view().expect("qv on");
+
+        ws.open_view(Some(vp("/f3.txt")), ViewerMode::Text)
+            .expect("f3 open");
+
+        assert!(ws.quick_view_enabled());
+        assert!(ws.quick_view_session().is_some());
+        assert!(ws.viewer_session().is_some());
+        assert_eq!(ws.quick_view_session().expect("qv").path(), &vp("/qv.txt"));
+        assert_eq!(ws.viewer_session().expect("f3").path(), &vp("/f3.txt"));
+
+        let qv_window = ws.query_quick_view_text_window(0, 5).expect("qv");
+        assert_eq!(qv_window.lines[0].text, qv_body.trim_end());
+        let f3_window = ws.query_view_text_window(0, 5).expect("f3");
+        assert_eq!(f3_window.lines[0].text, f3_body.trim_end());
+
+        ws.close_view().expect("close f3");
+
+        assert!(ws.viewer_session().is_none());
+        assert!(ws.quick_view_enabled());
+        assert_eq!(
+            ws.quick_view_session()
+                .expect("qv survives f3 close")
+                .path(),
+            &vp("/qv.txt")
+        );
+        let still = ws.query_quick_view_text_window(0, 5).expect("qv after f3");
+        assert_eq!(still.lines[0].text, qv_body.trim_end());
+    }
+}

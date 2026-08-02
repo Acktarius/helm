@@ -1,0 +1,81 @@
+<!-- forge-brief-specs-hash:b8fdb7589c4c9e65 -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Operator brief — phase-6-quick-view</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 48rem; margin: 2rem auto; padding: 0 1rem; line-height: 1.5; color: #1a1a1a; }
+    h1 { font-size: 1.5rem; }
+    h2 { font-size: 1.15rem; margin-top: 1.75rem; }
+    ul { padding-left: 1.25rem; }
+    code { background: #f4f4f4; padding: 0.1em 0.35em; border-radius: 3px; font-size: 0.95em; }
+    .muted { color: #555; }
+  </style>
+  <script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+  <script>mermaid.initialize({ startOnLoad: true });</script>
+</head>
+<body>
+  <h1>Ctrl+Q quick view (Phase 6c)</h1>
+
+  <h2>TL;DR</h2>
+  <p>
+    After this change, Ctrl+Q toggles Total Commander–style quick view: the inactive
+    pane shows a live preview of the file under the active cursor, powered by the same
+    streaming viewer engine as F3. Toggle off and the normal listing is still there —
+    nothing was destroyed underneath.
+  </p>
+
+  <h2>What you'll get</h2>
+  <ul>
+    <li>Toggle quick view on/off with <code>Ctrl+Q</code> / <code>view.quick_toggle</code>.</li>
+    <li>Live preview that follows cursor moves in the active pane.</li>
+    <li>F3 full viewer stays independent — both can be open at once.</li>
+    <li>Headless proof via helm-cli workspace exec/query + e2e script.</li>
+  </ul>
+
+  <h2>How it works</h2>
+  <p>
+    Workspace keeps a separate quick-view ViewerSession beside the F3 session.
+    When quick view is on, that session tracks the active cursor file. Both pane
+    directory listings stay open; quick view is only an overlay for presentation.
+  </p>
+  <pre class="mermaid">
+flowchart LR
+  TQ[Ctrl+Q toggle] -->|on| Sync[sync from active cursor]
+  Sync --> QV[quick-view ViewerSession]
+  Cursor[cursor move] --> Sync
+  QV --> Query[query quick-view]
+  TQ -->|off| Clear[drop QV session]
+  Clear --> List[inactive listing still queryable]
+  </pre>
+
+  <h2>What changes for you</h2>
+  <ul>
+    <li>New command: <code>view.quick_toggle</code>.</li>
+    <li>Default keymap: <code>Ctrl+Q</code> toggles quick view.</li>
+    <li>Workspace: <code>exec view.quick_toggle</code> and <code>query quick-view</code>.</li>
+  </ul>
+
+  <h2>Risks and open questions</h2>
+  <ul>
+    <li>Directories under the cursor leave quick view on but with no file preview.</li>
+    <li>Desktop/TUI pane chrome still deferred — this ships the core/CLI contract.</li>
+  </ul>
+
+  <h2>Out of scope</h2>
+  <ul>
+    <li>Desktop/TUI quick-view chrome, VFS seek, F4 editor, merging QV into the F3 session field.</li>
+  </ul>
+
+  <h2>Work overview</h2>
+  <ul>
+    <li>Workspace QV state + command (2 tasks)</li>
+    <li>Keymap + cursor sync (2 tasks)</li>
+    <li>helm-cli + e2e spine (3 tasks)</li>
+    <li>Docs / MVP-PLAN (2 tasks)</li>
+  </ul>
+
+  <p class="muted">Change: <code>phase-6-quick-view</code> · Branch: <code>phase-6-quick-view</code> · Base PR: <code>phase-6-viewer</code></p>
+</body>
+</html>
