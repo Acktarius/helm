@@ -87,6 +87,7 @@ These open a directory, do one thing, print, and exit.
 | `helm-cli watch [PATH] [--take N]` | Print live `ListingUpdated` events as the directory changes |
 | `helm-cli drives` | Enumerate mount roots (`--kind`, `--require-network`, optional `--drives-fixture`) |
 | `helm-cli discover` | Browse LAN DNS-SD for SMB/SFTP (`--discovery-fixture`, optional `--drives-fixture`, `--timeout-ms`) |
+| `helm-cli connections` | Saved remotes: `list` / `save` / `delete` / `connect` (`--store`, passwords stay in keychain) |
 | `helm-cli keymap resolve '<CHORD>'` | Print the command a key chord is bound to |
 | `helm-cli commands list [--query <q>]` | List every command with its bindings |
 | `helm-cli bench [--check]` | Run the performance budget suite |
@@ -291,8 +292,17 @@ can be driven in CI without a real NAS. Omitted → native OS mount enumeration.
 Optional `--sftp-host` / `--sftp-port` / `--sftp-user` / `--sftp-password` /
 `--sftp-remote-root` / `--sftp-accept-new-host-key` / `--sftp-store-password`
 (or `HELM_SFTP_*` env; see `apps/helm-cli/.env.example`) fill omitted fields on
-`exec locations.connect`. When `--sftp-password` is omitted, connect looks up
-`helm.sftp` / `user@host:port` in the OS keychain.
+`exec locations.connect` / `exec connections.connect`. When `--sftp-password` is
+omitted, connect looks up `helm.sftp` / `user@host:port` in the OS keychain.
+
+Workspace connection-manager flags (ADR-0040):
+
+- `--connections-store <PATH>` — TOML store path (default:
+  `data_dir()/connections.toml`)
+- `--no-auto-reconnect` — skip best-effort auto-connect of
+  `auto_reconnect = true` entries on open
+- `--fake-credentials` (or `HELM_FAKE_CREDENTIALS`) — in-memory credential store
+  for CI; seed from `--sftp-*` when host/user/port/password are set
 
 ### Locations (Phase 5 Tier 1 + Tier 3 assisted NAS)
 
@@ -399,6 +409,71 @@ after discover must be unchanged. Product loop:
 
 Status: **shipped** (platform probe + FakeDiscovery + CLI fixture path + native
 browse).
+
+### Saved connections (Phase 5 — connection manager CLI/core)
+
+Nicknamed SFTP remotes persist as a small TOML file under the platform data
+dir — **not** passwords (those stay in the OS keychain; ADR-0037 / ADR-0040).
+Command ids `connections.list` / `connections.save` / `connections.delete` /
+`connections.connect` are palette-ready; heavy desktop/TUI chrome is deferred
+post-MVP.
+
+**Store path:** default `data_dir()/connections.toml`. Override with
+`--store` on `helm-cli connections …`, or `--connections-store` on
+`helm-cli workspace`. Missing file → empty list (not an error). Schema and
+comments: [`crates/helm-core/examples/connections.example.toml`](../crates/helm-core/examples/connections.example.toml).
+
+```toml
+[[connection]]
+nickname = "nas-media"
+kind = "sftp"
+host = "nas.local"
+port = 22
+username = "user"
+remote_root = "/media"
+auto_reconnect = true
+```
+
+MVP `kind` is `sftp` only. There is **no** password field — put secrets in the
+keychain (`--sftp-store-password` after a successful connect, or resolve on
+connect when the password is omitted).
+
+**CLI:**
+
+```bash
+# Upsert by nickname (unique; no password args)
+helm-cli connections save \
+  --nickname nas-media --host nas.local --user user \
+  --port 22 --remote-root /media --auto-reconnect \
+  --store /path/to/connections.toml   # optional; default = data_dir()
+
+helm-cli connections list [--store PATH]
+helm-cli connections connect nas-media [--store PATH]   # password from keychain
+helm-cli connections delete nas-media [--store PATH]
+```
+
+Fixture / CI connect without Secret Service: pass `--password` on
+`connections connect` (seeds an in-memory fake store), or use workspace
+`--fake-credentials` with `--sftp-password`. Host-key flags match SFTP
+(`--insecure-accept-any-host-key` fixture-only; `--accept-new-host-key` /
+`--known-hosts` for TOFU).
+
+**Workspace open:** attaches the store (flag or default data_dir path). Entries
+with `auto_reconnect = true` connect best-effort; failures print
+`auto-reconnect failed nickname=…` and the session continues. Opt out with
+`--no-auto-reconnect`. In-session:
+
+```bash
+exec connections.connect {"nickname":"nas-media"}
+query locations   # expect kind=remote
+```
+
+Product loop:
+`openspec/changes/phase-5-connection-manager/scripts/e2e-connection-manager.sh`
+(`forge e2e run`).
+
+Status: **shipped** (TOML store + commands + CLI + auto-reconnect + fixture e2e).
+UI chrome deferred post-MVP.
 
 ### SFTP remotes (Phase 5 Tier 2 browse + transfer + reconnect + credentials)
 

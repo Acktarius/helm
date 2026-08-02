@@ -27,7 +27,7 @@
 
 ## 4. Docs, ADR, MVP-PLAN
 
-- [ ] 4.1 Document connections TOML + CLI in `docs/running-helm.md`; update
+- [x] 4.1 Document connections TOML + CLI in `docs/running-helm.md`; update
       `docs/MVP-PLAN.md` Phase 5 connection-manager + exit notes
-- [ ] 4.2 Draft ADR (TOML under data_dir; secrets stay keychain; CLI/core vs UI)
-- [ ] 4.3 Confirm e2e green and mark tasks complete for verify/review/finish
+- [x] 4.2 Draft ADR (TOML under data_dir; secrets stay keychain; CLI/core vs UI)
+- [x] 4.3 Confirm e2e green and mark tasks complete for verify/review/finish
