@@ -629,6 +629,16 @@ pub enum Commands {
         /// OS path of the file to edit.
         path: PathBuf,
     },
+    /// Open a platform terminal with cwd = a local directory (`HELM_TERMINAL`).
+    ///
+    /// Dispatches the same `shell.open_terminal` command as the F9 keymap.
+    /// Exits zero once the terminal process is started (does not wait for
+    /// terminal exit). Local directories only — non-OS-mapped panes refuse.
+    #[command(visible_alias = "open-terminal")]
+    Terminal {
+        /// OS path of the directory to open as the terminal cwd.
+        path: PathBuf,
+    },
     /// Apply multi-rename rules to the given paths (`file.multi_rename.apply`).
     ///
     /// Opens a mini workspace on the shared parent directory, selects the
@@ -1114,6 +1124,7 @@ pub fn run_main() -> Result<(), CliError> {
             Ok(())
         }
         Commands::Edit { path } => run_edit(&path),
+        Commands::Terminal { path } => run_terminal(&path),
         Commands::MultiRename {
             paths,
             search,
@@ -2058,6 +2069,34 @@ pub fn run_edit(path: &Path) -> Result<(), CliError> {
     Ok(())
 }
 
+/// Open a platform terminal with cwd = `path` via `shell.open_terminal`.
+///
+/// `path` must be an existing local directory. Opens a [`Workspace`] rooted
+/// there and dispatches `shell.open_terminal` — the same
+/// `TerminalLauncher` / `HELM_TERMINAL` stack as the F9 keymap. Success means
+/// the terminal process was started (does not wait for exit).
+pub fn run_terminal(path: &Path) -> Result<(), CliError> {
+    let meta = std::fs::metadata(path)
+        .map_err(|e| CliError::Path(format!("{}: {e}", path.display())))?;
+    if !meta.is_dir() {
+        return Err(CliError::Msg(format!(
+            "{}: not a directory (open a local directory as the terminal cwd)",
+            path.display()
+        )));
+    }
+    let (mut ws, ctx, _tab_id) = open_workspace_at(path)?;
+    handle_command(
+        &mut ws,
+        &ctx.registry,
+        Command::Execute {
+            id: "shell.open_terminal".into(),
+            args: serde_json::json!(null),
+        },
+    )
+    .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
+    Ok(())
+}
+
 /// Apply multi-rename rules to `paths` via `file.multi_rename.apply`.
 ///
 /// All paths must exist and share one parent directory. Opens a workspace
@@ -2317,6 +2356,48 @@ fn wait_find_ready(ws: &Workspace) -> Result<(), CliError> {
     Ok(())
 }
 
+/// Active pane side via [`Query::Workspace`] — same wire path as every other
+/// workspace read in this module.
+fn active_pane_side(ws: &Workspace, ctx: &DispatchContext) -> Result<PaneSide, CliError> {
+    let result = handle_query(Some(ws), &ctx.registry, &ctx.keymap, Query::Workspace)
+        .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
+    match result {
+        QueryResult::Workspace(snapshot) => Ok(snapshot.active_side),
+        other => unreachable!(
+            "Query::Workspace always answers with QueryResult::Workspace, got {other:?}"
+        ),
+    }
+}
+
+/// After `select.toggle_size` on a directory, poll until the listing generation
+/// advances (the size job's `DirectorySizeHandle::apply` bumps it). No-op when
+/// the cursor was not on a directory — that path starts no background job.
+fn wait_dir_size_ready(
+    ws: &Workspace,
+    ctx: &DispatchContext,
+    pane: PaneSide,
+    generation_before: u64,
+) -> Result<(), CliError> {
+    let deadline = Instant::now() + SESSION_COMPLETE_TIMEOUT;
+    let spin_until = Instant::now() + WAIT_SPIN_WINDOW;
+    loop {
+        let window = window_for_pane(ws, ctx, pane)?;
+        if window.generation > generation_before {
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            return Err(CliError::Msg(format!(
+                "timed out after {SESSION_COMPLETE_TIMEOUT:?} waiting for select.toggle_size to land"
+            )));
+        }
+        if Instant::now() < spin_until {
+            std::thread::yield_now();
+        } else {
+            std::thread::sleep(WAIT_SLEEP_TICK);
+        }
+    }
+}
+
 /// Filter a real local directory: open a [`Workspace`] on it, dispatch
 /// `Command::SetFilter` through `handle_command`, then query its bounded
 /// window and format the rows.
@@ -2450,7 +2531,8 @@ enum Directive {
     /// `wait`: block until every open tab's listing is `complete` (or timeout).
     Wait,
     /// `query window <pane>`: print the pane's active tab's window, one
-    /// entry name per line.
+    /// `name\tsize` line per entry (size is `Row.size` — `0` for dirs until
+    /// `select.toggle_size` lands a recursive total).
     QueryWindow { pane: PaneSide },
     /// `query selection <pane>`: print `selection: <name> <name> …` (sorted)
     /// or `selection: (none)`.
@@ -2802,8 +2884,9 @@ fn print_location(loc: &helm_core::Location) {
 ///   (and queue settle). Used with `query listing-status` / `query window`
 ///   to prove mid-hang queries stay non-blocking under `--hang-list`.
 /// - `wait` — block until every open tab's listing is `complete`.
-/// - `query window <pane>` — one entry name per line (the existing `ls`
-///   format).
+/// - `query window <pane>` — one `name\tsize` line per entry (`Row.size`;
+///   directories stay `0` until `select.toggle_size` lands a recursive total).
+///   One-shot `ls` still prints names only.
 /// - `query selection <pane>` — `selection: <name> <name> …` sorted, or
 ///   `selection: (none)`.
 /// - `query cursor <pane>` — `cursor: <name>`, or `cursor: (none)` when
@@ -2919,6 +3002,20 @@ pub fn run_workspace(
                 } else {
                     args
                 };
+                // `select.toggle_size` returns before the background walk
+                // finishes — capture whether we need to wait for its
+                // generation bump (directory cursor) before the next query.
+                let size_wait = if id == "select.toggle_size" {
+                    let pane = active_pane_side(&ws, &ctx)?;
+                    let window = window_for_pane(&ws, &ctx, pane)?;
+                    let cursor_is_dir = window
+                        .cursor_index
+                        .and_then(|idx| window.rows.get(idx as usize))
+                        .is_some_and(|row| row.is_dir);
+                    cursor_is_dir.then_some((pane, window.generation))
+                } else {
+                    None
+                };
                 handle_command(&mut ws, &ctx.registry, Command::Execute { id, args })
                     .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
                 // A file operation returns once the job is *queued*; the next
@@ -2928,6 +3025,9 @@ pub fn run_workspace(
                 // `find.start` returns while the walk is still running — wait
                 // so `query find` / `find.jump` see completed hits.
                 wait_find_ready(&ws)?;
+                if let Some((pane, generation_before)) = size_wait {
+                    wait_dir_size_ready(&ws, &ctx, pane, generation_before)?;
+                }
             }
             Directive::ExecNoWait { id, args } => {
                 let args = if id == "locations.connect" {
@@ -2945,7 +3045,7 @@ pub fn run_workspace(
             }
             Directive::QueryWindow { pane } => {
                 let window = window_for_pane(&ws, &ctx, pane)?;
-                print!("{}", format_window(&window));
+                print!("{}", format_window_with_sizes(&window));
             }
             Directive::QuerySelection { pane } => {
                 let window = window_for_pane(&ws, &ctx, pane)?;
@@ -3854,6 +3954,19 @@ fn format_window(window: &WindowResult) -> String {
     let mut out = String::new();
     for row in &window.rows {
         out.push_str(&row.name);
+        out.push('\n');
+    }
+    out
+}
+
+/// Workspace `query window` rows: `name\tsize` so a scripted product loop can
+/// observe `select.toggle_size` without a separate size query.
+fn format_window_with_sizes(window: &WindowResult) -> String {
+    let mut out = String::new();
+    for row in &window.rows {
+        out.push_str(&row.name);
+        out.push('\t');
+        out.push_str(&row.size.to_string());
         out.push('\n');
     }
     out
@@ -5470,6 +5583,84 @@ mod tests {
         match prev_editor {
             Some(v) => std::env::set_var("EDITOR", v),
             None => std::env::remove_var("EDITOR"),
+        }
+    }
+
+    /// Env mutations for HELM_TERMINAL are process-global; serialize.
+    static TERMINAL_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// CLI workspace open + FakeTerminal inject: `shell.open_terminal` records cwd.
+    #[test]
+    fn shell_open_terminal_with_fake_terminal_records_os_cwd() {
+        use helm_platform::terminal::{FakeTerminal, TerminalLauncher};
+        use std::sync::Arc;
+
+        let _guard = TERMINAL_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let prev = std::env::var_os("HELM_TERMINAL");
+        std::env::set_var("HELM_TERMINAL", "/fake-terminal-for-cli-test");
+
+        let fixture = tempfile::tempdir().expect("fixture");
+        let (mut ws, ctx, _) = open_workspace_at(fixture.path()).expect("workspace");
+        let fake = Arc::new(FakeTerminal::new());
+        ws.set_terminal_launcher(Arc::clone(&fake) as Arc<dyn TerminalLauncher>);
+
+        handle_command(
+            &mut ws,
+            &ctx.registry,
+            Command::Execute {
+                id: "shell.open_terminal".into(),
+                args: serde_json::json!(null),
+            },
+        )
+        .expect("shell.open_terminal must succeed with FakeTerminal");
+
+        let launched = fake.launched();
+        assert_eq!(launched.len(), 1, "FakeTerminal must record one launch");
+        assert_eq!(
+            launched[0].0,
+            PathBuf::from("/fake-terminal-for-cli-test"),
+            "terminal program must come from HELM_TERMINAL"
+        );
+        let expected_os = fixture
+            .path()
+            .canonicalize()
+            .expect("fixture must canonicalize");
+        assert_eq!(
+            launched[0].1, expected_os,
+            "FakeTerminal must record the pane OS cwd"
+        );
+
+        match prev {
+            Some(v) => std::env::set_var("HELM_TERMINAL", v),
+            None => std::env::remove_var("HELM_TERMINAL"),
+        }
+    }
+
+    /// `run_terminal` refuses a file target without spawning.
+    #[test]
+    fn run_terminal_refuses_file() {
+        let _guard = TERMINAL_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let prev = std::env::var_os("HELM_TERMINAL");
+        std::env::set_var("HELM_TERMINAL", "/fake-terminal-for-cli-test");
+
+        let fixture = tempfile::tempdir().expect("fixture");
+        let notes = fixture.path().join("notes.txt");
+        std::fs::write(&notes, b"hello\n").expect("seed");
+
+        let err = run_terminal(&notes).expect_err("file must be refused");
+        let msg = err.to_string();
+        assert!(
+            msg.to_lowercase().contains("dir") || msg.to_lowercase().contains("not a directory"),
+            "run_terminal file refuse must be actionable, got: {msg}"
+        );
+
+        match prev {
+            Some(v) => std::env::set_var("HELM_TERMINAL", v),
+            None => std::env::remove_var("HELM_TERMINAL"),
         }
     }
 }

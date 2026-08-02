@@ -934,6 +934,12 @@ pub enum ApiErrorKind {
     EditorPathUnsupported,
     /// The external editor process could not be started.
     EditorLaunch,
+    /// `shell.open_terminal` with neither `HELM_TERMINAL` nor a platform default.
+    TerminalNotConfigured,
+    /// `shell.open_terminal` targeted a path without a local OS mapping.
+    TerminalPathUnsupported,
+    /// The external terminal process could not be started.
+    TerminalLaunch,
     /// `file.multi_rename.apply` refused because preview had Collision/Invalid.
     MultiRenameCollision,
     /// `file.multi_rename.undo` with no armed undo slot (or empty slot).

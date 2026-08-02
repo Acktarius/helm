@@ -218,6 +218,26 @@ pub enum CoreError {
         /// Human-readable reason from the platform launcher.
         reason: String,
     },
+    /// `shell.open_terminal` ran with neither `HELM_TERMINAL` nor a usable
+    /// platform default available.
+    #[error("external terminal not configured: {hint}")]
+    TerminalNotConfigured {
+        /// Human-readable hint naming `HELM_TERMINAL` and what to set.
+        hint: String,
+    },
+    /// `shell.open_terminal` targeted a pane path whose provider has no local
+    /// OS mapping (remote, archive, FakeVfs, …).
+    #[error("cannot open a terminal at `{path}`: no local OS path")]
+    TerminalPathUnsupported {
+        /// Display form of the refused VPath.
+        path: String,
+    },
+    /// The external terminal process could not be started (spawn/refuse).
+    #[error("cannot launch external terminal: {reason}")]
+    TerminalLaunch {
+        /// Human-readable reason from the platform launcher.
+        reason: String,
+    },
     /// `file.multi_rename.apply` refused: preview contains Collision or Invalid.
     #[error("multi-rename apply refused: preview has collision or invalid rows")]
     MultiRenameCollision,
@@ -413,6 +433,21 @@ fn classify(err: &CoreError) -> (helm_api::ApiErrorKind, Option<String>, Option<
             Kind::EditorLaunch,
             None,
             Some("check the editor program path and try again"),
+        ),
+        CoreError::TerminalNotConfigured { .. } => (
+            Kind::TerminalNotConfigured,
+            None,
+            Some("set HELM_TERMINAL to a non-empty program path"),
+        ),
+        CoreError::TerminalPathUnsupported { path } => (
+            Kind::TerminalPathUnsupported,
+            Some(path.clone()),
+            Some("use a local Location"),
+        ),
+        CoreError::TerminalLaunch { .. } => (
+            Kind::TerminalLaunch,
+            None,
+            Some("check the terminal program path and try again"),
         ),
         CoreError::MultiRenameCollision => (
             Kind::MultiRenameCollision,

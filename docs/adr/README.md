@@ -49,3 +49,4 @@ Canonical index of ADRs for this project. See [decisions.md](../decisions.md) fo
 | 0043 | Quick view is a second ViewerSession overlay; listings preserved | Accepted | 2026-08-02 |
 | 0044 | F4 opens external editor via platform port; local OS paths only | Accepted | 2026-08-02 |
 | 0045 | Multi-rename is one Engine job; undo is one reverse job | Accepted | 2026-08-02 |
+| 0046 | Open-terminal uses a platform TerminalLauncher port | Accepted | 2026-08-02 |

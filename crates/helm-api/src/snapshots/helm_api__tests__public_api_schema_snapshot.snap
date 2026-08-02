@@ -1,5 +1,6 @@
 ---
 source: crates/helm-api/src/lib.rs
+assertion_line: 1976
 expression: rendered
 ---
 {
@@ -340,6 +341,27 @@ expression: rendered
           "type": "string",
           "enum": [
             "EditorLaunch"
+          ]
+        },
+        {
+          "description": "`shell.open_terminal` with neither `HELM_TERMINAL` nor a platform default.",
+          "type": "string",
+          "enum": [
+            "TerminalNotConfigured"
+          ]
+        },
+        {
+          "description": "`shell.open_terminal` targeted a path without a local OS mapping.",
+          "type": "string",
+          "enum": [
+            "TerminalPathUnsupported"
+          ]
+        },
+        {
+          "description": "The external terminal process could not be started.",
+          "type": "string",
+          "enum": [
+            "TerminalLaunch"
           ]
         },
         {

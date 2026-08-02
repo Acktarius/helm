@@ -139,7 +139,10 @@ fn f5_copies_the_selection_into_the_other_panes_directory() {
         "and the bytes arrived, not just the name"
     );
     assert_eq!(
-        stdout.lines().collect::<Vec<_>>(),
+        stdout
+            .lines()
+            .map(|line| line.split('\t').next().unwrap_or(line))
+            .collect::<Vec<_>>(),
         vec!["alpha.txt", "beta.txt"],
         "the destination pane shows the copy without the script sleeping for it"
     );
@@ -404,8 +407,19 @@ fn a_script_with_no_file_operation_is_unchanged() {
     assert_eq!(
         String::from_utf8_lossy(&output.stdout)
             .lines()
+            .map(|line| {
+                if let Some(rest) = line.strip_prefix("selection: ") {
+                    format!("selection: {rest}")
+                } else {
+                    line.split('\t').next().unwrap_or(line).to_owned()
+                }
+            })
             .collect::<Vec<_>>(),
-        vec!["selection: inbox outbox", "inbox", "outbox"],
+        vec![
+            "selection: inbox outbox".to_owned(),
+            "inbox".to_owned(),
+            "outbox".to_owned()
+        ],
     );
     assert!(
         String::from_utf8_lossy(&output.stderr).is_empty(),
