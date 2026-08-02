@@ -1,0 +1,18 @@
+{
+  "change": "phase-5-connection-manager",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "core-connections-unit",
+      "cmd": "cargo test -p helm-core -- connections -- --nocapture 2>&1 | tee /tmp/e2e-connections-core.txt; rg -q 'test result: ok' /tmp/e2e-connections-core.txt && ! rg -q 'FAILED' /tmp/e2e-connections-core.txt && echo CONNECTIONS_CORE_OK",
+      "expect": "CONNECTIONS_CORE_OK",
+      "timeoutMs": 300000
+    },
+    {
+      "name": "cli-connection-manager-loop",
+      "cmd": "bash openspec/changes/phase-5-connection-manager/scripts/e2e-connection-manager.sh",
+      "expect": "CONNECTION_MANAGER_E2E_OK",
+      "timeoutMs": 600000
+    }
+  ]
+}

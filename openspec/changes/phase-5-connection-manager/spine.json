@@ -1,0 +1,42 @@
+{
+  "change": "phase-5-connection-manager",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "connection-manager TOML store",
+      "library": "helm-core connections SavedConnection load/save",
+      "runtimeOwner": "connections.save / delete / list handlers",
+      "writes": "data_dir/connections.toml (or injectable path)",
+      "reads": "same TOML file",
+      "uiConsumer": "helm-cli connections list|save|delete",
+      "evidence": "cargo test -p helm-core -- connections; e2e-connection-manager.sh"
+    },
+    {
+      "capability": "connection-manager connect-by-nickname",
+      "library": "helm-core connections.connect → Workspace::connect_sftp_with",
+      "runtimeOwner": "connections.connect command + keychain password resolve",
+      "writes": "MountTable remote Location (no password to TOML)",
+      "reads": "saved connection + CredentialStore",
+      "uiConsumer": "helm-cli connections connect <nickname>",
+      "evidence": "cargo test -p helm-core; e2e-connection-manager.sh"
+    },
+    {
+      "capability": "connection-manager auto-reconnect on open",
+      "library": "helm-core Workspace open auto_reconnect loop",
+      "runtimeOwner": "workspace open / helm-cli workspace flag",
+      "writes": "best-effort remote mounts for auto_reconnect entries",
+      "reads": "connections.toml auto_reconnect flags",
+      "uiConsumer": "helm-cli workspace (default auto; --no-auto-reconnect)",
+      "evidence": "e2e-connection-manager.sh auto-reconnect section"
+    },
+    {
+      "capability": "command-registry connections.*",
+      "library": "helm-core command catalog connections.*",
+      "runtimeOwner": "command registry enumerate / fuzzy",
+      "writes": "N/A",
+      "reads": "catalog metadata",
+      "uiConsumer": "helm-cli commands / palette ids",
+      "evidence": "cargo test -p helm-core -- catalog; commands list"
+    }
+  ]
+}

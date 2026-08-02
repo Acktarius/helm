@@ -271,6 +271,34 @@ expression: rendered
           "enum": [
             "ListingTimeout"
           ]
+        },
+        {
+          "description": "Connections TOML could not be parsed for the saved-connection schema.",
+          "type": "string",
+          "enum": [
+            "ConnectionsSyntax"
+          ]
+        },
+        {
+          "description": "A connections store nickname was not found.",
+          "type": "string",
+          "enum": [
+            "ConnectionsNotFound"
+          ]
+        },
+        {
+          "description": "A saved connection used an unsupported kind (MVP: `sftp` only).",
+          "type": "string",
+          "enum": [
+            "ConnectionsKind"
+          ]
+        },
+        {
+          "description": "Reading or writing the connections file failed.",
+          "type": "string",
+          "enum": [
+            "ConnectionsIo"
+          ]
         }
       ]
     },

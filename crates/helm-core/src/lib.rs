@@ -2,6 +2,7 @@
 
 mod clock;
 mod command;
+mod connections;
 mod dispatch;
 mod error;
 mod keymap;
@@ -17,6 +18,9 @@ pub use command::{
     phase2a_commands, Category, CommandId, CommandMeta, CursorToArgs, HotlistTargetArgs, JobIdArgs,
     LocationsConnectArgs, LocationsDisconnectArgs, LocationsDiscoverArgs, LocationsListArgs,
     LocationsOpenArgs, NoArgs, PageArgs, PaneArgs, PaneSide, PatternArgs, Registry, SortArgs,
+};
+pub use connections::{
+    default_path as connections_default_path, ConnectionKind, ConnectionStore, SavedConnection,
 };
 pub use dispatch::{handle_command, handle_query, to_api_event};
 pub use error::{CoreError, Result};

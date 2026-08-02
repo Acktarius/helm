@@ -914,6 +914,14 @@ pub enum ApiErrorKind {
     Ops,
     /// Listing enumeration hit a first-batch or hard deadline.
     ListingTimeout,
+    /// Connections TOML could not be parsed for the saved-connection schema.
+    ConnectionsSyntax,
+    /// A connections store nickname was not found.
+    ConnectionsNotFound,
+    /// A saved connection used an unsupported kind (MVP: `sftp` only).
+    ConnectionsKind,
+    /// Reading or writing the connections file failed.
+    ConnectionsIo,
 }
 
 /// A serde- and schema-derived error every core failure converts into

@@ -166,6 +166,22 @@ pub enum CoreError {
     /// finishing — see [`crate::ListingDeadlinePolicy`].
     #[error("listing timed out before enumeration finished")]
     ListingTimeout,
+    /// Connections TOML could not be parsed for the saved-connection schema.
+    #[error("connections TOML could not be parsed: {0}")]
+    ConnectionsSyntax(String),
+    /// A connections store nickname was not found (delete/get/connect).
+    #[error("no saved connection named `{0}`")]
+    ConnectionsNotFound(String),
+    /// A saved connection used a kind other than the MVP-supported set (`sftp`).
+    #[error("unsupported connection kind `{kind}` (MVP supports `sftp` only)")]
+    ConnectionsKind {
+        /// The unsupported kind string from the store or save request.
+        kind: String,
+    },
+    /// Reading or writing the connections file (or resolving its default path)
+    /// failed for an I/O reason other than "file missing" on list.
+    #[error("connections store I/O error: {0}")]
+    ConnectionsIo(String),
 }
 
 /// Result alias for core fallible paths.
@@ -302,6 +318,26 @@ fn classify(err: &CoreError) -> (helm_api::ApiErrorKind, Option<String>, Option<
             Kind::ListingTimeout,
             None,
             Some("retry later, or open a different path"),
+        ),
+        CoreError::ConnectionsSyntax(_) => (
+            Kind::ConnectionsSyntax,
+            None,
+            Some("fix the connections TOML and reload"),
+        ),
+        CoreError::ConnectionsNotFound(nickname) => (
+            Kind::ConnectionsNotFound,
+            Some(nickname.clone()),
+            Some("save the connection first, or pick an existing nickname"),
+        ),
+        CoreError::ConnectionsKind { kind } => (
+            Kind::ConnectionsKind,
+            Some(kind.clone()),
+            Some("use kind `sftp` (MVP)"),
+        ),
+        CoreError::ConnectionsIo(_) => (
+            Kind::ConnectionsIo,
+            None,
+            Some("check the connections file path and permissions"),
         ),
     }
 }
