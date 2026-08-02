@@ -723,7 +723,7 @@ exec file.multi_rename.undo
 ```
 
 Product loop:
-`openspec/changes/phase-6-multi-rename/scripts/e2e-multi-rename.sh`
+`openspec/changes/archive/2026-08-02-phase-6-multi-rename/scripts/e2e-multi-rename.sh`
 (`forge e2e run`).
 
 Status: **shipped** (preview module + MultiRename job + commands + Ctrl+M +

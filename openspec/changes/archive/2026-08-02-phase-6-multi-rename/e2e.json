@@ -10,7 +10,7 @@
     },
     {
       "name": "cli-multi-rename-loop",
-      "cmd": "bash openspec/changes/phase-6-multi-rename/scripts/e2e-multi-rename.sh",
+      "cmd": "bash openspec/changes/archive/2026-08-02-phase-6-multi-rename/scripts/e2e-multi-rename.sh",
       "expect": "MULTI_RENAME_E2E_OK",
       "timeoutMs": 600000
     }

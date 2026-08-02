@@ -43,3 +43,11 @@ dialog chrome, general undo stack for all ops, cross-directory batch rename.
 - **Downstream:** frontends later bind Ctrl+M to a dialog that calls preview/
   apply; P2 done via CLI/core.
 - **Deps:** none new.
+
+## Decision record
+
+This change is recorded as ADR-0045
+(`docs/adr/0045-multi-rename-one-job-reverse-undo.md`) — multi-rename preview
+in core; apply as one `JobRequest::MultiRename` (temps for participant
+occupancy); undo as one reverse MultiRename job from a single-slot workspace
+record; Ctrl+M → preview; CLI/core P2 before UI chrome.
