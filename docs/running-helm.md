@@ -655,7 +655,7 @@ exec file.edit {"path":"/abs/or/vpath/notes.txt"}
 ```
 
 Product loop (until archive):
-`openspec/changes/phase-6-external-editor/scripts/e2e-external-editor.sh`
+`openspec/changes/archive/2026-08-02-phase-6-external-editor/scripts/e2e-external-editor.sh`
 (`forge e2e run`).
 
 Status: **shipped** (EditorLauncher + `file.edit` + F4 + `helm-cli edit` +

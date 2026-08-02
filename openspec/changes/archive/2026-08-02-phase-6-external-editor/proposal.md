@@ -38,3 +38,11 @@ for remotes, desktop/TUI chrome, blocking wait-for-editor.
   `helm-cli` (+ tests/e2e), docs / MVP-PLAN Phase 6d.
 - **Downstream:** frontends later dispatch `file.edit` / F4; P2 done via CLI.
 - **Deps:** none new — `std::process::Command` behind the platform port.
+
+## Decision record
+
+This change is recorded as ADR-0044
+(`docs/adr/0044-external-editor-platform-port.md`) — F4 / `file.edit` opens
+the configured external editor through an injectable platform launcher;
+`VISUAL` then `EDITOR`; local `to_os_path` only; remotes/archives refuse with
+an action hint; no internal editing.

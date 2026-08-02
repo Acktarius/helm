@@ -1,5 +1,8 @@
-## ADDED Requirements
+# external-editor Specification
 
+## Purpose
+TBD - created by archiving change phase-6-external-editor. Update Purpose after archive.
+## Requirements
 ### Requirement: External editor is resolved from the environment
 Helm SHALL resolve the external editor program from the process environment,
 preferring `VISUAL` when set and non-empty, otherwise `EDITOR`. When neither
@@ -34,11 +37,11 @@ process was started.
   file's OS path, and the command completes without waiting for editor exit
 
 ### Requirement: Non-local and directory targets are refused
-When `to_os_path` returns Unsupported (remote, archive, or other non-OS
-mapping), Helm MUST fail with a typed unsupported error that includes an
-action hint (for example: use a local path or copy the file out). Directories
-MUST be refused without spawning. Helm MUST NOT silently temp-materialize
-remote or archive content in this change.
+Helm SHALL refuse external-editor open when `to_os_path` returns Unsupported
+(remote, archive, or other non-OS mapping): it MUST fail with a typed
+unsupported error that includes an action hint (for example: use a local path
+or copy the file out). Directories MUST be refused without spawning. Helm MUST
+NOT silently temp-materialize remote or archive content in this change.
 
 #### Scenario: Remote or archive path is unsupported
 - **WHEN** `file.edit` targets a path whose provider does not support
@@ -69,3 +72,4 @@ palette, and API share one path.
 - **WHEN** `file.edit` is dispatched with empty/omitted path and the active
   cursor is a local file
 - **THEN** that cursor file is opened in the external editor
+

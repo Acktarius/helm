@@ -10,7 +10,7 @@
     },
     {
       "name": "cli-external-editor-loop",
-      "cmd": "bash openspec/changes/phase-6-external-editor/scripts/e2e-external-editor.sh",
+      "cmd": "bash openspec/changes/archive/2026-08-02-phase-6-external-editor/scripts/e2e-external-editor.sh",
       "expect": "EXTERNAL_EDITOR_E2E_OK",
       "timeoutMs": 600000
     }
