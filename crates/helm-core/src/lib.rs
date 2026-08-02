@@ -13,6 +13,7 @@ mod locations;
 mod name_filter;
 mod selection;
 mod session;
+mod viewer;
 mod workspace;
 
 pub use clock::{Clock, SystemClock};
@@ -29,6 +30,10 @@ pub use connections::{
 pub use dispatch::{handle_command, handle_query, to_api_event};
 pub use error::{CoreError, Result};
 pub use find::{FindHit, FindOptions, FindQuery, FindSession};
+pub use viewer::{
+    DetectedEncoding, HexRow, HexWindow, ImageFormat, ImageInfo, ResolvedMode, SyntaxKind,
+    SyntaxSpan, TextLine, TextWindow, ViewerMode, ViewerOpenOptions, ViewerSession,
+};
 pub use keymap::{
     default_keymap, default_keymap_with_terminal, load_keymap, terminal_keymap, Binding, Chord,
     Key, Keymap, Modifiers, Resolution, Resolver,

@@ -1,0 +1,18 @@
+{
+  "change": "phase-6-viewer",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "core-viewer-unit",
+      "cmd": "cargo test -p helm-core -- viewer -- --nocapture 2>&1 | tee /tmp/e2e-viewer-core.txt; rg -q 'test result: ok' /tmp/e2e-viewer-core.txt && ! rg -q 'FAILED' /tmp/e2e-viewer-core.txt && echo VIEWER_CORE_OK",
+      "expect": "VIEWER_CORE_OK",
+      "timeoutMs": 300000
+    },
+    {
+      "name": "cli-viewer-loop",
+      "cmd": "bash openspec/changes/phase-6-viewer/scripts/e2e-viewer.sh",
+      "expect": "VIEWER_E2E_OK",
+      "timeoutMs": 600000
+    }
+  ]
+}

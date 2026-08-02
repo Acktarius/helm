@@ -1,0 +1,212 @@
+//! Windowed text reads with a sparse line-offset index (re-open + skip).
+
+use crate::error::Result;
+
+use super::session::{DetectedEncoding, ViewerSession};
+use super::syntax::SyntaxSpan;
+
+/// Cap on bytes retained for a single displayed line (ultra-long / no-newline
+/// files still use bounded buffers; the rest of the line is not materialised).
+fn max_line_bytes(session: &ViewerSession) -> u64 {
+    (session.chunk_size() as u64).saturating_mul(4).max(256 * 1024)
+}
+
+/// One decoded text line in a window.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TextLine {
+    /// Absolute line index in the file (0-based).
+    pub line_index: u64,
+    /// Absolute byte offset of the line start in the file.
+    pub byte_offset: u64,
+    /// Decoded line text (no trailing `\n` / `\r\n`).
+    pub text: String,
+}
+
+/// Bounded text window result.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TextWindow {
+    pub lines: Vec<TextLine>,
+    /// Best-effort syntax spans over the concatenated window text (optional).
+    pub spans: Vec<SyntaxSpan>,
+    /// True when no further lines exist past this window.
+    pub exhausted: bool,
+}
+
+pub(super) fn query_window(
+    session: &mut ViewerSession,
+    offset: u64,
+    len: u32,
+) -> Result<TextWindow> {
+    if len == 0 {
+        return Ok(TextWindow {
+            lines: Vec::new(),
+            spans: Vec::new(),
+            exhausted: false,
+        });
+    }
+
+    ensure_line_index(session, offset.saturating_add(u64::from(len)))?;
+
+    let index_len = session.line_index().len();
+    if offset as usize >= index_len {
+        return Ok(TextWindow {
+            lines: Vec::new(),
+            spans: Vec::new(),
+            exhausted: session.line_index_complete(),
+        });
+    }
+
+    let start_byte = session.line_index()[offset as usize];
+    let end_line = (offset as usize)
+        .saturating_add(len as usize)
+        .min(index_len);
+    // Prefer the next indexed line start; otherwise cap so a multi-GB
+    // newline-free file never materialises into memory.
+    let read_end = if end_line < index_len {
+        session.line_index()[end_line]
+    } else {
+        start_byte
+            .saturating_add(max_line_bytes(session).saturating_mul(u64::from(len).max(1)))
+            .min(session.file_size())
+    };
+
+    let mut handle = session.open_handle()?;
+    session.skip_bytes(&mut handle, start_byte)?;
+    let need = read_end.saturating_sub(start_byte);
+    let bytes = read_exact_bounded(session, &mut handle, need)?;
+
+    let mut lines = Vec::new();
+    let mut cursor = 0usize;
+    let mut line_no = offset;
+    let mut lossy = matches!(session.encoding(), Some(DetectedEncoding::Utf8Lossy));
+
+    while lines.len() < len as usize {
+        if cursor >= bytes.len() {
+            break;
+        }
+        let rel = bytes[cursor..]
+            .iter()
+            .position(|&b| b == b'\n')
+            .map(|p| cursor + p);
+        let (line_bytes, next) = match rel {
+            Some(nl) => {
+                let end = if nl > cursor && bytes[nl - 1] == b'\r' {
+                    nl - 1
+                } else {
+                    nl
+                };
+                (&bytes[cursor..end], nl + 1)
+            }
+            None => (&bytes[cursor..], bytes.len()),
+        };
+
+        let (text, was_lossy) = decode_line(line_bytes);
+        if was_lossy {
+            lossy = true;
+        }
+        lines.push(TextLine {
+            line_index: line_no,
+            byte_offset: start_byte + cursor as u64,
+            text,
+        });
+        line_no += 1;
+        cursor = next;
+        if rel.is_none() {
+            break;
+        }
+    }
+
+    if lossy {
+        session.set_encoding(DetectedEncoding::Utf8Lossy);
+    }
+
+    let exhausted = session.line_index_complete()
+        && (offset as usize).saturating_add(lines.len()) >= session.line_index().len();
+
+    Ok(TextWindow {
+        lines,
+        spans: Vec::new(),
+        exhausted,
+    })
+}
+
+fn decode_line(bytes: &[u8]) -> (String, bool) {
+    match std::str::from_utf8(bytes) {
+        Ok(s) => (s.to_owned(), false),
+        Err(_) => (String::from_utf8_lossy(bytes).into_owned(), true),
+    }
+}
+
+fn read_exact_bounded(
+    session: &ViewerSession,
+    handle: &mut helm_vfs::ReadHandle,
+    need: u64,
+) -> Result<Vec<u8>> {
+    let mut out = Vec::new();
+    let mut remaining = need;
+    let mut buf = vec![0u8; session.chunk_size()];
+    while remaining > 0 {
+        let want = (buf.len() as u64).min(remaining) as usize;
+        let n = handle.read(&mut buf[..want])?;
+        if n == 0 {
+            break;
+        }
+        out.extend_from_slice(&buf[..n]);
+        remaining -= n as u64;
+    }
+    Ok(out)
+}
+
+/// Extend the sparse line index until it covers `need_lines` starts (or EOF).
+///
+/// Stops early once enough line starts are known — never required to drain a
+/// multi-GB newline-free file just to answer a short window at the start.
+fn ensure_line_index(session: &mut ViewerSession, need_lines: u64) -> Result<()> {
+    if session.line_index().is_empty() {
+        let start = session.content_start();
+        session.line_index_mut().push(start);
+    }
+    if session.line_index_complete() || session.line_index().len() as u64 >= need_lines {
+        return Ok(());
+    }
+
+    let start_from = *session
+        .line_index()
+        .last()
+        .unwrap_or(&session.content_start());
+
+    let mut handle = session.open_handle()?;
+    session.skip_bytes(&mut handle, start_from)?;
+
+    let mut buf = vec![0u8; session.chunk_size()];
+    let mut abs = start_from;
+
+    loop {
+        if session.line_index().len() as u64 >= need_lines {
+            return Ok(());
+        }
+        let n = handle.read(&mut buf)?;
+        if n == 0 {
+            session.set_line_index_complete(true);
+            return Ok(());
+        }
+        for (i, &b) in buf[..n].iter().enumerate() {
+            if b == b'\n' {
+                let next_start = abs + i as u64 + 1;
+                if next_start <= session.file_size()
+                    && session.line_index().last().copied() != Some(next_start)
+                {
+                    session.line_index_mut().push(next_start);
+                }
+                if session.line_index().len() as u64 >= need_lines {
+                    return Ok(());
+                }
+            }
+        }
+        abs += n as u64;
+        if abs >= session.file_size() {
+            session.set_line_index_complete(true);
+            return Ok(());
+        }
+    }
+}

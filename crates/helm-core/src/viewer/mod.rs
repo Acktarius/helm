@@ -1,0 +1,564 @@
+//! Internal viewer engine: windowed text / hex / image-meta over any VFS.
+//!
+//! [`ViewerSession`] opens a file via [`VfsProvider::metadata`] +
+//! [`VfsProvider::read`], never calling [`ReadHandle::read_to_end`] on the
+//! product path. Window queries re-open and skip to a sparse index offset
+//! (no VFS seek).
+
+mod hex;
+mod image;
+mod session;
+mod syntax;
+mod text;
+
+pub use hex::{HexRow, HexWindow};
+pub use image::{ImageFormat, ImageInfo};
+pub use session::{
+    DetectedEncoding, ResolvedMode, ViewerMode, ViewerOpenOptions, ViewerSession,
+};
+pub use syntax::{SyntaxKind, SyntaxSpan};
+pub use text::{TextLine, TextWindow};
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    use helm_testkit::FakeVfs;
+    use helm_vfs::{
+        Capabilities, DirEntry, FileType, ListOptions, ListingStream, Metadata, ReadHandle,
+        ReadSource, VPath, VfsProvider,
+    };
+
+    use super::{
+        DetectedEncoding, ImageFormat, ResolvedMode, SyntaxKind, ViewerMode, ViewerOpenOptions,
+        ViewerSession,
+    };
+    use crate::CoreError;
+
+    fn vp(s: &str) -> VPath {
+        VPath::parse(s).expect("path")
+    }
+
+    fn opts(mode: ViewerMode) -> ViewerOpenOptions {
+        ViewerOpenOptions {
+            mode,
+            chunk_size: 64,
+            preview_max: 512 * 1024,
+        }
+    }
+
+    // --- 1.1 open / refuse-dir ----------------------------------------------
+
+    #[test]
+    fn open_small_text_file_activates_session() {
+        let vfs = FakeVfs::builder()
+            .dir("/")
+            .file_with_content("/notes.txt", "hello\nworld\n")
+            .build();
+        let mut session =
+            ViewerSession::open(Arc::new(vfs), vp("/notes.txt"), opts(ViewerMode::Text))
+                .expect("open");
+        assert_eq!(session.mode(), ResolvedMode::Text);
+        assert_eq!(session.file_size(), 12);
+        let window = session.query_text_window(0, 10).expect("text window");
+        assert_eq!(window.lines.len(), 2);
+        assert_eq!(window.lines[0].text, "hello");
+        assert_eq!(window.lines[1].text, "world");
+    }
+
+    #[test]
+    fn directory_open_is_refused_with_typed_error() {
+        let vfs = FakeVfs::builder().dir("/").dir("/docs").build();
+        let err = match ViewerSession::open(Arc::new(vfs), vp("/docs"), opts(ViewerMode::Auto)) {
+            Ok(_) => panic!("directory must be refused"),
+            Err(e) => e,
+        };
+        match err {
+            CoreError::Vfs(helm_vfs::VfsError::IsADirectory { path }) => {
+                assert!(path.contains("docs"), "path={path}");
+            }
+            other => panic!("expected IsADirectory, got {other:?}"),
+        }
+    }
+
+    // --- 1.2 text windows / encoding / bounded buffers ----------------------
+
+    #[test]
+    fn utf8_text_window_reports_utf8_encoding() {
+        let vfs = FakeVfs::builder()
+            .dir("/")
+            .file_with_content("/a.txt", "café\n")
+            .build();
+        let mut session =
+            ViewerSession::open(Arc::new(vfs), vp("/a.txt"), opts(ViewerMode::Text)).expect("open");
+        let window = session.query_text_window(0, 5).expect("window");
+        assert_eq!(window.lines[0].text, "café");
+        assert_eq!(session.encoding(), Some(DetectedEncoding::Utf8));
+    }
+
+    #[test]
+    fn bom_aware_utf8_strips_bom() {
+        let mut bytes = vec![0xEF, 0xBB, 0xBF];
+        bytes.extend_from_slice(b"line1\nline2\n");
+        let vfs = FakeVfs::builder()
+            .dir("/")
+            .file_with_content("/bom.txt", bytes)
+            .build();
+        let mut session =
+            ViewerSession::open(Arc::new(vfs), vp("/bom.txt"), opts(ViewerMode::Text)).expect("open");
+        let window = session.query_text_window(0, 10).expect("window");
+        assert_eq!(window.lines[0].text, "line1");
+        assert_eq!(session.encoding(), Some(DetectedEncoding::Utf8));
+    }
+
+    #[test]
+    fn invalid_utf8_reports_lossy_and_returns_window() {
+        let vfs = FakeVfs::builder()
+            .dir("/")
+            .file_with_content("/bin.txt", b"ok\xff\nmore\n".as_slice())
+            .build();
+        let mut session =
+            ViewerSession::open(Arc::new(vfs), vp("/bin.txt"), opts(ViewerMode::Text)).expect("open");
+        let window = session.query_text_window(0, 10).expect("window");
+        assert!(!window.lines.is_empty());
+        assert_eq!(session.encoding(), Some(DetectedEncoding::Utf8Lossy));
+        assert!(
+            window.lines[0].text.contains('�') || window.lines[0].text.contains("ok"),
+            "lossy decode must still yield text, got {:?}",
+            window.lines[0].text
+        );
+    }
+
+    #[test]
+    fn text_window_pages_at_most_n_lines() {
+        let body = (0..20)
+            .map(|i| format!("line{i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let vfs = FakeVfs::builder()
+            .dir("/")
+            .file_with_content("/many.txt", body)
+            .build();
+        let mut session =
+            ViewerSession::open(Arc::new(vfs), vp("/many.txt"), opts(ViewerMode::Text))
+                .expect("open");
+        let window = session.query_text_window(0, 5).expect("window");
+        assert!(window.lines.len() <= 5);
+        assert_eq!(window.lines.len(), 5);
+        assert_eq!(window.lines[0].text, "line0");
+        assert_eq!(window.lines[4].text, "line4");
+    }
+
+    #[test]
+    fn large_fakevfs_zeros_use_bounded_buffers() {
+        let max_buf = Arc::new(AtomicUsize::new(0));
+        let inner = FakeVfs::builder()
+            .dir("/")
+            .file("/huge.log", 2_000_000_000)
+            .build();
+        let provider = Arc::new(ChunkSpyProvider {
+            inner: Arc::new(inner),
+            max_buf: Arc::clone(&max_buf),
+        });
+        let chunk_size = 64 * 1024;
+        let mut session = ViewerSession::open(
+            provider,
+            vp("/huge.log"),
+            ViewerOpenOptions {
+                mode: ViewerMode::Text,
+                chunk_size,
+                preview_max: 512 * 1024,
+            },
+        )
+        .expect("open");
+        // One line is enough: a 2 GB zeros file has no newlines, so asking for
+        // more lines would scan the whole stream (correct but CI-hostile).
+        let window = session.query_text_window(0, 1).expect("first window");
+        assert_eq!(window.lines.len(), 1);
+        let observed = max_buf.load(Ordering::SeqCst);
+        assert!(
+            observed > 0 && observed <= chunk_size,
+            "viewer must read via bounded buffers (≤ {chunk_size}), observed max {observed}"
+        );
+    }
+
+    #[test]
+    fn mid_file_text_window_uses_bounded_buffers() {
+        // ~256 KiB of short lines so a mid-file window must skip past the
+        // first chunks without ever allocating the whole file.
+        let line = "abcdefghijklmnopqrstuvwxyz012345\n"; // 33 bytes
+        let repeat = (256 * 1024) / line.len();
+        let body = line.repeat(repeat);
+        let total_lines = body.lines().count() as u64;
+
+        let max_buf = Arc::new(AtomicUsize::new(0));
+        let inner = FakeVfs::builder()
+            .dir("/")
+            .file_with_content("/mid.txt", body)
+            .build();
+        let provider = Arc::new(ChunkSpyProvider {
+            inner: Arc::new(inner),
+            max_buf: Arc::clone(&max_buf),
+        });
+        let chunk_size = 4 * 1024;
+        let mut session = ViewerSession::open(
+            provider,
+            vp("/mid.txt"),
+            ViewerOpenOptions {
+                mode: ViewerMode::Text,
+                chunk_size,
+                preview_max: 512 * 1024,
+            },
+        )
+        .expect("open");
+
+        let start = total_lines / 2;
+        let window = session.query_text_window(start, 4).expect("mid window");
+        assert_eq!(window.lines.len(), 4);
+        let observed = max_buf.load(Ordering::SeqCst);
+        assert!(
+            observed > 0 && observed <= chunk_size,
+            "mid-file query must stay bounded (≤ {chunk_size}), observed {observed}"
+        );
+    }
+
+    // --- 1.3 hex ------------------------------------------------------------
+
+    #[test]
+    fn hex_window_at_offset_reflects_bytes() {
+        let vfs = FakeVfs::builder()
+            .dir("/")
+            .file_with_content("/data.bin", b"Hello, Helm!\n".as_slice())
+            .build();
+        let mut session =
+            ViewerSession::open(Arc::new(vfs), vp("/data.bin"), opts(ViewerMode::Hex)).expect("open");
+        assert_eq!(session.mode(), ResolvedMode::Hex);
+        let window = session.query_hex_window(0, 2).expect("hex");
+        assert!(!window.rows.is_empty());
+        assert_eq!(window.rows[0].offset, 0);
+        assert!(
+            window.rows[0].hex.contains("48") && window.rows[0].ascii.contains('H'),
+            "row={:?}",
+            window.rows[0]
+        );
+    }
+
+    #[test]
+    fn set_mode_to_hex_then_query_hex() {
+        let vfs = FakeVfs::builder()
+            .dir("/")
+            .file_with_content("/x.txt", b"ABC".as_slice())
+            .build();
+        let mut session =
+            ViewerSession::open(Arc::new(vfs), vp("/x.txt"), opts(ViewerMode::Text)).expect("open");
+        session.set_mode(ViewerMode::Hex).expect("set_mode");
+        assert_eq!(session.mode(), ResolvedMode::Hex);
+        let window = session.query_hex_window(0, 1).expect("hex");
+        assert_eq!(window.rows.len(), 1);
+        assert!(window.rows[0].ascii.contains('A'));
+    }
+
+    // --- 1.4 image ----------------------------------------------------------
+
+    #[test]
+    fn jpeg_dimensions_from_minimal_fixture() {
+        // SOI + SOF0 (baseline) with 4×5, then EOI.
+        let mut jpeg = vec![0xFF, 0xD8]; // SOI
+        jpeg.extend_from_slice(&[
+            0xFF, 0xC0, // SOF0
+            0x00, 0x0B, // length
+            0x08, // precision
+            0x00, 0x05, // height
+            0x00, 0x04, // width
+            0x01, 0x11, 0x00, // 1 component
+        ]);
+        jpeg.extend_from_slice(&[0xFF, 0xD9]); // EOI
+        let vfs = FakeVfs::builder()
+            .dir("/")
+            .file_with_content("/tiny.jpg", jpeg)
+            .build();
+        let mut session =
+            ViewerSession::open(Arc::new(vfs), vp("/tiny.jpg"), opts(ViewerMode::Image))
+                .expect("open");
+        let info = session.image_info().expect("info").expect("some");
+        assert_eq!(info.format, ImageFormat::Jpeg);
+        assert_eq!((info.width, info.height), (4, 5));
+    }
+
+    #[test]
+    fn png_dimensions_from_minimal_fixture() {
+        let png = minimal_png_2x3();
+        let vfs = FakeVfs::builder()
+            .dir("/")
+            .file_with_content("/tiny.png", png)
+            .build();
+        let mut session =
+            ViewerSession::open(Arc::new(vfs), vp("/tiny.png"), opts(ViewerMode::Image))
+                .expect("open");
+        assert_eq!(session.mode(), ResolvedMode::Image);
+        let info = session.image_info().expect("info").expect("some");
+        assert_eq!(info.format, ImageFormat::Png);
+        assert_eq!(info.width, 2);
+        assert_eq!(info.height, 3);
+        assert!(
+            info.preview.is_some(),
+            "tiny PNG under preview threshold should include preview bytes"
+        );
+    }
+
+    #[test]
+    fn large_image_is_metadata_only() {
+        // Valid PNG header + IHDR; provider reports size above threshold.
+        let png = minimal_png_2x3();
+        let max_buf = Arc::new(AtomicUsize::new(0));
+        let provider = Arc::new(LargeImageProvider {
+            png_header: png,
+            reported_size: 600 * 1024,
+            max_buf: Arc::clone(&max_buf),
+        });
+        let mut session = ViewerSession::open(
+            provider,
+            vp("/big.png"),
+            ViewerOpenOptions {
+                mode: ViewerMode::Image,
+                chunk_size: 8 * 1024,
+                preview_max: 512 * 1024,
+            },
+        )
+        .expect("open");
+        let info = session.image_info().expect("info").expect("some");
+        assert_eq!(info.format, ImageFormat::Png);
+        assert_eq!((info.width, info.height), (2, 3));
+        assert!(
+            info.preview.is_none(),
+            "above preview threshold must be metadata-only"
+        );
+        let observed = max_buf.load(Ordering::SeqCst);
+        assert!(
+            observed > 0 && observed <= 8 * 1024,
+            "image sniff must use bounded reads, observed {observed}"
+        );
+    }
+
+    #[test]
+    fn auto_mode_prefers_image_on_png_magic() {
+        let png = minimal_png_2x3();
+        let vfs = FakeVfs::builder()
+            .dir("/")
+            .file_with_content("/pic.png", png)
+            .build();
+        let session =
+            ViewerSession::open(Arc::new(vfs), vp("/pic.png"), opts(ViewerMode::Auto)).expect("open");
+        assert_eq!(session.mode(), ResolvedMode::Image);
+    }
+
+    // --- 1.5 syntax ---------------------------------------------------------
+
+    #[test]
+    fn known_extension_may_include_syntax_spans() {
+        let vfs = FakeVfs::builder()
+            .dir("/")
+            .file_with_content("/main.rs", "fn main() {\n    let x = 1;\n}\n")
+            .build();
+        let mut session =
+            ViewerSession::open(Arc::new(vfs), vp("/main.rs"), opts(ViewerMode::Text)).expect("open");
+        let window = session.query_text_window(0, 10).expect("window");
+        assert!(!window.lines.is_empty());
+        assert!(
+            !window.spans.is_empty(),
+            "`.rs` window should include best-effort spans"
+        );
+        assert!(
+            window
+                .spans
+                .iter()
+                .any(|s| s.kind == SyntaxKind::Keyword),
+            "expected at least one keyword span, got {:?}",
+            window.spans
+        );
+    }
+
+    #[test]
+    fn unknown_extension_stays_plain() {
+        let vfs = FakeVfs::builder()
+            .dir("/")
+            .file_with_content("/data.xyz", "fn not_rust\n")
+            .build();
+        let mut session =
+            ViewerSession::open(Arc::new(vfs), vp("/data.xyz"), opts(ViewerMode::Text))
+                .expect("open");
+        let window = session.query_text_window(0, 10).expect("window");
+        assert_eq!(window.lines[0].text, "fn not_rust");
+        assert!(
+            window.spans.is_empty(),
+            "unknown extension must not require spans"
+        );
+    }
+
+    // --- fixtures / doubles -------------------------------------------------
+
+    /// Minimal valid 2×3 PNG (IHDR + IEND).
+    fn minimal_png_2x3() -> Vec<u8> {
+        fn chunk(tag: &[u8; 4], data: &[u8]) -> Vec<u8> {
+            let mut out = Vec::new();
+            out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+            out.extend_from_slice(tag);
+            out.extend_from_slice(data);
+            let mut crc_input = Vec::with_capacity(4 + data.len());
+            crc_input.extend_from_slice(tag);
+            crc_input.extend_from_slice(data);
+            out.extend_from_slice(&crc32(&crc_input).to_be_bytes());
+            out
+        }
+
+        let mut png = Vec::new();
+        png.extend_from_slice(&[0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n']);
+        let mut ihdr = Vec::new();
+        ihdr.extend_from_slice(&2u32.to_be_bytes()); // width
+        ihdr.extend_from_slice(&3u32.to_be_bytes()); // height
+        ihdr.extend_from_slice(&[8, 2, 0, 0, 0]); // bit depth, truecolor, … 
+        png.extend(chunk(b"IHDR", &ihdr));
+        png.extend(chunk(b"IEND", &[]));
+        png
+    }
+
+    fn crc32(data: &[u8]) -> u32 {
+        let mut crc: u32 = 0xFFFF_FFFF;
+        for &b in data {
+            crc ^= u32::from(b);
+            for _ in 0..8 {
+                let mask = if crc & 1 != 0 { 0xEDB8_8320 } else { 0 };
+                crc = (crc >> 1) ^ mask;
+            }
+        }
+        !crc
+    }
+
+    struct ChunkSpyProvider {
+        inner: Arc<FakeVfs>,
+        max_buf: Arc<AtomicUsize>,
+    }
+
+    impl VfsProvider for ChunkSpyProvider {
+        fn capabilities(&self) -> Capabilities {
+            self.inner.capabilities()
+        }
+
+        fn list(&self, path: &VPath, opts: ListOptions) -> helm_vfs::Result<ListingStream> {
+            self.inner.list(path, opts)
+        }
+
+        fn metadata(&self, path: &VPath) -> helm_vfs::Result<Metadata> {
+            self.inner.metadata(path)
+        }
+
+        fn read(&self, path: &VPath) -> helm_vfs::Result<ReadHandle> {
+            let inner = self.inner.read(path)?;
+            Ok(ReadHandle::new(Box::new(SpyRead {
+                inner,
+                max_buf: Arc::clone(&self.max_buf),
+            })))
+        }
+    }
+
+    struct SpyRead {
+        inner: ReadHandle,
+        max_buf: Arc<AtomicUsize>,
+    }
+
+    impl ReadSource for SpyRead {
+        fn read_chunk(&mut self, buf: &mut [u8]) -> helm_vfs::Result<usize> {
+            self.max_buf.fetch_max(buf.len(), Ordering::SeqCst);
+            self.inner.read(buf)
+        }
+    }
+
+    /// Reports a large size while streaming a small PNG header then zeros.
+    struct LargeImageProvider {
+        png_header: Vec<u8>,
+        reported_size: u64,
+        max_buf: Arc<AtomicUsize>,
+    }
+
+    impl VfsProvider for LargeImageProvider {
+        fn capabilities(&self) -> Capabilities {
+            Capabilities {
+                list: true,
+                read: true,
+                metadata: true,
+                ..Capabilities::default()
+            }
+        }
+
+        fn list(&self, path: &VPath, _opts: ListOptions) -> helm_vfs::Result<ListingStream> {
+            if path.segments().is_empty() {
+                Ok(ListingStream::from_entries(vec![DirEntry {
+                    name: helm_vfs::VfsName::from("big.png"),
+                    metadata: Metadata {
+                        file_type: FileType::File,
+                        is_hidden: false,
+                        size: self.reported_size,
+                        mtime: None,
+                    },
+                }]))
+            } else {
+                Ok(ListingStream::from_entries(vec![]))
+            }
+        }
+
+        fn metadata(&self, path: &VPath) -> helm_vfs::Result<Metadata> {
+            if path.display() == "/big.png" {
+                Ok(Metadata {
+                    file_type: FileType::File,
+                    is_hidden: false,
+                    size: self.reported_size,
+                    mtime: None,
+                })
+            } else {
+                Err(helm_vfs::VfsError::NotFound {
+                    path: path.display(),
+                })
+            }
+        }
+
+        fn read(&self, path: &VPath) -> helm_vfs::Result<ReadHandle> {
+            if path.display() != "/big.png" {
+                return Err(helm_vfs::VfsError::NotFound {
+                    path: path.display(),
+                });
+            }
+            Ok(ReadHandle::new(Box::new(PaddedPngSource {
+                header: self.png_header.clone(),
+                remaining_zeros: self
+                    .reported_size
+                    .saturating_sub(self.png_header.len() as u64),
+                pos: 0,
+                max_buf: Arc::clone(&self.max_buf),
+            })))
+        }
+    }
+
+    struct PaddedPngSource {
+        header: Vec<u8>,
+        remaining_zeros: u64,
+        pos: usize,
+        max_buf: Arc<AtomicUsize>,
+    }
+
+    impl ReadSource for PaddedPngSource {
+        fn read_chunk(&mut self, buf: &mut [u8]) -> helm_vfs::Result<usize> {
+            self.max_buf.fetch_max(buf.len(), Ordering::SeqCst);
+            if self.pos < self.header.len() {
+                let take = buf.len().min(self.header.len() - self.pos);
+                buf[..take].copy_from_slice(&self.header[self.pos..self.pos + take]);
+                self.pos += take;
+                return Ok(take);
+            }
+            let take = (buf.len() as u64).min(self.remaining_zeros) as usize;
+            buf[..take].fill(0);
+            self.remaining_zeros -= take as u64;
+            Ok(take)
+        }
+    }
+}

@@ -1,0 +1,42 @@
+{
+  "change": "phase-6-viewer",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "internal-viewer streaming text/hex windows",
+      "library": "helm-core viewer ViewerSession text+hex",
+      "runtimeOwner": "view.open / view.set_mode handlers",
+      "writes": "ViewerSession window state (in-memory)",
+      "reads": "VfsProvider::metadata + ReadHandle chunked",
+      "uiConsumer": "helm-cli view / workspace query view",
+      "evidence": "cargo test -p helm-core -- viewer; e2e-viewer.sh"
+    },
+    {
+      "capability": "internal-viewer image meta + large-file bound",
+      "library": "helm-core viewer image sniff + bounded buffers",
+      "runtimeOwner": "view.open auto/image mode",
+      "writes": "image meta / optional small preview",
+      "reads": "VfsProvider::read header bytes / metadata.size",
+      "uiConsumer": "helm-cli view --mode image",
+      "evidence": "cargo test -p helm-core -- viewer; e2e-viewer.sh"
+    },
+    {
+      "capability": "command-registry + keymap view.* / F3",
+      "library": "helm-core command catalog + default.toml F3",
+      "runtimeOwner": "command registry / keymap resolve",
+      "writes": "N/A",
+      "reads": "catalog + keymap data",
+      "uiConsumer": "helm-cli commands / chord resolve",
+      "evidence": "cargo test -p helm-core -- catalog; keymap snapshot"
+    },
+    {
+      "capability": "helm-cli viewer product loop",
+      "library": "helm-cli view subcommand + workspace exec view.*",
+      "runtimeOwner": "helm-cli view entry point",
+      "writes": "N/A",
+      "reads": "ViewerSession window / meta",
+      "uiConsumer": "helm-cli stdout / query view",
+      "evidence": "cargo test -p helm-cli --test viewer; e2e-viewer.sh"
+    }
+  ]
+}
