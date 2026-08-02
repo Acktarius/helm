@@ -395,7 +395,7 @@ Fixture JSON shape (`FakeDiscovery`):
 
 Discover alone does **not** register Locations — `query locations` before and
 after discover must be unchanged. Product loop:
-`openspec/changes/phase-5-mdns-discovery/scripts/e2e-mdns-discovery.sh`.
+`openspec/changes/archive/2026-08-01-phase-5-mdns-discovery/scripts/e2e-mdns-discovery.sh`.
 
 Status: **shipped** (platform probe + FakeDiscovery + CLI fixture path + native
 browse).

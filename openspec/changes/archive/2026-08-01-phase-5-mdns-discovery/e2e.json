@@ -16,7 +16,7 @@
     },
     {
       "name": "cli-mdns-discovery-loop",
-      "cmd": "bash openspec/changes/phase-5-mdns-discovery/scripts/e2e-mdns-discovery.sh",
+      "cmd": "bash openspec/changes/archive/2026-08-01-phase-5-mdns-discovery/scripts/e2e-mdns-discovery.sh",
       "expect": "MDNS_DISCOVERY_E2E_OK",
       "timeoutMs": 600000
     }

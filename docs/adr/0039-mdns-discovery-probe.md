@@ -66,5 +66,5 @@ loop without live multicast.
 
 - Change: `openspec/changes/phase-5-mdns-discovery/`
 - Spec: `openspec/specs/mdns-discovery/spec.md` (via change delta)
-- Product loop: `openspec/changes/phase-5-mdns-discovery/scripts/e2e-mdns-discovery.sh`
+- Product loop: `openspec/changes/archive/2026-08-01-phase-5-mdns-discovery/scripts/e2e-mdns-discovery.sh`
 - Platform module: `crates/helm-platform/src/discovery.rs`
