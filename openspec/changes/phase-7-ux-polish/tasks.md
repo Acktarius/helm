@@ -14,8 +14,8 @@
 
 ## 3. CLI (P2 loop)
 
-- [ ] 3.1 `helm-cli settings` (show) and `helm-cli settings set <field> <value>` subcommands; unit tests
-- [ ] 3.2 `scripts/e2e-settings.sh` driving set → show → file-on-disk assertions, wired like the other phase e2e scripts
+- [x] 3.1 `helm-cli settings` (show) and `helm-cli settings set <field> <value>` subcommands; unit tests
+- [x] 3.2 `scripts/e2e-settings.sh` driving set → show → file-on-disk assertions, wired like the other phase e2e scripts
 
 ## 4. Theme command
 

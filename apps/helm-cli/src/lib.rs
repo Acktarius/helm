@@ -772,6 +772,19 @@ pub enum Commands {
         #[command(subcommand)]
         action: ConnectionsAction,
     },
+    /// Show current user settings, or set one field (`settings set`).
+    ///
+    /// Drives the same `Query::Settings` / `Command::UpdateSettings` wire
+    /// surface the desktop frontend uses, against `settings.toml`
+    /// (`--store`, default `data_dir()/settings.toml`) — no desktop shell
+    /// required (P2).
+    Settings {
+        /// Settings TOML path (default: `data_dir()/settings.toml`).
+        #[arg(long, value_name = "PATH")]
+        store: Option<PathBuf>,
+        #[command(subcommand)]
+        action: Option<SettingsAction>,
+    },
     /// Start an embedded SFTP fixture server (CI / product loop; no Docker).
     ///
     /// Prints one `SFTP_FIXTURE host=… port=… user=… password=… marker=…`
@@ -1004,6 +1017,21 @@ pub enum CommandsAction {
     },
 }
 
+/// `helm-cli settings` subcommands (phase-7-ux-polish task 3.1). Bare
+/// `helm-cli settings` (no subcommand) shows the current settings.
+#[derive(Debug, Subcommand)]
+pub enum SettingsAction {
+    /// Set one settings field.
+    Set {
+        /// Field name: exactly `ui.theme` or `ui.first_run_seen`.
+        field: String,
+        /// New value: `system | dark | light | night-helm` for `ui.theme`
+        /// (validated by core's typed refusal), exactly `true`/`false` for
+        /// `ui.first_run_seen`.
+        value: String,
+    },
+}
+
 /// `helm-cli connections` subcommands (Phase 5 connection manager).
 #[derive(Debug, Subcommand)]
 pub enum ConnectionsAction {
@@ -1197,6 +1225,7 @@ pub fn run_main() -> Result<(), CliError> {
             )
         }
         Commands::Connections { action } => run_connections(action),
+        Commands::Settings { store, action } => run_settings(store, action),
         Commands::SftpFixture => run_sftp_fixture(),
         Commands::Keymap {
             action: KeymapAction::Resolve { chord },
@@ -3275,6 +3304,114 @@ pub fn run_connections(action: ConnectionsAction) -> Result<(), CliError> {
             known_hosts.as_deref(),
             root.as_deref(),
         ),
+    }
+}
+
+/// Drive `helm-cli settings` / `helm-cli settings set` (phase-7-ux-polish
+/// task 3.1).
+pub fn run_settings(
+    store: Option<PathBuf>,
+    action: Option<SettingsAction>,
+) -> Result<(), CliError> {
+    let out = match action {
+        None => run_settings_show(store)?,
+        Some(SettingsAction::Set { field, value }) => run_settings_set(&field, &value, store)?,
+    };
+    print!("{out}");
+    Ok(())
+}
+
+/// Show the current settings via `Query::Settings`.
+///
+/// The wire query requires a live workspace (the settings store handle
+/// hangs off it), so this opens one on a throwaway temp root — the same
+/// short-lived-workspace pattern as [`run_connections_connect`] — with the
+/// store attached at `--store` (default `data_dir()/settings.toml`).
+pub fn run_settings_show(store: Option<PathBuf>) -> Result<String, CliError> {
+    let (ws, ctx, _root) = open_settings_workspace(store)?;
+    let result = handle_query(Some(&ws), &ctx.registry, &ctx.keymap, Query::Settings)
+        .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
+    let snapshot = match result {
+        QueryResult::Settings(snapshot) => snapshot,
+        other => {
+            unreachable!("Query::Settings always answers with QueryResult::Settings, got {other:?}")
+        }
+    };
+    Ok(format!(
+        "settings: ui.theme={} ui.first_run_seen={}\n",
+        theme_choice_str(snapshot.ui.theme),
+        snapshot.ui.first_run_seen
+    ))
+}
+
+/// Set one settings field via `Command::UpdateSettings`.
+///
+/// `field` is exactly `ui.theme` or `ui.first_run_seen`; anything else is
+/// refused with the valid field names. The theme value is passed through as
+/// a string so core's typed refusal (`SettingsUnknownTheme`) validates it
+/// and leaves the stored settings untouched; the boolean is parsed strictly
+/// (`true`/`false`).
+pub fn run_settings_set(
+    field: &str,
+    value: &str,
+    store: Option<PathBuf>,
+) -> Result<String, CliError> {
+    let (theme, first_run_seen) = match field {
+        "ui.theme" => (Some(value.to_owned()), None),
+        "ui.first_run_seen" => {
+            let parsed = match value {
+                "true" => true,
+                "false" => false,
+                other => {
+                    return Err(CliError::Msg(format!(
+                        "invalid value `{other}` for ui.first_run_seen: expected `true` or `false`"
+                    )));
+                }
+            };
+            (None, Some(parsed))
+        }
+        other => {
+            return Err(CliError::Msg(format!(
+                "unknown settings field `{other}` (valid fields: ui.theme, ui.first_run_seen)"
+            )));
+        }
+    };
+    let (mut ws, ctx, _root) = open_settings_workspace(store)?;
+    handle_command(
+        &mut ws,
+        &ctx.registry,
+        Command::UpdateSettings {
+            theme,
+            first_run_seen,
+        },
+    )
+    .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
+    Ok(format!("set: {field}={value}\n"))
+}
+
+/// A short-lived workspace on a temp root with the settings store attached
+/// — `Query::Settings` / `Command::UpdateSettings` dispatch against it.
+fn open_settings_workspace(
+    store: Option<PathBuf>,
+) -> Result<(Workspace, DispatchContext, tempfile::TempDir), CliError> {
+    let root =
+        tempfile::tempdir().map_err(|e| CliError::Msg(format!("temp root for settings: {e}")))?;
+    // Seed a file so canonicalize succeeds on empty dirs where needed.
+    let marker = root.path().join(".helm-cli-root");
+    std::fs::write(&marker, b"")?;
+    let (mut ws, ctx) = open_workspace_pair(root.path())?;
+    ws.set_settings_store(settings_store_from_flag(store)?);
+    Ok((ws, ctx, root))
+}
+
+/// Render a wire [`helm_api::ThemeChoice`] with the settings file's own
+/// spelling, so CLI output and a hand-edited `settings.toml` agree.
+fn theme_choice_str(theme: helm_api::ThemeChoice) -> &'static str {
+    match theme {
+        helm_api::ThemeChoice::System => "system",
+        helm_api::ThemeChoice::Dark => "dark",
+        helm_api::ThemeChoice::Light => "light",
+        helm_api::ThemeChoice::NightHelm => "night-helm",
     }
 }
 
@@ -5582,6 +5719,145 @@ mod tests {
             }
             other => panic!("expected a settings snapshot, got {other:?}"),
         }
+    }
+
+    /// phase-7-ux-polish task 3.1: `helm-cli settings` (show) on a missing
+    /// file prints the schema defaults (spec: "Missing file yields
+    /// defaults") and creates nothing on disk.
+    #[test]
+    fn settings_show_on_missing_file_prints_defaults() {
+        let store_dir = tempfile::tempdir().expect("store dir");
+        let settings_path = store_dir.path().join("settings.toml");
+
+        let out = run_settings_show(Some(settings_path.clone())).expect("show defaults");
+        assert!(
+            out.contains("ui.theme=system"),
+            "show must print the default theme, got: {out}"
+        );
+        assert!(
+            out.contains("ui.first_run_seen=false"),
+            "show must print the default flag, got: {out}"
+        );
+        assert!(
+            !settings_path.exists(),
+            "a bare show must not create settings.toml"
+        );
+    }
+
+    /// phase-7-ux-polish task 3.1 / spec scenario "Set and read back via
+    /// CLI": `settings set ui.theme night-helm` then `settings` shows
+    /// `night-helm` AND the file on disk contains it.
+    #[test]
+    fn settings_set_theme_then_show_round_trip() {
+        let store_dir = tempfile::tempdir().expect("store dir");
+        let settings_path = store_dir.path().join("settings.toml");
+
+        let out = run_settings_set("ui.theme", "night-helm", Some(settings_path.clone()))
+            .expect("set ui.theme");
+        assert!(
+            out.contains("ui.theme=night-helm"),
+            "set must echo the applied field, got: {out}"
+        );
+
+        // The domain side effect: the update landed in the injected file.
+        let body = std::fs::read_to_string(&settings_path).expect("settings file written");
+        assert!(
+            body.contains("theme = \"night-helm\""),
+            "settings.toml must carry the updated theme, got: {body}"
+        );
+
+        let shown = run_settings_show(Some(settings_path.clone())).expect("show after set");
+        assert!(
+            shown.contains("ui.theme=night-helm"),
+            "show after set must read the stored theme back, got: {shown}"
+        );
+        assert!(
+            shown.contains("ui.first_run_seen=false"),
+            "the untouched field stays at its default, got: {shown}"
+        );
+    }
+
+    /// `settings set ui.first_run_seen` accepts exactly `true`/`false` and
+    /// persists the boolean.
+    #[test]
+    fn settings_set_first_run_seen_persists_and_refuses_non_boolean() {
+        let store_dir = tempfile::tempdir().expect("store dir");
+        let settings_path = store_dir.path().join("settings.toml");
+
+        run_settings_set("ui.first_run_seen", "true", Some(settings_path.clone()))
+            .expect("set ui.first_run_seen");
+        let body = std::fs::read_to_string(&settings_path).expect("settings file written");
+        assert!(
+            body.contains("first_run_seen = true"),
+            "settings.toml must carry the updated flag, got: {body}"
+        );
+        let shown = run_settings_show(Some(settings_path.clone())).expect("show after set");
+        assert!(
+            shown.contains("ui.first_run_seen=true"),
+            "show after set must read the stored flag back, got: {shown}"
+        );
+
+        let err = run_settings_set("ui.first_run_seen", "yes", Some(settings_path.clone()))
+            .expect_err("a non-boolean value must be refused");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("ui.first_run_seen"),
+            "the refusal must name the field, got: {msg}"
+        );
+        let body_after = std::fs::read_to_string(&settings_path).expect("settings file");
+        assert_eq!(
+            body, body_after,
+            "a refused value must leave the stored settings untouched"
+        );
+    }
+
+    /// An unknown field is refused with an error naming the valid fields,
+    /// and nothing is written.
+    #[test]
+    fn settings_set_unknown_field_lists_valid_fields() {
+        let store_dir = tempfile::tempdir().expect("store dir");
+        let settings_path = store_dir.path().join("settings.toml");
+
+        let err = run_settings_set("ui.language", "en", Some(settings_path.clone()))
+            .expect_err("an unknown field must be refused");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("ui.language"),
+            "the refusal must echo the offending field, got: {msg}"
+        );
+        assert!(
+            msg.contains("ui.theme") && msg.contains("ui.first_run_seen"),
+            "the refusal must list the valid fields, got: {msg}"
+        );
+        assert!(
+            !settings_path.exists(),
+            "a refused field must not create settings.toml"
+        );
+    }
+
+    /// An invalid theme reaches core's typed refusal
+    /// (`SettingsUnknownTheme`) and leaves the stored settings untouched
+    /// (spec: invalid values get a typed refusal).
+    #[test]
+    fn settings_set_invalid_theme_is_refused_and_store_untouched() {
+        let store_dir = tempfile::tempdir().expect("store dir");
+        let settings_path = store_dir.path().join("settings.toml");
+
+        run_settings_set("ui.theme", "dark", Some(settings_path.clone())).expect("seed dark");
+        let before = std::fs::read_to_string(&settings_path).expect("seeded settings");
+
+        let err = run_settings_set("ui.theme", "neon", Some(settings_path.clone()))
+            .expect_err("an invalid theme must be refused");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("SettingsUnknownTheme"),
+            "the typed refusal must reach the operator, got: {msg}"
+        );
+        let after = std::fs::read_to_string(&settings_path).expect("settings file");
+        assert_eq!(
+            before, after,
+            "a refused theme must leave the stored settings untouched"
+        );
     }
 
     /// Env mutations are process-global; serialize tests that touch them.
