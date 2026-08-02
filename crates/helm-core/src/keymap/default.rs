@@ -317,6 +317,7 @@ mod tests {
             ("F6", "file.move"),
             ("Shift+F6", "file.rename"),
             ("F7", "file.mkdir"),
+            ("Alt+F7", "find.start"),
             ("Shift+F4", "file.create"),
             ("F8", "file.trash"),
             ("Delete", "file.trash"),
@@ -324,6 +325,17 @@ mod tests {
         ] {
             assert_eq!(command_id(&resolve_one(&keymap, chord)), id, "{chord}");
         }
+    }
+
+    /// keymap spec: Alt+F7 resolves to find.start (Phase 6 find-files).
+    #[test]
+    fn alt_f7_resolves_to_find_start() {
+        let keymap = default_keymap().expect("load");
+        assert_eq!(
+            command_id(&resolve_one(&keymap, "Alt+F7")),
+            "find.start",
+            "Alt+F7 must bind find.start"
+        );
     }
 
     /// `F8` and `Delete` both resolve to recoverable trash — never permanent.

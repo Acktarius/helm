@@ -29,6 +29,8 @@
 //! (drive-menu + remote connect + LAN discovery product path) and
 //! `connections.list` / `connections.save` / `connections.delete` /
 //! `connections.connect` (saved-connection manager).
+//! Phase 6 adds `find.start` / `find.cancel` / `find.jump` /
+//! `find.feed_to_listbox` (recursive find session on the workspace).
 //!
 //! # Deliberately left unwired (fail closed)
 //! - `panel.drive_menu` — Alt+F1/F2 chord placeholder. Drive selection's
@@ -39,9 +41,9 @@
 //! - `nav.history_list` — surfaces a menu, a frontend concern.
 //! - `palette.open` — the command palette itself is a frontend concern.
 //!
-//! 30 + 8 file + 1 queue-control + 5 locations + 4 connections wired + 3
-//! explicitly deferred above (`drive_menu` + `history_list` + `palette.open`)
-//! accounts for the catalog.
+//! 30 + 8 file + 1 queue-control + 5 locations + 4 connections + 4 find
+//! wired + 3 explicitly deferred above (`drive_menu` + `history_list` +
+//! `palette.open`) accounts for the catalog.
 //!
 //! # `view.sort`'s direction (Task 5.10 follow-up)
 //! [`crate::SortArgs::direction`] is `Option`-al: an explicit direction is
@@ -64,9 +66,9 @@ use helm_vfs::{SftpConnectOptions, VPath, VfsName};
 
 use crate::command::{
     phase2a_commands, CommandId, ConnectionsConnectArgs, ConnectionsDeleteArgs,
-    ConnectionsSaveArgs, CursorToArgs, HotlistTargetArgs, JobIdArgs, LocationsConnectArgs,
-    LocationsDisconnectArgs, LocationsDiscoverArgs, LocationsListArgs, LocationsOpenArgs, NameArgs,
-    NoArgs, PageArgs, PaneArgs, PatternArgs, Registry, SortArgs,
+    ConnectionsSaveArgs, CursorToArgs, FindJumpArgs, FindStartArgs, HotlistTargetArgs, JobIdArgs,
+    LocationsConnectArgs, LocationsDisconnectArgs, LocationsDiscoverArgs, LocationsListArgs,
+    LocationsOpenArgs, NameArgs, NoArgs, PageArgs, PaneArgs, PatternArgs, Registry, SortArgs,
 };
 use crate::connections::{ConnectionKind, SavedConnection};
 use crate::error::{CoreError, Result};
@@ -352,6 +354,28 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
             Ok(())
         },
     )?;
+
+    registry.attach_handler::<FindStartArgs, _>(
+        CommandId::new("find.start"),
+        |ws, args: FindStartArgs| {
+            let root = match args.root {
+                Some(raw) => Some(VPath::parse(&raw)?),
+                None => None,
+            };
+            ws.start_find(args.name, args.content, root)
+        },
+    )?;
+    registry.attach_handler::<NoArgs, _>(CommandId::new("find.cancel"), |ws, NoArgs| {
+        ws.cancel_find()
+    })?;
+    registry.attach_handler::<FindJumpArgs, _>(
+        CommandId::new("find.jump"),
+        |ws, args: FindJumpArgs| ws.jump_find(args.index),
+    )?;
+    registry
+        .attach_handler::<NoArgs, _>(CommandId::new("find.feed_to_listbox"), |ws, NoArgs| {
+            ws.feed_find_to_listbox()
+        })?;
 
     Ok(())
 }

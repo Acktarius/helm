@@ -47,8 +47,8 @@
 //! inside that popup rather than via its own top-level chord.
 
 use super::args::{
-    ConnectionsConnectArgs, ConnectionsDeleteArgs, ConnectionsSaveArgs, CursorToArgs,
-    HotlistTargetArgs, JobIdArgs, LocationsConnectArgs, LocationsDisconnectArgs,
+    ConnectionsConnectArgs, ConnectionsDeleteArgs, ConnectionsSaveArgs, CursorToArgs, FindJumpArgs,
+    FindStartArgs, HotlistTargetArgs, JobIdArgs, LocationsConnectArgs, LocationsDisconnectArgs,
     LocationsDiscoverArgs, LocationsListArgs, LocationsOpenArgs, NameArgs, NoArgs, PageArgs,
     PaneArgs, PatternArgs, SortArgs,
 };
@@ -421,6 +421,31 @@ pub fn phase2a_commands() -> Vec<CommandMeta> {
             Category::Navigation,
             None,
         ),
+        // --- Find files (Phase 6) ---------------------------------------
+        CommandMeta::new::<FindStartArgs>(
+            CommandId::new("find.start"),
+            "Find Files",
+            Category::Navigation,
+            Some("Alt+F7"),
+        ),
+        CommandMeta::new::<NoArgs>(
+            CommandId::new("find.cancel"),
+            "Cancel Find Files",
+            Category::Navigation,
+            None,
+        ),
+        CommandMeta::new::<FindJumpArgs>(
+            CommandId::new("find.jump"),
+            "Jump to Find Hit",
+            Category::Navigation,
+            None,
+        ),
+        CommandMeta::new::<NoArgs>(
+            CommandId::new("find.feed_to_listbox"),
+            "Feed Find Hits to Listbox",
+            Category::Navigation,
+            None,
+        ),
     ]
 }
 
@@ -486,6 +511,10 @@ mod tests {
             "connections.save",
             "connections.delete",
             "connections.connect",
+            "find.start",
+            "find.cancel",
+            "find.jump",
+            "find.feed_to_listbox",
         ] {
             assert!(
                 ids.contains(expected),
@@ -870,6 +899,46 @@ mod tests {
                 && save_rendered.contains("\"host\"")
                 && !save_rendered.contains("\"password\""),
             "connections.save must name nickname/host and omit password, got {save_rendered}"
+        );
+    }
+
+    /// Phase 6 find-files: `find.*` enumerable + fuzzy “Find files” title.
+    #[test]
+    fn find_commands_are_enumerable_with_find_files_title() {
+        let registry = build_registry();
+        let enumerated = registry.enumerate();
+
+        for id in [
+            "find.start",
+            "find.cancel",
+            "find.jump",
+            "find.feed_to_listbox",
+        ] {
+            assert!(
+                enumerated.iter().any(|m| m.id.as_str() == id),
+                "missing `{id}`"
+            );
+        }
+
+        let start = enumerated
+            .iter()
+            .find(|m| m.id.as_str() == "find.start")
+            .expect("find.start");
+        assert_eq!(start.category, Category::Navigation);
+        assert_eq!(start.default_binding, Some("Alt+F7"));
+        assert!(
+            start.title.to_ascii_lowercase().contains("find files"),
+            "find.start title must reference find files, got {:?}",
+            start.title
+        );
+        let start_schema =
+            schemars::gen::SchemaGenerator::default().into_root_schema_for::<FindStartArgs>();
+        assert_eq!(start.args_schema, start_schema);
+
+        let ranked = registry.fuzzy_match("Find Files");
+        assert!(
+            ranked.iter().any(|m| m.id.as_str() == "find.start"),
+            "fuzzy must find find.start for a subsequence of its title"
         );
     }
 }

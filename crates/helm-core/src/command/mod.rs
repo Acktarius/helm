@@ -38,8 +38,8 @@ mod meta;
 mod registry;
 
 pub use args::{
-    ConnectionsConnectArgs, ConnectionsDeleteArgs, ConnectionsSaveArgs, CursorToArgs,
-    HotlistTargetArgs, JobIdArgs, LocationsConnectArgs, LocationsDisconnectArgs,
+    ConnectionsConnectArgs, ConnectionsDeleteArgs, ConnectionsSaveArgs, CursorToArgs, FindJumpArgs,
+    FindStartArgs, HotlistTargetArgs, JobIdArgs, LocationsConnectArgs, LocationsDisconnectArgs,
     LocationsDiscoverArgs, LocationsListArgs, LocationsOpenArgs, NameArgs, NoArgs, PageArgs,
     PaneArgs, PaneSide, PatternArgs, SortArgs,
 };

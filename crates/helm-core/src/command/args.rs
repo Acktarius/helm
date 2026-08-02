@@ -464,3 +464,30 @@ pub struct ConnectionsConnectArgs {
     #[serde(default)]
     pub known_hosts_path: Option<String>,
 }
+
+/// Start a recursive find (`find.start`).
+///
+/// `name` is the quick-filter name pattern (empty + `content` = scan all
+/// regular files). `root` defaults to the active pane path when omitted.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FindStartArgs {
+    /// Name pattern (substring or `*`/`?` glob), same as panel quick filter.
+    pub name: String,
+    /// Optional UTF-8 content substring. Empty / omitted disables content search.
+    #[serde(default)]
+    pub content: Option<String>,
+    /// Optional walk root as a display path. Omitted → active pane path.
+    #[serde(default)]
+    pub root: Option<String>,
+}
+
+/// Jump from a find hit into the active pane (`find.jump`).
+///
+/// Omitted `index` uses the workspace find-results cursor (defaults to 0
+/// when a session starts).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FindJumpArgs {
+    /// Hit index in the find results window. Omitted → results cursor.
+    #[serde(default)]
+    pub index: Option<u64>,
+}

@@ -23,9 +23,7 @@
 #   - Ctrl+Tab / Ctrl+Shift+Tab — next/previous tab; without these, tab.new
 #     could create tabs nothing could ever switch back to.
 #
-# File operations (F3-F8, Ctrl+M, Alt+F7, Alt+Enter, Ctrl+\'s sibling
-# rename tools, ...) are out of scope for this phase — no command exists
-# to bind them to yet (see catalog.rs's module docs).
+# File operations (F3-F8, Ctrl+M, Alt+Enter, …) plus Alt+F7 find files.
 
 # --- Panel -------------------------------------------------------------
 [[binding]]
@@ -243,6 +241,10 @@ command = "file.rename"
 [[binding]]
 chord = "F7"
 command = "file.mkdir"
+
+[[binding]]
+chord = "Alt+F7"
+command = "find.start"
 
 [[binding]]
 chord = "Shift+F4"

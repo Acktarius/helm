@@ -922,6 +922,10 @@ pub enum ApiErrorKind {
     ConnectionsKind,
     /// Reading or writing the connections file failed.
     ConnectionsIo,
+    /// A find command ran with no active find session on the workspace.
+    NoFindSession,
+    /// `find.jump` named a hit index outside the current results.
+    FindHitOutOfRange,
 }
 
 /// A serde- and schema-derived error every core failure converts into

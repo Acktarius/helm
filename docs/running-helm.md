@@ -88,6 +88,7 @@ These open a directory, do one thing, print, and exit.
 | `helm-cli drives` | Enumerate mount roots (`--kind`, `--require-network`, optional `--drives-fixture`) |
 | `helm-cli discover` | Browse LAN DNS-SD for SMB/SFTP (`--discovery-fixture`, optional `--drives-fixture`, `--timeout-ms`) |
 | `helm-cli connections` | Saved remotes: `list` / `save` / `delete` / `connect` (`--store`, passwords stay in keychain) |
+| `helm-cli find [--root PATH] [--name PATTERN] [--content NEEDLE]` | Recursive name (+ optional UTF-8 content) find; prints a bounded hit window |
 | `helm-cli keymap resolve '<CHORD>'` | Print the command a key chord is bound to |
 | `helm-cli commands list [--query <q>]` | List every command with its bindings |
 | `helm-cli bench [--check]` | Run the performance budget suite |
@@ -282,6 +283,7 @@ one-shot command cannot express.
 | `query cursor <pane>` | Print `cursor: <name>`, or `cursor: (none)` |
 | `query path <pane>` | Print `path: <vpath>` for the pane's active tab |
 | `query locations` | Print each Location as `location: id=… kind=… label=… root=…` (via `Workspace::list_locations`) |
+| `query find` | Print the active find-session hit window (full VPath per line); errors if no session |
 
 `<pane>` is `left` or `right`.
 
@@ -475,6 +477,52 @@ Product loop:
 Status: **shipped** (TOML store + commands + CLI + auto-reconnect + fixture e2e).
 UI chrome deferred post-MVP.
 
+### Find files (Phase 6 slice 6a — CLI/core)
+
+Recursive **name** (+ optional **UTF-8 content**) search under any VFS root,
+streaming hits into a workspace `FindSession` that exposes the same bounded
+`query_window` → `WindowResult` shape as a listing (ADR-0041). Walk uses
+`VfsProvider::list` (skips symlink directories); content scan is chunked
+`ReadHandle::read` with overlap — no global index, no full-file load.
+
+Default keymap: **`Alt+F7` → `find.start`**. Command ids
+`find.start` / `find.cancel` / `find.jump` / `find.feed_to_listbox` are
+palette-ready; heavy desktop/TUI results chrome is deferred post-MVP.
+
+**Name pattern:** same quick-filter semantics as panel filter — case-insensitive
+substring, or `*`/`?` glob when wildcards are present. Empty `--name` with
+`--content` scans all regular files for the substring.
+
+**CLI one-shot** (opens a workspace, runs `find.start`, waits for completion,
+prints a hit window; `--offset` / `--len` as on `ls`):
+
+```bash
+helm-cli find --root /path/to/tree --name target.txt
+helm-cli find --root /path/to/tree --name '' --content FIND_NEEDLE
+helm-cli keymap resolve 'Alt+F7'   # → find.start
+```
+
+**Workspace session** (`find.start` returns while the walk may still run;
+`helm-cli workspace` waits for completion before the next directive so
+`query find` / jump see settled hits):
+
+```bash
+exec find.start {"name":"target.txt"}
+# optional: {"name":"*.txt","content":"needle","root":"/vpath"}
+query find
+exec find.jump {"index":0}          # navigate active pane to hit parent + cursor
+exec find.feed_to_listbox           # select hits whose parent = active pane path
+exec find.cancel
+```
+
+MVP `feed_to_listbox` selects **same-directory** hits only; other hits remain
+listed for `find.jump`. Product loop:
+`openspec/changes/phase-6-find-files/scripts/e2e-find-files.sh`
+(`forge e2e run`).
+
+Status: **shipped** (FindSession + commands + Alt+F7 + `helm-cli find` +
+fixture e2e). UI chrome deferred post-MVP.
+
 ### SFTP remotes (Phase 5 Tier 2 browse + transfer + reconnect + credentials)
 
 In-app SFTP connections are **Locations** with `kind=remote` (mount roots under
@@ -658,7 +706,7 @@ printf 'exec file.copy\n' | ./target/release/helm-cli workspace --root /tmp/helm
 
 ## 4. Every command available today
 
-42 commands. `helm-cli commands list` prints this live; the bindings come from the shipped
+55 commands. `helm-cli commands list` prints this live; the bindings come from the shipped
 Total Commander keymap and are snapshot-guarded in CI (ADR-0009).
 
 | Command | Binding(s) | Notes |
@@ -697,6 +745,11 @@ Total Commander keymap and are snapshot-guarded in CI (ADR-0009).
 | `file.delete_permanent` | `Shift+Delete` | Recursive and unrecoverable, which is why the id says so |
 | `hotlist.add` / `hotlist.go` | — / `Ctrl+D` | In-memory only; not persisted yet |
 | `palette.open` | `Ctrl+P` | **Not wired** — needs a frontend overlay |
+| `find.start` | `Alt+F7` | `{"name":"…","content":"…"?,"root":"…"?}` — recursive find; results via `query find` |
+| `find.cancel` | — | Cancel the active find session |
+| `find.jump` | — | `{"index":N}?` — open hit parent in active pane and place cursor |
+| `find.feed_to_listbox` | — | Select same-directory hits in the active pane (MVP) |
+| `connections.list` / `.save` / `.delete` / `.connect` | — | Saved SFTP remotes (ADR-0040); see § Saved connections |
 
 **Three commands deliberately fail closed** (`panel.drive_menu`, `nav.history_list`,
 `palette.open`). Each surfaces a menu or overlay that only a frontend can draw, so there is no

@@ -220,14 +220,14 @@ Seamless remote browsing, Spacedrive-style in feel: no separate "FTP client" mod
 
 The remaining daily-driver TC features, all VFS-generic so they work on archives and remote for free.
 
-- **Alt+F7 find files**: name patterns + content search, scoped to any VFS location, streaming results into a results panel that acts as a virtual listing (Enter jumps to file; results feed selections/operations — TC's "feed to listbox").
+- **Slice 6a — Alt+F7 find files** (**shipped at CLI/core** — ADR-0041; UI chrome deferred): name patterns + optional UTF-8 content search, scoped to any VFS location via recursive `VfsProvider::list` walk (no global index). Hits stream into a `FindSession` virtual listing (`query_window` → `WindowResult`). Commands `find.start` / `cancel` / `jump` / `feed_to_listbox`; default binding `Alt+F7` → `find.start`; `helm-cli find` + workspace `exec find.*` / `query find`. MVP feed-to-listbox selects same-directory hits only. Product loop: `openspec/changes/phase-6-find-files/scripts/e2e-find-files.sh`. Desktop/TUI results panel chrome remains post-MVP.
 - **F3 internal viewer**: text (large-file capable, encoding detection), hex, and images; syntax highlighting for common formats.
 - **Ctrl+Q quick view panel**: the inactive pane becomes a live preview of the file under the cursor — one of TC's most-loved features and cheap once the viewer exists.
 - **F4**: opens the user's configured external editor (internal editing is post-MVP).
 - **Ctrl+M multi-rename**, basic: search/replace, counters, case transforms, live preview, undo as a single queued operation.
 - Space-computed directory sizes cached per listing; "open terminal here" command.
 
-**Exit:** search/view/rename drivable headless; viewer handles a 2 GB log without loading it into memory; multi-rename undo verified by the harness.
+**Exit:** search/view/rename drivable headless (**find P2 complete** via CLI/core; viewer/multi-rename still open); viewer handles a 2 GB log without loading it into memory; multi-rename undo verified by the harness.
 
 ### Phase 7 — Polish, hardening, release (3–4 weeks)
 

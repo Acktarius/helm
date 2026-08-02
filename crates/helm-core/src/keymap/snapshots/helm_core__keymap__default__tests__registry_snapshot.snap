@@ -1,6 +1,5 @@
 ---
 source: crates/helm-core/src/keymap/default.rs
-assertion_line: 307
 expression: rendered
 ---
 [
@@ -361,6 +360,85 @@ expression: rendered
     "bindings": [
       "Delete",
       "F8"
+    ]
+  },
+  {
+    "id": "find.cancel",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "Explicit \"this command takes no arguments\" marker — Task 3.1's required \"no-args representation\".\n\nA true unit struct: `serde` derives `Deserialize` for it as expecting JSON `null`, so a call carrying any other JSON value (an object, a string, …) fails to deserialize into `NoArgs` and is rejected as a typed [`crate::CoreError::InvalidArguments`] before a handler ever runs — the command-registry spec's \"a command registered as taking no arguments MUST reject a call carrying arguments\", satisfied without a hand-written check.",
+      "title": "NoArgs",
+      "type": "null"
+    },
+    "bindings": []
+  },
+  {
+    "id": "find.feed_to_listbox",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "Explicit \"this command takes no arguments\" marker — Task 3.1's required \"no-args representation\".\n\nA true unit struct: `serde` derives `Deserialize` for it as expecting JSON `null`, so a call carrying any other JSON value (an object, a string, …) fails to deserialize into `NoArgs` and is rejected as a typed [`crate::CoreError::InvalidArguments`] before a handler ever runs — the command-registry spec's \"a command registered as taking no arguments MUST reject a call carrying arguments\", satisfied without a hand-written check.",
+      "title": "NoArgs",
+      "type": "null"
+    },
+    "bindings": []
+  },
+  {
+    "id": "find.jump",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "Jump from a find hit into the active pane (`find.jump`).\n\nOmitted `index` uses the workspace find-results cursor (defaults to 0 when a session starts).",
+      "properties": {
+        "index": {
+          "default": null,
+          "description": "Hit index in the find results window. Omitted → results cursor.",
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "title": "FindJumpArgs",
+      "type": "object"
+    },
+    "bindings": []
+  },
+  {
+    "id": "find.start",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "Start a recursive find (`find.start`).\n\n`name` is the quick-filter name pattern (empty + `content` = scan all regular files). `root` defaults to the active pane path when omitted.",
+      "properties": {
+        "content": {
+          "default": null,
+          "description": "Optional UTF-8 content substring. Empty / omitted disables content search.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "description": "Name pattern (substring or `*`/`?` glob), same as panel quick filter.",
+          "type": "string"
+        },
+        "root": {
+          "default": null,
+          "description": "Optional walk root as a display path. Omitted → active pane path.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "FindStartArgs",
+      "type": "object"
+    },
+    "bindings": [
+      "Alt+F7"
     ]
   },
   {

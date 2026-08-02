@@ -5,10 +5,12 @@ mod command;
 mod connections;
 mod dispatch;
 mod error;
+mod find;
 mod keymap;
 mod listing;
 mod listing_deadline;
 mod locations;
+mod name_filter;
 mod selection;
 mod session;
 mod workspace;
@@ -16,15 +18,17 @@ mod workspace;
 pub use clock::{Clock, SystemClock};
 pub use command::{
     phase2a_commands, Category, CommandId, CommandMeta, ConnectionsConnectArgs,
-    ConnectionsDeleteArgs, ConnectionsSaveArgs, CursorToArgs, HotlistTargetArgs, JobIdArgs,
-    LocationsConnectArgs, LocationsDisconnectArgs, LocationsDiscoverArgs, LocationsListArgs,
-    LocationsOpenArgs, NoArgs, PageArgs, PaneArgs, PaneSide, PatternArgs, Registry, SortArgs,
+    ConnectionsDeleteArgs, ConnectionsSaveArgs, CursorToArgs, FindJumpArgs, FindStartArgs,
+    HotlistTargetArgs, JobIdArgs, LocationsConnectArgs, LocationsDisconnectArgs,
+    LocationsDiscoverArgs, LocationsListArgs, LocationsOpenArgs, NoArgs, PageArgs, PaneArgs,
+    PaneSide, PatternArgs, Registry, SortArgs,
 };
 pub use connections::{
     default_path as connections_default_path, ConnectionKind, ConnectionStore, SavedConnection,
 };
 pub use dispatch::{handle_command, handle_query, to_api_event};
 pub use error::{CoreError, Result};
+pub use find::{FindHit, FindOptions, FindQuery, FindSession};
 pub use keymap::{
     default_keymap, default_keymap_with_terminal, load_keymap, terminal_keymap, Binding, Chord,
     Key, Keymap, Modifiers, Resolution, Resolver,

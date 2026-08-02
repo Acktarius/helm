@@ -547,6 +547,28 @@ pub enum Commands {
         #[arg(long, default_value_t = 50)]
         len: u32,
     },
+    /// Recursive find under a path (`find.start` + results window).
+    ///
+    /// Name pattern uses the same quick-filter semantics as panel filter
+    /// (substring or `*`/`?` glob). Empty `--name` with `--content` scans
+    /// all regular files for the UTF-8 substring.
+    Find {
+        /// Walk root (OS path). Defaults to `.`.
+        #[arg(long, default_value = ".")]
+        root: PathBuf,
+        /// Name pattern (substring or glob). Empty + `--content` = all files.
+        #[arg(long, default_value = "")]
+        name: String,
+        /// Optional UTF-8 content substring.
+        #[arg(long)]
+        content: Option<String>,
+        /// Window offset into find hits.
+        #[arg(long, default_value_t = 0)]
+        offset: u64,
+        /// Maximum number of hit rows to print.
+        #[arg(long, default_value_t = 50)]
+        len: u32,
+    },
     /// Watch a real local directory, printing each `ListingUpdated`
     /// (`generation`/`total`) event on its own line as it arrives.
     Watch {
@@ -981,6 +1003,17 @@ pub fn run_main() -> Result<(), CliError> {
             len,
         } => {
             let out = run_filter_local(&path, &pattern, offset, len)?;
+            print!("{out}");
+            Ok(())
+        }
+        Commands::Find {
+            root,
+            name,
+            content,
+            offset,
+            len,
+        } => {
+            let out = run_find(&root, &name, content, offset, len)?;
             print!("{out}");
             Ok(())
         }
@@ -1824,6 +1857,71 @@ pub fn run_sort_local(
     query_window_output(&ws, &ctx, tab_id, offset, len)
 }
 
+/// Recursive find under `root`: open a [`Workspace`], dispatch `find.start`,
+/// wait for the session to complete, then print a bounded hit window
+/// (full VPath per line, same row shape as listings).
+pub fn run_find(
+    root: &Path,
+    name: &str,
+    content: Option<String>,
+    offset: u64,
+    len: u32,
+) -> Result<String, CliError> {
+    let (mut ws, ctx, _tab_id) = open_workspace_at(root)?;
+    let mut args = serde_json::json!({ "name": name });
+    if let Some(content) = content {
+        args["content"] = serde_json::Value::String(content);
+    }
+    handle_command(
+        &mut ws,
+        &ctx.registry,
+        Command::Execute {
+            id: "find.start".into(),
+            args,
+        },
+    )
+    .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
+    wait_find_ready(&ws)?;
+    let window = ws
+        .query_find_window(offset, len)
+        .ok_or_else(|| CliError::Msg("find session missing after find.start".into()))?;
+    Ok(format_window(&window))
+}
+
+/// Poll the active [`helm_core::FindSession`] until complete, or
+/// [`SESSION_COMPLETE_TIMEOUT`]. No-op when no session is attached.
+///
+/// A completed session in [`EnumerationPhase::Failed`] is an error — empty
+/// stdout with exit 0 would look like a successful find with no hits.
+fn wait_find_ready(ws: &Workspace) -> Result<(), CliError> {
+    let Some(session) = ws.find_session() else {
+        return Ok(());
+    };
+    let deadline = Instant::now() + SESSION_COMPLETE_TIMEOUT;
+    let spin_until = Instant::now() + WAIT_SPIN_WINDOW;
+    while !session.is_complete() {
+        if Instant::now() >= deadline {
+            return Err(CliError::Msg(format!(
+                "timed out after {SESSION_COMPLETE_TIMEOUT:?} waiting for find to complete"
+            )));
+        }
+        if Instant::now() < spin_until {
+            std::thread::yield_now();
+        } else {
+            std::thread::sleep(WAIT_SLEEP_TICK);
+        }
+    }
+    let window = session.query_window(0, 0);
+    if window.enumeration_phase == EnumerationPhase::Failed {
+        let detail = match window.listing_error.as_ref() {
+            Some(err) => describe_api_error(err),
+            None => "Failed".to_owned(),
+        };
+        return Err(CliError::Msg(format!("find failed: {detail}")));
+    }
+    Ok(())
+}
+
 /// Filter a real local directory: open a [`Workspace`] on it, dispatch
 /// `Command::SetFilter` through `handle_command`, then query its bounded
 /// window and format the rows.
@@ -1973,6 +2071,9 @@ enum Directive {
     /// (ids/labels/kinds/roots). Does **not** go through `locations.list`'s
     /// command handler, which discards the `Vec`.
     QueryLocations,
+    /// `query find`: print active find-session hits (full VPath per line), or
+    /// fail when no session is attached.
+    QueryFind,
 }
 
 fn parse_pane(text: &str) -> Result<PaneSide, CliError> {
@@ -2036,6 +2137,14 @@ fn parse_directive(line: &str) -> Result<Directive, CliError> {
                     }
                     Ok(Directive::QueryLocations)
                 }
+                "find" => {
+                    if !it.next().unwrap_or("").trim().is_empty() {
+                        return Err(CliError::Msg(
+                            "query find takes no pane (got trailing tokens)".into(),
+                        ));
+                    }
+                    Ok(Directive::QueryFind)
+                }
                 "window" | "selection" | "cursor" | "path" | "listing-status" => {
                     let pane = parse_pane(it.next().unwrap_or("").trim())?;
                     Ok(match sub {
@@ -2048,7 +2157,7 @@ fn parse_directive(line: &str) -> Result<Directive, CliError> {
                     })
                 }
                 other => Err(CliError::Msg(format!(
-                    "unknown query `{other}` (expected `window`, `selection`, `cursor`, `path`, `listing-status`, or `locations`)"
+                    "unknown query `{other}` (expected `window`, `selection`, `cursor`, `path`, `listing-status`, `locations`, or `find`)"
                 ))),
             }
         }
@@ -2288,6 +2397,10 @@ fn print_location(loc: &helm_core::Location) {
 /// - `query locations` — one `location: id=… kind=… label=… root=…` line per
 ///   Location from [`Workspace::list_locations`] (not the discarding
 ///   `locations.list` command handler).
+/// - `query find` — one full VPath per line from the active find session
+///   (`Workspace::query_find_window`); errors when no session is active.
+///   After `exec find.start`, the session waits for find completion before
+///   the next directive (same budget as listing wait).
 ///
 /// Optional `drives_fixture` injects a JSON drive probe (see
 /// [`load_drives_fixture`]) so locations list/open can be proven without a
@@ -2391,6 +2504,9 @@ pub fn run_workspace(
                 // directive must see what it did, not race it.
                 settle_workspace_queue(&ws, &ctx, &mut reported_through)?;
                 wait_workspace_ready(&ws, &ctx)?;
+                // `find.start` returns while the walk is still running — wait
+                // so `query find` / `find.jump` see completed hits.
+                wait_find_ready(&ws)?;
             }
             Directive::ExecNoWait { id, args } => {
                 let args = if id == "locations.connect" {
@@ -2450,6 +2566,22 @@ pub fn run_workspace(
                 for loc in ws.list_locations(false) {
                     print_location(&loc);
                 }
+            }
+            Directive::QueryFind => {
+                let window = ws.query_find_window(0, u32::MAX).ok_or_else(|| {
+                    CliError::Msg(
+                        "query find: no active find session (start one with exec find.start)"
+                            .into(),
+                    )
+                })?;
+                if window.enumeration_phase == EnumerationPhase::Failed {
+                    let detail = match window.listing_error.as_ref() {
+                        Some(err) => describe_api_error(err),
+                        None => "Failed".to_owned(),
+                    };
+                    return Err(CliError::Msg(format!("find failed: {detail}")));
+                }
+                print!("{}", format_window(&window));
             }
         }
     }

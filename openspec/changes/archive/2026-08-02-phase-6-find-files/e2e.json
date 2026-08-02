@@ -1,0 +1,18 @@
+{
+  "change": "phase-6-find-files",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "core-find-unit",
+      "cmd": "cargo test -p helm-core -- find -- --nocapture 2>&1 | tee /tmp/e2e-find-core.txt; rg -q 'test result: ok' /tmp/e2e-find-core.txt && ! rg -q 'FAILED' /tmp/e2e-find-core.txt && echo FIND_CORE_OK",
+      "expect": "FIND_CORE_OK",
+      "timeoutMs": 300000
+    },
+    {
+      "name": "cli-find-files-loop",
+      "cmd": "bash openspec/changes/archive/2026-08-02-phase-6-find-files/scripts/e2e-find-files.sh",
+      "expect": "FIND_FILES_E2E_OK",
+      "timeoutMs": 600000
+    }
+  ]
+}

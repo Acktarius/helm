@@ -182,6 +182,18 @@ pub enum CoreError {
     /// failed for an I/O reason other than "file missing" on list.
     #[error("connections store I/O error: {0}")]
     ConnectionsIo(String),
+    /// `find.cancel` / `find.jump` / `find.feed_to_listbox` with no active
+    /// [`crate::FindSession`] on the workspace.
+    #[error("no find session is active")]
+    NoFindSession,
+    /// `find.jump` named a hit index outside the current results.
+    #[error("find hit index {index} is out of range ({total} hit(s))")]
+    FindHitOutOfRange {
+        /// The out-of-range index requested.
+        index: u64,
+        /// How many hits the active find session currently has.
+        total: u64,
+    },
 }
 
 /// Result alias for core fallible paths.
@@ -338,6 +350,16 @@ fn classify(err: &CoreError) -> (helm_api::ApiErrorKind, Option<String>, Option<
             Kind::ConnectionsIo,
             None,
             Some("check the connections file path and permissions"),
+        ),
+        CoreError::NoFindSession => (
+            Kind::NoFindSession,
+            None,
+            Some("start a find with find.start first"),
+        ),
+        CoreError::FindHitOutOfRange { index, .. } => (
+            Kind::FindHitOutOfRange,
+            Some(index.to_string()),
+            Some("choose an index within the current find results"),
         ),
     }
 }

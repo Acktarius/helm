@@ -34,6 +34,8 @@
 //! - [`connections`] — saved-connection TOML store wiring
 //!   (`connections.list` / `save` / `delete` / `connect`) and best-effort
 //!   [`Workspace::run_auto_reconnect`].
+//! - [`find`] — active [`crate::FindSession`] (`find.start` / `cancel` /
+//!   `jump` / `feed_to_listbox`).
 //!
 //! # What this module deliberately does not implement
 //! - `panel.drive_menu` / `nav.history_list` — both surface a menu. Drive
@@ -45,6 +47,7 @@
 mod connections;
 mod cursor;
 mod events;
+mod find;
 mod history;
 mod hotlist;
 mod lifecycle;
@@ -74,6 +77,7 @@ use crate::clock::{Clock, SystemClock};
 use crate::command::PaneSide;
 use crate::connections::ConnectionStore;
 use crate::error::{CoreError, Result};
+use crate::find::FindSession;
 use crate::locations::Location;
 use crate::session::ListingSession;
 
@@ -186,6 +190,10 @@ pub struct Workspace {
     /// Optional saved-connections TOML store (`connections.*`). `None` means
     /// no persistence — list is empty; save/delete refuse with a typed error.
     connection_store: Option<ConnectionStore>,
+    /// Active recursive find session (`find.*`), if any.
+    find_session: Option<FindSession>,
+    /// Cursor index into find results for `find.jump` when index is omitted.
+    find_cursor: usize,
 }
 
 impl std::fmt::Debug for Workspace {
@@ -296,6 +304,8 @@ impl Workspace {
             credentials: Arc::new(helm_platform::credentials::OsKeychain),
             discovery: Arc::new(helm_platform::discovery::MdnsDiscoveryProbe::new()),
             connection_store: None,
+            find_session: None,
+            find_cursor: 0,
         })
     }
 

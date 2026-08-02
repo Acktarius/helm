@@ -1,0 +1,84 @@
+<!-- forge-brief-specs-hash:69b69c386c07b2e4 -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Operator brief — phase-6-find-files</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 48rem; margin: 2rem auto; padding: 0 1rem; line-height: 1.5; color: #1a1a1a; }
+    h1 { font-size: 1.5rem; }
+    h2 { font-size: 1.15rem; margin-top: 1.75rem; }
+    ul { padding-left: 1.25rem; }
+    code { background: #f4f4f4; padding: 0.1em 0.35em; border-radius: 3px; font-size: 0.95em; }
+    .muted { color: #555; }
+  </style>
+  <script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+  <script>mermaid.initialize({ startOnLoad: true });</script>
+</head>
+<body>
+  <h1>Alt+F7 Find files (Phase 6a)</h1>
+
+  <h2>TL;DR</h2>
+  <p>
+    After this change you can search any VFS location by name (and optionally file contents),
+    stream hits into a results list that behaves like a directory listing, jump to a hit with Enter,
+    and feed matching hits into the current pane’s selection — all from core + <code>helm-cli</code>,
+    with Alt+F7 on the default keymap.
+  </p>
+
+  <h2>What you'll get</h2>
+  <ul>
+    <li>Recursive find under the current pane path (or any VFS root you pass).</li>
+    <li>Name patterns like the panel quick filter (substring or <code>*</code>/<code>?</code> globs).</li>
+    <li>Optional content search that reads files in chunks (safe for large files).</li>
+    <li>A results surface you can page like a listing; jump to file; feed-to-listbox.</li>
+    <li>Commands + Alt+F7; CLI product loop; docs and Phase 6a notes.</li>
+  </ul>
+
+  <h2>How it works</h2>
+  <p>
+    Core owns a find session: it walks directories through the normal VFS list API, matches names,
+    and optionally scans file bytes in overlapping chunks. Hits land in an in-memory results table
+    exposed through the same bounded window query used for directory listings — no global search index.
+  </p>
+  <pre class="mermaid">
+flowchart LR
+  Start[find.start / Alt+F7] --> Walk[Recursive VFS list]
+  Walk --> Name[Name match]
+  Name --> Content{Content pattern?}
+  Content -->|yes| Scan[Chunked read scan]
+  Content -->|no| Hits[Results table]
+  Scan --> Hits
+  Hits --> Window[query_window]
+  Hits --> Jump[jump / feed-to-listbox]
+  </pre>
+
+  <h2>What changes for you</h2>
+  <ul>
+    <li>New CLI: <code>helm-cli find --root … --name … [--content …]</code> (plus workspace <code>exec find.*</code>).</li>
+    <li>New command ids: <code>find.start</code>, <code>find.cancel</code>, <code>find.jump</code>, <code>find.feed_to_listbox</code>.</li>
+    <li>Default keymap: <code>Alt+F7</code> starts find.</li>
+  </ul>
+
+  <h2>Risks and open questions</h2>
+  <ul>
+    <li>Deep remotes can be slow — cancel and deadlines apply; CI does not use wall-clock gates.</li>
+    <li>Feed-to-listbox in MVP only selects hits in the current pane directory; other hits stay jumpable.</li>
+    <li>Content search is UTF-8 substring only for now (no regex / encoding detection).</li>
+  </ul>
+
+  <h2>Out of scope</h2>
+  <ul>
+    <li>Desktop/TUI results chrome, F3 viewer, provider-native find APIs, global index.</li>
+  </ul>
+
+  <h2>Work overview</h2>
+  <ul>
+    <li>Find engine + FakeVfs tests (3 tasks)</li>
+    <li>Commands, keymap, jump/feed (3 tasks)</li>
+    <li>helm-cli + e2e spine (3 tasks)</li>
+    <li>Docs / ADR / MVP-PLAN (3 tasks)</li>
+  </ul>
+  <p class="muted">12 tasks total · change <code>phase-6-find-files</code></p>
+</body>
+</html>

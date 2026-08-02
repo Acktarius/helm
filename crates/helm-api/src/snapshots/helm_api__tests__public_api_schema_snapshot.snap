@@ -299,6 +299,20 @@ expression: rendered
           "enum": [
             "ConnectionsIo"
           ]
+        },
+        {
+          "description": "A find command ran with no active find session on the workspace.",
+          "type": "string",
+          "enum": [
+            "NoFindSession"
+          ]
+        },
+        {
+          "description": "`find.jump` named a hit index outside the current results.",
+          "type": "string",
+          "enum": [
+            "FindHitOutOfRange"
+          ]
         }
       ]
     },

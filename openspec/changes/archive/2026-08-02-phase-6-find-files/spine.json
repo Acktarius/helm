@@ -1,0 +1,42 @@
+{
+  "change": "phase-6-find-files",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "find-files recursive name search",
+      "library": "helm-core FindEngine / FindSession walk + name match",
+      "runtimeOwner": "find.start command handler",
+      "writes": "FindSession results table (in-memory)",
+      "reads": "VfsProvider::list recursive under root",
+      "uiConsumer": "helm-cli find / workspace query find",
+      "evidence": "cargo test -p helm-core -- find; e2e-find-files.sh"
+    },
+    {
+      "capability": "find-files chunked content search",
+      "library": "helm-core FindEngine content scan via ReadHandle chunks",
+      "runtimeOwner": "find.start with content pattern",
+      "writes": "content hits into FindSession results",
+      "reads": "VfsProvider::read chunked",
+      "uiConsumer": "helm-cli find --content",
+      "evidence": "cargo test -p helm-core -- find; e2e-find-files.sh"
+    },
+    {
+      "capability": "find-files virtual listing + jump/feed",
+      "library": "helm-core FindSession query_window + jump/feed handlers",
+      "runtimeOwner": "find.jump / find.feed_to_listbox",
+      "writes": "pane path/cursor / selection",
+      "reads": "FindSession results",
+      "uiConsumer": "helm-cli workspace exec find.jump|feed_to_listbox",
+      "evidence": "cargo test -p helm-cli --test find_files; e2e-find-files.sh"
+    },
+    {
+      "capability": "command-registry + keymap find.* / Alt+F7",
+      "library": "helm-core command catalog + default.toml Alt+F7",
+      "runtimeOwner": "command registry / keymap resolve",
+      "writes": "N/A",
+      "reads": "catalog + keymap data",
+      "uiConsumer": "helm-cli commands / chord resolve",
+      "evidence": "cargo test -p helm-core -- catalog; keymap snapshot"
+    }
+  ]
+}
