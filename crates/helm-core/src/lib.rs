@@ -19,12 +19,12 @@ mod workspace;
 
 pub use clock::{Clock, SystemClock};
 pub use command::{
-    phase2a_commands, Category, CommandId, CommandMeta, ConnectionsConnectArgs,
+    phase2a_commands, CaseArg, Category, CommandId, CommandMeta, ConnectionsConnectArgs,
     ConnectionsDeleteArgs, ConnectionsSaveArgs, CursorToArgs, FileEditArgs, FindJumpArgs,
     FindStartArgs, HotlistTargetArgs, JobIdArgs, LocationsConnectArgs, LocationsDisconnectArgs,
-    LocationsDiscoverArgs, LocationsListArgs, LocationsOpenArgs, NoArgs, PageArgs, PaneArgs,
-    PaneSide, PatternArgs, Registry, SortArgs, ViewGotoArgs, ViewModeArg, ViewOpenArgs,
-    ViewSetModeArgs,
+    LocationsDiscoverArgs, LocationsListArgs, LocationsOpenArgs, MultiRenameArgs, NameArgs, NoArgs,
+    PageArgs, PaneArgs, PaneSide, PatternArgs, Registry, SortArgs, ViewGotoArgs, ViewModeArg,
+    ViewOpenArgs, ViewSetModeArgs,
 };
 pub use connections::{
     default_path as connections_default_path, ConnectionKind, ConnectionStore, SavedConnection,

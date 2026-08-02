@@ -1,6 +1,5 @@
 ---
 source: crates/helm-core/src/keymap/default.rs
-assertion_line: 307
 expression: rendered
 ---
 [
@@ -331,6 +330,146 @@ expression: rendered
     "bindings": [
       "F6"
     ]
+  },
+  {
+    "id": "file.multi_rename.apply",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "definitions": {
+        "CaseArg": {
+          "description": "Case transform for multi-rename rules (`none` / `upper` / `lower` / `title`).",
+          "enum": [
+            "none",
+            "upper",
+            "lower",
+            "title"
+          ],
+          "type": "string"
+        }
+      },
+      "description": "Rules for `file.multi_rename.preview` / `file.multi_rename.apply`.\n\nDeserializes from JSON `null` as well as `{}` so the Ctrl+M keymap chord (no fixed args) can dispatch preview without a dialog.",
+      "properties": {
+        "case": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/CaseArg"
+            }
+          ],
+          "default": "none",
+          "description": "Case transform applied after search/replace + counter."
+        },
+        "counter_start": {
+          "default": 1,
+          "description": "Counter start value (default 1).",
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "counter_step": {
+          "default": 1,
+          "description": "Counter step per row (default 1).",
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "counter_width": {
+          "default": 1,
+          "description": "Zero-pad width for `[C]` (default 1).",
+          "format": "uint",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "replace": {
+          "default": "",
+          "description": "Replacement template; may contain `[C]` for the counter.",
+          "type": "string"
+        },
+        "search": {
+          "default": "",
+          "description": "Literal substring to find in each basename.",
+          "type": "string"
+        }
+      },
+      "title": "MultiRenameArgs",
+      "type": "object"
+    },
+    "bindings": []
+  },
+  {
+    "id": "file.multi_rename.preview",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "definitions": {
+        "CaseArg": {
+          "description": "Case transform for multi-rename rules (`none` / `upper` / `lower` / `title`).",
+          "enum": [
+            "none",
+            "upper",
+            "lower",
+            "title"
+          ],
+          "type": "string"
+        }
+      },
+      "description": "Rules for `file.multi_rename.preview` / `file.multi_rename.apply`.\n\nDeserializes from JSON `null` as well as `{}` so the Ctrl+M keymap chord (no fixed args) can dispatch preview without a dialog.",
+      "properties": {
+        "case": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/CaseArg"
+            }
+          ],
+          "default": "none",
+          "description": "Case transform applied after search/replace + counter."
+        },
+        "counter_start": {
+          "default": 1,
+          "description": "Counter start value (default 1).",
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "counter_step": {
+          "default": 1,
+          "description": "Counter step per row (default 1).",
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "counter_width": {
+          "default": 1,
+          "description": "Zero-pad width for `[C]` (default 1).",
+          "format": "uint",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "replace": {
+          "default": "",
+          "description": "Replacement template; may contain `[C]` for the counter.",
+          "type": "string"
+        },
+        "search": {
+          "default": "",
+          "description": "Literal substring to find in each basename.",
+          "type": "string"
+        }
+      },
+      "title": "MultiRenameArgs",
+      "type": "object"
+    },
+    "bindings": [
+      "Ctrl+M"
+    ]
+  },
+  {
+    "id": "file.multi_rename.undo",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "Explicit \"this command takes no arguments\" marker — Task 3.1's required \"no-args representation\".\n\nA true unit struct: `serde` derives `Deserialize` for it as expecting JSON `null`, so a call carrying any other JSON value (an object, a string, …) fails to deserialize into `NoArgs` and is rejected as a typed [`crate::CoreError::InvalidArguments`] before a handler ever runs — the command-registry spec's \"a command registered as taking no arguments MUST reject a call carrying arguments\", satisfied without a hand-written check.",
+      "title": "NoArgs",
+      "type": "null"
+    },
+    "bindings": []
   },
   {
     "id": "file.pack",

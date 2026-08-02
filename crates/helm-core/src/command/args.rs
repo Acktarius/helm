@@ -613,3 +613,99 @@ pub struct ViewGotoArgs {
     /// Window start offset (0-based).
     pub offset: u64,
 }
+
+/// Case transform for multi-rename rules (`none` / `upper` / `lower` / `title`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum CaseArg {
+    #[default]
+    None,
+    Upper,
+    Lower,
+    Title,
+}
+
+/// Rules for `file.multi_rename.preview` / `file.multi_rename.apply`.
+///
+/// Deserializes from JSON `null` as well as `{}` so the Ctrl+M keymap chord
+/// (no fixed args) can dispatch preview without a dialog.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct MultiRenameArgs {
+    /// Literal substring to find in each basename.
+    #[serde(default)]
+    pub search: String,
+    /// Replacement template; may contain `[C]` for the counter.
+    #[serde(default)]
+    pub replace: String,
+    /// Counter start value (default 1).
+    #[serde(default = "default_counter_start")]
+    pub counter_start: u64,
+    /// Counter step per row (default 1).
+    #[serde(default = "default_counter_step")]
+    pub counter_step: u64,
+    /// Zero-pad width for `[C]` (default 1).
+    #[serde(default = "default_counter_width")]
+    pub counter_width: usize,
+    /// Case transform applied after search/replace + counter.
+    #[serde(default)]
+    pub case: CaseArg,
+}
+
+impl Default for MultiRenameArgs {
+    fn default() -> Self {
+        Self {
+            search: String::new(),
+            replace: String::new(),
+            counter_start: default_counter_start(),
+            counter_step: default_counter_step(),
+            counter_width: default_counter_width(),
+            case: CaseArg::None,
+        }
+    }
+}
+
+fn default_counter_start() -> u64 {
+    1
+}
+
+fn default_counter_step() -> u64 {
+    1
+}
+
+fn default_counter_width() -> usize {
+    1
+}
+
+impl<'de> Deserialize<'de> for MultiRenameArgs {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct Raw {
+            #[serde(default)]
+            search: String,
+            #[serde(default)]
+            replace: String,
+            #[serde(default = "default_counter_start")]
+            counter_start: u64,
+            #[serde(default = "default_counter_step")]
+            counter_step: u64,
+            #[serde(default = "default_counter_width")]
+            counter_width: usize,
+            #[serde(default)]
+            case: CaseArg,
+        }
+        let raw = Option::<Raw>::deserialize(deserializer)?;
+        Ok(match raw {
+            None => Self::default(),
+            Some(r) => Self {
+                search: r.search,
+                replace: r.replace,
+                counter_start: r.counter_start,
+                counter_step: r.counter_step,
+                counter_width: r.counter_width,
+                case: r.case,
+            },
+        })
+    }
+}

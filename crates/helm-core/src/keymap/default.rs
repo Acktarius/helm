@@ -318,6 +318,7 @@ mod tests {
             ("Alt+F5", "file.pack"),
             ("F6", "file.move"),
             ("Shift+F6", "file.rename"),
+            ("Ctrl+M", "file.multi_rename.preview"),
             ("F7", "file.mkdir"),
             ("Alt+F7", "find.start"),
             ("Shift+F4", "file.create"),
@@ -370,6 +371,17 @@ mod tests {
             command_id(&resolve_one(&keymap, "Ctrl+Q")),
             "view.quick_toggle",
             "Ctrl+Q must bind view.quick_toggle"
+        );
+    }
+
+    /// keymap spec: Ctrl+M resolves to file.multi_rename.preview (Phase 6).
+    #[test]
+    fn ctrl_m_resolves_to_multi_rename_preview() {
+        let keymap = default_keymap().expect("load");
+        assert_eq!(
+            command_id(&resolve_one(&keymap, "Ctrl+M")),
+            "file.multi_rename.preview",
+            "Ctrl+M must bind file.multi_rename.preview"
         );
     }
 

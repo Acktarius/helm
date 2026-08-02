@@ -11,8 +11,8 @@
 
 ## 3. Commands + undo slot + keymap
 
-- [ ] 3.1 Register `file.multi_rename.preview` / `apply` / `undo` in catalog/args/handlers; apply validates preview, submits one job, arms single-slot undo; undo submits reverse; unit tests (FakeVfs + engine)
-- [ ] 3.2 Bind `Ctrl+M` → `file.multi_rename.preview` in default keymap; resolve/snapshot tests
+- [x] 3.1 Register `file.multi_rename.preview` / `apply` / `undo` in catalog/args/handlers; apply validates preview, submits one job, arms single-slot undo; undo submits reverse; unit tests (FakeVfs + engine)
+- [x] 3.2 Bind `Ctrl+M` → `file.multi_rename.preview` in default keymap; resolve/snapshot tests
 
 ## 4. helm-cli product loop
 

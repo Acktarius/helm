@@ -1,6 +1,5 @@
 ---
 source: crates/helm-api/src/lib.rs
-assertion_line: 1964
 expression: rendered
 ---
 {
@@ -341,6 +340,27 @@ expression: rendered
           "type": "string",
           "enum": [
             "EditorLaunch"
+          ]
+        },
+        {
+          "description": "`file.multi_rename.apply` refused because preview had Collision/Invalid.",
+          "type": "string",
+          "enum": [
+            "MultiRenameCollision"
+          ]
+        },
+        {
+          "description": "`file.multi_rename.undo` with no armed undo slot (or empty slot).",
+          "type": "string",
+          "enum": [
+            "MultiRenameNoUndo"
+          ]
+        },
+        {
+          "description": "`file.multi_rename.undo` while the apply job has not completed cleanly.",
+          "type": "string",
+          "enum": [
+            "MultiRenameApplyIncomplete"
           ]
         }
       ]

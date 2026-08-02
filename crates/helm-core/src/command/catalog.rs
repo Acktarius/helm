@@ -49,8 +49,9 @@
 use super::args::{
     ConnectionsConnectArgs, ConnectionsDeleteArgs, ConnectionsSaveArgs, CursorToArgs, FileEditArgs,
     FindJumpArgs, FindStartArgs, HotlistTargetArgs, JobIdArgs, LocationsConnectArgs,
-    LocationsDisconnectArgs, LocationsDiscoverArgs, LocationsListArgs, LocationsOpenArgs, NameArgs,
-    NoArgs, PageArgs, PaneArgs, PatternArgs, SortArgs, ViewGotoArgs, ViewOpenArgs, ViewSetModeArgs,
+    LocationsDisconnectArgs, LocationsDiscoverArgs, LocationsListArgs, LocationsOpenArgs,
+    MultiRenameArgs, NameArgs, NoArgs, PageArgs, PaneArgs, PatternArgs, SortArgs, ViewGotoArgs,
+    ViewOpenArgs, ViewSetModeArgs,
 };
 use super::meta::{Category, CommandId, CommandMeta};
 
@@ -357,6 +358,24 @@ pub fn phase2a_commands() -> Vec<CommandMeta> {
             Category::File,
             Some("Shift+Delete"),
         ),
+        CommandMeta::new::<MultiRenameArgs>(
+            CommandId::new("file.multi_rename.preview"),
+            "Multi-Rename Preview",
+            Category::File,
+            Some("Ctrl+M"),
+        ),
+        CommandMeta::new::<MultiRenameArgs>(
+            CommandId::new("file.multi_rename.apply"),
+            "Multi-Rename Apply",
+            Category::File,
+            None,
+        ),
+        CommandMeta::new::<NoArgs>(
+            CommandId::new("file.multi_rename.undo"),
+            "Multi-Rename Undo",
+            Category::File,
+            None,
+        ),
         // Queue control reachable through the registry (job panel / palette).
         // Unbound by default: the job panel supplies the job-specific
         // control. `Category::File` keeps it behind the same "goes through
@@ -587,6 +606,9 @@ mod tests {
             "file.create",
             "file.delete_permanent",
             "file.trash",
+            "file.multi_rename.preview",
+            "file.multi_rename.apply",
+            "file.multi_rename.undo",
         ] {
             assert!(
                 ids.contains(&expected),

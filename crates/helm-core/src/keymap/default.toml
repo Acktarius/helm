@@ -260,6 +260,10 @@ chord = "Shift+F6"
 command = "file.rename"
 
 [[binding]]
+chord = "Ctrl+M"
+command = "file.multi_rename.preview"
+
+[[binding]]
 chord = "F7"
 command = "file.mkdir"
 

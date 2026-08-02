@@ -934,6 +934,12 @@ pub enum ApiErrorKind {
     EditorPathUnsupported,
     /// The external editor process could not be started.
     EditorLaunch,
+    /// `file.multi_rename.apply` refused because preview had Collision/Invalid.
+    MultiRenameCollision,
+    /// `file.multi_rename.undo` with no armed undo slot (or empty slot).
+    MultiRenameNoUndo,
+    /// `file.multi_rename.undo` while the apply job has not completed cleanly.
+    MultiRenameApplyIncomplete,
 }
 
 /// A serde- and schema-derived error every core failure converts into

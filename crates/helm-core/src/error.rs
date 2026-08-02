@@ -218,6 +218,15 @@ pub enum CoreError {
         /// Human-readable reason from the platform launcher.
         reason: String,
     },
+    /// `file.multi_rename.apply` refused: preview contains Collision or Invalid.
+    #[error("multi-rename apply refused: preview has collision or invalid rows")]
+    MultiRenameCollision,
+    /// `file.multi_rename.undo` with no armed undo slot.
+    #[error("no multi-rename undo is available")]
+    MultiRenameNoUndo,
+    /// `file.multi_rename.undo` while the prior apply job is not yet Completed.
+    #[error("multi-rename apply job has not completed cleanly yet")]
+    MultiRenameApplyIncomplete,
 }
 
 /// Result alias for core fallible paths.
@@ -404,6 +413,21 @@ fn classify(err: &CoreError) -> (helm_api::ApiErrorKind, Option<String>, Option<
             Kind::EditorLaunch,
             None,
             Some("check the editor program path and try again"),
+        ),
+        CoreError::MultiRenameCollision => (
+            Kind::MultiRenameCollision,
+            None,
+            Some("fix colliding or invalid destination names and retry"),
+        ),
+        CoreError::MultiRenameNoUndo => (
+            Kind::MultiRenameNoUndo,
+            None,
+            Some("apply a multi-rename first, then undo"),
+        ),
+        CoreError::MultiRenameApplyIncomplete => (
+            Kind::MultiRenameApplyIncomplete,
+            None,
+            Some("wait for the multi-rename job to finish, then undo"),
         ),
     }
 }

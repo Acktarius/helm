@@ -59,6 +59,7 @@ mod history;
 mod hotlist;
 mod lifecycle;
 mod locations;
+mod multi_rename;
 mod navigation;
 mod pane;
 mod quick_view;
@@ -219,6 +220,10 @@ pub struct Workspace {
     /// inject [`helm_platform::editor::FakeEditor`] via
     /// [`Self::set_editor_launcher`].
     editor_launcher: Arc<dyn helm_platform::editor::EditorLauncher>,
+    /// Last multi-rename preview rows (`file.multi_rename.preview` / apply).
+    multi_rename_preview: Option<Vec<crate::PreviewRow>>,
+    /// Single-slot multi-rename undo armed by a successful apply submit.
+    multi_rename_undo: Option<multi_rename::MultiRenameUndoSlot>,
 }
 
 impl std::fmt::Debug for Workspace {
@@ -336,6 +341,8 @@ impl Workspace {
             quick_view_enabled: false,
             quick_view_session: None,
             editor_launcher: edit::default_editor_launcher(),
+            multi_rename_preview: None,
+            multi_rename_undo: None,
         })
     }
 

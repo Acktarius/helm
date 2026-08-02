@@ -290,6 +290,10 @@ impl Panel {
 /// matched nothing would make each of them pass by iterating zero times. One
 /// caller used to carry the assert and the other did not, which is exactly the
 /// asymmetry a shared helper removes.
+/// `file.edit` launches an editor (no job). `file.multi_rename.preview` /
+/// `undo` do not submit a file job on their own; `apply` needs rule args that
+/// the generic NameArgs/Null probe cannot supply. Exclude them so the
+/// submit-and-complete loops stay honest.
 fn file_operation_ids() -> Vec<String> {
     let ids: Vec<String> = build_registry()
         .expect("registry must build")
@@ -299,6 +303,7 @@ fn file_operation_ids() -> Vec<String> {
             meta.category == Category::File
                 && meta.id.as_str().starts_with("file.")
                 && meta.id.as_str() != "file.edit"
+                && !meta.id.as_str().starts_with("file.multi_rename.")
         })
         .map(|meta| meta.id.as_str().to_owned())
         .collect();

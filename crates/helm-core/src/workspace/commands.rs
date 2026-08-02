@@ -71,8 +71,8 @@ use crate::command::{
     phase2a_commands, CommandId, ConnectionsConnectArgs, ConnectionsDeleteArgs,
     ConnectionsSaveArgs, CursorToArgs, FileEditArgs, FindJumpArgs, FindStartArgs,
     HotlistTargetArgs, JobIdArgs, LocationsConnectArgs, LocationsDisconnectArgs,
-    LocationsDiscoverArgs, LocationsListArgs, LocationsOpenArgs, NameArgs, NoArgs, PageArgs,
-    PaneArgs, PatternArgs, Registry, SortArgs, ViewGotoArgs, ViewModeArg, ViewOpenArgs,
+    LocationsDiscoverArgs, LocationsListArgs, LocationsOpenArgs, MultiRenameArgs, NameArgs, NoArgs,
+    PageArgs, PaneArgs, PatternArgs, Registry, SortArgs, ViewGotoArgs, ViewModeArg, ViewOpenArgs,
     ViewSetModeArgs,
 };
 use crate::connections::{ConnectionKind, SavedConnection};
@@ -179,6 +179,21 @@ fn attach_file_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
         CommandId::new("queue.resume_recovered"),
         |ws, args: JobIdArgs| ws.resume_recovered_job(args.job),
     )?;
+    registry.attach_handler::<MultiRenameArgs, _>(
+        CommandId::new("file.multi_rename.preview"),
+        |ws, args: MultiRenameArgs| {
+            ws.run_multi_rename_preview(&args)?;
+            Ok(())
+        },
+    )?;
+    registry.attach_handler::<MultiRenameArgs, _>(
+        CommandId::new("file.multi_rename.apply"),
+        |ws, args: MultiRenameArgs| ws.apply_multi_rename(&args),
+    )?;
+    registry
+        .attach_handler::<NoArgs, _>(CommandId::new("file.multi_rename.undo"), |ws, NoArgs| {
+            ws.undo_multi_rename()
+        })?;
     Ok(())
 }
 
@@ -526,10 +541,19 @@ impl Workspace {
         request: helm_ops::JobRequest,
         conflict: helm_ops::ConflictPolicy,
     ) -> Result<()> {
+        self.submit_job_returning_id(request, conflict).map(|_| ())
+    }
+
+    /// Like [`Self::submit_job_with_policy`], but returns the queued job id
+    /// (multi-rename apply needs it to arm the undo slot).
+    pub(crate) fn submit_job_returning_id(
+        &mut self,
+        request: helm_ops::JobRequest,
+        conflict: helm_ops::ConflictPolicy,
+    ) -> Result<helm_api::JobId> {
         let engine = self.engine().ok_or(CoreError::NoEngine)?;
         engine
             .submit(helm_ops::JobSpec::new(request, conflict))
-            .map(|_| ())
             .map_err(crate::dispatch::from_ops)
     }
 
