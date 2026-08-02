@@ -5,6 +5,7 @@
 //!
 //! - [`drives`] — drive / mount enumeration (`DriveCache`, `DriveProbe`, …)
 //! - [`trash`] — OS trash / recycle-bin port (`Trash`, `OsTrash`, `FakeTrash`)
+//! - [`editor`] — external editor launch port (`EditorLauncher`, `OsEditorLauncher`, …)
 //! - [`credentials`] — OS keychain port (`CredentialStore`, `OsKeychain`, …)
 //! - [`discovery`] — LAN DNS-SD browse (`DiscoveryProbe`, `FakeDiscovery`, …)
 //! - [`paths`] — Helm data-directory resolution
@@ -21,6 +22,18 @@
 //! The port is **fail-closed**: a trash error means the path was not removed
 //! permanently. Permanent delete stays on `VfsProvider::delete` — never a
 //! fallback inside this crate. No Helm env knobs configure trash behavior.
+//!
+//! # Consuming the editor port
+//!
+//! ```ignore
+//! use helm_platform::editor::{
+//!     FakeEditor, OsEditorLauncher, EditorLauncher, EditorError, resolve_editor_program,
+//! };
+//! ```
+//!
+//! Production injects [`editor::OsEditorLauncher`]; tests inject
+//! [`editor::FakeEditor`]. Resolve the program via [`editor::resolve_editor_program`]
+//! (`VISUAL` then `EDITOR`).
 //!
 //! # Consuming the credential port
 //!
@@ -53,6 +66,7 @@ use thiserror::Error;
 pub mod credentials;
 pub mod discovery;
 pub mod drives;
+pub mod editor;
 pub mod paths;
 pub mod trash;
 
