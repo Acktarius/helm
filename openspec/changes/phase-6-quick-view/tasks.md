@@ -16,5 +16,5 @@
 
 ## 4. Docs / MVP-PLAN
 
-- [ ] 4.1 Document Ctrl+Q / `view.quick_toggle` in `docs/running-helm.md`; update MVP-PLAN Phase 6c notes
-- [ ] 4.2 Docs checked against implementation; e2e confirmation at verify
+- [x] 4.1 Document Ctrl+Q / `view.quick_toggle` in `docs/running-helm.md`; update MVP-PLAN Phase 6c notes
+- [x] 4.2 Docs checked against implementation; e2e confirmation at verify

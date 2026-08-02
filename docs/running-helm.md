@@ -286,6 +286,7 @@ one-shot command cannot express.
 | `query locations` | Print each Location as `location: id=… kind=… label=… root=…` (via `Workspace::list_locations`) |
 | `query find` | Print the active find-session hit window (full VPath per line); errors if no session |
 | `query view` | Print the active viewer window (text / hex / image meta); uses `view.goto` offset (default 0), length 50; errors if no session |
+| `query quick-view` | Print the quick-view preview window (same shapes as `query view`); errors if quick view is off or has no file preview |
 
 `<pane>` is `left` or `right`.
 
@@ -540,8 +541,9 @@ window-local only.
 Default keymap: **`F3` → `view.open`** (distinct from `Ctrl+F3` →
 `view.sort`). Command ids `view.open` / `view.close` / `view.set_mode` /
 `view.goto` are palette-ready. `view.open` with omitted path opens the
-active-pane cursor file; omitted mode → auto. Ctrl+Q quick-view pane chrome
-and desktop/TUI viewer UI remain deferred post-MVP.
+active-pane cursor file; omitted mode → auto. Desktop/TUI viewer UI chrome
+remains deferred post-MVP (Ctrl+Q quick view is shipped at CLI/core — see
+§ Quick view).
 
 **CLI one-shot** (opens a workspace, runs `view.open`, prints a bounded
 window; `--offset` / `--len` as on `ls`):
@@ -573,7 +575,44 @@ Product loop: `openspec/changes/archive/2026-08-02-phase-6-viewer/scripts/e2e-vi
 the CLI e2e asserts a bounded first window on a moderately large real file.
 
 Status: **shipped** (ViewerSession + commands + F3 + `helm-cli view` +
-fixture e2e). UI chrome / Ctrl+Q deferred post-MVP.
+fixture e2e). UI chrome deferred post-MVP.
+
+### Quick view (Phase 6 slice 6c — CLI/core)
+
+Total Commander–style **quick view**: when enabled, the inactive pane is an
+overlay preview of the file under the active cursor. Both pane **listings
+stay intact** underneath — toggle off restores normal inactive-pane
+presentation without remounting or destroying listing sessions. Preview
+uses a dedicated `ViewerSession` independent of F3 (`view.open` /
+`view.close`).
+
+Default keymap: **`Ctrl+Q` → `view.quick_toggle`**. While enabled, cursor
+moves on the active pane **live-sync** the preview to the new path
+(directories keep quick view on but clear the file preview). Command id
+`view.quick_toggle` is palette-ready; desktop/TUI inactive-pane chrome
+remains deferred post-MVP.
+
+**Workspace session:**
+
+```bash
+helm-cli keymap resolve 'Ctrl+Q'   # → view.quick_toggle
+
+exec cursor.to {"index":0}
+exec view.quick_toggle
+query quick-view
+exec cursor.down
+query quick-view                   # preview tracks the new cursor file
+exec view.quick_toggle             # off — listings still queryable
+query window left
+query window right
+```
+
+Product loop (until archive):
+`openspec/changes/phase-6-quick-view/scripts/e2e-quick-view.sh`
+(`forge e2e run`).
+
+Status: **shipped** (quick-view overlay + Ctrl+Q + `query quick-view` +
+fixture e2e). UI chrome deferred post-MVP.
 
 ### SFTP remotes (Phase 5 Tier 2 browse + transfer + reconnect + credentials)
 
@@ -758,7 +797,7 @@ printf 'exec file.copy\n' | ./target/release/helm-cli workspace --root /tmp/helm
 
 ## 4. Every command available today
 
-59 commands. `helm-cli commands list` prints this live; the bindings come from the shipped
+60 commands. `helm-cli commands list` prints this live; the bindings come from the shipped
 Total Commander keymap and are snapshot-guarded in CI (ADR-0009).
 
 | Command | Binding(s) | Notes |
@@ -805,6 +844,7 @@ Total Commander keymap and are snapshot-guarded in CI (ADR-0009).
 | `view.close` | — | Drop the active viewer session |
 | `view.set_mode` | — | `{"mode":"text\|hex\|image\|auto"}` — switch mode on the open session |
 | `view.goto` | — | `{"offset":N}` — scripting window offset (text line or hex row index) |
+| `view.quick_toggle` | `Ctrl+Q` | Toggle quick-view overlay (inactive-pane preview of active cursor); results via `query quick-view` |
 | `connections.list` / `.save` / `.delete` / `.connect` | — | Saved SFTP remotes (ADR-0040); see § Saved connections |
 
 **Three commands deliberately fail closed** (`panel.drive_menu`, `nav.history_list`,
@@ -981,9 +1021,10 @@ cargo run --release -p helm-tui -- /some/directory   # defaults to the working d
 
 ### What does not
 
-- Command palette, hotlist, history UI, internal viewer chrome — deferred to
-  post-MVP TUI v1 (viewer engine + `helm-cli view` / F3 are shipped at
-  CLI/core; see § Internal viewer)
+- Command palette, hotlist, history UI, internal viewer / quick-view chrome —
+  deferred to post-MVP TUI v1 (viewer engine + `helm-cli view` / F3 and
+  Ctrl+Q / `view.quick_toggle` are shipped at CLI/core; see § Internal
+  viewer and § Quick view)
 - No progress strip or job panel yet (conflicts surface via the banner only)
 
 Browse-only when the queue journal cannot open: navigation stays up, status reports writes
