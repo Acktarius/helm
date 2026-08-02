@@ -16,5 +16,5 @@
 
 ## 4. Docs
 
-- [ ] 4.1 Document F4 / `file.edit` / `helm-cli edit` / EDITOR+VISUAL in `docs/running-helm.md`; MVP-PLAN Phase 6d notes
-- [ ] 4.2 Docs checked against implementation; e2e confirmation at verify
+- [x] 4.1 Document F4 / `file.edit` / `helm-cli edit` / EDITOR+VISUAL in `docs/running-helm.md`; MVP-PLAN Phase 6d notes
+- [x] 4.2 Docs checked against implementation; e2e confirmation at verify

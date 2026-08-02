@@ -5,7 +5,8 @@
 > platform data dir, or `HELM_QUEUE_DIR`), and dispatches `file.*` / job commands through
 > the same engine `helm-cli` uses — progress strip, job panel, and conflict card included.
 > `F8` / `Delete` trash via the OS recycle bin; `Shift+Delete` deletes permanently.
-> `Shift+F4` creates an empty file (`file.create`; editor open still deferred).
+> `F4` opens the configured external editor (`file.edit`; `VISUAL` then `EDITOR`).
+> `Shift+F4` creates an empty file only (`file.create`; no editor launch).
 > **Alt+F5** packs the selection (or cursor entry) into a new `.zip` / `.tar` /
 > `.tar.gz` / `.tgz` in the other pane (`file.pack`). Archives enter like directories
 > (`.zip` / `.tar` / `.tar.gz` / `.tgz` / `.7z`; `.rar` with `--features unrar`).
@@ -47,6 +48,7 @@ If the window says the frontend was not built, re-run the `npm` steps above. Mor
 
 ```bash
 cargo run --release -p helm-cli -- ls .
+cargo run --release -p helm-cli -- keymap resolve F4         # → file.edit
 cargo run --release -p helm-cli -- keymap resolve Shift+F4   # → file.create
 cargo run --release -p helm-cli -- new-file /tmp/demo/a.txt --wait
 cargo run --release -p helm-cli -- keymap resolve F8   # → file.trash
@@ -90,6 +92,7 @@ These open a directory, do one thing, print, and exit.
 | `helm-cli connections` | Saved remotes: `list` / `save` / `delete` / `connect` (`--store`, passwords stay in keychain) |
 | `helm-cli find [--root PATH] [--name PATTERN] [--content NEEDLE]` | Recursive name (+ optional UTF-8 content) find; prints a bounded hit window |
 | `helm-cli view <PATH> [--mode text\|hex\|image\|auto] [--offset N] [--len N]` | Internal viewer window (alias `viewer`); text lines, hex rows, or image meta |
+| `helm-cli edit <PATH>` | Open a local file in the external editor (`VISUAL` then `EDITOR`; does not wait for exit) |
 | `helm-cli keymap resolve '<CHORD>'` | Print the command a key chord is bound to |
 | `helm-cli commands list [--query <q>]` | List every command with its bindings |
 | `helm-cli bench [--check]` | Run the performance budget suite |
@@ -614,6 +617,50 @@ Product loop (until archive):
 Status: **shipped** (quick-view overlay + Ctrl+Q + `query quick-view` +
 fixture e2e). UI chrome deferred post-MVP.
 
+### External editor (Phase 6 slice 6d — CLI/core)
+
+Total Commander–style **F4 edit**: open the file under the cursor (or an
+explicit path) in the user's configured **external** editor. There is no
+internal editor in MVP — Helm resolves a program from the environment and
+spawns it against a local OS path, then returns (does not wait for the
+editor to exit).
+
+Editor resolution: **`VISUAL`**, then **`EDITOR`** (first non-empty wins).
+Neither set → typed `EditorNotConfigured` with a hint to set one. Paths must
+map through `VfsProvider::to_os_path` (LocalProvider). Remotes, archives, and
+other non-OS providers are refused with an action hint to use a local path or
+copy the file out first; directories are refused (`IsADirectory`).
+
+Default keymap: **`F4` → `file.edit`**. **`Shift+F4` stays create-only**
+(`file.create` — empty file, no editor launch). Command id `file.edit` is
+palette-ready; desktop/TUI chrome that forwards F4 remains the same core
+path as `helm-cli`.
+
+**CLI one-shot** (opens a workspace on the parent, runs `file.edit`; exits
+zero once the editor process is started):
+
+```bash
+export VISUAL=code        # preferred; else EDITOR
+# or: export EDITOR=nvim
+helm-cli edit /path/to/notes.txt
+helm-cli keymap resolve 'F4'              # → file.edit
+helm-cli keymap resolve 'Shift+F4'        # → file.create (still create-only)
+```
+
+**Workspace session:**
+
+```bash
+exec file.edit {"path":"/abs/or/vpath/notes.txt"}
+# or {} / omit path → active-pane cursor file
+```
+
+Product loop (until archive):
+`openspec/changes/phase-6-external-editor/scripts/e2e-external-editor.sh`
+(`forge e2e run`).
+
+Status: **shipped** (EditorLauncher + `file.edit` + F4 + `helm-cli edit` +
+fixture e2e). No internal editor; structured editor config deferred to Phase 7.
+
 ### SFTP remotes (Phase 5 Tier 2 browse + transfer + reconnect + credentials)
 
 In-app SFTP connections are **Locations** with `kind=remote` (mount roots under
@@ -797,7 +844,7 @@ printf 'exec file.copy\n' | ./target/release/helm-cli workspace --root /tmp/helm
 
 ## 4. Every command available today
 
-60 commands. `helm-cli commands list` prints this live; the bindings come from the shipped
+61 commands. `helm-cli commands list` prints this live; the bindings come from the shipped
 Total Commander keymap and are snapshot-guarded in CI (ADR-0009).
 
 | Command | Binding(s) | Notes |
@@ -832,6 +879,7 @@ Total Commander keymap and are snapshot-guarded in CI (ADR-0009).
 | `file.rename` | `Shift+F6` | `{"name":"…"}`; renames the cursor entry in place |
 | `file.mkdir` | `F7` | `{"name":"…"}` |
 | `file.create` | `Shift+F4` | `{"name":"…"}`; empty file in the active pane (create-only; no editor) |
+| `file.edit` | `F4` | `{"path":"…"}?`; open local OS path in `VISUAL`/`EDITOR` (cursor file if path omitted); remotes/archives refused |
 | `file.trash` | `F8` / `Delete` | Move chosen paths to the OS trash (recoverable) |
 | `file.delete_permanent` | `Shift+Delete` | Recursive and unrecoverable, which is why the id says so |
 | `hotlist.add` / `hotlist.go` | — / `Ctrl+D` | In-memory only; not persisted yet |
@@ -865,7 +913,7 @@ take the same chosen paths and have no destination at all. `file.rename`, `file.
 entry under the cursor to that name beside itself, ignoring the selection entirely, and
 `mkdir` / `create` read neither cursor nor selection. So `Shift+F6` renames in place; it does
 not rename into the other pane, which would be a move. `Shift+F4` creates an empty file only —
-opening an editor remains deferred.
+it does not launch an editor (`F4` / `file.edit` is the edit path).
 
 A copy, move, trash or delete dispatched with nothing chosen is refused rather than treated as
 "everything in this directory" — a `copy` that read an empty selection as "the whole directory"
@@ -1022,9 +1070,9 @@ cargo run --release -p helm-tui -- /some/directory   # defaults to the working d
 ### What does not
 
 - Command palette, hotlist, history UI, internal viewer / quick-view chrome —
-  deferred to post-MVP TUI v1 (viewer engine + `helm-cli view` / F3 and
-  Ctrl+Q / `view.quick_toggle` are shipped at CLI/core; see § Internal
-  viewer and § Quick view)
+  deferred to post-MVP TUI v1 (viewer engine + `helm-cli view` / F3,
+  Ctrl+Q / `view.quick_toggle`, and F4 / `file.edit` are shipped at
+  CLI/core; see § Internal viewer, § Quick view, and § External editor)
 - No progress strip or job panel yet (conflicts surface via the banner only)
 
 Browse-only when the queue journal cannot open: navigation stays up, status reports writes

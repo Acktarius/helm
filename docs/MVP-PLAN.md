@@ -154,8 +154,8 @@ Still open in 3A-ii: the three-OS verification run and the closing self-audit.
 / macOS Trash), `file.trash` on `F8`/`Delete`, and `helm-cli trash` on the same queued path;
 `Shift+Delete` stays permanent. **Phase 3D (`phase-3d-shift-f4-new-file`)** lands Shift+F4
 **create-only**: `file.create`, `JobRequest::CreateFile`, and `helm-cli new-file` publish a
-zero-byte file under Fail; opening an editor after create remains deferred (F4 external editor
-is still Phase 6). **Provider-negotiated fast paths remain deferred** — they are optimisations
+zero-byte file under Fail; create stays create-only (F4 / `file.edit` landed later
+in Phase 6d). **Provider-negotiated fast paths remain deferred** — they are optimisations
 under an interface 3A-ii exists to define.
 
 Sequenced this way so the engine is never written against a harness incapable of falsifying it.
@@ -223,11 +223,11 @@ The remaining daily-driver TC features, all VFS-generic so they work on archives
 - **Slice 6a — Alt+F7 find files** (**shipped at CLI/core** — ADR-0041; UI chrome deferred): name patterns + optional UTF-8 content search, scoped to any VFS location via recursive `VfsProvider::list` walk (no global index). Hits stream into a `FindSession` virtual listing (`query_window` → `WindowResult`). Commands `find.start` / `cancel` / `jump` / `feed_to_listbox`; default binding `Alt+F7` → `find.start`; `helm-cli find` + workspace `exec find.*` / `query find`. MVP feed-to-listbox selects same-directory hits only. Product loop: `openspec/changes/phase-6-find-files/scripts/e2e-find-files.sh`. Desktop/TUI results panel chrome remains post-MVP.
 - **Slice 6b — F3 internal viewer** (**shipped at CLI/core** — ADR-0042; UI chrome deferred): streaming `ViewerSession` over any readable VFS path — text (sparse line index + re-open/skip, UTF-8 / lossy encoding report), hex dump windows, image magic + dimensions (optional small preview); best-effort window-local syntax spans for common extensions. Never full-file load (`ReadHandle` chunks only). Commands `view.open` / `close` / `set_mode` / `goto`; default binding `F3` → `view.open`; `helm-cli view` (alias `viewer`) + workspace `exec view.*` / `query view`. Product loop: `openspec/changes/archive/2026-08-02-phase-6-viewer/scripts/e2e-viewer.sh`. Desktop/TUI viewer chrome remains post-MVP.
 - **Slice 6c — Ctrl+Q quick view** (**shipped at CLI/core**; UI chrome deferred): inactive-pane overlay preview of the active cursor file via a dedicated quick-view `ViewerSession` (independent of F3). Listings on both panes are preserved; disable clears the overlay session. Live sync on cursor move; directories keep mode on with no file preview. Command `view.quick_toggle`; default binding `Ctrl+Q`; workspace `exec view.quick_toggle` / `query quick-view`. Product loop: `openspec/changes/archive/2026-08-02-phase-6-quick-view/scripts/e2e-quick-view.sh`. Desktop/TUI inactive-pane chrome remains post-MVP.
-- **F4**: opens the user's configured external editor (internal editing is post-MVP).
+- **Slice 6d — F4 external editor** (**shipped at CLI/core**): `file.edit` resolves `VISUAL` then `EDITOR`, maps the target through `to_os_path`, and launches via platform `EditorLauncher` (does not wait for exit). Local OS paths only — remotes/archives refused with an action hint; directories refused. Default binding `F4` → `file.edit`; `Shift+F4` remains create-only (`file.create`). `helm-cli edit` + workspace `exec file.edit`. No internal editor (post-MVP). Product loop: `openspec/changes/phase-6-external-editor/scripts/e2e-external-editor.sh`.
 - **Ctrl+M multi-rename**, basic: search/replace, counters, case transforms, live preview, undo as a single queued operation.
 - Space-computed directory sizes cached per listing; "open terminal here" command.
 
-**Exit:** search/view/rename drivable headless (**find + viewer + quick-view P2 complete** via CLI/core; multi-rename still open); viewer handles a 2 GB log without loading it into memory (FakeVfs + bounded buffers); multi-rename undo verified by the harness.
+**Exit:** search/view/rename/edit drivable headless (**find + viewer + quick-view + external editor P2 complete** via CLI/core; multi-rename still open); viewer handles a 2 GB log without loading it into memory (FakeVfs + bounded buffers); multi-rename undo verified by the harness.
 
 ### Phase 7 — Polish, hardening, release (3–4 weeks)
 

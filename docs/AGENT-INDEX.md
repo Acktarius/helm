@@ -42,6 +42,7 @@ Paths are relative to the repo root unless noted.
 | Find files (Alt+F7) | [running-helm.md](running-helm.md) § Find files · [adr/0041-find-session-virtual-listing.md](adr/0041-find-session-virtual-listing.md) | Recursive name/content find; `FindSession` results window; `helm-cli find` |
 | Internal viewer (F3) | [running-helm.md](running-helm.md) § Internal viewer · [adr/0042-streaming-internal-viewer.md](adr/0042-streaming-internal-viewer.md) | Streaming text/hex/image-meta `ViewerSession`; `helm-cli view`; no full-file load |
 | Quick view (Ctrl+Q) | [running-helm.md](running-helm.md) § Quick view · [adr/0043-quick-view-overlay-session.md](adr/0043-quick-view-overlay-session.md) | Inactive-pane overlay `ViewerSession`; `view.quick_toggle`; live cursor sync |
+| External editor (F4) | [running-helm.md](running-helm.md) § External editor | `file.edit` / `helm-cli edit`; `VISUAL` then `EDITOR`; local OS paths only |
 | Testing & reliability | [ARCHITECTURE.md](ARCHITECTURE.md) §8 · [openspec/specs/fake-vfs-harness](../openspec/specs/fake-vfs-harness) · [openspec/specs/ci-reliability](../openspec/specs/ci-reliability) | Harness, gates, regression contract |
 | Cargo workspace | [monorepo.md](monorepo.md) · [openspec/specs/cargo-workspace](../openspec/specs/cargo-workspace) | Members, dependency rule |
 | CLI (`helm-cli`) | [openspec/specs/helm-cli-ls](../openspec/specs/helm-cli-ls) · `apps/helm-cli/` | Headless product loop |
