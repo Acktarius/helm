@@ -117,3 +117,74 @@ The default keymap SHALL bind `Shift+F4` to `file.create`. That chord MUST NOT b
 - **WHEN** the terminal variant adds an alternate chord for a command already bound in the base
 - **THEN** both the base chord and the alternate resolve to that command
 
+### Requirement: Alt+F5 binds pack
+The default keymap SHALL bind `Alt+F5` to `file.pack`. That chord MUST NOT bind to `file.copy`.
+
+#### Scenario: Alt+F5 resolves to pack
+- **WHEN** `Alt+F5` is resolved against the default map
+- **THEN** it yields `file.pack`
+
+#### Scenario: F5 remains copy
+- **WHEN** `F5` is resolved against the default map
+- **THEN** it yields `file.copy`
+
+### Requirement: Alt+F7 binds find files
+The default keymap SHALL bind `Alt+F7` to `find.start`. That chord MUST NOT
+remain unbound for find once this capability ships, and MUST NOT bind to an
+unrelated file-operation command.
+
+#### Scenario: Alt+F7 resolves to find.start
+- **WHEN** `Alt+F7` is resolved against the default keymap
+- **THEN** the resolution yields `find.start`
+
+### Requirement: F3 opens the internal viewer
+The default keymap SHALL bind the chord `F3` to the `view.open` command id so
+Total Commander muscle memory opens the internal viewer.
+
+#### Scenario: F3 resolves to view.open
+- **WHEN** the chord `F3` is resolved against the default keymap
+- **THEN** the resolution yields command id `view.open`
+
+### Requirement: Ctrl+Q toggles quick view
+The default keymap SHALL bind the chord `Ctrl+Q` to the `view.quick_toggle`
+command id so Total Commander muscle memory toggles the inactive-pane quick
+view.
+
+#### Scenario: Ctrl+Q resolves to view.quick_toggle
+- **WHEN** the chord `Ctrl+Q` is resolved against the default keymap
+- **THEN** the resolution yields command id `view.quick_toggle`
+
+### Requirement: F4 opens the external editor
+The default keymap SHALL bind the chord `F4` to the `file.edit` command id so
+Total Commander muscle memory opens the configured external editor. `Shift+F4`
+MUST remain bound to `file.create` (create-only; no editor launch).
+
+#### Scenario: F4 resolves to file.edit
+- **WHEN** the chord `F4` is resolved against the default keymap
+- **THEN** the resolution yields command id `file.edit`
+
+#### Scenario: Shift+F4 stays create-only
+- **WHEN** the chord `Shift+F4` is resolved against the default keymap
+- **THEN** the resolution yields command id `file.create`
+
+### Requirement: Ctrl+M opens multi-rename preview
+The default keymap SHALL bind the chord `Ctrl+M` to the
+`file.multi_rename.preview` command id so the Total Commander multi-rename
+tool entry point is headless-resolvable.
+
+#### Scenario: Ctrl+M resolves to file.multi_rename.preview
+- **WHEN** the chord `Ctrl+M` is resolved against the default keymap
+- **THEN** the resolution yields command id `file.multi_rename.preview`
+
+### Requirement: F9 opens a terminal in the pane directory
+The default keymap SHALL bind the chord `F9` to the `shell.open_terminal`
+command id. The chord `Space` SHALL remain bound to `select.toggle_size`.
+
+#### Scenario: F9 resolves to shell.open_terminal
+- **WHEN** the chord `F9` is resolved against the default keymap
+- **THEN** the resolution yields command id `shell.open_terminal`
+
+#### Scenario: Space remains select.toggle_size
+- **WHEN** the chord `Space` is resolved against the default keymap
+- **THEN** the resolution yields command id `select.toggle_size`
+

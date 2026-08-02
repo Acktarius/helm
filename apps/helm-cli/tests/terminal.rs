@@ -1,0 +1,230 @@
+//! Integration tests for `helm-cli terminal` / `open-terminal` (Phase 6
+//! dir-sizes-terminal product loop).
+//!
+//! Drives the built binary against a real local directory with `HELM_TERMINAL`
+//! pointing at a stub that records its working directory. Non-local refuse
+//! uses `workspace --hang-list` (FakeVfs has no `to_os_path`). FakeTerminal
+//! inject coverage lives in `helm_cli` unit tests; this file covers the
+//! OsTerminalLauncher path via stub HELM_TERMINAL (same as e2e).
+#![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
+
+use std::fs;
+use std::io::Write;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant};
+
+fn helm_cli() -> Command {
+    Command::new(env!("CARGO_BIN_EXE_helm-cli"))
+}
+
+fn write_stub_terminal(dir: &Path, cwd_log: &Path) -> PathBuf {
+    let stub = dir.join("fake-terminal.sh");
+    let log = cwd_log.display();
+    fs::write(
+        &stub,
+        format!("#!/bin/sh\nprintf '%s\\n' \"$(pwd)\" >>'{log}'\n"),
+    )
+    .expect("write stub terminal");
+    let mut perms = fs::metadata(&stub).expect("stub meta").permissions();
+    perms.set_mode(0o755);
+    fs::set_permissions(&stub, perms).expect("chmod stub");
+    stub
+}
+
+fn wait_for_cwd(log: &Path, timeout: Duration) -> String {
+    let start = Instant::now();
+    loop {
+        if let Ok(contents) = fs::read_to_string(log) {
+            if !contents.trim().is_empty() {
+                return contents;
+            }
+        }
+        if start.elapsed() > timeout {
+            panic!(
+                "timed out waiting for stub terminal cwd at {}",
+                log.display()
+            );
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn run_terminal(path: &Path, terminal: Option<&Path>) -> Output {
+    let mut cmd = helm_cli();
+    cmd.arg("terminal").arg(path);
+    match terminal {
+        Some(t) => {
+            cmd.env("HELM_TERMINAL", t);
+        }
+        None => {
+            cmd.env_remove("HELM_TERMINAL");
+        }
+    }
+    cmd.output()
+        .expect("helm-cli terminal must spawn and run to completion")
+}
+
+fn run_workspace(root: &Path, script: &str, terminal: &Path) -> Output {
+    let mut child = helm_cli()
+        .arg("workspace")
+        .arg("--root")
+        .arg(root)
+        .env("HELM_TERMINAL", terminal)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("helm-cli workspace must spawn");
+    child
+        .stdin
+        .as_mut()
+        .expect("stdin")
+        .write_all(script.as_bytes())
+        .expect("write script");
+    child
+        .wait_with_output()
+        .expect("helm-cli workspace must run to completion")
+}
+
+fn run_workspace_hang_list(script: &str, terminal: &Path) -> Output {
+    let mut child = helm_cli()
+        .arg("workspace")
+        .arg("--root")
+        .arg(".")
+        .arg("--hang-list")
+        .arg("docs")
+        .env("HELM_TERMINAL", terminal)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("helm-cli workspace --hang-list must spawn");
+    child
+        .stdin
+        .as_mut()
+        .expect("stdin")
+        .write_all(script.as_bytes())
+        .expect("write script");
+    child
+        .wait_with_output()
+        .expect("helm-cli workspace --hang-list must run to completion")
+}
+
+#[test]
+fn terminal_launches_stub_with_directory_cwd() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let pane = dir.path().join("pane");
+    fs::create_dir(&pane).expect("pane");
+    let cwd_log = dir.path().join("terminal-cwd.txt");
+    let stub = write_stub_terminal(dir.path(), &cwd_log);
+
+    let out = run_terminal(&pane, Some(&stub));
+    assert!(
+        out.status.success(),
+        "terminal must exit 0, stderr:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let recorded = wait_for_cwd(&cwd_log, Duration::from_secs(2));
+    let expected = pane.canonicalize().expect("canonicalize pane");
+    assert!(
+        recorded.contains(expected.to_str().expect("utf-8 path")),
+        "stub cwd must contain OS path {expected:?}, got:\n{recorded}"
+    );
+}
+
+#[test]
+fn open_terminal_alias_launches_stub() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let pane = dir.path().join("pane");
+    fs::create_dir(&pane).expect("pane");
+    let cwd_log = dir.path().join("terminal-cwd.txt");
+    let stub = write_stub_terminal(dir.path(), &cwd_log);
+
+    let out = helm_cli()
+        .arg("open-terminal")
+        .arg(&pane)
+        .env("HELM_TERMINAL", &stub)
+        .output()
+        .expect("open-terminal must spawn");
+    assert!(
+        out.status.success(),
+        "open-terminal must exit 0, stderr:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let recorded = wait_for_cwd(&cwd_log, Duration::from_secs(2));
+    let expected = pane.canonicalize().expect("canonicalize pane");
+    assert!(
+        recorded.contains(expected.to_str().expect("utf-8 path")),
+        "open-terminal stub cwd must contain OS path, got:\n{recorded}"
+    );
+}
+
+#[test]
+fn terminal_refuses_file_target() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let file = dir.path().join("notes.txt");
+    fs::write(&file, b"alpha\n").expect("notes");
+    let cwd_log = dir.path().join("terminal-cwd.txt");
+    let stub = write_stub_terminal(dir.path(), &cwd_log);
+
+    let out = run_terminal(&file, Some(&stub));
+    assert!(!out.status.success(), "file terminal must exit non-zero");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.to_lowercase().contains("dir") || stderr.to_lowercase().contains("not a directory"),
+        "file refuse must be actionable, got:\n{stderr}"
+    );
+    assert!(
+        !cwd_log.exists() || fs::read_to_string(&cwd_log).unwrap_or_default().is_empty(),
+        "file refuse must not spawn the stub terminal"
+    );
+}
+
+#[test]
+fn workspace_exec_shell_open_terminal_launches_stub() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let cwd_log = dir.path().join("terminal-cwd.txt");
+    let stub = write_stub_terminal(dir.path(), &cwd_log);
+
+    let out = run_workspace(dir.path(), "exec shell.open_terminal\n", &stub);
+    assert!(
+        out.status.success(),
+        "workspace exec shell.open_terminal must succeed, stderr:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let recorded = wait_for_cwd(&cwd_log, Duration::from_secs(2));
+    let expected = dir.path().canonicalize().expect("canonicalize root");
+    assert!(
+        recorded.contains(expected.to_str().expect("utf-8 path")),
+        "workspace shell.open_terminal stub cwd must contain OS path, got:\n{recorded}"
+    );
+}
+
+#[test]
+fn workspace_hang_list_refuses_shell_open_terminal_without_spawn() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let cwd_log = dir.path().join("terminal-cwd.txt");
+    let stub = write_stub_terminal(dir.path(), &cwd_log);
+
+    let out = run_workspace_hang_list("exec shell.open_terminal\n", &stub);
+    assert!(
+        !out.status.success(),
+        "FakeVfs hang-list open_terminal must exit non-zero"
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("TerminalPathUnsupported")
+            || stderr.to_lowercase().contains("local")
+            || stderr.contains("no local OS path"),
+        "non-local refuse must be actionable, got:\n{stderr}"
+    );
+    assert!(
+        !cwd_log.exists() || fs::read_to_string(&cwd_log).unwrap_or_default().is_empty(),
+        "non-local refuse must not spawn the stub terminal"
+    );
+}

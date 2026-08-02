@@ -1,0 +1,24 @@
+{
+  "change": "phase-5-locations-os-network",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "platform-drives-unit",
+      "cmd": "cargo test -p helm-platform -- drives -- --nocapture 2>&1 | tee /tmp/e2e-platform-drives.txt; rg -q 'test result: ok' /tmp/e2e-platform-drives.txt && ! rg -q 'FAILED' /tmp/e2e-platform-drives.txt && echo PLATFORM_DRIVES_OK",
+      "expect": "PLATFORM_DRIVES_OK",
+      "timeoutMs": 600000
+    },
+    {
+      "name": "locations-core-unit",
+      "cmd": "cargo test -p helm-core -- locations -- --nocapture 2>&1 | tee /tmp/e2e-locations-core.txt; rg -q 'test result: ok' /tmp/e2e-locations-core.txt && ! rg -q 'FAILED' /tmp/e2e-locations-core.txt && echo LOCATIONS_CORE_OK",
+      "expect": "LOCATIONS_CORE_OK",
+      "timeoutMs": 600000
+    },
+    {
+      "name": "cli-locations-loop",
+      "cmd": "bash openspec/changes/phase-5-locations-os-network/scripts/e2e-locations.sh",
+      "expect": "LOCATIONS_OK",
+      "timeoutMs": 600000
+    }
+  ]
+}

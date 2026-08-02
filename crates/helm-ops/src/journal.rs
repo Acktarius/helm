@@ -201,11 +201,18 @@ enum RequestRecord {
         from: PathRecord,
         to: PathRecord,
     },
+    MultiRename {
+        pairs: Vec<(PathRecord, PathRecord)>,
+    },
     Mkdir {
         path: PathRecord,
     },
     CreateFile {
         path: PathRecord,
+    },
+    Pack {
+        sources: Vec<PathRecord>,
+        destination: PathRecord,
     },
 }
 
@@ -238,11 +245,24 @@ impl RequestRecord {
                 from: PathRecord::of(from),
                 to: PathRecord::of(to),
             },
+            JobRequest::MultiRename { pairs } => Self::MultiRename {
+                pairs: pairs
+                    .iter()
+                    .map(|(from, to)| (PathRecord::of(from), PathRecord::of(to)))
+                    .collect(),
+            },
             JobRequest::Mkdir { path } => Self::Mkdir {
                 path: PathRecord::of(path),
             },
             JobRequest::CreateFile { path } => Self::CreateFile {
                 path: PathRecord::of(path),
+            },
+            JobRequest::Pack {
+                sources,
+                destination,
+            } => Self::Pack {
+                sources: many(sources),
+                destination: PathRecord::of(destination),
             },
         }
     }
@@ -275,11 +295,24 @@ impl RequestRecord {
                 from: from.to_vpath(),
                 to: to.to_vpath(),
             },
+            Self::MultiRename { pairs } => JobRequest::MultiRename {
+                pairs: pairs
+                    .iter()
+                    .map(|(from, to)| (from.to_vpath(), to.to_vpath()))
+                    .collect(),
+            },
             Self::Mkdir { path } => JobRequest::Mkdir {
                 path: path.to_vpath(),
             },
             Self::CreateFile { path } => JobRequest::CreateFile {
                 path: path.to_vpath(),
+            },
+            Self::Pack {
+                sources,
+                destination,
+            } => JobRequest::Pack {
+                sources: many(sources),
+                destination: destination.to_vpath(),
             },
         }
     }
@@ -294,9 +327,16 @@ impl RequestRecord {
             | Self::Move {
                 sources,
                 destination,
+            }
+            | Self::Pack {
+                sources,
+                destination,
             } => all(sources) && destination.exact,
             Self::Delete { targets, .. } | Self::Trash { targets } => all(targets),
             Self::Rename { from, to } => from.exact && to.exact,
+            Self::MultiRename { pairs } => {
+                pairs.iter().all(|(from, to)| from.exact && to.exact)
+            }
             Self::Mkdir { path } | Self::CreateFile { path } => path.exact,
         }
     }
@@ -725,6 +765,11 @@ fn rebuild(
         ),
         ItemAction::Remove => PlanItem::remove(target, bytes),
         ItemAction::Trash => PlanItem::trash(target),
+        ItemAction::PackMember => PlanItem::pack_member(
+            source.map_or_else(empty_path, PathRecord::to_vpath),
+            target,
+            bytes,
+        ),
     };
     if guarded {
         item.guarded()

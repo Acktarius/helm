@@ -312,17 +312,111 @@ mod tests {
     fn tc_file_operation_chords_resolve() {
         let keymap = default_keymap().expect("load");
         for (chord, id) in [
+            ("F3", "view.open"),
+            ("F4", "file.edit"),
             ("F5", "file.copy"),
+            ("Alt+F5", "file.pack"),
             ("F6", "file.move"),
             ("Shift+F6", "file.rename"),
+            ("Ctrl+M", "file.multi_rename.preview"),
             ("F7", "file.mkdir"),
+            ("Alt+F7", "find.start"),
             ("Shift+F4", "file.create"),
             ("F8", "file.trash"),
+            ("F9", "shell.open_terminal"),
             ("Delete", "file.trash"),
             ("Shift+Delete", "file.delete_permanent"),
         ] {
             assert_eq!(command_id(&resolve_one(&keymap, chord)), id, "{chord}");
         }
+    }
+
+    /// keymap spec: F3 resolves to view.open (Phase 6 internal viewer).
+    #[test]
+    fn f3_resolves_to_view_open() {
+        let keymap = default_keymap().expect("load");
+        assert_eq!(
+            command_id(&resolve_one(&keymap, "F3")),
+            "view.open",
+            "F3 must bind view.open"
+        );
+    }
+
+    /// keymap spec: F4 resolves to file.edit (Phase 6 external editor).
+    #[test]
+    fn f4_resolves_to_file_edit() {
+        let keymap = default_keymap().expect("load");
+        assert_eq!(
+            command_id(&resolve_one(&keymap, "F4")),
+            "file.edit",
+            "F4 must bind file.edit"
+        );
+    }
+
+    /// keymap spec: F9 resolves to shell.open_terminal (Phase 6 open terminal).
+    #[test]
+    fn f9_resolves_to_shell_open_terminal() {
+        let keymap = default_keymap().expect("load");
+        assert_eq!(
+            command_id(&resolve_one(&keymap, "F9")),
+            "shell.open_terminal",
+            "F9 must bind shell.open_terminal"
+        );
+    }
+
+    /// keymap spec: Space remains select.toggle_size (not open-terminal).
+    #[test]
+    fn space_remains_select_toggle_size() {
+        let keymap = default_keymap().expect("load");
+        assert_eq!(
+            command_id(&resolve_one(&keymap, "Space")),
+            "select.toggle_size",
+            "Space must stay select.toggle_size"
+        );
+    }
+
+    /// keymap spec: Shift+F4 stays create-only (no editor launch).
+    #[test]
+    fn shift_f4_resolves_to_file_create() {
+        let keymap = default_keymap().expect("load");
+        assert_eq!(
+            command_id(&resolve_one(&keymap, "Shift+F4")),
+            "file.create",
+            "Shift+F4 must stay file.create"
+        );
+    }
+
+    /// keymap spec: Ctrl+Q resolves to view.quick_toggle (Phase 6 quick view).
+    #[test]
+    fn ctrl_q_resolves_to_view_quick_toggle() {
+        let keymap = default_keymap().expect("load");
+        assert_eq!(
+            command_id(&resolve_one(&keymap, "Ctrl+Q")),
+            "view.quick_toggle",
+            "Ctrl+Q must bind view.quick_toggle"
+        );
+    }
+
+    /// keymap spec: Ctrl+M resolves to file.multi_rename.preview (Phase 6).
+    #[test]
+    fn ctrl_m_resolves_to_multi_rename_preview() {
+        let keymap = default_keymap().expect("load");
+        assert_eq!(
+            command_id(&resolve_one(&keymap, "Ctrl+M")),
+            "file.multi_rename.preview",
+            "Ctrl+M must bind file.multi_rename.preview"
+        );
+    }
+
+    /// keymap spec: Alt+F7 resolves to find.start (Phase 6 find-files).
+    #[test]
+    fn alt_f7_resolves_to_find_start() {
+        let keymap = default_keymap().expect("load");
+        assert_eq!(
+            command_id(&resolve_one(&keymap, "Alt+F7")),
+            "find.start",
+            "Alt+F7 must bind find.start"
+        );
     }
 
     /// `F8` and `Delete` both resolve to recoverable trash — never permanent.

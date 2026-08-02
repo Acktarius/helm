@@ -1,0 +1,82 @@
+<!-- forge-brief-specs-hash:d29b8e860594d155 -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Operator brief — phase-6-external-editor</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 48rem; margin: 2rem auto; padding: 0 1rem; line-height: 1.5; color: #1a1a1a; }
+    h1 { font-size: 1.5rem; }
+    h2 { font-size: 1.15rem; margin-top: 1.75rem; }
+    ul { padding-left: 1.25rem; }
+    code { background: #f4f4f4; padding: 0.1em 0.35em; border-radius: 3px; font-size: 0.95em; }
+    .muted { color: #555; }
+  </style>
+  <script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+  <script>mermaid.initialize({ startOnLoad: true });</script>
+</head>
+<body>
+  <h1>F4 external editor (Phase 6d)</h1>
+
+  <h2>TL;DR</h2>
+  <p>
+    After this change, F4 opens your configured external editor on the file under
+    the cursor (local paths only). There is still no internal editor — Helm just
+    launches <code>VISUAL</code> or <code>EDITOR</code> and returns. Remote and
+    archive paths get a clear refusal with a hint, not a silent temp copy.
+  </p>
+
+  <h2>What you'll get</h2>
+  <ul>
+    <li><code>F4</code> / <code>file.edit</code> opens the external editor for a local file.</li>
+    <li>Editor from <code>VISUAL</code> (preferred) or <code>EDITOR</code>.</li>
+    <li>Typed errors when no editor is set, path is remote/archive, or target is a directory.</li>
+    <li>Headless proof: <code>helm-cli edit</code> + e2e with a fake editor script.</li>
+  </ul>
+
+  <h2>How it works</h2>
+  <p>
+    Helm resolves the editor from the environment, maps the VFS path to an OS
+    path (local only), then spawns the editor as a detached process through a
+    small platform port (same injectability idea as trash).
+  </p>
+  <pre class="mermaid">
+flowchart LR
+  F4[F4 / file.edit] --> Resolve[VISUAL then EDITOR]
+  Resolve --> OsPath[to_os_path]
+  OsPath -->|local file| Spawn[EditorLauncher detached]
+  OsPath -->|remote/archive| Refuse[typed Unsupported + hint]
+  OsPath -->|directory| Refuse
+  Resolve -->|unset| NoEd[EditorNotConfigured]
+  </pre>
+
+  <h2>What changes for you</h2>
+  <ul>
+    <li>New command: <code>file.edit</code>.</li>
+    <li>Default keymap: <code>F4</code> → edit; <code>Shift+F4</code> still create-only.</li>
+    <li>CLI: <code>helm-cli edit &lt;path&gt;</code> and workspace <code>exec file.edit</code>.</li>
+    <li>Set <code>VISUAL</code> or <code>EDITOR</code> before use.</li>
+  </ul>
+
+  <h2>Risks and open questions</h2>
+  <ul>
+    <li>Editor value is treated as a program path for MVP (no full shell parsing).</li>
+    <li>Desktop/TUI chrome still deferred — core/CLI contract ships first.</li>
+  </ul>
+
+  <h2>Out of scope</h2>
+  <ul>
+    <li>Internal editor, create-and-edit on Shift+F4, remote temp materialize, settings UI.</li>
+  </ul>
+
+  <h2>Work overview</h2>
+  <ul>
+    <li>Platform launcher + env resolve (2 tasks)</li>
+    <li>Core command + F4 keymap (2 tasks)</li>
+    <li>helm-cli + e2e spine (3 tasks)</li>
+    <li>Docs / MVP-PLAN (2 tasks)</li>
+  </ul>
+
+  <p class="muted">Change: <code>phase-6-external-editor</code> · Branch: <code>phase-6-external-editor</code> · Base PR: <code>phase-6-quick-view</code></p>
+</body>
+</html>

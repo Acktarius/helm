@@ -1,0 +1,82 @@
+<!-- forge-brief-specs-hash:90ae5c4fd5073dc1 -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Helm — Phase 5 Tier 1 Locations + OS mounts</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 48rem; margin: 2rem auto; line-height: 1.5; padding: 0 1rem; color: #111; }
+    h1 { font-size: 1.4rem; }
+    h2 { font-size: 1.1rem; margin-top: 1.6rem; }
+    code { background: #f4f4f4; padding: 0.1em 0.35em; border-radius: 3px; }
+    ul { padding-left: 1.2rem; }
+    .meta { color: #555; font-size: 0.9rem; }
+    pre.mermaid { background: #fafafa; padding: 1rem; overflow-x: auto; border: 1px solid #eee; }
+  </style>
+</head>
+<body>
+  <p class="meta">Change <code>phase-5-locations-os-network</code> · Phase 5 Tier 1 · pace standard</p>
+  <h1>Locations + OS network mounts</h1>
+
+  <h2>TL;DR</h2>
+  <p>
+    After this change Helm knows about <strong>Locations</strong> — named roots for local
+    disks and network volumes the OS already mounted — and you can list them and open one
+    into a pane (Alt+F1 workflow + helm-cli). SFTP, in-app SMB, and slow-mount listing
+    budgets come later.
+  </p>
+
+  <h2>What you'll get</h2>
+  <ul>
+    <li>Drive/mount discovery beyond “just <code>/</code>” on Unix and richer Windows network roots</li>
+    <li>Kinds: system / local / network</li>
+    <li><code>locations.list</code> and <code>locations.open</code> as the headless drive-menu API</li>
+    <li>CLI proof: list → open → pane sits on that root</li>
+  </ul>
+
+  <h2>How it works</h2>
+  <p>
+    Platform probes the OS mount table (cached). Core maps each entry to a Location with a
+    stable id. Opening a location just navigates the pane to that path on the local VFS —
+    including NFS/SMB mounts the OS already attached.
+  </p>
+  <pre class="mermaid">
+flowchart LR
+  OS[OS mounts] --> Probe[DriveCache probe]
+  Probe --> Reg[Location registry]
+  Reg --> List[locations.list]
+  List --> UI[Menu / CLI]
+  UI --> Open[locations.open]
+  Open --> Pane[Pane cwd on LocalProvider]
+  </pre>
+
+  <h2>What changes for you</h2>
+  <ul>
+    <li>New commands to list/open locations (drive menu no longer a dead end)</li>
+    <li>Network mounts that are already mounted should show up in the list</li>
+  </ul>
+
+  <h2>Risks and open questions</h2>
+  <ul>
+    <li>Mount-table filtering must hide junk (tmpfs/proc) without hiding real disks</li>
+    <li>Opening a dead NAS path can still hang listing — budgets are a follow-up slice</li>
+  </ul>
+
+  <h2>Out of scope</h2>
+  <ul>
+    <li>SFTP / in-app SMB / mDNS / keychain</li>
+    <li>Listing deadlines and streaming first-byte budgets</li>
+    <li>Polished desktop menu chrome (CLI + command contract first)</li>
+  </ul>
+
+  <h2>Work overview</h2>
+  <ul>
+    <li>Platform mount enumeration — 5 tasks</li>
+    <li>Core Locations + commands — 4 tasks</li>
+    <li>CLI + docs + e2e — 3 tasks</li>
+  </ul>
+
+  <script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+  <script>mermaid.initialize({ startOnLoad: true });</script>
+</body>
+</html>

@@ -11,9 +11,11 @@ path = "src/main.rs"
 [features]
 default = ["dev-fixtures"]
 dev-fixtures = ["dep:helm-testkit"]
+# R5: enable rar enter via helm-vfs/helm-core `unrar` (default off).
+unrar = ["helm-core/unrar", "helm-vfs/unrar"]
 
 [dependencies]
-clap = { version = "4.5", features = ["derive"] }
+clap = { version = "4.5", features = ["derive", "env"] }
 helm-api = { path = "../../crates/helm-api" }
 helm-core = { path = "../../crates/helm-core" }
 helm-platform = { path = "../../crates/helm-platform" }
@@ -26,6 +28,10 @@ serde_json = { workspace = true }
 # `ephemeral_queue_dir`), which is production behaviour in every build.
 tempfile = "3"
 thiserror = { workspace = true }
+
+# Unix-only: `sftp-fixture` SIGUSR1 → FixtureServer::disconnect_clients for e2e.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [dev-dependencies]
 insta = { workspace = true }

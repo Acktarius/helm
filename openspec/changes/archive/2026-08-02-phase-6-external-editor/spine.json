@@ -1,0 +1,33 @@
+{
+  "change": "phase-6-external-editor",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "external-editor resolve + launch",
+      "library": "helm-platform EditorLauncher + helm-core file.edit path gate",
+      "runtimeOwner": "file.edit command handler",
+      "writes": "OS process spawn (detached)",
+      "reads": "VISUAL/EDITOR + VfsProvider::to_os_path",
+      "uiConsumer": "helm-cli edit / exec file.edit",
+      "evidence": "cargo test -p helm-platform -- editor; cargo test -p helm-core -- file_edit; e2e-external-editor.sh"
+    },
+    {
+      "capability": "command-registry + keymap F4",
+      "library": "helm-core catalog file.edit + default.toml F4",
+      "runtimeOwner": "command registry / keymap resolve",
+      "writes": "N/A",
+      "reads": "catalog + keymap data",
+      "uiConsumer": "helm-cli keymap resolve F4",
+      "evidence": "cargo test -p helm-core -- keymap; file_edit"
+    },
+    {
+      "capability": "helm-cli edit product loop",
+      "library": "helm-cli edit + workspace exec file.edit",
+      "runtimeOwner": "helm-cli",
+      "writes": "N/A",
+      "reads": "FakeEditor / stub EDITOR argv record",
+      "uiConsumer": "helm-cli stdout/stderr",
+      "evidence": "cargo test -p helm-cli -- edit; e2e-external-editor.sh"
+    }
+  ]
+}

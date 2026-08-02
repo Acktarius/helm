@@ -12,16 +12,19 @@ use crate::PlatformError;
 
 /// Coarse classification of an enumerated volume.
 ///
-/// Only what can be distinguished cheaply and portably today: whether the
-/// volume holds the running operating system. Finer categories (removable,
-/// network, …) are not detected yet, so they are not modeled here.
+/// Distinguishes the OS system volume, ordinary local mounts/drives, and
+/// network mounts (NFS/CIFS/SMB, mapped/UNC, …). Native probes classify from
+/// the OS mount table (Linux `/proc/mounts`, macOS `mount`(8)) or Windows
+/// drive types / UNC roots.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum VolumeKind {
     /// The volume holding the running operating system: Unix's root mount
     /// (`/`), or the Windows system drive (`%SystemDrive%`).
     System,
-    /// Any other enumerated mount/drive.
-    Other,
+    /// An ordinary local mount or drive (non-system, non-network).
+    Local,
+    /// A network filesystem mount (e.g. NFS/CIFS, mapped or UNC roots).
+    Network,
 }
 
 /// One enumerated drive or mount.
@@ -114,27 +117,35 @@ impl DriveCache {
 }
 
 /// Inspect one drive/mount candidate via a real fallible query
-/// (`std::fs::metadata`), turning the result into a typed outcome instead of
-/// a boolean presence check:
+/// (`std::fs::metadata` then `std::fs::read_dir`), turning the result into a
+/// typed outcome instead of a boolean presence check:
 ///
-/// - Queryable (`Ok`): `Some(Ok(entry))`.
+/// - Queryable and listable (`metadata` + `read_dir` Ok): `Some(Ok(entry))`.
 /// - Genuinely absent (`Err` with [`std::io::ErrorKind::NotFound`]) — e.g.
 ///   an unassigned Windows drive letter: `None`, not an error, nothing to
 ///   report.
-/// - Present but unqueryable (any other `Err` — permission denied, a
-///   disconnected mapped network drive, …): `Some(Err(..))`, reported as
+/// - Present but unqueryable or not listable (any other `Err` — permission
+///   denied, a disconnected mapped network drive, root-only EFI/vfat that
+///   `stat`s but cannot be listed, …): `Some(Err(..))`, reported as
 ///   [`PlatformError::DriveUnavailable`] rather than silently dropped.
 ///
 /// Both native probes below route their per-candidate check through this
-/// one function so "not found" and "found but broken" can never be
-/// conflated.
+/// one function so "not found", "found but broken", and "found but not
+/// listable" can never be conflated — and Ok entries always satisfy the
+/// platform-drives listability contract.
 fn inspect_candidate(
     root: PathBuf,
     label: String,
     kind: VolumeKind,
 ) -> Option<std::result::Result<DriveEntry, PlatformError>> {
     match std::fs::metadata(&root) {
-        Ok(_) => Some(Ok(DriveEntry { root, label, kind })),
+        Ok(_) => match std::fs::read_dir(&root) {
+            Ok(_) => Some(Ok(DriveEntry { root, label, kind })),
+            Err(err) => Some(Err(PlatformError::DriveUnavailable {
+                root: root.display().to_string(),
+                reason: err.to_string(),
+            })),
+        },
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
         Err(err) => Some(Err(PlatformError::DriveUnavailable {
             root: root.display().to_string(),
@@ -143,23 +154,278 @@ fn inspect_candidate(
     }
 }
 
-/// Default [`DriveProbe`] on Unix: the root mount only.
+/// Pseudo / ephemeral filesystem types omitted from ordinary locations.
 ///
-/// A single mount (`/`) covers every absolute Unix path, so it always
-/// satisfies "at least one entry whose mount root exists and is listable".
-/// The candidate is still routed through [`inspect_candidate`]'s real
-/// `fs::metadata` check (rather than asserted unconditionally), so a broken
-/// root reports [`PlatformError::DriveUnavailable`] instead of being
-/// silently hardcoded as present.
+/// Matches the common kernel virtual FS set (proc, sysfs, tmpfs, …). Real
+/// disk and network mounts (ext4, xfs, nfs, cifs, …) are kept.
+#[cfg(any(target_os = "linux", test))]
+fn is_linux_pseudo_fs(fs_type: &str) -> bool {
+    matches!(
+        fs_type,
+        "proc"
+            | "sysfs"
+            | "tmpfs"
+            | "devtmpfs"
+            | "devpts"
+            | "cgroup"
+            | "cgroup2"
+            | "securityfs"
+            | "debugfs"
+            | "tracefs"
+            | "pstore"
+            | "bpf"
+            | "configfs"
+            | "fusectl"
+            | "mqueue"
+            | "hugetlbfs"
+            | "autofs"
+            | "binfmt_misc"
+            | "efivarfs"
+            | "rpc_pipefs"
+            | "nfsd"
+            | "ramfs"
+            | "none"
+    )
+}
+
+/// Network filesystem types exposed by the Linux VFS (NFS / CIFS / SMB*).
+#[cfg(any(target_os = "linux", test))]
+fn is_linux_network_fs(fs_type: &str) -> bool {
+    matches!(fs_type, "nfs" | "nfs4" | "cifs") || fs_type.starts_with("smb")
+}
+
+/// Unescape `/proc/mounts` octal sequences (`\040` → space, `\011` → tab, …).
+#[cfg(any(target_os = "linux", test))]
+fn unescape_proc_mounts_field(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = String::with_capacity(raw.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'\\' && i + 3 < bytes.len() {
+            let b1 = bytes[i + 1];
+            let b2 = bytes[i + 2];
+            let b3 = bytes[i + 3];
+            if (b1 as char).is_ascii_digit()
+                && (b2 as char).is_ascii_digit()
+                && (b3 as char).is_ascii_digit()
+            {
+                let val = ((b1 - b'0') * 64) + ((b2 - b'0') * 8) + (b3 - b'0');
+                out.push(val as char);
+                i += 4;
+                continue;
+            }
+        }
+        out.push(bytes[i] as char);
+        i += 1;
+    }
+    out
+}
+
+/// Classify a Linux mount after pseudo-FS filtering.
 ///
-/// Enumerating additional mounted volumes was deliberately left out of this
-/// pass: `/proc/mounts` is Linux-only, and correctly filtering it (bind
-/// mounts, pseudo-filesystems like `proc`/`sysfs`/`tmpfs`, ordering, escaped
-/// whitespace in paths) is its own project rather than something "cheaply
-/// discoverable". Conventions like `/media`, `/mnt`, or `/Volumes` don't
-/// reliably indicate a real mount either — they can be plain empty
-/// directories. Root-only is the accurate, dependency-free, shell-free
-/// answer to "what can be read cheaply and correctly" today.
+/// `/` is always [`VolumeKind::System`] when present; network FS types are
+/// [`VolumeKind::Network`]; everything else is [`VolumeKind::Local`].
+#[cfg(any(target_os = "linux", test))]
+fn classify_linux_mount(mount_point: &str, fs_type: &str) -> VolumeKind {
+    if mount_point == "/" {
+        VolumeKind::System
+    } else if is_linux_network_fs(fs_type) {
+        VolumeKind::Network
+    } else {
+        VolumeKind::Local
+    }
+}
+
+/// Pure `/proc/mounts` parser: fixture-testable, no live `/proc` I/O.
+///
+/// Skips malformed lines and pseudo/ephemeral filesystems. Surviving mounts
+/// become [`DriveEntry`] values (root = mount point, label = display path,
+/// kind from [`classify_linux_mount`]). Duplicate mount points keep the first.
+#[cfg(any(target_os = "linux", test))]
+fn linux_drives_from_proc_mounts(contents: &str) -> Vec<DriveEntry> {
+    let mut entries = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+
+    for line in contents.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        // Fields: device mount_point fs_type options dump pass (spaces in
+        // paths are octal-escaped, so split_whitespace is correct).
+        let mut fields = line.split_whitespace();
+        let Some(_device) = fields.next() else {
+            continue;
+        };
+        let Some(mount_raw) = fields.next() else {
+            continue;
+        };
+        let Some(fs_type) = fields.next() else {
+            continue;
+        };
+        if is_linux_pseudo_fs(fs_type) {
+            continue;
+        }
+
+        let mount_point = unescape_proc_mounts_field(mount_raw);
+        if mount_point.is_empty() || !seen.insert(mount_point.clone()) {
+            continue;
+        }
+
+        let kind = classify_linux_mount(&mount_point, fs_type);
+        let label = mount_point.clone();
+        entries.push(DriveEntry {
+            root: PathBuf::from(mount_point),
+            label,
+            kind,
+        });
+    }
+
+    entries
+}
+
+/// Pseudo / ephemeral filesystem types omitted from ordinary macOS locations.
+#[cfg(any(target_os = "macos", test))]
+fn is_macos_pseudo_fs(fs_type: &str) -> bool {
+    matches!(
+        fs_type,
+        "devfs" | "autofs" | "nullfs" | "fdesc" | "procfs" | "synthfs"
+    )
+}
+
+/// Best-effort network filesystem types on macOS (NFS / SMB / AFP / WebDAV / …).
+#[cfg(any(target_os = "macos", test))]
+fn is_macos_network_fs(fs_type: &str) -> bool {
+    matches!(
+        fs_type,
+        "nfs" | "nfs4" | "smbfs" | "afpfs" | "webdav" | "cifs"
+    ) || fs_type.starts_with("smb")
+}
+
+/// Classify a macOS mount after pseudo-FS filtering.
+///
+/// `/` is [`VolumeKind::System`]; known network fstypes are
+/// [`VolumeKind::Network`]; everything else is [`VolumeKind::Local`].
+#[cfg(any(target_os = "macos", test))]
+fn classify_macos_mount(mount_point: &str, fs_type: &str) -> VolumeKind {
+    if mount_point == "/" {
+        VolumeKind::System
+    } else if is_macos_network_fs(fs_type) {
+        VolumeKind::Network
+    } else {
+        VolumeKind::Local
+    }
+}
+
+/// Parse one `mount`(8) line: `device on mount_point (fstype, opts…)`.
+#[cfg(any(target_os = "macos", test))]
+fn parse_macos_mount_line(line: &str) -> Option<(String, String)> {
+    let line = line.trim();
+    if line.is_empty() {
+        return None;
+    }
+    let on_idx = line.find(" on ")?;
+    let rest = &line[on_idx + 4..];
+    let paren_idx = rest.rfind(" (")?;
+    let mount_point = rest[..paren_idx].trim();
+    if mount_point.is_empty() {
+        return None;
+    }
+    let inside = rest[paren_idx + 2..].strip_suffix(')')?;
+    let fs_type = inside.split(',').next()?.trim();
+    if fs_type.is_empty() {
+        return None;
+    }
+    Some((mount_point.to_string(), fs_type.to_string()))
+}
+
+/// Pure macOS `mount`(8) parser: fixture-testable, no live process I/O.
+///
+/// Skips malformed lines and pseudo/ephemeral filesystems. Surviving mounts
+/// become [`DriveEntry`] values. Duplicate mount points keep the first.
+#[cfg(any(target_os = "macos", test))]
+fn macos_drives_from_mount_output(contents: &str) -> Vec<DriveEntry> {
+    let mut entries = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+
+    for line in contents.lines() {
+        let Some((mount_point, fs_type)) = parse_macos_mount_line(line) else {
+            continue;
+        };
+        if is_macos_pseudo_fs(&fs_type) {
+            continue;
+        }
+        if !seen.insert(mount_point.clone()) {
+            continue;
+        }
+        let kind = classify_macos_mount(&mount_point, &fs_type);
+        let label = mount_point.clone();
+        entries.push(DriveEntry {
+            root: PathBuf::from(mount_point),
+            label,
+            kind,
+        });
+    }
+
+    entries
+}
+
+/// Probe `/` only — used on other Unix and as a degrade path when the
+/// platform mount table cannot be read.
+#[cfg(unix)]
+fn probe_unix_root_only() -> DriveSnapshot {
+    let mut entries = Vec::new();
+    let mut errors = Vec::new();
+    match inspect_candidate(PathBuf::from("/"), "/".to_string(), VolumeKind::System) {
+        Some(Ok(entry)) => entries.push(entry),
+        Some(Err(err)) => errors.push(err),
+        None => {}
+    }
+    DriveSnapshot { entries, errors }
+}
+
+/// Ensure `/` is present in a Unix multi-mount snapshot when the path exists.
+#[cfg(unix)]
+fn ensure_unix_system_root(entries: &mut Vec<DriveEntry>, errors: &mut Vec<PlatformError>) {
+    if entries.iter().any(|e| e.root.as_os_str() == "/")
+        || errors.iter().any(|e| match e {
+            PlatformError::DriveUnavailable { root, .. } => root == "/",
+            _ => false,
+        })
+    {
+        return;
+    }
+    match inspect_candidate(PathBuf::from("/"), "/".to_string(), VolumeKind::System) {
+        Some(Ok(entry)) => entries.insert(0, entry),
+        Some(Err(err)) => errors.push(err),
+        None => {}
+    }
+}
+
+/// Inspect parsed mount entries and build a snapshot.
+#[cfg(unix)]
+fn snapshot_from_parsed_mounts(parsed: Vec<DriveEntry>) -> DriveSnapshot {
+    let mut entries = Vec::new();
+    let mut errors = Vec::new();
+    for entry in parsed {
+        match inspect_candidate(entry.root, entry.label, entry.kind) {
+            Some(Ok(ok)) => entries.push(ok),
+            Some(Err(err)) => errors.push(err),
+            None => {}
+        }
+    }
+    ensure_unix_system_root(&mut entries, &mut errors);
+    DriveSnapshot { entries, errors }
+}
+
+/// Default [`DriveProbe`] on Unix.
+///
+/// On Linux, enumerates mounts from `/proc/mounts` (pseudo FS filtered;
+/// nfs/cifs/smb* → [`VolumeKind::Network`]; `/` → [`VolumeKind::System`]).
+/// On macOS, enumerates via `mount`(8) output with best-effort network
+/// fstype classification. Each candidate still goes through
+/// [`inspect_candidate`]. If the mount table cannot be read, degrades to
+/// root-only. Other Unix stays root-only.
 #[cfg(unix)]
 #[derive(Debug, Default, Clone, Copy)]
 struct UnixDriveProbe;
@@ -167,22 +433,141 @@ struct UnixDriveProbe;
 #[cfg(unix)]
 impl DriveProbe for UnixDriveProbe {
     fn probe(&self) -> DriveSnapshot {
-        let mut entries = Vec::new();
-        let mut errors = Vec::new();
-        match inspect_candidate(PathBuf::from("/"), "/".to_string(), VolumeKind::System) {
-            Some(Ok(entry)) => entries.push(entry),
-            Some(Err(err)) => errors.push(err),
-            None => {}
+        #[cfg(target_os = "linux")]
+        {
+            match std::fs::read_to_string("/proc/mounts") {
+                Ok(contents) => {
+                    snapshot_from_parsed_mounts(linux_drives_from_proc_mounts(&contents))
+                }
+                Err(_) => probe_unix_root_only(),
+            }
         }
-        DriveSnapshot { entries, errors }
+        #[cfg(target_os = "macos")]
+        {
+            match std::process::Command::new("mount").output() {
+                Ok(output) if output.status.success() => {
+                    let contents = String::from_utf8_lossy(&output.stdout);
+                    snapshot_from_parsed_mounts(macos_drives_from_mount_output(&contents))
+                }
+                _ => probe_unix_root_only(),
+            }
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        {
+            probe_unix_root_only()
+        }
     }
 }
 
+/// Win32 `GetDriveType` constants (stable ABI values).
+#[cfg(test)]
+const WINDOWS_DRIVE_UNKNOWN: u32 = 0;
+#[cfg(any(windows, test))]
+const WINDOWS_DRIVE_NO_ROOT_DIR: u32 = 1;
+#[cfg(test)]
+const WINDOWS_DRIVE_FIXED: u32 = 3;
+#[cfg(any(windows, test))]
+const WINDOWS_DRIVE_REMOTE: u32 = 4;
+
+/// One Windows volume candidate for the pure classifier / fixture builder.
+#[cfg(any(windows, test))]
+#[derive(Debug, Clone, Copy)]
+struct WindowsProbeRow<'a> {
+    root: &'a str,
+    label: &'a str,
+    drive_type: u32,
+}
+
+/// True when `root` looks like a UNC path (`\\server\share` or `//server/share`).
+#[cfg(any(windows, test))]
+fn is_windows_unc_root(root: &str) -> bool {
+    let bytes = root.as_bytes();
+    if bytes.len() < 4 {
+        return false;
+    }
+    let unc = (bytes[0] == b'\\' && bytes[1] == b'\\') || (bytes[0] == b'/' && bytes[1] == b'/');
+    if !unc {
+        return false;
+    }
+    // Require at least \\server\share (server + separator + share).
+    let rest = &root[2..];
+    let Some(sep) = rest.find(['\\', '/']) else {
+        return false;
+    };
+    sep > 0 && sep + 1 < rest.len()
+}
+
+/// Classify a Windows volume candidate.
+///
+/// Returns `None` for unassigned letters (`DRIVE_NO_ROOT_DIR`). UNC roots and
+/// `DRIVE_REMOTE` map to [`VolumeKind::Network`]; `%SystemDrive%` to
+/// [`VolumeKind::System`]; everything else present to [`VolumeKind::Local`].
+#[cfg(any(windows, test))]
+fn classify_windows_volume(
+    root: &str,
+    system_drive: Option<&str>,
+    drive_type: u32,
+) -> Option<VolumeKind> {
+    if is_windows_unc_root(root) {
+        return Some(VolumeKind::Network);
+    }
+    if drive_type == WINDOWS_DRIVE_NO_ROOT_DIR {
+        return None;
+    }
+    let label = root.trim_end_matches(['\\', '/']);
+    if system_drive.is_some_and(|sys| sys.eq_ignore_ascii_case(label)) {
+        return Some(VolumeKind::System);
+    }
+    if drive_type == WINDOWS_DRIVE_REMOTE {
+        Some(VolumeKind::Network)
+    } else {
+        Some(VolumeKind::Local)
+    }
+}
+
+/// Pure Windows classifier over probe rows: fixture-testable, no Win32 I/O.
+#[cfg(any(windows, test))]
+fn windows_drives_from_probe_rows(
+    rows: &[WindowsProbeRow<'_>],
+    system_drive: Option<&str>,
+) -> Vec<DriveEntry> {
+    let mut entries = Vec::new();
+    for row in rows {
+        let Some(kind) = classify_windows_volume(row.root, system_drive, row.drive_type) else {
+            continue;
+        };
+        entries.push(DriveEntry {
+            root: PathBuf::from(row.root),
+            label: row.label.to_string(),
+            kind,
+        });
+    }
+    entries
+}
+
+#[cfg(windows)]
+#[link(name = "kernel32")]
+extern "system" {
+    fn GetDriveTypeW(lp_root_path_name: *const u16) -> u32;
+}
+
+#[cfg(windows)]
+fn windows_drive_type(root: &str) -> u32 {
+    use std::os::windows::ffi::OsStrExt;
+    let wide: Vec<u16> = std::ffi::OsStr::new(root)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    // SAFETY: `wide` is a NUL-terminated root path; GetDriveTypeW only reads it.
+    unsafe { GetDriveTypeW(wide.as_ptr()) }
+}
+
 /// Default [`DriveProbe`] on Windows: probes drive roots `A:` through `Z:`
-/// once per [`DriveCache::read`]/[`DriveCache::refresh`] call (never per
-/// read the cache serves), classifying `%SystemDrive%` as
-/// [`VolumeKind::System`] and every other present letter as
-/// [`VolumeKind::Other`].
+/// once per [`DriveCache::read`] / [`DriveCache::refresh`] call (never per
+/// read the cache serves). `%SystemDrive%` is [`VolumeKind::System`];
+/// `GetDriveTypeW` `DRIVE_REMOTE` (mapped network) letters are
+/// [`VolumeKind::Network`]; other present letters are [`VolumeKind::Local`].
+/// UNC-shaped roots classify as Network via [`classify_windows_volume`].
 ///
 /// Each letter is routed through [`inspect_candidate`]'s `fs::metadata`
 /// check rather than a bare `Path::exists()`: an unassigned letter
@@ -204,13 +589,11 @@ impl DriveProbe for WindowsDriveProbe {
             let letter = letter as char;
             let drive_root = format!("{letter}:\\");
             let label = format!("{letter}:");
-            let kind = if system_drive
-                .as_deref()
-                .is_some_and(|sys| sys.eq_ignore_ascii_case(&label))
-            {
-                VolumeKind::System
-            } else {
-                VolumeKind::Other
+            let drive_type = windows_drive_type(&drive_root);
+            let Some(kind) =
+                classify_windows_volume(&drive_root, system_drive.as_deref(), drive_type)
+            else {
+                continue;
             };
             match inspect_candidate(PathBuf::from(&drive_root), label, kind) {
                 Some(Ok(entry)) => entries.push(entry),
@@ -252,18 +635,39 @@ mod tests {
         }
     }
 
-    /// Task 1.4, the central test of the group: repeated reads must not
-    /// re-probe, and an explicit refresh must probe again exactly once. This
-    /// is what would have caught the real Windows defect (`A:`..`Z:`
-    /// `Path::exists()` on every call) — asserting the probe *count*, never
-    /// wall-clock, per this project's regression-guard policy.
+    /// Task 1.1: volume kind distinguishes system, local, and network.
+    /// `Local` replaces the former catch-all; `Network` is a distinct variant
+    /// (OS probes classify network mounts in tasks 1.2–1.4).
+    #[test]
+    fn volume_kind_distinguishes_system_local_and_network() {
+        assert_ne!(VolumeKind::System, VolumeKind::Local);
+        assert_ne!(VolumeKind::System, VolumeKind::Network);
+        assert_ne!(VolumeKind::Local, VolumeKind::Network);
+
+        let local = sample_entry("/mnt/data", VolumeKind::Local);
+        assert_eq!(local.kind, VolumeKind::Local);
+
+        let network = sample_entry("/mnt/nas", VolumeKind::Network);
+        assert_eq!(network.kind, VolumeKind::Network);
+        assert_ne!(local.kind, network.kind);
+    }
+
+    /// Task 1.5: repeated reads must not re-probe, and an explicit refresh
+    /// must probe again exactly once. This is what would have caught the
+    /// real Windows defect (`A:`..`Z:` `Path::exists()` on every call) —
+    /// asserting the probe *count*, never wall-clock, per this project's
+    /// regression-guard policy. Snapshot includes a Network entry so the
+    /// post-1.1 kind set also survives the cache round-trip.
     #[test]
     fn cache_probes_once_across_repeated_reads_then_again_after_refresh() {
         let calls = Arc::new(AtomicUsize::new(0));
         let probe = CountingProbe {
             calls: Arc::clone(&calls),
             snapshot: DriveSnapshot {
-                entries: vec![sample_entry("/", VolumeKind::System)],
+                entries: vec![
+                    sample_entry("/", VolumeKind::System),
+                    sample_entry("/mnt/nas", VolumeKind::Network),
+                ],
                 errors: Vec::new(),
             },
         };
@@ -271,7 +675,8 @@ mod tests {
 
         for _ in 0..5 {
             let snapshot = cache.read();
-            assert_eq!(snapshot.entries.len(), 1);
+            assert_eq!(snapshot.entries.len(), 2);
+            assert_eq!(snapshot.entries[1].kind, VolumeKind::Network);
         }
         assert_eq!(
             calls.load(Ordering::SeqCst),
@@ -280,7 +685,8 @@ mod tests {
         );
 
         let refreshed = cache.refresh();
-        assert_eq!(refreshed.entries.len(), 1);
+        assert_eq!(refreshed.entries.len(), 2);
+        assert_eq!(refreshed.entries[1].kind, VolumeKind::Network);
         assert_eq!(
             calls.load(Ordering::SeqCst),
             2,
@@ -297,7 +703,7 @@ mod tests {
         );
     }
 
-    /// Task 1.4: refresh must observe a changed drive set, not just re-run
+    /// Task 1.5: refresh must observe a changed drive set, not just re-run
     /// the probe and discard the result.
     #[test]
     fn refresh_observes_a_changed_drive_set() {
@@ -313,7 +719,8 @@ mod tests {
                 } else {
                     vec![
                         sample_entry("/", VolumeKind::System),
-                        sample_entry("/mnt/usb", VolumeKind::Other),
+                        sample_entry("/mnt/usb", VolumeKind::Local),
+                        sample_entry("/mnt/nas", VolumeKind::Network),
                     ]
                 };
                 DriveSnapshot {
@@ -331,21 +738,26 @@ mod tests {
         assert_eq!(before.entries.len(), 1);
 
         let after = cache.refresh();
-        assert_eq!(after.entries.len(), 2);
+        assert_eq!(after.entries.len(), 3);
         assert!(after
             .entries
             .iter()
             .any(|e| e.root == Path::new("/mnt/usb")));
+        assert!(after
+            .entries
+            .iter()
+            .any(|e| e.root == Path::new("/mnt/nas") && e.kind == VolumeKind::Network));
 
         // Reading again must keep serving the refreshed set, not the stale one.
         let still_after = cache.read();
-        assert_eq!(still_after.entries.len(), 2);
+        assert_eq!(still_after.entries.len(), 3);
     }
 
     /// Task 1.5: one candidate failing to enumerate must not discard the
-    /// entries that did enumerate successfully, and the failure must be a
-    /// typed error, not a panic. The seam makes this deterministic on every
-    /// OS instead of depending on a real unreadable mount.
+    /// entries that did enumerate successfully (including Network), and the
+    /// failure must be a typed error, not a panic. The seam makes this
+    /// deterministic on every OS instead of depending on a real unreadable
+    /// mount. Refresh must also preserve the partial snapshot, not drop errors.
     #[test]
     fn one_failed_candidate_does_not_discard_successful_entries() {
         struct FixedProbe(DriveSnapshot);
@@ -359,7 +771,8 @@ mod tests {
         let snapshot = DriveSnapshot {
             entries: vec![
                 sample_entry("/", VolumeKind::System),
-                sample_entry("/mnt/good", VolumeKind::Other),
+                sample_entry("/mnt/good", VolumeKind::Local),
+                sample_entry("/mnt/nas", VolumeKind::Network),
             ],
             errors: vec![PlatformError::DriveUnavailable {
                 root: "/mnt/broken".to_string(),
@@ -372,9 +785,13 @@ mod tests {
 
         assert_eq!(
             result.entries.len(),
-            2,
-            "the two successfully enumerated entries must survive a sibling failure"
+            3,
+            "successful entries (incl. Network) must survive a sibling failure"
         );
+        assert!(result
+            .entries
+            .iter()
+            .any(|e| e.root == Path::new("/mnt/nas") && e.kind == VolumeKind::Network));
         assert_eq!(result.errors.len(), 1);
         match &result.errors[0] {
             PlatformError::DriveUnavailable { root, reason } => {
@@ -383,6 +800,10 @@ mod tests {
             }
             other => panic!("expected DriveUnavailable, got {other:?}"),
         }
+
+        let refreshed = cache.refresh();
+        assert_eq!(refreshed.entries.len(), 3);
+        assert_eq!(refreshed.errors.len(), 1);
     }
 
     /// `inspect_candidate` is the unit both native probes route through.
@@ -391,7 +812,7 @@ mod tests {
     #[test]
     fn inspect_candidate_treats_not_found_as_silent_absence() {
         let missing = PathBuf::from("/definitely/does/not/exist/helm-platform-test-fixture");
-        let outcome = inspect_candidate(missing, "missing".to_string(), VolumeKind::Other);
+        let outcome = inspect_candidate(missing, "missing".to_string(), VolumeKind::Local);
         assert!(
             outcome.is_none(),
             "a genuinely absent candidate must not be reported at all, success or error"
@@ -407,12 +828,12 @@ mod tests {
         let outcome = inspect_candidate(
             dir.path().to_path_buf(),
             "sample".to_string(),
-            VolumeKind::Other,
+            VolumeKind::Local,
         );
         match outcome {
             Some(Ok(entry)) => {
                 assert_eq!(entry.root, dir.path());
-                assert_eq!(entry.kind, VolumeKind::Other);
+                assert_eq!(entry.kind, VolumeKind::Local);
             }
             other => panic!("expected Some(Ok(entry)) for a real path, got {other:?}"),
         }
@@ -446,7 +867,7 @@ mod tests {
         std::fs::set_permissions(dir.path(), Permissions::from_mode(0o000))
             .expect("lock down parent directory");
 
-        let outcome = inspect_candidate(child.clone(), "child".to_string(), VolumeKind::Other);
+        let outcome = inspect_candidate(child.clone(), "child".to_string(), VolumeKind::Local);
 
         // Restore permissions unconditionally so the tempdir can be cleaned
         // up regardless of the outcome below.
@@ -488,5 +909,346 @@ mod tests {
                 "a permission-denied candidate must not be treated as merely absent (NotFound)"
             ),
         }
+    }
+
+    /// Spec: enumerated Ok roots must be listable. A path that
+    /// `metadata` can see but `read_dir` cannot must be
+    /// `DriveUnavailable`, not an Ok entry — otherwise `helm-cli drives`
+    /// prints roots the caller cannot list (e.g. root-only vfat EFI).
+    ///
+    /// Fixture: a regular file — `metadata` succeeds, `read_dir` fails with
+    /// NotADirectory. Deterministic on every Unix/Windows host without
+    /// depending on directory permission bits (which root/sandboxes bypass).
+    #[test]
+    fn inspect_candidate_rejects_non_listable_root_as_typed_error() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let file = dir.path().join("not-a-dir");
+        std::fs::write(&file, b"x").expect("write file");
+        assert!(
+            std::fs::metadata(&file).is_ok(),
+            "precondition: file must be metadata-queryable"
+        );
+        assert!(
+            std::fs::read_dir(&file).is_err(),
+            "precondition: file must not be listable via read_dir"
+        );
+
+        let outcome = inspect_candidate(file.clone(), "file".to_string(), VolumeKind::Local);
+
+        match outcome {
+            Some(Err(err)) => match err {
+                PlatformError::DriveUnavailable { root, reason } => {
+                    assert_eq!(root, file.display().to_string());
+                    assert!(
+                        !reason.is_empty(),
+                        "reason should carry the real io::Error message"
+                    );
+                }
+                other => panic!("expected DriveUnavailable, got {other:?}"),
+            },
+            Some(Ok(_)) => {
+                panic!("a metadata-ok but non-listable path must not become an Ok DriveEntry")
+            }
+            None => panic!("a non-listable but existing root must not be treated as merely absent"),
+        }
+    }
+
+    /// Spec scenario: fixture with ext4 + nfs + proc/sysfs → keep real mounts,
+    /// classify nfs as Network, omit pseudo FS.
+    #[test]
+    fn linux_proc_mounts_fixture_keeps_ext4_and_nfs_omits_pseudo() {
+        let fixture = "\
+proc /proc proc rw,nosuid,nodev,noexec,relatime 0 0
+sysfs /sys sysfs rw,nosuid,nodev,noexec,relatime 0 0
+/dev/sda1 / ext4 rw,relatime 0 0
+nas.example:/export /mnt/nas nfs rw,relatime 0 0
+";
+        let entries = linux_drives_from_proc_mounts(fixture);
+        let roots: Vec<_> = entries.iter().map(|e| e.root.as_path()).collect();
+        assert!(
+            roots.contains(&Path::new("/")),
+            "ext4 root must be present: {entries:?}"
+        );
+        assert!(
+            roots.contains(&Path::new("/mnt/nas")),
+            "nfs mount must be present: {entries:?}"
+        );
+        assert!(
+            !roots
+                .iter()
+                .any(|r| r.starts_with("/proc") || r.starts_with("/sys")),
+            "proc/sysfs must be omitted: {entries:?}"
+        );
+
+        let root = entries
+            .iter()
+            .find(|e| e.root == Path::new("/"))
+            .expect("/");
+        assert_eq!(root.kind, VolumeKind::System);
+
+        let nas = entries
+            .iter()
+            .find(|e| e.root == Path::new("/mnt/nas"))
+            .expect("/mnt/nas");
+        assert_eq!(nas.kind, VolumeKind::Network);
+    }
+
+    /// `/` is always System when present, even if the fstype would otherwise
+    /// look local.
+    #[test]
+    fn linux_proc_mounts_classifies_root_as_system() {
+        let fixture = "/dev/nvme0n1p2 / ext4 rw,relatime 0 0\n";
+        let entries = linux_drives_from_proc_mounts(fixture);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].kind, VolumeKind::System);
+        assert_eq!(entries[0].root, Path::new("/"));
+    }
+
+    /// nfs / cifs / smb* → Network; ordinary local FS → Local.
+    #[test]
+    fn linux_proc_mounts_classifies_network_fs_types() {
+        let fixture = "\
+/dev/sdb1 /mnt/data xfs rw,relatime 0 0
+server:/share /mnt/nfs4 nfs4 rw,relatime 0 0
+//server/share /mnt/cifs cifs rw,relatime 0 0
+//server/smb /mnt/smb3 smb3 rw,relatime 0 0
+//old/share /mnt/smbfs smbfs rw,relatime 0 0
+";
+        let entries = linux_drives_from_proc_mounts(fixture);
+        let kind_of = |root: &str| {
+            entries
+                .iter()
+                .find(|e| e.root == Path::new(root))
+                .unwrap_or_else(|| panic!("missing {root} in {entries:?}"))
+                .kind
+        };
+        assert_eq!(kind_of("/mnt/data"), VolumeKind::Local);
+        assert_eq!(kind_of("/mnt/nfs4"), VolumeKind::Network);
+        assert_eq!(kind_of("/mnt/cifs"), VolumeKind::Network);
+        assert_eq!(kind_of("/mnt/smb3"), VolumeKind::Network);
+        assert_eq!(kind_of("/mnt/smbfs"), VolumeKind::Network);
+    }
+
+    /// tmpfs and sibling pseudo/ephemeral types must not appear as locations.
+    #[test]
+    fn linux_proc_mounts_filters_tmpfs_and_common_pseudo_fs() {
+        let fixture = "\
+tmpfs /run tmpfs rw,nosuid,nodev 0 0
+devtmpfs /dev devtmpfs rw,nosuid 0 0
+devpts /dev/pts devpts rw 0 0
+cgroup2 /sys/fs/cgroup cgroup2 rw 0 0
+/dev/sda1 / ext4 rw 0 0
+/dev/sdb1 /home ext4 rw 0 0
+";
+        let entries = linux_drives_from_proc_mounts(fixture);
+        let roots: Vec<_> = entries
+            .iter()
+            .map(|e| e.root.display().to_string())
+            .collect();
+        assert_eq!(roots, vec!["/".to_string(), "/home".to_string()]);
+        assert_eq!(entries[0].kind, VolumeKind::System);
+        assert_eq!(entries[1].kind, VolumeKind::Local);
+    }
+
+    /// Individual malformed lines are skipped; good lines still produce entries.
+    #[test]
+    fn linux_proc_mounts_degrades_on_bad_lines() {
+        let fixture = "\
+not-enough-fields
+/dev/sda1 / ext4 rw,relatime 0 0
+\t
+only-two /fields
+nas:/export /mnt/nas nfs rw 0 0
+";
+        let entries = linux_drives_from_proc_mounts(fixture);
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].root, Path::new("/"));
+        assert_eq!(entries[0].kind, VolumeKind::System);
+        assert_eq!(entries[1].root, Path::new("/mnt/nas"));
+        assert_eq!(entries[1].kind, VolumeKind::Network);
+    }
+
+    /// `/proc/mounts` escapes spaces as `\040`; the parser must unescape.
+    #[test]
+    fn linux_proc_mounts_unescapes_octal_in_mount_point() {
+        let fixture = "/dev/sdb1 /mnt/My\\040Disk ext4 rw,relatime 0 0\n";
+        let entries = linux_drives_from_proc_mounts(fixture);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].root, Path::new("/mnt/My Disk"));
+        assert_eq!(entries[0].label, "/mnt/My Disk");
+        assert_eq!(entries[0].kind, VolumeKind::Local);
+    }
+
+    /// Spec / task 1.3: macOS mount(8) fixture keeps APFS + smbfs, omits autofs/devfs,
+    /// classifies smbfs as Network and `/` as System.
+    #[test]
+    fn macos_mount_fixture_keeps_apfs_and_smbfs_omits_pseudo() {
+        let fixture = "\
+/dev/disk3s1s1 on / (apfs, sealed, local, read-only, journaled)
+devfs on /dev (devfs, local, nobrowse)
+map auto_home on /System/Volumes/Data/home (autofs, automounted, nobrowse)
+/dev/disk3s5 on /Volumes/Data (apfs, local, journaled)
+//nas.example/media on /Volumes/media (smbfs, nodev, nosuid, mounted by user)
+";
+        let entries = macos_drives_from_mount_output(fixture);
+        let roots: Vec<_> = entries.iter().map(|e| e.root.as_path()).collect();
+        assert!(
+            roots.contains(&Path::new("/")),
+            "root must be present: {entries:?}"
+        );
+        assert!(
+            roots.contains(&Path::new("/Volumes/Data")),
+            "local volume must be present: {entries:?}"
+        );
+        assert!(
+            roots.contains(&Path::new("/Volumes/media")),
+            "smbfs volume must be present: {entries:?}"
+        );
+        assert!(
+            !roots.iter().any(|r| *r == Path::new("/dev")),
+            "devfs must be omitted: {entries:?}"
+        );
+        assert!(
+            !roots
+                .iter()
+                .any(|r| r.as_os_str() == "/System/Volumes/Data/home"),
+            "autofs must be omitted: {entries:?}"
+        );
+
+        assert_eq!(
+            entries
+                .iter()
+                .find(|e| e.root == Path::new("/"))
+                .expect("/")
+                .kind,
+            VolumeKind::System
+        );
+        assert_eq!(
+            entries
+                .iter()
+                .find(|e| e.root == Path::new("/Volumes/Data"))
+                .expect("/Volumes/Data")
+                .kind,
+            VolumeKind::Local
+        );
+        assert_eq!(
+            entries
+                .iter()
+                .find(|e| e.root == Path::new("/Volumes/media"))
+                .expect("/Volumes/media")
+                .kind,
+            VolumeKind::Network
+        );
+    }
+
+    /// Best-effort network fstypes on macOS: nfs / afpfs / webdav / cifs / smb*.
+    #[test]
+    fn macos_mount_classifies_network_fs_types() {
+        let fixture = "\
+server:/export on /Volumes/nfs (nfs, nodev, nosuid)
+afp_server:/Share on /Volumes/afp (afpfs, nodev, nosuid)
+https://cloud.example/dav on /Volumes/dav (webdav, nodev, nosuid)
+//srv/share on /Volumes/cifs (cifs, nodev, nosuid)
+//srv/old on /Volumes/smb (smbfs, nodev, nosuid)
+/dev/disk2s1 on /Volumes/USB (apfs, local)
+";
+        let entries = macos_drives_from_mount_output(fixture);
+        let kind_of = |root: &str| {
+            entries
+                .iter()
+                .find(|e| e.root == Path::new(root))
+                .unwrap_or_else(|| panic!("missing {root} in {entries:?}"))
+                .kind
+        };
+        assert_eq!(kind_of("/Volumes/nfs"), VolumeKind::Network);
+        assert_eq!(kind_of("/Volumes/afp"), VolumeKind::Network);
+        assert_eq!(kind_of("/Volumes/dav"), VolumeKind::Network);
+        assert_eq!(kind_of("/Volumes/cifs"), VolumeKind::Network);
+        assert_eq!(kind_of("/Volumes/smb"), VolumeKind::Network);
+        assert_eq!(kind_of("/Volumes/USB"), VolumeKind::Local);
+    }
+
+    /// Malformed mount(8) lines are skipped; good lines still produce entries.
+    #[test]
+    fn macos_mount_degrades_on_bad_lines() {
+        let fixture = "\
+not a mount line
+/dev/disk1s1 on / (apfs, local)
+\t
+broken on
+//nas/share on /Volumes/share (smbfs, nodev)
+";
+        let entries = macos_drives_from_mount_output(fixture);
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].root, Path::new("/"));
+        assert_eq!(entries[0].kind, VolumeKind::System);
+        assert_eq!(entries[1].root, Path::new("/Volumes/share"));
+        assert_eq!(entries[1].kind, VolumeKind::Network);
+    }
+
+    /// Spec scenario / task 1.4: mapped (DRIVE_REMOTE) and UNC roots are Network.
+    #[test]
+    fn windows_probe_rows_classify_mapped_and_unc_as_network() {
+        let system = Some("C:");
+        let rows = [
+            WindowsProbeRow {
+                root: r"C:\",
+                label: "C:",
+                drive_type: WINDOWS_DRIVE_FIXED,
+            },
+            WindowsProbeRow {
+                root: r"D:\",
+                label: "D:",
+                drive_type: WINDOWS_DRIVE_FIXED,
+            },
+            WindowsProbeRow {
+                root: r"Z:\",
+                label: "Z:",
+                drive_type: WINDOWS_DRIVE_REMOTE,
+            },
+            WindowsProbeRow {
+                root: r"\\nas\media",
+                label: r"\\nas\media",
+                drive_type: WINDOWS_DRIVE_REMOTE,
+            },
+            WindowsProbeRow {
+                root: r"A:\",
+                label: "A:",
+                drive_type: WINDOWS_DRIVE_NO_ROOT_DIR,
+            },
+        ];
+        let entries = windows_drives_from_probe_rows(&rows, system);
+        let kind_of = |root: &str| {
+            entries
+                .iter()
+                .find(|e| e.root == Path::new(root))
+                .unwrap_or_else(|| panic!("missing {root} in {entries:?}"))
+                .kind
+        };
+        assert_eq!(kind_of(r"C:\"), VolumeKind::System);
+        assert_eq!(kind_of(r"D:\"), VolumeKind::Local);
+        assert_eq!(kind_of(r"Z:\"), VolumeKind::Network);
+        assert_eq!(kind_of(r"\\nas\media"), VolumeKind::Network);
+        assert!(
+            !entries.iter().any(|e| e.root == Path::new(r"A:\")),
+            "unassigned letter must be omitted: {entries:?}"
+        );
+    }
+
+    /// UNC-shaped roots are Network even when drive_type is not REMOTE.
+    #[test]
+    fn windows_unc_root_classifies_as_network_regardless_of_drive_type() {
+        assert_eq!(
+            classify_windows_volume(r"\\server\share", Some("C:"), WINDOWS_DRIVE_FIXED),
+            Some(VolumeKind::Network)
+        );
+        assert_eq!(
+            classify_windows_volume(r"//server/share", Some("C:"), WINDOWS_DRIVE_UNKNOWN),
+            Some(VolumeKind::Network)
+        );
+        assert!(is_windows_unc_root(r"\\server\share"));
+        assert!(is_windows_unc_root(r"//server/share"));
+        assert!(!is_windows_unc_root(r"C:\"));
+        assert!(!is_windows_unc_root(r"\server\share"));
     }
 }

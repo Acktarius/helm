@@ -93,10 +93,17 @@ const ALLOWED: &[(&str, &str)] = &[
     // Task 1.4 regression guard: calls `engine.provider().metadata` after a
     // post-open mount to prove the shared mount table (not a production
     // command path).
-    ("lib.rs::open_engine_sees_mounts_registered_on_workspace", CALLS),
+    (
+        "lib.rs::open_engine_sees_mounts_registered_on_workspace",
+        CALLS,
+    ),
     // Builds the `MountTable` a `Workspace` needs; the workspace, not this
-    // function, decides what is ever read.
-    ("lib.rs::open_workspace_pair", HANDS_ON),
+    // function, decides what is ever read. (Native + fixture DriveCache
+    // variants share this helper.)
+    ("lib.rs::open_workspace_pair_with_drives", HANDS_ON),
+    // `dev-fixtures` hung-list product loop: FakeVfs + FaultRule::hang mounted
+    // under `/` so listing deadlines can be proven without a real NAS.
+    ("lib.rs::open_workspace_pair_with_hang_list", HANDS_ON),
     // `bench`'s path resolution, split from `resolve_write_target` because
     // `bench` lists an existing tree rather than creating anything
     // (`dev-fixtures` only).
@@ -105,10 +112,19 @@ const ALLOWED: &[(&str, &str)] = &[
     // exist yet, via its parent. `mkdir`/`delete`/`rename` use it for the
     // `VPath` alone and discard the provider — see their bodies.
     ("lib.rs::resolve_write_target", HANDS_ON),
+    // `helm-cli connections connect` opens a Workspace and mounts via
+    // `Workspace::connect_saved` (SFTP provider) — product-loop proof for
+    // nickname connect, same mount path as `locations.connect`, not a bare
+    // panel streaming exception.
+    ("lib.rs::run_connections", CALLS),
     // The narrowed exception, half one: `helm-cli read` exists to read back
     // what `write` published, at the same layer, so a shell test of the
     // provider's streaming contract does not have to trust a second path.
     ("lib.rs::run_read", CALLS),
+    // Product-loop fixture host: starts an embedded SFTP FixtureServer and
+    // keeps it alive for e2e (browse/transfer). Resolves fixture types from
+    // `helm_vfs::sftp_fixture` only — never drives a live panel provider.
+    ("lib.rs::run_sftp_fixture", HANDS_ON),
     // The narrowed exception, half two: `helm-cli write` streams stdin into a
     // file to exercise the provider's write contract — atomic publish,
     // abandonment mid-stream (`--fail-after-bytes`). Not an operation the
@@ -200,8 +216,9 @@ const PROVIDER_HANDOFF: &[&str] = &["VfsProvider", "MountTable", "MountedProvide
 const READ_WRITE_RECEIVERS: &[&str] = &[
     // Not a provider: a cached snapshot of the platform's drive list, behind
     // `helm-platform`. The clearest illustration of why `.read(` cannot be
-    // banned outright.
-    "lib.rs::run_drives — helm_platform::drives::DriveCache::native().read(…)",
+    // banned outright. (`cache` may be native or a drives-fixture probe.)
+    "lib.rs::run_discover — cache.read(…)",
+    "lib.rs::run_drives — cache.read(…)",
     // The exception: `helm-cli read` reads back what `write` published, at
     // the same layer, so a shell test of the provider's streaming contract
     // need not trust a second path.
@@ -645,9 +662,9 @@ fn the_scanner_can_still_read_this_crate() {
     // The detectors find what is there…
     assert_eq!(reach(&write), Some(CALLS), "run_write calls provider.write");
     assert_eq!(
-        reach(&body("lib.rs::open_workspace_pair")),
+        reach(&body("lib.rs::open_workspace_pair_with_drives")),
         Some(HANDS_ON),
-        "open_workspace_pair builds a MountTable for a Workspace"
+        "open_workspace_pair_with_drives builds a MountTable for a Workspace"
     );
     assert_eq!(
         reach(&body("lib.rs::run_mkdir")),

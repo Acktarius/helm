@@ -1,8 +1,129 @@
 ---
 source: crates/helm-core/src/keymap/default.rs
+assertion_line: 307
 expression: rendered
 ---
 [
+  {
+    "id": "connections.connect",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "Connect by saved nickname (`connections.connect`). Password is never an argument — the workspace keychain resolves it (empty password path).",
+      "properties": {
+        "accept_new_host_key": {
+          "default": false,
+          "description": "Learn an unknown host key into known_hosts (OpenSSH accept-new).",
+          "type": "boolean"
+        },
+        "insecure_accept_any_host_key": {
+          "default": false,
+          "description": "Accept any server host key (fixture / e2e only; default false).",
+          "type": "boolean"
+        },
+        "known_hosts_path": {
+          "default": null,
+          "description": "OpenSSH-format known_hosts path. Omitted → `~/.ssh/known_hosts`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "nickname": {
+          "description": "Saved connection nickname.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "nickname"
+      ],
+      "title": "ConnectionsConnectArgs",
+      "type": "object"
+    },
+    "bindings": []
+  },
+  {
+    "id": "connections.delete",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "Nickname for `connections.delete`.",
+      "properties": {
+        "nickname": {
+          "description": "Saved connection nickname to remove.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "nickname"
+      ],
+      "title": "ConnectionsDeleteArgs",
+      "type": "object"
+    },
+    "bindings": []
+  },
+  {
+    "id": "connections.list",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "Explicit \"this command takes no arguments\" marker — Task 3.1's required \"no-args representation\".\n\nA true unit struct: `serde` derives `Deserialize` for it as expecting JSON `null`, so a call carrying any other JSON value (an object, a string, …) fails to deserialize into `NoArgs` and is rejected as a typed [`crate::CoreError::InvalidArguments`] before a handler ever runs — the command-registry spec's \"a command registered as taking no arguments MUST reject a call carrying arguments\", satisfied without a hand-written check.",
+      "title": "NoArgs",
+      "type": "null"
+    },
+    "bindings": []
+  },
+  {
+    "id": "connections.save",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "Persist a saved remote connection (`connections.save`). No password field — credentials stay in the OS keychain.",
+      "properties": {
+        "auto_reconnect": {
+          "default": false,
+          "description": "When true, workspace open may attempt a best-effort reconnect.",
+          "type": "boolean"
+        },
+        "host": {
+          "description": "Hostname or IP.",
+          "type": "string"
+        },
+        "kind": {
+          "default": "sftp",
+          "description": "Connection kind wire form (MVP: `\"sftp\"`).",
+          "type": "string"
+        },
+        "nickname": {
+          "description": "Unique nickname within the store.",
+          "type": "string"
+        },
+        "port": {
+          "default": 22,
+          "description": "TCP port (defaults to 22).",
+          "format": "uint16",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "remote_root": {
+          "default": null,
+          "description": "Optional remote start path after connect.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "username": {
+          "description": "SSH username.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "host",
+        "nickname",
+        "username"
+      ],
+      "title": "ConnectionsSaveArgs",
+      "type": "object"
+    },
+    "bindings": []
+  },
   {
     "id": "cursor.down",
     "args_schema": {
@@ -158,6 +279,28 @@ expression: rendered
     ]
   },
   {
+    "id": "file.edit",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "Open the external editor (`file.edit`).\n\n`path` omitted or empty → active pane cursor file.\n\nDeserializes from JSON `null` as well as `{}` so the F4 keymap chord (no fixed args) can dispatch without a dialog.",
+      "properties": {
+        "path": {
+          "default": null,
+          "description": "Optional file path (display form). Omitted/empty → cursor entry.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "title": "FileEditArgs",
+      "type": "object"
+    },
+    "bindings": [
+      "F4"
+    ]
+  },
+  {
     "id": "file.mkdir",
     "args_schema": {
       "$schema": "http://json-schema.org/draft-07/schema#",
@@ -187,6 +330,166 @@ expression: rendered
     },
     "bindings": [
       "F6"
+    ]
+  },
+  {
+    "id": "file.multi_rename.apply",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "definitions": {
+        "CaseArg": {
+          "description": "Case transform for multi-rename rules (`none` / `upper` / `lower` / `title`).",
+          "enum": [
+            "none",
+            "upper",
+            "lower",
+            "title"
+          ],
+          "type": "string"
+        }
+      },
+      "description": "Rules for `file.multi_rename.preview` / `file.multi_rename.apply`.\n\nDeserializes from JSON `null` as well as `{}` so the Ctrl+M keymap chord (no fixed args) can dispatch preview without a dialog.",
+      "properties": {
+        "case": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/CaseArg"
+            }
+          ],
+          "default": "none",
+          "description": "Case transform applied after search/replace + counter."
+        },
+        "counter_start": {
+          "default": 1,
+          "description": "Counter start value (default 1).",
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "counter_step": {
+          "default": 1,
+          "description": "Counter step per row (default 1).",
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "counter_width": {
+          "default": 1,
+          "description": "Zero-pad width for `[C]` (default 1).",
+          "format": "uint",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "replace": {
+          "default": "",
+          "description": "Replacement template; may contain `[C]` for the counter.",
+          "type": "string"
+        },
+        "search": {
+          "default": "",
+          "description": "Literal substring to find in each basename.",
+          "type": "string"
+        }
+      },
+      "title": "MultiRenameArgs",
+      "type": "object"
+    },
+    "bindings": []
+  },
+  {
+    "id": "file.multi_rename.preview",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "definitions": {
+        "CaseArg": {
+          "description": "Case transform for multi-rename rules (`none` / `upper` / `lower` / `title`).",
+          "enum": [
+            "none",
+            "upper",
+            "lower",
+            "title"
+          ],
+          "type": "string"
+        }
+      },
+      "description": "Rules for `file.multi_rename.preview` / `file.multi_rename.apply`.\n\nDeserializes from JSON `null` as well as `{}` so the Ctrl+M keymap chord (no fixed args) can dispatch preview without a dialog.",
+      "properties": {
+        "case": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/CaseArg"
+            }
+          ],
+          "default": "none",
+          "description": "Case transform applied after search/replace + counter."
+        },
+        "counter_start": {
+          "default": 1,
+          "description": "Counter start value (default 1).",
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "counter_step": {
+          "default": 1,
+          "description": "Counter step per row (default 1).",
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "counter_width": {
+          "default": 1,
+          "description": "Zero-pad width for `[C]` (default 1).",
+          "format": "uint",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "replace": {
+          "default": "",
+          "description": "Replacement template; may contain `[C]` for the counter.",
+          "type": "string"
+        },
+        "search": {
+          "default": "",
+          "description": "Literal substring to find in each basename.",
+          "type": "string"
+        }
+      },
+      "title": "MultiRenameArgs",
+      "type": "object"
+    },
+    "bindings": [
+      "Ctrl+M"
+    ]
+  },
+  {
+    "id": "file.multi_rename.undo",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "Explicit \"this command takes no arguments\" marker — Task 3.1's required \"no-args representation\".\n\nA true unit struct: `serde` derives `Deserialize` for it as expecting JSON `null`, so a call carrying any other JSON value (an object, a string, …) fails to deserialize into `NoArgs` and is rejected as a typed [`crate::CoreError::InvalidArguments`] before a handler ever runs — the command-registry spec's \"a command registered as taking no arguments MUST reject a call carrying arguments\", satisfied without a hand-written check.",
+      "title": "NoArgs",
+      "type": "null"
+    },
+    "bindings": []
+  },
+  {
+    "id": "file.pack",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "A single name — the new name for a rename, or the name of a directory to create.\n\nA *name*, deliberately not a path: `Shift+F6` renames in place and `F7` creates a directory beside the cursor, both relative to the tab the command was dispatched against. Accepting a path would let a keystroke write anywhere on the disk.",
+      "properties": {
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "NameArgs",
+      "type": "object"
+    },
+    "bindings": [
+      "Alt+F5"
     ]
   },
   {
@@ -223,6 +526,85 @@ expression: rendered
     ]
   },
   {
+    "id": "find.cancel",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "Explicit \"this command takes no arguments\" marker — Task 3.1's required \"no-args representation\".\n\nA true unit struct: `serde` derives `Deserialize` for it as expecting JSON `null`, so a call carrying any other JSON value (an object, a string, …) fails to deserialize into `NoArgs` and is rejected as a typed [`crate::CoreError::InvalidArguments`] before a handler ever runs — the command-registry spec's \"a command registered as taking no arguments MUST reject a call carrying arguments\", satisfied without a hand-written check.",
+      "title": "NoArgs",
+      "type": "null"
+    },
+    "bindings": []
+  },
+  {
+    "id": "find.feed_to_listbox",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "Explicit \"this command takes no arguments\" marker — Task 3.1's required \"no-args representation\".\n\nA true unit struct: `serde` derives `Deserialize` for it as expecting JSON `null`, so a call carrying any other JSON value (an object, a string, …) fails to deserialize into `NoArgs` and is rejected as a typed [`crate::CoreError::InvalidArguments`] before a handler ever runs — the command-registry spec's \"a command registered as taking no arguments MUST reject a call carrying arguments\", satisfied without a hand-written check.",
+      "title": "NoArgs",
+      "type": "null"
+    },
+    "bindings": []
+  },
+  {
+    "id": "find.jump",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "Jump from a find hit into the active pane (`find.jump`).\n\nOmitted `index` uses the workspace find-results cursor (defaults to 0 when a session starts).",
+      "properties": {
+        "index": {
+          "default": null,
+          "description": "Hit index in the find results window. Omitted → results cursor.",
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "title": "FindJumpArgs",
+      "type": "object"
+    },
+    "bindings": []
+  },
+  {
+    "id": "find.start",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "Start a recursive find (`find.start`).\n\n`name` is the quick-filter name pattern (empty + `content` = scan all regular files). `root` defaults to the active pane path when omitted.",
+      "properties": {
+        "content": {
+          "default": null,
+          "description": "Optional UTF-8 content substring. Empty / omitted disables content search.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "description": "Name pattern (substring or `*`/`?` glob), same as panel quick filter.",
+          "type": "string"
+        },
+        "root": {
+          "default": null,
+          "description": "Optional walk root as a display path. Omitted → active pane path.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "FindStartArgs",
+      "type": "object"
+    },
+    "bindings": [
+      "Alt+F7"
+    ]
+  },
+  {
     "id": "hotlist.add",
     "args_schema": {
       "$schema": "http://json-schema.org/draft-07/schema#",
@@ -252,6 +634,174 @@ expression: rendered
     "bindings": [
       "Ctrl+D"
     ]
+  },
+  {
+    "id": "locations.connect",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "SFTP connection parameters for `locations.connect`.",
+      "properties": {
+        "accept_new_host_key": {
+          "default": false,
+          "description": "Learn an unknown host key into known_hosts (OpenSSH accept-new).",
+          "type": "boolean"
+        },
+        "host": {
+          "description": "Hostname or IP.",
+          "type": "string"
+        },
+        "insecure_accept_any_host_key": {
+          "default": false,
+          "description": "Accept any server host key (fixture / e2e only; default false).",
+          "type": "boolean"
+        },
+        "known_hosts_path": {
+          "default": null,
+          "description": "OpenSSH-format known_hosts path. Omitted → `~/.ssh/known_hosts`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "password": {
+          "default": "",
+          "description": "Password for this capability slice (key auth is a follow-up).\n\nEmpty / omitted → resolve from the OS keychain (`helm.sftp` / `user@host:port`). Explicit values (including CLI/env fixtures) win.",
+          "type": "string"
+        },
+        "port": {
+          "default": 22,
+          "description": "TCP port (defaults to 22).",
+          "format": "uint16",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "remote_root": {
+          "default": "/",
+          "description": "Absolute remote start path (defaults to `/`).",
+          "type": "string"
+        },
+        "store_password": {
+          "default": false,
+          "description": "After successful auth, store the password in the OS keychain.",
+          "type": "boolean"
+        },
+        "username": {
+          "description": "SSH username.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "host",
+        "username"
+      ],
+      "title": "LocationsConnectArgs",
+      "type": "object"
+    },
+    "bindings": []
+  },
+  {
+    "id": "locations.disconnect",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "Location id for `locations.disconnect`.",
+      "properties": {
+        "id": {
+          "description": "Stable location id from `locations.list` / `locations.connect`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "title": "LocationsDisconnectArgs",
+      "type": "object"
+    },
+    "bindings": []
+  },
+  {
+    "id": "locations.discover",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "Optional timeout for `locations.discover`.\n\nOmitted → default one-shot browse timeout of 2000 ms.",
+      "properties": {
+        "timeout_ms": {
+          "default": 2000,
+          "description": "Browse timeout in milliseconds (default 2000).",
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": "integer"
+        }
+      },
+      "title": "LocationsDiscoverArgs",
+      "type": "object"
+    },
+    "bindings": []
+  },
+  {
+    "id": "locations.list",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "Optional refresh flag for `locations.list`.\n\nOmitted / false reuses the drive cache; `true` re-probes before listing.",
+      "properties": {
+        "refresh": {
+          "default": false,
+          "description": "When true, force a fresh platform probe before listing.",
+          "type": "boolean"
+        }
+      },
+      "title": "LocationsListArgs",
+      "type": "object"
+    },
+    "bindings": []
+  },
+  {
+    "id": "locations.open",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "definitions": {
+        "PaneSide": {
+          "description": "Which pane a pane-targeted value refers to.\n\nMoved here from `helm-core` (Phase 2, group 7): it already appeared inside command argument payloads that cross the wire as JSON (e.g. `nav.open_in_other_pane`'s pane argument), so its schema was always part of the public surface even before `helm-api` had a copy of its own. `helm-core` re-exports this one definition (`pub use helm_api::PaneSide`) instead of keeping a second, parallel type with a boundary conversion — see the group-7 report for the reasoning.",
+          "oneOf": [
+            {
+              "description": "The left pane.",
+              "enum": [
+                "left"
+              ],
+              "type": "string"
+            },
+            {
+              "description": "The right pane.",
+              "enum": [
+                "right"
+              ],
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "description": "Target location + pane for `locations.open`.",
+      "properties": {
+        "id": {
+          "description": "Stable location id from `locations.list`.",
+          "type": "string"
+        },
+        "pane": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/PaneSide"
+            }
+          ],
+          "description": "Pane whose active tab should navigate to the location root."
+        }
+      },
+      "required": [
+        "id",
+        "pane"
+      ],
+      "title": "LocationsOpenArgs",
+      "type": "object"
+    },
+    "bindings": []
   },
   {
     "id": "nav.enter",
@@ -602,6 +1152,18 @@ expression: rendered
     ]
   },
   {
+    "id": "shell.open_terminal",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "Explicit \"this command takes no arguments\" marker — Task 3.1's required \"no-args representation\".\n\nA true unit struct: `serde` derives `Deserialize` for it as expecting JSON `null`, so a call carrying any other JSON value (an object, a string, …) fails to deserialize into `NoArgs` and is rejected as a typed [`crate::CoreError::InvalidArguments`] before a handler ever runs — the command-registry spec's \"a command registered as taking no arguments MUST reject a call carrying arguments\", satisfied without a hand-written check.",
+      "title": "NoArgs",
+      "type": "null"
+    },
+    "bindings": [
+      "F9"
+    ]
+  },
+  {
     "id": "tab.close",
     "args_schema": {
       "$schema": "http://json-schema.org/draft-07/schema#",
@@ -648,6 +1210,130 @@ expression: rendered
     "bindings": [
       "Ctrl+Shift+Tab"
     ]
+  },
+  {
+    "id": "view.close",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "Explicit \"this command takes no arguments\" marker — Task 3.1's required \"no-args representation\".\n\nA true unit struct: `serde` derives `Deserialize` for it as expecting JSON `null`, so a call carrying any other JSON value (an object, a string, …) fails to deserialize into `NoArgs` and is rejected as a typed [`crate::CoreError::InvalidArguments`] before a handler ever runs — the command-registry spec's \"a command registered as taking no arguments MUST reject a call carrying arguments\", satisfied without a hand-written check.",
+      "title": "NoArgs",
+      "type": "null"
+    },
+    "bindings": []
+  },
+  {
+    "id": "view.goto",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "Set the scripting window offset (`view.goto`).\n\nOffset is a text line index or hex row index, depending on mode.",
+      "properties": {
+        "offset": {
+          "description": "Window start offset (0-based).",
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "offset"
+      ],
+      "title": "ViewGotoArgs",
+      "type": "object"
+    },
+    "bindings": []
+  },
+  {
+    "id": "view.open",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "definitions": {
+        "ViewModeArg": {
+          "description": "Viewer display mode for `view.open` / `view.set_mode` (wire string).",
+          "enum": [
+            "text",
+            "hex",
+            "image",
+            "auto"
+          ],
+          "type": "string"
+        }
+      },
+      "description": "Open the internal viewer (`view.open`).\n\n`path` omitted → active pane cursor file. `mode` omitted → Auto.\n\nDeserializes from JSON `null` as well as `{}` so the F3 keymap chord (no fixed args) can dispatch without a dialog.",
+      "properties": {
+        "mode": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ViewModeArg"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Optional mode override. Omitted → Auto."
+        },
+        "path": {
+          "default": null,
+          "description": "Optional file path (display form). Omitted → cursor entry.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "title": "ViewOpenArgs",
+      "type": "object"
+    },
+    "bindings": [
+      "F3"
+    ]
+  },
+  {
+    "id": "view.quick_toggle",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "Explicit \"this command takes no arguments\" marker — Task 3.1's required \"no-args representation\".\n\nA true unit struct: `serde` derives `Deserialize` for it as expecting JSON `null`, so a call carrying any other JSON value (an object, a string, …) fails to deserialize into `NoArgs` and is rejected as a typed [`crate::CoreError::InvalidArguments`] before a handler ever runs — the command-registry spec's \"a command registered as taking no arguments MUST reject a call carrying arguments\", satisfied without a hand-written check.",
+      "title": "NoArgs",
+      "type": "null"
+    },
+    "bindings": [
+      "Ctrl+Q"
+    ]
+  },
+  {
+    "id": "view.set_mode",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "definitions": {
+        "ViewModeArg": {
+          "description": "Viewer display mode for `view.open` / `view.set_mode` (wire string).",
+          "enum": [
+            "text",
+            "hex",
+            "image",
+            "auto"
+          ],
+          "type": "string"
+        }
+      },
+      "description": "Switch viewer mode on an open session (`view.set_mode`).",
+      "properties": {
+        "mode": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/ViewModeArg"
+            }
+          ],
+          "description": "Target mode (`text` / `hex` / `image` / `auto`)."
+        }
+      },
+      "required": [
+        "mode"
+      ],
+      "title": "ViewSetModeArgs",
+      "type": "object"
+    },
+    "bindings": []
   },
   {
     "id": "view.sort",

@@ -5,7 +5,11 @@
 > platform data dir, or `HELM_QUEUE_DIR`), and dispatches `file.*` / job commands through
 > the same engine `helm-cli` uses — progress strip, job panel, and conflict card included.
 > `F8` / `Delete` trash via the OS recycle bin; `Shift+Delete` deletes permanently.
-> `Shift+F4` creates an empty file (`file.create`; editor open still deferred).
+> `F4` opens the configured external editor (`file.edit`; `VISUAL` then `EDITOR`).
+> `Shift+F4` creates an empty file only (`file.create`; no editor launch).
+> **Alt+F5** packs the selection (or cursor entry) into a new `.zip` / `.tar` /
+> `.tar.gz` / `.tgz` in the other pane (`file.pack`). Archives enter like directories
+> (`.zip` / `.tar` / `.tar.gz` / `.tgz` / `.7z`; `.rar` with `--features unrar`).
 > **`helm-tui`** is a working ratatui skeleton: dual-pane browse, terminal keymap variant,
 > F5–F8 file ops, name prompt, and conflict banner — same core paths as desktop.
 >
@@ -44,6 +48,7 @@ If the window says the frontend was not built, re-run the `npm` steps above. Mor
 
 ```bash
 cargo run --release -p helm-cli -- ls .
+cargo run --release -p helm-cli -- keymap resolve F4         # → file.edit
 cargo run --release -p helm-cli -- keymap resolve Shift+F4   # → file.create
 cargo run --release -p helm-cli -- new-file /tmp/demo/a.txt --wait
 cargo run --release -p helm-cli -- keymap resolve F8   # → file.trash
@@ -82,7 +87,13 @@ These open a directory, do one thing, print, and exit.
 | `helm-cli sort [PATH] --key <name\|ext\|size\|mtime> [--desc]` | Re-sort and print |
 | `helm-cli filter <PATH> <PATTERN>` | Filter and print |
 | `helm-cli watch [PATH] [--take N]` | Print live `ListingUpdated` events as the directory changes |
-| `helm-cli drives` | Enumerate mount roots |
+| `helm-cli drives` | Enumerate mount roots (`--kind`, `--require-network`, optional `--drives-fixture`) |
+| `helm-cli discover` | Browse LAN DNS-SD for SMB/SFTP (`--discovery-fixture`, optional `--drives-fixture`, `--timeout-ms`) |
+| `helm-cli connections` | Saved remotes: `list` / `save` / `delete` / `connect` (`--store`, passwords stay in keychain) |
+| `helm-cli find [--root PATH] [--name PATTERN] [--content NEEDLE]` | Recursive name (+ optional UTF-8 content) find; prints a bounded hit window |
+| `helm-cli view <PATH> [--mode text\|hex\|image\|auto] [--offset N] [--len N]` | Internal viewer window (alias `viewer`); text lines, hex rows, or image meta |
+| `helm-cli edit <PATH>` | Open a local file in the external editor (`VISUAL` then `EDITOR`; does not wait for exit) |
+| `helm-cli multi-rename <PATH>…` | Apply multi-rename rules to paths sharing a parent (`file.multi_rename.apply`; see § Multi-rename) |
 | `helm-cli keymap resolve '<CHORD>'` | Print the command a key chord is bound to |
 | `helm-cli commands list [--query <q>]` | List every command with its bindings |
 | `helm-cli bench [--check]` | Run the performance budget suite |
@@ -275,8 +286,539 @@ one-shot command cannot express.
 | `query window <pane>` | Print the pane's active tab window, one entry name per line |
 | `query selection <pane>` | Print `selection: <name> <name> …` sorted, or `selection: (none)` |
 | `query cursor <pane>` | Print `cursor: <name>`, or `cursor: (none)` |
+| `query path <pane>` | Print `path: <vpath>` for the pane's active tab |
+| `query locations` | Print each Location as `location: id=… kind=… label=… root=…` (via `Workspace::list_locations`) |
+| `query find` | Print the active find-session hit window (full VPath per line); errors if no session |
+| `query view` | Print the active viewer window (text / hex / image meta); uses `view.goto` offset (default 0), length 50; errors if no session |
+| `query quick-view` | Print the quick-view preview window (same shapes as `query view`); errors if quick view is off or has no file preview |
 
 `<pane>` is `left` or `right`.
+
+Optional `--drives-fixture <FILE>` injects a JSON array of `{root,label,kind}` drive
+entries (`kind` is `system` | `local` | `network`) so `locations.list` / `locations.open`
+can be driven in CI without a real NAS. Omitted → native OS mount enumeration.
+
+Optional `--sftp-host` / `--sftp-port` / `--sftp-user` / `--sftp-password` /
+`--sftp-remote-root` / `--sftp-accept-new-host-key` / `--sftp-store-password`
+(or `HELM_SFTP_*` env; see `apps/helm-cli/.env.example`) fill omitted fields on
+`exec locations.connect` / `exec connections.connect`. When `--sftp-password` is
+omitted, connect looks up `helm.sftp` / `user@host:port` in the OS keychain.
+
+Workspace connection-manager flags (ADR-0040):
+
+- `--connections-store <PATH>` — TOML store path (default:
+  `data_dir()/connections.toml`)
+- `--no-auto-reconnect` — skip best-effort auto-connect of
+  `auto_reconnect = true` entries on open
+- `--fake-credentials` (or `HELM_FAKE_CREDENTIALS`) — in-memory credential store
+  for CI; seed from `--sftp-*` when host/user/port/password are set
+
+### Locations (Phase 5 Tier 1 + Tier 3 assisted NAS)
+
+OS drives and network mounts are **Locations**. Product path:
+
+1. `query locations` — list ids/labels/kinds/roots (do **not** rely on `exec locations.list`
+   alone; that command refreshes the cache but discards the result vector).
+2. `exec locations.open {"id":"loc:…","pane":"left"}` — navigate that pane to the Location root.
+3. `query path left` — assert the pane path; `query window left` — assert listing contents.
+
+`panel.drive_menu` (Alt+F1/F2) remains an unwired frontend-menu placeholder; frontends call
+`locations.list` + `locations.open` instead.
+
+Operator verify without a workspace session:
+
+```bash
+helm-cli drives --kind network
+helm-cli drives --kind network --require-network   # non-zero if none
+```
+
+Optional `--drives-fixture <FILE>` on `drives` (same JSON as workspace) keeps CI
+fixture-backed.
+
+### Assisted NAS mount (Phase 5 Tier 3 — ADR-0038)
+
+MVP browses a NAS by **mounting with the OS**, then opening the Network Location
+in Helm. There is no in-app SMB client in the default build (spike:
+`spikes/smb-viability/`; decision: ADR-0038).
+
+**Linux (CIFS/SMB example):**
+
+```bash
+sudo mkdir -p /mnt/nas
+sudo mount -t cifs //nas.example/media /mnt/nas \
+  -o username=YOU,uid=$(id -u),gid=$(id -g)
+helm-cli drives --kind network --require-network
+# then in workspace: query locations → locations.open on the network id
+```
+
+NFS is the same Locations path once mounted (`mount -t nfs …`).
+
+**macOS:** connect via Finder → Go → Connect to Server (`smb://nas/share`), or
+`mount_smbfs`. The volume under `/Volumes/…` should appear as `kind=network`.
+
+**Windows:** Map Network Drive or open a UNC path the OS already attaches;
+Helm classifies mapped/UNC roots as Network (see known canonicalize note for
+mapped drives under `drives` / workspace docs).
+
+Contrast with **SFTP** (Tier 2): in-app `locations.connect` — Helm owns the
+session. For SMB/NFS MVP, the OS owns the mount; Helm only opens it.
+
+Status: **shipped** (Tier 1 Locations + ADR-0038 assisted-mount decision + CLI
+verify + docs). In-app SmbProvider deferred.
+
+### LAN discovery (Phase 5 — mDNS/DNS-SD)
+
+Helm browses the LAN for `_smb._tcp` and `_sftp-ssh._tcp` advertisements and
+lists **connect/mount candidates** — not auto-registered Locations (ADR-0039).
+
+**Fixture / CI (no multicast):**
+
+```bash
+helm-cli discover --discovery-fixture path/to/discovery.json --timeout-ms 1
+```
+
+Fixture JSON shape (`FakeDiscovery`):
+
+```json
+{
+  "services": [
+    {
+      "instance_name": "office-nas",
+      "service_type": "_smb._tcp.local.",
+      "host": "nas.lan.local.",
+      "port": 445
+    },
+    {
+      "instance_name": "dev-box",
+      "service_type": "_sftp-ssh._tcp.local.",
+      "host": "dev.lan.local.",
+      "port": 22
+    }
+  ]
+}
+```
+
+**Live LAN:** omit `--discovery-fixture` — uses native `MdnsDiscoveryProbe`
+(`mdns-sd` via `helm-platform`). Default browse timeout is 2000 ms
+(`--timeout-ms`).
+
+**What to do with results:**
+
+- **SFTP discoveries** — feed `locations.connect` (host/port from the printed
+  line; credentials via env / keychain as in § SFTP below).
+- **SMB discoveries** — OS-mount hints only (ADR-0038): mount the share with
+  the OS, then open the resulting `LocationKind::Network` Location. Optional
+  `--drives-fixture` (same JSON as `workspace --drives-fixture`) lets discover
+  correlate an SMB advertisement with an already-mounted network Location id
+  when host/port match.
+
+Discover alone does **not** register Locations — `query locations` before and
+after discover must be unchanged. Product loop:
+`openspec/changes/archive/2026-08-01-phase-5-mdns-discovery/scripts/e2e-mdns-discovery.sh`.
+
+Status: **shipped** (platform probe + FakeDiscovery + CLI fixture path + native
+browse).
+
+### Saved connections (Phase 5 — connection manager CLI/core)
+
+Nicknamed SFTP remotes persist as a small TOML file under the platform data
+dir — **not** passwords (those stay in the OS keychain; ADR-0037 / ADR-0040).
+Command ids `connections.list` / `connections.save` / `connections.delete` /
+`connections.connect` are palette-ready; heavy desktop/TUI chrome is deferred
+post-MVP.
+
+**Store path:** default `data_dir()/connections.toml`. Override with
+`--store` on `helm-cli connections …`, or `--connections-store` on
+`helm-cli workspace`. Missing file → empty list (not an error). Schema and
+comments: [`crates/helm-core/examples/connections.example.toml`](../crates/helm-core/examples/connections.example.toml).
+
+```toml
+[[connection]]
+nickname = "nas-media"
+kind = "sftp"
+host = "nas.local"
+port = 22
+username = "user"
+remote_root = "/media"
+auto_reconnect = true
+```
+
+MVP `kind` is `sftp` only. There is **no** password field — put secrets in the
+keychain (`--sftp-store-password` after a successful connect, or resolve on
+connect when the password is omitted).
+
+**CLI:**
+
+```bash
+# Upsert by nickname (unique; no password args)
+helm-cli connections save \
+  --nickname nas-media --host nas.local --user user \
+  --port 22 --remote-root /media --auto-reconnect \
+  --store /path/to/connections.toml   # optional; default = data_dir()
+
+helm-cli connections list [--store PATH]
+helm-cli connections connect nas-media [--store PATH]   # password from keychain
+helm-cli connections delete nas-media [--store PATH]
+```
+
+Fixture / CI connect without Secret Service: pass `--password` on
+`connections connect` (seeds an in-memory fake store), or use workspace
+`--fake-credentials` with `--sftp-password`. Host-key flags match SFTP
+(`--insecure-accept-any-host-key` fixture-only; `--accept-new-host-key` /
+`--known-hosts` for TOFU).
+
+**Workspace open:** attaches the store (flag or default data_dir path). Entries
+with `auto_reconnect = true` connect best-effort; failures print
+`auto-reconnect failed nickname=…` and the session continues. Opt out with
+`--no-auto-reconnect`. In-session:
+
+```bash
+exec connections.connect {"nickname":"nas-media"}
+query locations   # expect kind=remote
+```
+
+Product loop:
+`openspec/changes/phase-5-connection-manager/scripts/e2e-connection-manager.sh`
+(`forge e2e run`).
+
+Status: **shipped** (TOML store + commands + CLI + auto-reconnect + fixture e2e).
+UI chrome deferred post-MVP.
+
+### Find files (Phase 6 slice 6a — CLI/core)
+
+Recursive **name** (+ optional **UTF-8 content**) search under any VFS root,
+streaming hits into a workspace `FindSession` that exposes the same bounded
+`query_window` → `WindowResult` shape as a listing (ADR-0041). Walk uses
+`VfsProvider::list` (skips symlink directories); content scan is chunked
+`ReadHandle::read` with overlap — no global index, no full-file load.
+
+Default keymap: **`Alt+F7` → `find.start`**. Command ids
+`find.start` / `find.cancel` / `find.jump` / `find.feed_to_listbox` are
+palette-ready; heavy desktop/TUI results chrome is deferred post-MVP.
+
+**Name pattern:** same quick-filter semantics as panel filter — case-insensitive
+substring, or `*`/`?` glob when wildcards are present. Empty `--name` with
+`--content` scans all regular files for the substring.
+
+**CLI one-shot** (opens a workspace, runs `find.start`, waits for completion,
+prints a hit window; `--offset` / `--len` as on `ls`):
+
+```bash
+helm-cli find --root /path/to/tree --name target.txt
+helm-cli find --root /path/to/tree --name '' --content FIND_NEEDLE
+helm-cli keymap resolve 'Alt+F7'   # → find.start
+```
+
+**Workspace session** (`find.start` returns while the walk may still run;
+`helm-cli workspace` waits for completion before the next directive so
+`query find` / jump see settled hits):
+
+```bash
+exec find.start {"name":"target.txt"}
+# optional: {"name":"*.txt","content":"needle","root":"/vpath"}
+query find
+exec find.jump {"index":0}          # navigate active pane to hit parent + cursor
+exec find.feed_to_listbox           # select hits whose parent = active pane path
+exec find.cancel
+```
+
+MVP `feed_to_listbox` selects **same-directory** hits only; other hits remain
+listed for `find.jump`. Product loop:
+`openspec/changes/phase-6-find-files/scripts/e2e-find-files.sh`
+(`forge e2e run`).
+
+Status: **shipped** (FindSession + commands + Alt+F7 + `helm-cli find` +
+fixture e2e). UI chrome deferred post-MVP.
+
+### Internal viewer (Phase 6 slice 6b — CLI/core)
+
+Streaming **text / hex / image-meta** viewer over any readable VFS path
+(`ViewerSession`, ADR-0042). Reads use bounded `ReadHandle::read` chunks with
+a sparse byte-offset index; window queries re-open and skip — never
+`read_to_end` on the product path. Default mode is **`auto`** (image magic →
+image; high NUL density → hex; else text). Encoding is BOM-aware UTF-8 or
+lossy UTF-8 (reported). Image mode reports format + dimensions (PNG/JPEG
+minimum); small files may include preview bytes, larger files stay
+metadata-only. Best-effort syntax spans on common text extensions are
+window-local only.
+
+Default keymap: **`F3` → `view.open`** (distinct from `Ctrl+F3` →
+`view.sort`). Command ids `view.open` / `view.close` / `view.set_mode` /
+`view.goto` are palette-ready. `view.open` with omitted path opens the
+active-pane cursor file; omitted mode → auto. Desktop/TUI viewer UI chrome
+remains deferred post-MVP (Ctrl+Q quick view is shipped at CLI/core — see
+§ Quick view).
+
+**CLI one-shot** (opens a workspace, runs `view.open`, prints a bounded
+window; `--offset` / `--len` as on `ls`):
+
+```bash
+helm-cli view /path/to/notes.txt --mode text --len 20
+helm-cli view /path/to/bin.dat --mode hex --offset 0 --len 4
+helm-cli view /path/to/pic.png --mode image          # → format=png width=… height=…
+helm-cli viewer /path/to/notes.txt --mode auto       # alias
+helm-cli keymap resolve 'F3'                         # → view.open
+```
+
+**Workspace session** (`query view` uses the offset last set by
+`view.goto`, default 0; window length 50):
+
+```bash
+exec view.open {"path":"/abs/or/vpath/notes.txt","mode":"text"}
+# optional: {"mode":"hex"} / {"mode":"image"} / {} for cursor + auto
+query view
+exec view.goto {"offset":10}
+query view
+exec view.set_mode {"mode":"hex"}
+query view
+exec view.close
+```
+
+Product loop: `openspec/changes/archive/2026-08-02-phase-6-viewer/scripts/e2e-viewer.sh`
+(`forge e2e run`). Large-file memory bound is proven in core FakeVfs tests;
+the CLI e2e asserts a bounded first window on a moderately large real file.
+
+Status: **shipped** (ViewerSession + commands + F3 + `helm-cli view` +
+fixture e2e). UI chrome deferred post-MVP.
+
+### Quick view (Phase 6 slice 6c — CLI/core)
+
+Total Commander–style **quick view**: when enabled, the inactive pane is an
+overlay preview of the file under the active cursor. Both pane **listings
+stay intact** underneath — toggle off restores normal inactive-pane
+presentation without remounting or destroying listing sessions. Preview
+uses a dedicated `ViewerSession` independent of F3 (`view.open` /
+`view.close`).
+
+Default keymap: **`Ctrl+Q` → `view.quick_toggle`**. While enabled, cursor
+moves on the active pane **live-sync** the preview to the new path
+(directories keep quick view on but clear the file preview). Command id
+`view.quick_toggle` is palette-ready; desktop/TUI inactive-pane chrome
+remains deferred post-MVP.
+
+**Workspace session:**
+
+```bash
+helm-cli keymap resolve 'Ctrl+Q'   # → view.quick_toggle
+
+exec cursor.to {"index":0}
+exec view.quick_toggle
+query quick-view
+exec cursor.down
+query quick-view                   # preview tracks the new cursor file
+exec view.quick_toggle             # off — listings still queryable
+query window left
+query window right
+```
+
+Product loop (until archive):
+`openspec/changes/archive/2026-08-02-phase-6-quick-view/scripts/e2e-quick-view.sh`
+(`forge e2e run`).
+
+Status: **shipped** (quick-view overlay + Ctrl+Q + `query quick-view` +
+fixture e2e). UI chrome deferred post-MVP.
+
+### External editor (Phase 6 slice 6d — CLI/core)
+
+Total Commander–style **F4 edit**: open the file under the cursor (or an
+explicit path) in the user's configured **external** editor. There is no
+internal editor in MVP — Helm resolves a program from the environment and
+spawns it against a local OS path, then returns (does not wait for the
+editor to exit).
+
+Editor resolution: **`VISUAL`**, then **`EDITOR`** (first non-empty wins).
+Neither set → typed `EditorNotConfigured` with a hint to set one. Paths must
+map through `VfsProvider::to_os_path` (LocalProvider). Remotes, archives, and
+other non-OS providers are refused with an action hint to use a local path or
+copy the file out first; directories are refused (`IsADirectory`).
+
+Default keymap: **`F4` → `file.edit`**. **`Shift+F4` stays create-only**
+(`file.create` — empty file, no editor launch). Command id `file.edit` is
+palette-ready; desktop/TUI chrome that forwards F4 remains the same core
+path as `helm-cli`.
+
+**CLI one-shot** (opens a workspace on the parent, runs `file.edit`; exits
+zero once the editor process is started):
+
+```bash
+export VISUAL=code        # preferred; else EDITOR
+# or: export EDITOR=nvim
+helm-cli edit /path/to/notes.txt
+helm-cli keymap resolve 'F4'              # → file.edit
+helm-cli keymap resolve 'Shift+F4'        # → file.create (still create-only)
+```
+
+**Workspace session:**
+
+```bash
+exec file.edit {"path":"/abs/or/vpath/notes.txt"}
+# or {} / omit path → active-pane cursor file
+```
+
+Product loop (until archive):
+`openspec/changes/archive/2026-08-02-phase-6-external-editor/scripts/e2e-external-editor.sh`
+(`forge e2e run`).
+
+Status: **shipped** (EditorLauncher + `file.edit` + F4 + `helm-cli edit` +
+fixture e2e). No internal editor; structured editor config deferred to Phase 7.
+
+### Directory sizes + open terminal (Phase 6 slice 6f — CLI/core)
+
+**Space / `select.toggle_size`:** toggles selection like Insert, and when the
+cursor is on a **directory**, starts an asynchronous size walk. The size lands
+in the listing cache and shows up on the next `query window` (or UI refresh).
+Navigating away cancels an in-flight walk so a slow tree cannot hostage the pane.
+
+**F9 / `shell.open_terminal`:** opens a **platform terminal** whose working
+directory is the active pane path. Resolution: **`HELM_TERMINAL`** when set,
+else a platform default (e.g. `x-terminal-emulator` on Linux). Paths must map
+through `to_os_path` — remotes/archives are refused with an action hint.
+CI/product-loop sets `HELM_TERMINAL` to a stub that records cwd.
+
+```bash
+export HELM_TERMINAL=/path/to/stub-or-terminal
+helm-cli terminal /some/local/dir
+helm-cli keymap resolve 'F9'              # → shell.open_terminal
+# workspace:
+#   exec select.toggle_size
+#   query window left
+#   exec shell.open_terminal
+```
+
+Product loop:
+`openspec/changes/archive/2026-08-02-phase-6-dir-sizes-terminal/scripts/e2e-dir-sizes-terminal.sh`
+(`forge e2e run`).
+
+Status: **shipped** (TerminalLauncher + F9 + Space dir-size + CLI e2e).
+
+### Multi-rename (Phase 6 slice 6e — CLI/core)
+
+Total Commander–style **batch rename** on the **chosen paths** (selection, or
+the cursor entry when nothing is selected): literal search/replace on each
+basename, optional `[C]` counter in the replace template, optional case
+transform, and a live preview before apply. Apply validates the preview
+(no collision or invalid rows), submits **one** `MultiRename` op-queue job,
+and arms a **single-slot** undo; undo submits the reverse job once the apply
+job completed cleanly.
+
+Default keymap: **`Ctrl+M` → `file.multi_rename.preview`**. Command ids
+`file.multi_rename.preview` / `file.multi_rename.apply` /
+`file.multi_rename.undo` are palette-ready; desktop/TUI rename dialog chrome
+remains deferred post-MVP.
+
+**Rules JSON** (preview and apply share the same shape):
+
+```json
+{
+  "search": ".txt",
+  "replace": "-[C].txt",
+  "counter_start": 1,
+  "counter_step": 1,
+  "counter_width": 1,
+  "case": "none"
+}
+```
+
+`case` is `none` | `upper` | `lower` | `title`. Preview stores rows on the
+workspace (observable after apply via the one-shot CLI stdout); it does not
+write. Apply refuses with a typed error if any row is Collision or Invalid.
+
+**CLI one-shot** (opens a mini workspace on the shared parent, selects each
+named path, applies rules, waits for the job, prints each destination
+basename):
+
+```bash
+helm-cli multi-rename \
+  --search=.txt \
+  --replace=-[C].txt \
+  --counter-start=1 \
+  --counter-step=1 \
+  --counter-width=1 \
+  --case=none \
+  /path/to/dir/alpha.txt /path/to/dir/beta.txt
+helm-cli keymap resolve 'Ctrl+M'   # → file.multi_rename.preview
+```
+
+Paths must exist and share one parent directory. Flags default to empty
+search/replace and counter start/step/width `1`; `--case` defaults to `none`.
+
+**Workspace session:**
+
+```bash
+exec select.pattern {"pattern":"*.txt"}
+exec file.multi_rename.preview {"search":".txt","replace":"-[C].txt","counter_start":1,"counter_width":1}
+exec file.multi_rename.apply {"search":".txt","replace":"-[C].txt","counter_start":1,"counter_width":1}
+exec file.multi_rename.undo
+```
+
+Product loop:
+`openspec/changes/archive/2026-08-02-phase-6-multi-rename/scripts/e2e-multi-rename.sh`
+(`forge e2e run`).
+
+Status: **shipped** (preview module + MultiRename job + commands + Ctrl+M +
+`helm-cli multi-rename` + undo slot + fixture e2e). UI chrome deferred
+post-MVP.
+
+### SFTP remotes (Phase 5 Tier 2 browse + transfer + reconnect + credentials)
+
+In-app SFTP connections are **Locations** with `kind=remote` (mount roots under
+`/remote/sftp/{host}/{port}/{user}…`). Product path against a fixture (no internet):
+
+1. Start the embedded server: `helm-cli sftp-fixture` prints
+   `SFTP_FIXTURE host=… port=… user=… password=… marker=remote-marker.txt` and
+   blocks until killed.
+2. Export `HELM_SFTP_HOST` / `HELM_SFTP_PORT` / `HELM_SFTP_USER` /
+   `HELM_SFTP_PASSWORD` / `HELM_SFTP_REMOTE_ROOT` (or pass `--sftp-*` flags) —
+   see `apps/helm-cli/.env.example`. For the fixture only, also set
+   `HELM_SFTP_INSECURE_ACCEPT_ANY_HOST_KEY=true` (ephemeral host keys).
+   Production connect verifies an OpenSSH-format known_hosts file; use
+   `--sftp-accept-new-host-key` / `accept_new_host_key` to record an unknown
+   key (changed keys still refuse with a typed mismatch). Passwords may be
+   stored with `--sftp-store-password` after a successful connect; omit the
+   password later to resolve from the OS keychain (Helm never writes secrets
+   to its own config files).
+3. In one `workspace` session:
+   - `exec locations.connect` (JSON optional when env/flags fill host/user/password)
+   - `query locations` — expect `kind=remote`
+   - `exec locations.open {"id":"loc:sftp:…","pane":"left"}`
+   - `query window left` — remote marker file names appear in the listing
+
+**Local↔SFTP copy:** keep one pane on the local `--root` and open the remote
+Location on the other (`locations.open` with `"pane":"right"`). Select (or
+cursor) a file on the active pane, then `exec file.copy` — same as any dual-pane
+F5; the session settles the op-queue job before the next directive. Switch +
+`nav.refresh` + `query window` to assert the other side. Product loop:
+`openspec/changes/phase-5-sftp-transfer/scripts/e2e-sftp-transfer.sh`.
+
+**Reconnect / mid-transfer resume:** a disconnect mid-`file.copy` survives via
+reconnect-with-backoff and offset resume (dest bytes must match source). On
+Unix, `helm-cli sftp-fixture` accepts **SIGUSR1** to force-disconnect accepted
+clients without stopping the accept loop (`SFTP_FIXTURE_DISCONNECT` on stdout) —
+used by the reconnect product loop:
+`openspec/changes/phase-5-remote-reconnect/scripts/e2e-sftp-reconnect.sh`.
+
+Watch remains a follow-up; keychain + host-key TOFU/accept-new are shipped.
+
+Status: **shipped** (provider + connect/open + write/transfer + reconnect/resume via op queue + fixture e2e).
+
+### Listing budgets / slow mounts (Phase 5 Tier 1)
+
+Hung or dead OS network mounts must not freeze navigation. Core applies listing
+deadline policy on every `ListingSession` (defaults: slow ≈ 50 ms, first batch ≈
+200 ms, hard abort longer), measured on an injected clock:
+
+- `ListingSession::open` returns promptly — `provider.list` runs on a worker.
+- `Query::ListWindow` / `WindowResult` expose `enumeration_phase` (`Streaming` |
+  `Slow` | `Complete` | `Failed`) and optional `listing_error` (e.g.
+  `ListingTimeout`) so a remote frontend can show a spinner or error without
+  blocking on I/O. Prefer `enumeration_phase` over `complete` alone: a timeout
+  also sets `complete = true`.
+- `query_window` stays non-blocking while list hangs.
+- Product loop: `helm-cli workspace --hang-list <name>` (FakeVfs hang fixture)
+  then `query listing-status <pane>` — greppable `enumeration_phase` /
+  `listing_error` without a real NAS.
+
+Status: **shipped** (session deadlines + API observability + hung-list e2e).
 
 ### Try it
 
@@ -314,12 +856,50 @@ printf 'exec palette.open\n'    | ./target/release/helm-cli workspace --root /tm
 
 ### Entering an archive
 
-`nav.enter` / `Ctrl+PgDn` also opens allowlisted archives (`.zip`, `.tar`, `.tar.gz`, `.tgz`)
-when the cursor is on the archive file: core sniffs magic bytes, mounts a zip/tar provider at
-that path, and navigates into the archive root. Members list and copy like ordinary directory
-entries. `nav.parent` from the archive root returns to the parent directory and unmounts the
-archive when no other tab still uses that mount. Wrong magic fails with a typed error and leaves
-no mount behind. (Pack/`Alt+F5`, 7z, and rar are not in this slice.)
+`nav.enter` / `Ctrl+PgDn` also opens allowlisted archives (`.zip`, `.tar`, `.tar.gz`,
+`.tgz`, `.7z`, and optionally `.rar`) when the cursor is on the archive file: core sniffs
+magic bytes, mounts a format provider at that path, and navigates into the archive root.
+Members list and copy like ordinary directory entries. Zip/tar are read-write
+(rewrite-on-commit); 7z is read-only. `nav.parent` from the archive root returns to the
+parent directory and unmounts the archive when no other tab still uses that mount. Wrong
+magic fails with a typed error and leaves no mount behind.
+
+**Rar / R5 (`unrar` feature).** RARLab's UnRAR library is freeware (not FOSS). Helm keeps it
+behind a default-off Cargo feature so default and CI builds never link it:
+
+```bash
+# Library / tests only
+cargo build -p helm-vfs --features unrar
+cargo test  -p helm-vfs --features unrar
+
+# Product path (enter `.rar` via workspace / helm-cli)
+cargo build -p helm-cli --features unrar
+```
+
+Without the feature, `.rar` is not allowlisted: Enter does not mount, and sniff returns a
+typed refusal. With it enabled, rar mounts are read-only (list/read; mutations
+`Unsupported`), same shape as 7z.
+
+### Packing with Alt+F5
+
+`file.pack` / `Alt+F5` builds a **new** archive from the chosen paths (selection, or the
+cursor entry when nothing is selected) into the **other** pane's directory. The destination
+filename is a `{"name":"…"}` argument; its extension selects the format among `.zip`,
+`.tar`, `.tar.gz`, and `.tgz`. Unsupported extensions (including `.7z` / `.rar`) fail before
+any work. Sources stay where they were — pack does not delete them. An existing destination
+honours the job conflict policy (keystrokes use `ask`).
+
+```bash
+mkdir -p /tmp/helm-pack-demo/inbox /tmp/helm-pack-demo/outbox
+printf 'aaa' > /tmp/helm-pack-demo/inbox/alpha.txt
+printf 'b'   > /tmp/helm-pack-demo/inbox/beta.txt
+printf 'cc'  > /tmp/helm-pack-demo/inbox/gamma.log
+
+# left -> outbox, right -> inbox (active); select the .txt files; Alt+F5 → bundle.zip in outbox.
+printf 'exec cursor.to {"index":1}\nexec nav.enter\nexec panel.switch\nexec cursor.to {"index":0}\nexec nav.enter\nexec select.pattern {"pattern":"*.txt"}\nexec file.pack {"name":"bundle.zip"}\n' \
+  | ./target/release/helm-cli workspace --root /tmp/helm-pack-demo
+# outbox now holds bundle.zip with members alpha.txt and beta.txt
+```
 
 ### Pressing F5 from a shell
 
@@ -362,15 +942,17 @@ printf 'exec file.copy\n' | ./target/release/helm-cli workspace --root /tmp/helm
 
 ## 4. Every command available today
 
-38 commands. `helm-cli commands list` prints this live; the bindings come from the shipped
+64 commands. `helm-cli commands list` prints this live; the bindings come from the shipped
 Total Commander keymap and are snapshot-guarded in CI (ADR-0009).
 
 | Command | Binding(s) | Notes |
 | --- | --- | --- |
 | `panel.switch` | `Tab` | Switch active pane |
 | `panel.swap` | `Ctrl+U` | Swap the two panes |
-| `panel.drive_menu` | `Alt+F1` `Alt+F2` | **Not wired** — needs a frontend menu |
-| `nav.enter` | `Enter` `Ctrl+PgDn` | Enter the directory under the cursor, or mount+enter an allowlisted archive (`.zip` / `.tar` / `.tar.gz` / `.tgz`) after magic sniff |
+| `panel.drive_menu` | `Alt+F1` `Alt+F2` | **Not wired** — frontend menu placeholder; product path is `locations.list` + `locations.open` |
+| `locations.list` | — | Refresh/list OS Locations (optional `{"refresh":true}`); CLI surfaces results via `query locations` |
+| `locations.open` | — | `{"id":"loc:…","pane":"left"\|"right"}` — navigate pane to that Location root |
+| `nav.enter` | `Enter` `Ctrl+PgDn` | Enter the directory under the cursor, or mount+enter an allowlisted archive (`.zip` / `.tar` / `.tar.gz` / `.tgz` / `.7z`; `.rar` only with `--features unrar`) after magic sniff |
 | `nav.parent` | `Backspace` `Ctrl+PgUp` | Parent directory; leaving an unused archive mount root unmounts it |
 | `nav.root` | `Ctrl+\` | Mount root |
 | `nav.refresh` | `Ctrl+R` | Re-read the directory |
@@ -386,33 +968,55 @@ Total Commander keymap and are snapshot-guarded in CI (ADR-0009).
 | `tab.new` / `tab.close` | `Ctrl+T` / `Ctrl+W` | Closing the last tab in a column is refused |
 | `tab.next` / `tab.prev` | `Ctrl+Tab` / `Ctrl+Shift+Tab` | Wraps |
 | `select.toggle` | `Insert` | Toggle, then advance |
-| `select.toggle_size` | `Space` | Toggle; on a directory also computes its size |
+| `select.toggle_size` | `Space` | Toggle; on a directory also computes its size (async; cached on the listing; cancel on navigate) |
 | `select.pattern` / `_deselect` | `Num +` / `Num -` | `{"pattern":"*.txt"}` |
 | `select.invert` | `Num *` | |
 | `select.all` | `Ctrl+A` | |
-| `file.copy` / `file.move` | `F5` / `F6` | Submit the chosen paths to the other pane, as a job |
+| `shell.open_terminal` | `F9` | Open a platform terminal with cwd = active pane path (local OS only); override with `HELM_TERMINAL` || `file.copy` / `file.move` | `F5` / `F6` | Submit the chosen paths to the other pane, as a job |
+| `file.pack` | `Alt+F5` | `{"name":"…"}`; pack chosen paths into a new archive in the other pane (`.zip` / `.tar` / `.tar.gz` / `.tgz`) |
 | `file.rename` | `Shift+F6` | `{"name":"…"}`; renames the cursor entry in place |
 | `file.mkdir` | `F7` | `{"name":"…"}` |
 | `file.create` | `Shift+F4` | `{"name":"…"}`; empty file in the active pane (create-only; no editor) |
+| `file.edit` | `F4` | `{"path":"…"}?`; open local OS path in `VISUAL`/`EDITOR` (cursor file if path omitted); remotes/archives refused |
+| `file.multi_rename.preview` | `Ctrl+M` | `{"search":"…","replace":"…","counter_start":N,"counter_step":N,"counter_width":N,"case":"none\|upper\|lower\|title"}` — live preview on chosen paths; no writes |
+| `file.multi_rename.apply` | — | Same rules as preview; one MultiRename job; arms single-slot undo |
+| `file.multi_rename.undo` | — | Reverse the last successful apply (one queued job) |
 | `file.trash` | `F8` / `Delete` | Move chosen paths to the OS trash (recoverable) |
 | `file.delete_permanent` | `Shift+Delete` | Recursive and unrecoverable, which is why the id says so |
 | `hotlist.add` / `hotlist.go` | — / `Ctrl+D` | In-memory only; not persisted yet |
 | `palette.open` | `Ctrl+P` | **Not wired** — needs a frontend overlay |
+| `find.start` | `Alt+F7` | `{"name":"…","content":"…"?,"root":"…"?}` — recursive find; results via `query find` |
+| `find.cancel` | — | Cancel the active find session |
+| `find.jump` | — | `{"index":N}?` — open hit parent in active pane and place cursor |
+| `find.feed_to_listbox` | — | Select same-directory hits in the active pane (MVP) |
+| `view.open` | `F3` | `{"path":"…"?,"mode":"text\|hex\|image\|auto"?}` — open viewer (cursor file if path omitted); results via `query view` |
+| `view.close` | — | Drop the active viewer session |
+| `view.set_mode` | — | `{"mode":"text\|hex\|image\|auto"}` — switch mode on the open session |
+| `view.goto` | — | `{"offset":N}` — scripting window offset (text line or hex row index) |
+| `view.quick_toggle` | `Ctrl+Q` | Toggle quick-view overlay (inactive-pane preview of active cursor); results via `query quick-view` |
+| `connections.list` / `.save` / `.delete` / `.connect` | — | Saved SFTP remotes (ADR-0040); see § Saved connections |
 
 **Three commands deliberately fail closed** (`panel.drive_menu`, `nav.history_list`,
 `palette.open`). Each surfaces a menu or overlay that only a frontend can draw, so there is no
 core-side action to perform. They are registered so a frontend can *discover* them; inventing
-handlers that returned success would be worse than leaving them honest.
+handlers that returned success would be worse than leaving them honest. For drive selection,
+use **`locations.list` + `locations.open`** (Phase 5 Tier 1) instead of waiting on
+`panel.drive_menu`.
 
-**The `file.*` commands are registered, bound and wired** (trash in Phase 3C; create in Phase 3D),
-and they do not all read the same thing. `file.copy` and `file.move` act on the *chosen paths* —
-everything selected, or the entry under the cursor when nothing is — and take the **other** pane's
-directory as the destination. `file.trash` and `file.delete_permanent` take the same chosen paths
-and have no destination at all. `file.rename`, `file.mkdir` and `file.create` take a
-`{"name":"…"}` argument and act in the **active** pane: `rename` moves the entry under the cursor
-to that name beside itself, ignoring the selection entirely, and `mkdir` / `create` read neither
-cursor nor selection. So `Shift+F6` renames in place; it does not rename into the other pane,
-which would be a move. `Shift+F4` creates an empty file only — opening an editor remains deferred.
+**The `file.*` commands are registered, bound and wired** (trash in Phase 3C; create in Phase 3D;
+pack in Phase 4), and they do not all read the same thing. `file.copy` and `file.move` act on
+the *chosen paths* — everything selected, or the entry under the cursor when nothing is — and
+take the **other** pane's directory as the destination. `file.pack` uses the same chosen-path
+rule and other-pane destination, but the archive filename comes from a `{"name":"…"}` argument
+(extension selects `.zip` / `.tar` / `.tar.gz` / `.tgz`). `file.trash` and `file.delete_permanent`
+take the same chosen paths and have no destination at all. `file.multi_rename.preview` and
+`file.multi_rename.apply` also act on the chosen paths (rules in the JSON argument).
+`file.rename`, `file.mkdir` and
+`file.create` take a `{"name":"…"}` argument and act in the **active** pane: `rename` moves the
+entry under the cursor to that name beside itself, ignoring the selection entirely, and
+`mkdir` / `create` read neither cursor nor selection. So `Shift+F6` renames in place; it does
+not rename into the other pane, which would be a move. `Shift+F4` creates an empty file only —
+it does not launch an editor (`F4` / `file.edit` is the edit path).
 
 A copy, move, trash or delete dispatched with nothing chosen is refused rather than treated as
 "everything in this directory" — a `copy` that read an empty selection as "the whole directory"
@@ -568,7 +1172,10 @@ cargo run --release -p helm-tui -- /some/directory   # defaults to the working d
 
 ### What does not
 
-- Command palette, hotlist, history UI, internal viewer — deferred to post-MVP TUI v1
+- Command palette, hotlist, history UI, internal viewer / quick-view chrome —
+  deferred to post-MVP TUI v1 (viewer engine + `helm-cli view` / F3,
+  Ctrl+Q / `view.quick_toggle`, and F4 / `file.edit` are shipped at
+  CLI/core; see § Internal viewer, § Quick view, and § External editor)
 - No progress strip or job panel yet (conflicts surface via the banner only)
 
 Browse-only when the queue journal cannot open: navigation stays up, status reports writes

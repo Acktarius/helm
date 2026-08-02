@@ -138,6 +138,34 @@ mod tests {
     }
 
     #[test]
+    fn view_open_args_accept_null_and_empty_object() {
+        let from_null: ViewOpenArgs =
+            serde_json::from_value(serde_json::Value::Null).expect("null");
+        assert_eq!(from_null, ViewOpenArgs::default());
+        let from_obj: ViewOpenArgs =
+            serde_json::from_value(serde_json::json!({})).expect("empty object");
+        assert_eq!(from_obj, ViewOpenArgs::default());
+        let with_path: ViewOpenArgs =
+            serde_json::from_value(serde_json::json!({ "path": "/a.txt", "mode": "hex" }))
+                .expect("full");
+        assert_eq!(with_path.path.as_deref(), Some("/a.txt"));
+        assert_eq!(with_path.mode, Some(ViewModeArg::Hex));
+    }
+
+    #[test]
+    fn file_edit_args_accept_null_and_empty_object() {
+        let from_null: FileEditArgs =
+            serde_json::from_value(serde_json::Value::Null).expect("null");
+        assert_eq!(from_null, FileEditArgs::default());
+        let from_obj: FileEditArgs =
+            serde_json::from_value(serde_json::json!({})).expect("empty object");
+        assert_eq!(from_obj, FileEditArgs::default());
+        let with_path: FileEditArgs =
+            serde_json::from_value(serde_json::json!({ "path": "/notes.txt" })).expect("path");
+        assert_eq!(with_path.path.as_deref(), Some("/notes.txt"));
+    }
+
+    #[test]
     fn pattern_args_round_trips_through_json() {
         let args = PatternArgs {
             pattern: "*.rs".into(),
@@ -263,6 +291,30 @@ mod tests {
             "null must not deserialize into JobIdArgs"
         );
     }
+
+    #[test]
+    fn locations_connect_args_debug_redacts_password() {
+        let args = LocationsConnectArgs {
+            host: "127.0.0.1".into(),
+            port: 22,
+            username: "helm".into(),
+            password: "super-secret".into(),
+            remote_root: "/".into(),
+            insecure_accept_any_host_key: false,
+            accept_new_host_key: false,
+            store_password: false,
+            known_hosts_path: None,
+        };
+        let rendered = format!("{args:?}");
+        assert!(
+            rendered.contains("<redacted>"),
+            "Debug must mark password redacted, got {rendered}"
+        );
+        assert!(
+            !rendered.contains("super-secret"),
+            "Debug must not leak password, got {rendered}"
+        );
+    }
 }
 
 /// A single name — the new name for a rename, or the name of a directory to
@@ -287,4 +339,373 @@ pub struct NameArgs {
 pub struct JobIdArgs {
     /// The job to act on.
     pub job: helm_api::JobId,
+}
+
+/// Optional refresh flag for `locations.list`.
+///
+/// Omitted / false reuses the drive cache; `true` re-probes before listing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LocationsListArgs {
+    /// When true, force a fresh platform probe before listing.
+    #[serde(default)]
+    pub refresh: bool,
+}
+
+/// Target location + pane for `locations.open`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LocationsOpenArgs {
+    /// Stable location id from `locations.list`.
+    pub id: String,
+    /// Pane whose active tab should navigate to the location root.
+    pub pane: PaneSide,
+}
+
+/// SFTP connection parameters for `locations.connect`.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LocationsConnectArgs {
+    /// Hostname or IP.
+    pub host: String,
+    /// TCP port (defaults to 22).
+    #[serde(default = "default_sftp_port")]
+    pub port: u16,
+    /// SSH username.
+    pub username: String,
+    /// Password for this capability slice (key auth is a follow-up).
+    ///
+    /// Empty / omitted → resolve from the OS keychain (`helm.sftp` /
+    /// `user@host:port`). Explicit values (including CLI/env fixtures) win.
+    #[serde(default)]
+    pub password: String,
+    /// Absolute remote start path (defaults to `/`).
+    #[serde(default = "default_remote_root")]
+    pub remote_root: String,
+    /// Accept any server host key (fixture / e2e only; default false).
+    #[serde(default)]
+    pub insecure_accept_any_host_key: bool,
+    /// Learn an unknown host key into known_hosts (OpenSSH accept-new).
+    #[serde(default)]
+    pub accept_new_host_key: bool,
+    /// After successful auth, store the password in the OS keychain.
+    #[serde(default)]
+    pub store_password: bool,
+    /// OpenSSH-format known_hosts path. Omitted → `~/.ssh/known_hosts`.
+    #[serde(default)]
+    pub known_hosts_path: Option<String>,
+}
+
+impl std::fmt::Debug for LocationsConnectArgs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LocationsConnectArgs")
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("username", &self.username)
+            .field("password", &"<redacted>")
+            .field("remote_root", &self.remote_root)
+            .field(
+                "insecure_accept_any_host_key",
+                &self.insecure_accept_any_host_key,
+            )
+            .field("accept_new_host_key", &self.accept_new_host_key)
+            .field("store_password", &self.store_password)
+            .field("known_hosts_path", &self.known_hosts_path)
+            .finish()
+    }
+}
+
+fn default_sftp_port() -> u16 {
+    22
+}
+
+fn default_remote_root() -> String {
+    "/".to_owned()
+}
+
+/// Location id for `locations.disconnect`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LocationsDisconnectArgs {
+    /// Stable location id from `locations.list` / `locations.connect`.
+    pub id: String,
+}
+
+/// Optional timeout for `locations.discover`.
+///
+/// Omitted → default one-shot browse timeout of 2000 ms.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LocationsDiscoverArgs {
+    /// Browse timeout in milliseconds (default 2000).
+    #[serde(default = "default_discover_timeout_ms")]
+    pub timeout_ms: u64,
+}
+
+fn default_discover_timeout_ms() -> u64 {
+    2000
+}
+
+fn default_connection_kind() -> String {
+    "sftp".to_owned()
+}
+
+/// Persist a saved remote connection (`connections.save`). No password field —
+/// credentials stay in the OS keychain.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ConnectionsSaveArgs {
+    /// Unique nickname within the store.
+    pub nickname: String,
+    /// Hostname or IP.
+    pub host: String,
+    /// SSH username.
+    pub username: String,
+    /// TCP port (defaults to 22).
+    #[serde(default = "default_sftp_port")]
+    pub port: u16,
+    /// Connection kind wire form (MVP: `"sftp"`).
+    #[serde(default = "default_connection_kind")]
+    pub kind: String,
+    /// Optional remote start path after connect.
+    #[serde(default)]
+    pub remote_root: Option<String>,
+    /// When true, workspace open may attempt a best-effort reconnect.
+    #[serde(default)]
+    pub auto_reconnect: bool,
+}
+
+/// Nickname for `connections.delete`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ConnectionsDeleteArgs {
+    /// Saved connection nickname to remove.
+    pub nickname: String,
+}
+
+/// Connect by saved nickname (`connections.connect`). Password is never an
+/// argument — the workspace keychain resolves it (empty password path).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ConnectionsConnectArgs {
+    /// Saved connection nickname.
+    pub nickname: String,
+    /// Accept any server host key (fixture / e2e only; default false).
+    #[serde(default)]
+    pub insecure_accept_any_host_key: bool,
+    /// Learn an unknown host key into known_hosts (OpenSSH accept-new).
+    #[serde(default)]
+    pub accept_new_host_key: bool,
+    /// OpenSSH-format known_hosts path. Omitted → `~/.ssh/known_hosts`.
+    #[serde(default)]
+    pub known_hosts_path: Option<String>,
+}
+
+/// Start a recursive find (`find.start`).
+///
+/// `name` is the quick-filter name pattern (empty + `content` = scan all
+/// regular files). `root` defaults to the active pane path when omitted.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FindStartArgs {
+    /// Name pattern (substring or `*`/`?` glob), same as panel quick filter.
+    pub name: String,
+    /// Optional UTF-8 content substring. Empty / omitted disables content search.
+    #[serde(default)]
+    pub content: Option<String>,
+    /// Optional walk root as a display path. Omitted → active pane path.
+    #[serde(default)]
+    pub root: Option<String>,
+}
+
+/// Jump from a find hit into the active pane (`find.jump`).
+///
+/// Omitted `index` uses the workspace find-results cursor (defaults to 0
+/// when a session starts).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FindJumpArgs {
+    /// Hit index in the find results window. Omitted → results cursor.
+    #[serde(default)]
+    pub index: Option<u64>,
+}
+
+/// Viewer display mode for `view.open` / `view.set_mode` (wire string).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum ViewModeArg {
+    Text,
+    Hex,
+    Image,
+    Auto,
+}
+
+/// Open the internal viewer (`view.open`).
+///
+/// `path` omitted → active pane cursor file. `mode` omitted → Auto.
+///
+/// Deserializes from JSON `null` as well as `{}` so the F3 keymap chord
+/// (no fixed args) can dispatch without a dialog.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, JsonSchema)]
+pub struct ViewOpenArgs {
+    /// Optional file path (display form). Omitted → cursor entry.
+    #[serde(default)]
+    pub path: Option<String>,
+    /// Optional mode override. Omitted → Auto.
+    #[serde(default)]
+    pub mode: Option<ViewModeArg>,
+}
+
+impl<'de> Deserialize<'de> for ViewOpenArgs {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct Raw {
+            #[serde(default)]
+            path: Option<String>,
+            #[serde(default)]
+            mode: Option<ViewModeArg>,
+        }
+        let raw = Option::<Raw>::deserialize(deserializer)?;
+        Ok(match raw {
+            None => Self::default(),
+            Some(r) => Self {
+                path: r.path,
+                mode: r.mode,
+            },
+        })
+    }
+}
+
+/// Open the external editor (`file.edit`).
+///
+/// `path` omitted or empty → active pane cursor file.
+///
+/// Deserializes from JSON `null` as well as `{}` so the F4 keymap chord
+/// (no fixed args) can dispatch without a dialog.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, JsonSchema)]
+pub struct FileEditArgs {
+    /// Optional file path (display form). Omitted/empty → cursor entry.
+    #[serde(default)]
+    pub path: Option<String>,
+}
+
+impl<'de> Deserialize<'de> for FileEditArgs {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct Raw {
+            #[serde(default)]
+            path: Option<String>,
+        }
+        let raw = Option::<Raw>::deserialize(deserializer)?;
+        Ok(match raw {
+            None => Self::default(),
+            Some(r) => Self { path: r.path },
+        })
+    }
+}
+
+/// Switch viewer mode on an open session (`view.set_mode`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ViewSetModeArgs {
+    /// Target mode (`text` / `hex` / `image` / `auto`).
+    pub mode: ViewModeArg,
+}
+
+/// Set the scripting window offset (`view.goto`).
+///
+/// Offset is a text line index or hex row index, depending on mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ViewGotoArgs {
+    /// Window start offset (0-based).
+    pub offset: u64,
+}
+
+/// Case transform for multi-rename rules (`none` / `upper` / `lower` / `title`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum CaseArg {
+    #[default]
+    None,
+    Upper,
+    Lower,
+    Title,
+}
+
+/// Rules for `file.multi_rename.preview` / `file.multi_rename.apply`.
+///
+/// Deserializes from JSON `null` as well as `{}` so the Ctrl+M keymap chord
+/// (no fixed args) can dispatch preview without a dialog.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct MultiRenameArgs {
+    /// Literal substring to find in each basename.
+    #[serde(default)]
+    pub search: String,
+    /// Replacement template; may contain `[C]` for the counter.
+    #[serde(default)]
+    pub replace: String,
+    /// Counter start value (default 1).
+    #[serde(default = "default_counter_start")]
+    pub counter_start: u64,
+    /// Counter step per row (default 1).
+    #[serde(default = "default_counter_step")]
+    pub counter_step: u64,
+    /// Zero-pad width for `[C]` (default 1).
+    #[serde(default = "default_counter_width")]
+    pub counter_width: usize,
+    /// Case transform applied after search/replace + counter.
+    #[serde(default)]
+    pub case: CaseArg,
+}
+
+impl Default for MultiRenameArgs {
+    fn default() -> Self {
+        Self {
+            search: String::new(),
+            replace: String::new(),
+            counter_start: default_counter_start(),
+            counter_step: default_counter_step(),
+            counter_width: default_counter_width(),
+            case: CaseArg::None,
+        }
+    }
+}
+
+fn default_counter_start() -> u64 {
+    1
+}
+
+fn default_counter_step() -> u64 {
+    1
+}
+
+fn default_counter_width() -> usize {
+    1
+}
+
+impl<'de> Deserialize<'de> for MultiRenameArgs {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct Raw {
+            #[serde(default)]
+            search: String,
+            #[serde(default)]
+            replace: String,
+            #[serde(default = "default_counter_start")]
+            counter_start: u64,
+            #[serde(default = "default_counter_step")]
+            counter_step: u64,
+            #[serde(default = "default_counter_width")]
+            counter_width: usize,
+            #[serde(default)]
+            case: CaseArg,
+        }
+        let raw = Option::<Raw>::deserialize(deserializer)?;
+        Ok(match raw {
+            None => Self::default(),
+            Some(r) => Self {
+                search: r.search,
+                replace: r.replace,
+                counter_start: r.counter_start,
+                counter_step: r.counter_step,
+                counter_width: r.counter_width,
+                case: r.case,
+            },
+        })
+    }
 }

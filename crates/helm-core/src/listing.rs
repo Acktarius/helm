@@ -22,10 +22,11 @@
 
 use std::cmp::Ordering;
 
-use helm_api::{Row, WindowResult};
+use helm_api::{EnumerationPhase, Row, WindowResult};
 use helm_vfs::{DirEntry, FileType, ListOptions, Metadata, VPath, VfsName, VfsProvider};
 
 use crate::error::{CoreError, Result};
+use crate::name_filter::NameMatcher;
 
 /// Stable identifier for one entry in a [`ListingTable`].
 ///
@@ -539,6 +540,8 @@ impl ListingTable {
                 generation: 0,
                 cursor_index: None,
                 complete: true,
+                enumeration_phase: EnumerationPhase::Complete,
+                listing_error: None,
             };
             return (result, Vec::new());
         }
@@ -567,6 +570,9 @@ impl ListingTable {
             // query_window` fills this in for a real tab.
             cursor_index: None,
             complete: true,
+            // No session context — nothing left to stream.
+            enumeration_phase: EnumerationPhase::Complete,
+            listing_error: None,
         };
         (result, ids)
     }
@@ -1643,72 +1649,23 @@ fn casefolded_name(columns: &Columns, id: EntryId) -> &str {
 ///
 /// `casefolded_pattern` is casefolded once by the caller. All other
 /// pattern- and buffer-derived state is hoisted out of the per-entry loop by
-/// [`FilterMatcher`], so a pass allocates O(1) times regardless of mode.
+/// [`NameMatcher`], so a pass allocates O(1) times regardless of mode.
 fn filter_ids(
     columns: &Columns,
     source: &[EntryId],
     casefolded_pattern: &str,
     is_glob: bool,
 ) -> Vec<EntryId> {
-    let mut matcher = FilterMatcher::new(casefolded_pattern, is_glob);
+    let mut matcher = NameMatcher::from_casefolded(casefolded_pattern, is_glob);
     source
         .iter()
         .copied()
-        .filter(|&id| matcher.matches(columns, id))
+        .filter(|&id| {
+            #[cfg(test)]
+            note_filter_match();
+            matcher.matches(casefolded_name(columns, id))
+        })
         .collect()
-}
-
-/// One filter pattern, compiled once, matched against many entries.
-///
-/// Exists so nothing pattern-shaped happens per entry. In substring mode a
-/// match is a plain `str::contains` against the cached casefolded column —
-/// no allocation at all, which is what §3's budget note singles out. In glob
-/// mode, matching needs indexed backtracking ([`glob_match`]), so the
-/// pattern is converted to `Vec<char>` ONCE here and each entry's name is
-/// decoded into a REUSED scratch buffer rather than a fresh `Vec<char>` per
-/// entry per pass (group-7 fix round: at 100k entries that was ~100k
-/// allocate/free pairs per filter pass, and one pass per landed batch).
-struct FilterMatcher<'a> {
-    /// The casefolded pattern, for substring mode.
-    casefolded_pattern: &'a str,
-    /// `Some` iff glob mode: the pattern's `char`s, converted once.
-    pattern_chars: Option<Vec<char>>,
-    /// Glob-mode scratch: the current entry's name as `char`s. Cleared, not
-    /// reallocated, per entry — it converges on the longest name's capacity
-    /// after a handful of entries.
-    name_chars: Vec<char>,
-}
-
-impl<'a> FilterMatcher<'a> {
-    fn new(casefolded_pattern: &'a str, is_glob: bool) -> Self {
-        Self {
-            casefolded_pattern,
-            pattern_chars: is_glob.then(|| casefolded_pattern.chars().collect()),
-            name_chars: Vec::new(),
-        }
-    }
-
-    /// Whether `id`'s cached casefolded name matches the pattern.
-    fn matches(&mut self, columns: &Columns, id: EntryId) -> bool {
-        #[cfg(test)]
-        note_filter_match();
-        // Destructured so the scratch buffer can be filled while the
-        // pattern is borrowed — they are disjoint fields.
-        let Self {
-            casefolded_pattern,
-            pattern_chars,
-            name_chars,
-        } = self;
-        let name = casefolded_name(columns, id);
-        match pattern_chars {
-            Some(pattern) => {
-                name_chars.clear();
-                name_chars.extend(name.chars());
-                glob_match(pattern, name_chars)
-            }
-            None => name.contains(*casefolded_pattern),
-        }
-    }
 }
 
 #[cfg(test)]
@@ -1739,50 +1696,6 @@ fn filter_match_calls() -> u64 {
 #[cfg(test)]
 fn reset_filter_match_calls() {
     FILTER_MATCH_CALLS.with(|calls| calls.set(0));
-}
-
-/// Whole-string glob match: `pattern`/`name` are assumed already casefolded
-/// `char`s (case-insensitivity is the caller's responsibility). `*` matches
-/// any run of chars, including empty; `?` matches exactly one char. The
-/// match must cover the ENTIRE `name` (so `"*.txt"` behaves the way a user
-/// typing a filter expects — matching `report.txt` but not
-/// `report.txt.bak` — rather than as an anywhere-substring).
-///
-/// Classic iterative two-pointer star-backtracking algorithm (the textbook
-/// wildcard-matching approach, akin to POSIX `fnmatch`): on a pattern
-/// mismatch, backtrack to the most recent `*` and retry with one more
-/// character of `name` consumed by it. Worst case is O(n·m) — pathological
-/// patterns like `"a*a*a*a*b"` against a long run of `a`s re-scan
-/// repeatedly — which is acceptable for filename-length inputs.
-fn glob_match(pattern: &[char], name: &[char]) -> bool {
-    let (mut pi, mut ni) = (0usize, 0usize);
-    // (pattern index just past the most recent '*', name index it has
-    // consumed up to so far).
-    let mut star: Option<(usize, usize)> = None;
-
-    while ni < name.len() {
-        // `*` is tested BEFORE the literal-equality arm, and the order is
-        // load-bearing: with the arms the other way round, a pattern `*`
-        // meeting a literal `*` in the NAME took the equality branch and
-        // consumed one character each, so the pattern's wildcard silently
-        // degraded to a literal — filter `*` then failed to match a file
-        // named `*a`. There is no escaping syntax, so a `*` in the pattern is
-        // always a wildcard, never a literal.
-        if pi < pattern.len() && pattern[pi] == '*' {
-            star = Some((pi + 1, ni));
-            pi += 1;
-        } else if pi < pattern.len() && (pattern[pi] == '?' || pattern[pi] == name[ni]) {
-            pi += 1;
-            ni += 1;
-        } else if let Some((sp, sn)) = star {
-            pi = sp;
-            ni = sn + 1;
-            star = Some((sp, ni));
-        } else {
-            return false;
-        }
-    }
-    pattern[pi..].iter().all(|&c| c == '*')
 }
 
 /// Casefolded extension: the substring after the last `.` in `name`, unless
@@ -2040,6 +1953,7 @@ pub fn list_window(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::name_filter::glob_match;
     use helm_vfs::{Capabilities, ListingStream, TargetKind};
 
     /// Whether `id` names a directory, read straight from the `flags`
@@ -3725,7 +3639,7 @@ mod tests {
     /// batch.
     ///
     /// This counts per-entry pattern evaluations
-    /// ([`FilterMatcher::matches`]) instead of timing anything, so it is a
+    /// ([`crate::name_filter::NameMatcher::matches`]) instead of timing anything, so it is a
     /// deterministic assertion about ALGORITHMIC work — no wall clock, no
     /// tolerance, nothing for a loaded CI host to make flaky. Restoring
     /// `rederive_filter` in [`ListingTable::merge_into_view`] fails it

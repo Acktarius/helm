@@ -1,0 +1,33 @@
+{
+  "change": "phase-4-archives-pack-7z-rar",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "archive-pack (Pack job + file.pack / Alt+F5)",
+      "library": "helm-ops JobRequest::Pack + helm-vfs pack encode helpers",
+      "runtimeOwner": "operation engine queue + workspace file.pack handler",
+      "writes": "new zip/tar/tar.gz blob at destination via atomic publish",
+      "reads": "source trees via VFS",
+      "uiConsumer": "desktop/TUI Alt+F5 name prompt; helm-cli",
+      "evidence": "ops pack tests; file.pack tests; e2e pack zip"
+    },
+    {
+      "capability": "archive-provider (7z + optional rar read-only)",
+      "library": "SevenZArchiveProvider + RarArchiveProvider (feature unrar)",
+      "runtimeOwner": "nav.enter sniff/mount on shared MountTable",
+      "writes": "N/A (read-only; mutations Unsupported)",
+      "reads": "list/read members",
+      "uiConsumer": "desktop/TUI/CLI via Workspace enter + F5 copy out",
+      "evidence": "provider tests; e2e enter 7z copy-out"
+    },
+    {
+      "capability": "ci-reliability (7z fuzz smoke)",
+      "library": "cargo-fuzz 7z target + corpus",
+      "runtimeOwner": "CI archive fuzz smoke job",
+      "writes": "N/A",
+      "reads": "corpus inputs",
+      "uiConsumer": "N/A",
+      "evidence": "CI job + corpus replay includes 7z"
+    }
+  ]
+}

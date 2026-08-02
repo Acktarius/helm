@@ -54,21 +54,22 @@
 //! whoever's subscribed via [`ListingSession::events`].
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use helm_api::{Row, WindowResult};
+use helm_api::{ApiError, EnumerationPhase as ApiEnumerationPhase, Row, WindowResult};
 use helm_vfs::{
     DirEntry, ListOptions, ListingStream, TryRecvResult, VPath, VfsError, VfsName, VfsProvider,
     WatchEvent, WatchEventKind, WatchStream,
 };
 
-use crate::clock::Clock;
+use crate::clock::{Clock, SystemClock};
 use crate::error::{CoreError, Result};
 use crate::listing::{EntryId, ListingTable, SortDirection, SortKey};
+use crate::listing_deadline::{EnumerationPhase, ListingDeadlinePolicy};
 
 /// Entries pulled from the provider stream per lock acquisition: the worker
 /// fills a local buffer of up to this many entries, then lands the whole
@@ -286,8 +287,10 @@ struct Shared {
     /// pulls (and between entries within a pulled batch) so they can stop
     /// promptly without the dropper waiting on them.
     cancel: AtomicBool,
-    /// Set once the provider stream is exhausted. Never unset.
+    /// Set once enumeration finishes (success or failure). Never unset.
     complete: AtomicBool,
+    /// [`EnumerationPhase`] as `u8` — see [`EnumerationPhase::from_u8`].
+    phase: AtomicU8,
     errors: Mutex<ErrorLog>,
     /// Sender half of the `ListingUpdated` channel (Task 4.6). `Sender` is
     /// `Send + Sync` (unlike `Receiver`), so it's stored bare, not behind a
@@ -338,6 +341,27 @@ impl Shared {
         let total = self.current_total();
         self.emit(total);
     }
+
+    fn phase(&self) -> EnumerationPhase {
+        EnumerationPhase::from_u8(self.phase.load(Ordering::SeqCst))
+    }
+
+    fn set_phase(&self, phase: EnumerationPhase) {
+        self.phase.store(phase as u8, Ordering::SeqCst);
+    }
+
+    /// Mark enumeration failed with `err`, complete the session, and notify.
+    /// Idempotent w.r.t. phase once already [`EnumerationPhase::Failed`].
+    fn fail_enumeration(&self, err: CoreError) {
+        if self.phase() == EnumerationPhase::Failed {
+            return;
+        }
+        lock_or_recover(&self.errors).record(err);
+        self.set_phase(EnumerationPhase::Failed);
+        self.complete.store(true, Ordering::SeqCst);
+        self.cancel.store(true, Ordering::SeqCst);
+        self.bump_and_emit();
+    }
 }
 
 /// A live directory listing being enumerated in the background.
@@ -380,6 +404,7 @@ fn new_shared() -> Arc<Shared> {
         enumeration_epoch: AtomicU64::new(0),
         cancel: AtomicBool::new(false),
         complete: AtomicBool::new(false),
+        phase: AtomicU8::new(EnumerationPhase::Streaming as u8),
         errors: Mutex::new(ErrorLog::default()),
         event_tx,
         event_rx: Mutex::new(Some(event_rx)),
@@ -389,24 +414,47 @@ fn new_shared() -> Arc<Shared> {
 impl ListingSession {
     /// Start enumerating `path` via `provider`.
     ///
-    /// Calls `provider.list(&path, ..)` synchronously, so an immediate error
-    /// (e.g. `NotFound`) is returned here rather than discovered later. Once
-    /// that call succeeds, one worker thread is spawned to pull the returned
-    /// stream into the table in the background; this method returns as soon
-    /// as the thread is spawned, without waiting for any entries to land.
+    /// Returns as soon as the worker is spawned — it does **not** wait for
+    /// `provider.list` or the first stream item. A hung or slow `list` is
+    /// observed as [`EnumerationPhase::Slow`] / [`EnumerationPhase::Failed`]
+    /// on the session (under [`ListingDeadlinePolicy::default`] and
+    /// [`SystemClock`]), never as a blocked `open`. Immediate provider
+    /// errors (e.g. `NotFound`) likewise land asynchronously as
+    /// [`EnumerationPhase::Failed`] with the error in [`Self::first_error`].
     ///
     /// Never starts a watch worker, even if the provider supports watching —
     /// use [`Self::open_with_watch`] for that.
     pub fn open(provider: Arc<dyn VfsProvider + Send + Sync>, path: VPath) -> Result<Self> {
-        let stream = provider
-            .list(&path, ListOptions::default())
-            .map_err(CoreError::from)?;
+        Self::open_with_deadlines(
+            provider,
+            path,
+            Arc::new(SystemClock),
+            ListingDeadlinePolicy::default(),
+        )
+    }
 
+    /// Like [`Self::open`], with an explicit [`Clock`] and
+    /// [`ListingDeadlinePolicy`]. Tests pass a stepped clock and short
+    /// deadlines; production uses [`SystemClock`] +
+    /// [`ListingDeadlinePolicy::default`] (what [`Self::open`] does).
+    pub fn open_with_deadlines(
+        provider: Arc<dyn VfsProvider + Send + Sync>,
+        path: VPath,
+        clock: Arc<dyn Clock>,
+        policy: ListingDeadlinePolicy,
+    ) -> Result<Self> {
         let shared = new_shared();
-
         let worker_shared = Arc::clone(&shared);
-        thread::spawn(move || worker_loop(&worker_shared, stream));
-
+        let worker_path = path.clone();
+        thread::spawn(move || {
+            enumerate_worker(
+                &worker_shared,
+                provider,
+                worker_path,
+                clock.as_ref(),
+                policy,
+            );
+        });
         Ok(Self { shared, path })
     }
 
@@ -419,27 +467,47 @@ impl ListingSession {
     ///
     /// `clock` should be [`crate::SystemClock`] in production and a
     /// deterministic test clock (`helm_testkit::TestClock`) in tests — it's
-    /// the sole source of the debounce window's timing, so tests can step
-    /// it explicitly instead of racing real wall-clock sleeps.
+    /// the sole source of the debounce window's timing **and** of listing
+    /// deadline thresholds, so tests can step it explicitly instead of
+    /// racing real wall-clock sleeps.
     ///
     /// Graceful degradation, not an error: if the provider doesn't support
     /// watching (`capabilities().watch == false`) or `provider.watch(&path)`
     /// itself returns `Err`, no watch worker is spawned and this still
     /// returns `Ok` — the session behaves exactly like [`Self::open`], just
     /// without live patching.
+    ///
+    /// Like [`Self::open`], does not wait on `provider.list`.
     pub fn open_with_watch(
         provider: Arc<dyn VfsProvider + Send + Sync>,
         path: VPath,
         clock: Arc<dyn Clock>,
     ) -> Result<Self> {
-        let stream = provider
-            .list(&path, ListOptions::default())
-            .map_err(CoreError::from)?;
+        Self::open_with_watch_and_deadlines(provider, path, clock, ListingDeadlinePolicy::default())
+    }
 
+    /// [`Self::open_with_watch`] with an explicit [`ListingDeadlinePolicy`].
+    pub fn open_with_watch_and_deadlines(
+        provider: Arc<dyn VfsProvider + Send + Sync>,
+        path: VPath,
+        clock: Arc<dyn Clock>,
+        policy: ListingDeadlinePolicy,
+    ) -> Result<Self> {
         let shared = new_shared();
 
         let worker_shared = Arc::clone(&shared);
-        thread::spawn(move || worker_loop(&worker_shared, stream));
+        let worker_provider = Arc::clone(&provider);
+        let worker_path = path.clone();
+        let enum_clock = Arc::clone(&clock);
+        thread::spawn(move || {
+            enumerate_worker(
+                &worker_shared,
+                worker_provider,
+                worker_path,
+                enum_clock.as_ref(),
+                policy,
+            );
+        });
 
         if provider.capabilities().watch {
             if let Ok(watch_stream) = provider.watch(&path) {
@@ -498,6 +566,7 @@ impl ListingSession {
         let mut result = lock_or_recover(&self.shared.table).query_window(offset, len);
         result.generation = self.generation();
         result.complete = self.is_complete();
+        self.decorate_enumeration_observability(&mut result);
         result
     }
 
@@ -528,7 +597,26 @@ impl ListingSession {
             lock_or_recover(&self.shared.table).query_window_with_ids(offset, len);
         result.generation = self.generation();
         result.complete = self.is_complete();
+        self.decorate_enumeration_observability(&mut result);
         (result, ids)
+    }
+
+    /// Fill wire-level enumeration phase / failure from this session.
+    ///
+    /// A bare [`ListingTable`] window defaults to Complete; the session is
+    /// the source of truth once one exists (same pattern as `generation` /
+    /// `complete`).
+    fn decorate_enumeration_observability(&self, result: &mut WindowResult) {
+        result.enumeration_phase = match self.enumeration_phase() {
+            EnumerationPhase::Streaming => ApiEnumerationPhase::Streaming,
+            EnumerationPhase::Slow => ApiEnumerationPhase::Slow,
+            EnumerationPhase::Complete => ApiEnumerationPhase::Complete,
+            EnumerationPhase::Failed => ApiEnumerationPhase::Failed,
+        };
+        result.listing_error = match self.enumeration_phase() {
+            EnumerationPhase::Failed => self.first_error().map(ApiError::from),
+            _ => None,
+        };
     }
 
     /// Re-sort the current view. A view change, so it bumps [`Self::generation`]
@@ -681,20 +769,28 @@ impl ListingSession {
         self.len() == 0
     }
 
-    /// Whether the provider stream has been fully consumed. Once `true`,
-    /// always `true` — enumeration never restarts on its own.
+    /// Whether the provider stream has been fully consumed (or the session
+    /// has failed closed). Once `true`, always `true` — enumeration never
+    /// restarts on its own.
     pub fn is_complete(&self) -> bool {
         self.shared.complete.load(Ordering::SeqCst)
     }
 
+    /// Current enumeration lifecycle phase — see [`EnumerationPhase`].
+    pub fn enumeration_phase(&self) -> EnumerationPhase {
+        self.shared.phase()
+    }
+
     /// Count of per-entry stream errors seen so far. A stream error never
     /// aborts enumeration — it's recorded here and the worker moves on to
-    /// the next entry.
+    /// the next entry. Listing-setup / deadline failures are also recorded
+    /// here (see [`Self::first_error`]).
     pub fn error_count(&self) -> u64 {
         lock_or_recover(&self.shared.errors).count
     }
 
-    /// The first per-entry stream error seen, if any.
+    /// The first per-entry stream error (or listing-setup / timeout error)
+    /// seen, if any.
     pub fn first_error(&self) -> Option<CoreError> {
         lock_or_recover(&self.shared.errors).first.clone()
     }
@@ -709,43 +805,36 @@ impl Drop for ListingSession {
     }
 }
 
-/// Enumeration worker: split the "pull from the provider" and "land a
-/// batch" halves across two threads, then run the landing half here.
+/// Enumeration worker: obtain the provider stream **on this worker**, then
+/// split pump/batch across threads under [`ListingDeadlinePolicy`].
 ///
-/// # Why two threads (Task 7.1)
-/// Batching and prompt partial results are in direct tension for a
-/// **blocking** `Iterator`: the only way to discover that the next entry
-/// isn't ready yet is to call `next()` and be stuck in it. A single thread
-/// therefore cannot both fill 1024-entry batches from a fast directory AND
-/// flush a half-filled batch when a slow provider stalls — whatever it has
-/// already pulled stays invisible for as long as the provider blocks. (The
-/// previous shape avoided the stall by consulting `stream.size_hint()`,
-/// which for `std::fs::ReadDir` is always `(0, None)` — so it closed EVERY
-/// batch after ONE entry, making enumeration quadratic: one full view
-/// rebuild and one `ListingUpdated` per entry.)
-///
-/// Splitting the two halves resolves it without guessing: [`pump_loop`]
-/// owns the stream and does nothing but forward entries down a channel, so
-/// it is the only thing that ever blocks on provider I/O; [`batch_loop`]
-/// accumulates from that channel with a *timed* receive, so it can always
-/// tell "nothing more has arrived within [`BATCH_IDLE_FLUSH`]" from
-/// "more is coming right now", and batches accordingly.
-///
-/// # Cancellation
-/// [`batch_loop`] returns as soon as it observes `shared.cancel` (at worst
-/// [`IDLE_POLL_TICK`] later), dropping the `Receiver`; the pump's next
-/// `send` then fails and it returns too. A pump stuck inside a provider's
-/// `next()` still leaks until that call returns — unchanged, and by design
-/// (see module docs) — but the batching thread, which owns the table work,
-/// no longer leaks with it.
-///
-/// No panics: per-entry stream errors are recorded in `shared.errors`
-/// instead of aborting; mutex poisoning is recovered via
-/// [`lock_or_recover`], never propagated as a panic.
-fn worker_loop(shared: &Arc<Shared>, stream: ListingStream) {
+/// `provider.list` runs here (not on the `open` caller) so a hung mount
+/// cannot stall `ListingSession::open`. While waiting for the first batch,
+/// [`batch_loop`] polls the injected [`Clock`] for slow / first-batch
+/// thresholds; after the first batch, for the hard deadline.
+fn enumerate_worker(
+    shared: &Arc<Shared>,
+    provider: Arc<dyn VfsProvider + Send + Sync>,
+    path: VPath,
+    clock: &dyn Clock,
+    policy: ListingDeadlinePolicy,
+) {
+    let started = clock.now();
     let (tx, rx) = mpsc::sync_channel(PUMP_QUEUE_DEPTH);
-    thread::spawn(move || pump_loop(stream, &tx));
-    batch_loop(shared, &rx);
+    let list_shared = Arc::clone(shared);
+    thread::spawn(move || {
+        match provider.list(&path, ListOptions::default()) {
+            Ok(stream) => pump_loop(stream, &tx),
+            Err(err) => {
+                // Record Failed *before* dropping `tx`, so the batch side
+                // observing disconnect never treats a list failure as an
+                // empty successful directory.
+                list_shared.fail_enumeration(CoreError::from(err));
+                drop(tx);
+            }
+        }
+    });
+    batch_loop(shared, &rx, clock, policy, started);
 }
 
 /// Pull `stream` to exhaustion, forwarding every item (entry or per-entry
@@ -754,8 +843,8 @@ fn worker_loop(shared: &Arc<Shared>, stream: ListingStream) {
 /// This thread holds no locks and touches no shared state, so a provider
 /// that blocks here — the "hung network mount" case — can only delay
 /// entries, never a query or a `Drop`. A failed `send` means the batching
-/// side is gone (session dropped / cancelled), which is the signal to stop
-/// pulling.
+/// side is gone (session dropped / cancelled / timed out), which is the
+/// signal to stop pulling.
 ///
 /// `send` on a full ([`PUMP_QUEUE_DEPTH`]) channel blocks until the
 /// batching thread drains one — deliberate backpressure, not a stall: the
@@ -785,20 +874,51 @@ fn pump_loop(stream: ListingStream, tx: &SyncSender<helm_vfs::Result<DirEntry>>)
 /// - the batch has been open for [`MAX_BATCH_AGE`] — the backstop for a
 ///   provider that trickles just fast enough to never look idle;
 /// - the stream ends (channel disconnects), which also marks the session
-///   complete.
+///   complete;
+/// - a listing deadline fires (slow mark / first-batch fail / hard abort).
 ///
 /// Per-entry stream errors are recorded into `shared.errors` immediately;
 /// they never enter a batch and never delay a flush.
-fn batch_loop(shared: &Arc<Shared>, rx: &Receiver<helm_vfs::Result<DirEntry>>) {
+fn batch_loop(
+    shared: &Arc<Shared>,
+    rx: &Receiver<helm_vfs::Result<DirEntry>>,
+    clock: &dyn Clock,
+    policy: ListingDeadlinePolicy,
+    started: Instant,
+) {
     let mut buffer: Vec<DirEntry> = Vec::with_capacity(BATCH_SIZE);
     // `Some(instant)` once the current batch has its first entry — what
     // [`MAX_BATCH_AGE`] is measured from. Idleness needs no instant of its
     // own: "the provider went quiet" is precisely "the channel drained and
     // the timed receive below expired".
     let mut batch_opened: Option<Instant> = None;
+    let mut first_batch_landed = false;
 
     loop {
         if shared.cancel.load(Ordering::SeqCst) {
+            // Land any partial buffer before exiting on cancel/timeout so
+            // hard-abort keeps already-accepted rows that hadn't flushed yet.
+            if !buffer.is_empty() {
+                land_batch(shared, &mut buffer);
+            }
+            return;
+        }
+
+        // Land any buffered rows before deadline checks so first-batch
+        // timeout cannot fire while entries already arrived but sit
+        // unflushed (TestClock jumps / large BATCH_SIZE).
+        if !first_batch_landed && !buffer.is_empty() {
+            land_batch(shared, &mut buffer);
+            first_batch_landed = true;
+            if shared.phase() == EnumerationPhase::Slow {
+                shared.set_phase(EnumerationPhase::Streaming);
+            }
+        }
+
+        if apply_deadlines(shared, clock, policy, started, first_batch_landed) {
+            if !buffer.is_empty() {
+                land_batch(shared, &mut buffer);
+            }
             return;
         }
 
@@ -806,10 +926,19 @@ fn batch_loop(shared: &Arc<Shared>, rx: &Receiver<helm_vfs::Result<DirEntry>>) {
         // clock at all. Only when the channel drains does timing matter.
         match rx.try_recv() {
             Ok(item) => {
-                accept(shared, item, &mut buffer, &mut batch_opened);
+                if accept(shared, item, &mut buffer, &mut batch_opened) {
+                    first_batch_landed = true;
+                    // Leaving Slow once results exist — Streaming until Complete.
+                    if shared.phase() == EnumerationPhase::Slow {
+                        shared.set_phase(EnumerationPhase::Streaming);
+                    }
+                }
                 continue;
             }
             Err(mpsc::TryRecvError::Disconnected) => {
+                if shared.phase() == EnumerationPhase::Failed {
+                    return;
+                }
                 finish(shared, &mut buffer);
                 return;
             }
@@ -823,15 +952,27 @@ fn batch_loop(shared: &Arc<Shared>, rx: &Receiver<helm_vfs::Result<DirEntry>>) {
 
         match rx.recv_timeout(timeout) {
             Ok(item) => {
-                accept(shared, item, &mut buffer, &mut batch_opened);
+                if accept(shared, item, &mut buffer, &mut batch_opened) {
+                    first_batch_landed = true;
+                    if shared.phase() == EnumerationPhase::Slow {
+                        shared.set_phase(EnumerationPhase::Streaming);
+                    }
+                }
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 if !buffer.is_empty() {
                     land_batch(shared, &mut buffer);
+                    first_batch_landed = true;
+                    if shared.phase() == EnumerationPhase::Slow {
+                        shared.set_phase(EnumerationPhase::Streaming);
+                    }
                 }
                 batch_opened = None;
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => {
+                if shared.phase() == EnumerationPhase::Failed {
+                    return;
+                }
                 finish(shared, &mut buffer);
                 return;
             }
@@ -839,16 +980,53 @@ fn batch_loop(shared: &Arc<Shared>, rx: &Receiver<helm_vfs::Result<DirEntry>>) {
     }
 }
 
+/// Apply slow / first-batch / hard deadline policy. Returns `true` when the
+/// batch loop should stop (first-batch timeout or hard abort).
+fn apply_deadlines(
+    shared: &Arc<Shared>,
+    clock: &dyn Clock,
+    policy: ListingDeadlinePolicy,
+    started: Instant,
+    first_batch_landed: bool,
+) -> bool {
+    if shared.phase() == EnumerationPhase::Failed || shared.phase() == EnumerationPhase::Complete {
+        return shared.phase() == EnumerationPhase::Failed;
+    }
+
+    let elapsed = clock.now().saturating_duration_since(started);
+
+    if !first_batch_landed {
+        if elapsed >= policy.first_batch_by {
+            shared.fail_enumeration(CoreError::ListingTimeout);
+            return true;
+        }
+        if elapsed >= policy.slow_after && shared.phase() == EnumerationPhase::Streaming {
+            shared.set_phase(EnumerationPhase::Slow);
+            shared.bump_and_emit();
+        }
+        return false;
+    }
+
+    if elapsed >= policy.hard_deadline {
+        shared.fail_enumeration(CoreError::ListingTimeout);
+        return true;
+    }
+    false
+}
+
 /// Fold one pumped item into the open batch: an entry joins `buffer`
 /// (opening the batch, and landing it once it reaches [`BATCH_SIZE`]), a
 /// per-entry error is recorded and otherwise ignored (it never enters a
 /// batch and never delays a flush).
+///
+/// Returns `true` when a batch was landed (so the caller can mark
+/// first-batch-landed).
 fn accept(
     shared: &Arc<Shared>,
     item: helm_vfs::Result<DirEntry>,
     buffer: &mut Vec<DirEntry>,
     batch_opened: &mut Option<Instant>,
-) {
+) -> bool {
     match item {
         Ok(entry) => {
             if buffer.is_empty() {
@@ -858,9 +1036,14 @@ fn accept(
             if buffer.len() >= BATCH_SIZE {
                 land_batch(shared, buffer);
                 *batch_opened = None;
+                return true;
             }
+            false
         }
-        Err(err) => lock_or_recover(&shared.errors).record(CoreError::from(err)),
+        Err(err) => {
+            lock_or_recover(&shared.errors).record(CoreError::from(err));
+            false
+        }
     }
 }
 
@@ -870,6 +1053,10 @@ fn finish(shared: &Arc<Shared>, buffer: &mut Vec<DirEntry>) {
     if !buffer.is_empty() {
         land_batch(shared, buffer);
     }
+    if shared.phase() == EnumerationPhase::Failed {
+        return;
+    }
+    shared.set_phase(EnumerationPhase::Complete);
     shared.complete.store(true, Ordering::SeqCst);
     shared.bump_and_emit();
 }
@@ -1767,7 +1954,7 @@ mod tests {
     }
 
     #[test]
-    fn immediate_provider_error_returns_synchronously_from_open() {
+    fn immediate_provider_error_becomes_session_failed() {
         use helm_testkit::{FakeVfs, Fault};
 
         let mut vfs = FakeVfs::builder().dir("/").dir("/locked").build();
@@ -1779,10 +1966,14 @@ mod tests {
             }),
         );
 
-        let err = ListingSession::open(Arc::new(vfs), path)
-            .expect_err("open must propagate an immediate list() error");
-        match err {
-            CoreError::Vfs(VfsError::Other { message }) => {
+        let session = ListingSession::open(Arc::new(vfs), path)
+            .expect("open must return Ok; list errors land as session Failed");
+        assert!(
+            wait_for(|| session.is_complete(), POLL_TIMEOUT),
+            "failed session must complete"
+        );
+        match session.first_error() {
+            Some(CoreError::Vfs(VfsError::Other { message })) => {
                 assert_eq!(message, "injected denial");
             }
             other => panic!("expected CoreError::Vfs(Other), got {other:?}"),
@@ -2612,6 +2803,375 @@ mod tests {
                 "a Rescan-free batch must be patched in place — re-listing the \
                  directory is the Rescan escape hatch, not the normal path"
             );
+        }
+    }
+
+    /// Tasks 1.1–1.4: listing deadline policy + non-blocking open.
+    mod deadline_tests {
+        use super::*;
+        use crate::clock::test_support::LocalTestClock;
+        use crate::listing_deadline::{EnumerationPhase, ListingDeadlinePolicy};
+        use std::sync::atomic::AtomicBool;
+        use std::sync::Condvar;
+
+        /// Blocks inside `list` until [`HangGate::release`] — models a hung
+        /// network mount that never returns a stream.
+        struct HangListProvider {
+            gate: Arc<HangGate>,
+            entries: Mutex<Option<Vec<DirEntry>>>,
+        }
+
+        struct HangGate {
+            released: Mutex<bool>,
+            changed: Condvar,
+            entered: AtomicBool,
+        }
+
+        impl HangGate {
+            fn new() -> Arc<Self> {
+                Arc::new(Self {
+                    released: Mutex::new(false),
+                    changed: Condvar::new(),
+                    entered: AtomicBool::new(false),
+                })
+            }
+
+            fn wait_until_entered(&self, timeout: Duration) -> bool {
+                let deadline = Instant::now() + timeout;
+                while !self.entered.load(Ordering::SeqCst) {
+                    if Instant::now() >= deadline {
+                        return false;
+                    }
+                    thread::yield_now();
+                    thread::sleep(Duration::from_millis(1));
+                }
+                true
+            }
+
+            fn await_release(&self) {
+                let mut released = lock_or_recover(&self.released);
+                while !*released {
+                    released = self.changed.wait(released).expect("wait");
+                }
+            }
+
+            fn release(&self) {
+                *lock_or_recover(&self.released) = true;
+                self.changed.notify_all();
+            }
+        }
+
+        impl HangListProvider {
+            fn hanging() -> (Arc<Self>, Arc<HangGate>) {
+                let gate = HangGate::new();
+                (
+                    Arc::new(Self {
+                        gate: Arc::clone(&gate),
+                        entries: Mutex::new(Some(Vec::new())),
+                    }),
+                    gate,
+                )
+            }
+        }
+
+        impl VfsProvider for HangListProvider {
+            fn capabilities(&self) -> Capabilities {
+                Capabilities {
+                    list: true,
+                    ..Capabilities::default()
+                }
+            }
+
+            fn list(&self, _path: &VPath, _opts: ListOptions) -> helm_vfs::Result<ListingStream> {
+                self.gate.entered.store(true, Ordering::SeqCst);
+                self.gate.await_release();
+                let entries = lock_or_recover(&self.entries)
+                    .take()
+                    .unwrap_or_else(|| panic!("HangListProvider::list called more than once"));
+                Ok(ListingStream::from_entries(entries))
+            }
+        }
+
+        fn short_policy() -> ListingDeadlinePolicy {
+            ListingDeadlinePolicy::new(
+                Duration::from_millis(50),
+                Duration::from_millis(200),
+                Duration::from_millis(500),
+            )
+        }
+
+        #[test]
+        fn open_returns_promptly_when_list_hangs() {
+            let (provider, gate) = HangListProvider::hanging();
+            let clock = LocalTestClock::new();
+
+            let started = Instant::now();
+            let session = ListingSession::open_with_deadlines(
+                provider,
+                root(),
+                Arc::new(clock),
+                short_policy(),
+            )
+            .expect("open must return Ok without waiting on list");
+            let open_elapsed = started.elapsed();
+
+            assert!(
+                gate.wait_until_entered(POLL_TIMEOUT),
+                "worker must have entered provider.list"
+            );
+            assert!(
+                open_elapsed < Duration::from_millis(500),
+                "open must not block on hung list, took {open_elapsed:?}"
+            );
+            assert_eq!(session.enumeration_phase(), EnumerationPhase::Streaming);
+
+            // query_window must stay non-blocking while list is hung
+            let q_started = Instant::now();
+            let window = session.query_window(0, 10);
+            assert!(
+                q_started.elapsed() < Duration::from_millis(100),
+                "query_window must not wait on hung list"
+            );
+            assert_eq!(window.total, 0);
+
+            gate.release();
+        }
+
+        #[test]
+        fn slow_phase_before_first_batch_under_test_clock() {
+            let (provider, gate) = HangListProvider::hanging();
+            let clock = LocalTestClock::new();
+            let session = ListingSession::open_with_deadlines(
+                provider,
+                root(),
+                Arc::new(clock.clone()),
+                short_policy(),
+            )
+            .expect("open");
+
+            assert!(gate.wait_until_entered(POLL_TIMEOUT));
+            assert_eq!(session.enumeration_phase(), EnumerationPhase::Streaming);
+
+            clock.advance(Duration::from_millis(50));
+            assert!(
+                wait_for(
+                    || session.enumeration_phase() == EnumerationPhase::Slow,
+                    POLL_TIMEOUT
+                ),
+                "session must enter Slow after slow_after with no batch landed"
+            );
+            assert!(
+                !session.is_complete(),
+                "Slow is still incomplete — first-batch deadline has not fired"
+            );
+
+            gate.release();
+        }
+
+        #[test]
+        fn first_batch_timeout_fails_closed_under_test_clock() {
+            let (provider, gate) = HangListProvider::hanging();
+            let clock = LocalTestClock::new();
+            let session = ListingSession::open_with_deadlines(
+                provider,
+                root(),
+                Arc::new(clock.clone()),
+                short_policy(),
+            )
+            .expect("open");
+
+            assert!(gate.wait_until_entered(POLL_TIMEOUT));
+            clock.advance(Duration::from_millis(200));
+
+            assert!(
+                wait_for(
+                    || session.enumeration_phase() == EnumerationPhase::Failed,
+                    POLL_TIMEOUT
+                ),
+                "session must Fail after first_batch_by with no batch"
+            );
+            assert!(session.is_complete(), "Failed is terminal");
+            match session.first_error() {
+                Some(CoreError::ListingTimeout) => {}
+                other => panic!("expected ListingTimeout, got {other:?}"),
+            }
+
+            // Wire: query_window must report Failed + ListingTimeout, not look
+            // like a successful empty listing (complete alone is true either way).
+            let window = session.query_window(0, 10);
+            assert_eq!(window.enumeration_phase, ApiEnumerationPhase::Failed);
+            assert!(window.complete);
+            assert_eq!(
+                window.listing_error.as_ref().map(|e| e.kind),
+                Some(helm_api::ApiErrorKind::ListingTimeout)
+            );
+
+            gate.release();
+        }
+
+        #[test]
+        fn slow_phase_visible_on_query_window() {
+            let (provider, gate) = HangListProvider::hanging();
+            let clock = LocalTestClock::new();
+            let session = ListingSession::open_with_deadlines(
+                provider,
+                root(),
+                Arc::new(clock.clone()),
+                short_policy(),
+            )
+            .expect("open");
+
+            assert!(gate.wait_until_entered(POLL_TIMEOUT));
+            assert_eq!(
+                session.query_window(0, 10).enumeration_phase,
+                ApiEnumerationPhase::Streaming
+            );
+
+            clock.advance(Duration::from_millis(50));
+            assert!(
+                wait_for(
+                    || {
+                        session.query_window(0, 10).enumeration_phase == ApiEnumerationPhase::Slow
+                    },
+                    POLL_TIMEOUT
+                ),
+                "query_window must expose Slow without blocking on hung list"
+            );
+            let window = session.query_window(0, 10);
+            assert!(!window.complete);
+            assert!(window.listing_error.is_none());
+
+            gate.release();
+        }
+
+        #[test]
+        fn hard_abort_keeps_partial_rows() {
+            let (provider, tx) = GatedProvider::new();
+            let clock = LocalTestClock::new();
+            let session = ListingSession::open_with_deadlines(
+                provider,
+                root(),
+                Arc::new(clock.clone()),
+                short_policy(),
+            )
+            .expect("open");
+
+            tx.send(GatedItem::Entry(file_entry("kept"))).unwrap();
+            assert!(
+                wait_for(|| session.len() == 1, POLL_TIMEOUT),
+                "first batch never landed"
+            );
+            assert_eq!(names_in(&session), vec!["kept"]);
+
+            clock.advance(Duration::from_millis(500));
+            assert!(
+                wait_for(
+                    || session.enumeration_phase() == EnumerationPhase::Failed,
+                    POLL_TIMEOUT
+                ),
+                "hard deadline must fail the session"
+            );
+            assert_eq!(
+                names_in(&session),
+                vec!["kept"],
+                "already-landed rows must remain queryable after hard abort"
+            );
+            match session.first_error() {
+                Some(CoreError::ListingTimeout) => {}
+                other => panic!("expected ListingTimeout, got {other:?}"),
+            }
+
+            // Further entries must not land after abort.
+            tx.send(GatedItem::Entry(file_entry("too-late"))).unwrap();
+            thread::sleep(Duration::from_millis(50));
+            assert_eq!(names_in(&session), vec!["kept"]);
+            drop(tx);
+        }
+
+        #[test]
+        fn list_error_becomes_session_failed_not_open_err() {
+            use helm_testkit::{FakeVfs, Fault};
+
+            let mut vfs = FakeVfs::builder().dir("/").dir("/locked").build();
+            let path = VPath::parse("/locked").unwrap();
+            vfs.inject(
+                &path,
+                Fault::Error(VfsError::Other {
+                    message: "injected denial".into(),
+                }),
+            );
+
+            let session = ListingSession::open(Arc::new(vfs), path)
+                .expect("open must return Ok; list errors land async as Failed");
+            assert!(
+                wait_for(
+                    || session.enumeration_phase() == EnumerationPhase::Failed,
+                    POLL_TIMEOUT
+                ),
+                "list error must become session Failed"
+            );
+            match session.first_error() {
+                Some(CoreError::Vfs(VfsError::Other { message })) => {
+                    assert_eq!(message, "injected denial");
+                }
+                other => panic!("expected recorded Vfs Other, got {other:?}"),
+            }
+        }
+
+        #[test]
+        fn fake_vfs_list_hang_trips_slow_then_timeout_under_test_clock() {
+            use helm_testkit::{FakeVfs, FaultRule, OpKind};
+
+            // Hang is native on FakeVfs. The session clock is LocalTestClock —
+            // FakeVfs::clock() cannot be shared from helm-core tests (dev-dep
+            // cycle duplicates the Clock trait). helm-testkit's own suite
+            // proves the shared-clock pattern; here hang + stepped session
+            // clock is enough.
+            let vfs = FakeVfs::builder().dir("/").file("/a.txt", 1).build();
+            let (rule, gate) = FaultRule::hang(OpKind::List);
+            vfs.schedule(rule.on_path(&root()));
+            let clock = LocalTestClock::new();
+
+            let session = ListingSession::open_with_deadlines(
+                Arc::new(vfs),
+                root(),
+                Arc::new(clock.clone()),
+                short_policy(),
+            )
+            .expect("open must return without waiting on hung list");
+
+            assert!(
+                gate.wait_until_entered(POLL_TIMEOUT),
+                "FakeVfs hang must enter list"
+            );
+            assert_eq!(session.enumeration_phase(), EnumerationPhase::Streaming);
+
+            clock.advance(Duration::from_millis(50));
+            assert!(
+                wait_for(
+                    || session.enumeration_phase() == EnumerationPhase::Slow,
+                    POLL_TIMEOUT
+                ),
+                "session clock past slow_after must mark Slow"
+            );
+
+            clock.advance(Duration::from_millis(150)); // total 200 = first_batch_by
+            assert!(
+                wait_for(
+                    || session.enumeration_phase() == EnumerationPhase::Failed,
+                    POLL_TIMEOUT
+                ),
+                "session clock past first_batch_by must Fail"
+            );
+            match session.first_error() {
+                Some(CoreError::ListingTimeout) => {}
+                other => panic!("expected ListingTimeout, got {other:?}"),
+            }
+            let window = session.query_window(0, 10);
+            assert_eq!(window.enumeration_phase, ApiEnumerationPhase::Failed);
+            assert!(window.complete);
+
+            gate.release();
         }
     }
 }

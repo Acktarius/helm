@@ -471,6 +471,107 @@ fn injected_latency_is_charged_to_the_test_clock_and_nothing_waits_on_wall_time(
     assert_all_fired(&vfs);
 }
 
+/// `FaultRule::delay` on `list` charges the same clock — the substrate listing
+/// deadline tests share with `ListingSession` via `vfs.clock()`.
+#[test]
+fn list_delay_charges_the_fake_vfs_clock() {
+    let vfs = FakeVfs::builder().dir("/").file("/a.txt", 1).build();
+    let clock = vfs.clock();
+    let charge = Duration::from_millis(250);
+    vfs.schedule(FaultRule::delay(OpKind::List, charge).on_path(&vp("/")));
+
+    let before = clock.now();
+    let names = listing(&vfs, "/");
+    assert_eq!(names, vec!["a.txt"]);
+    assert_eq!(clock.now() - before, charge);
+    assert_all_fired(&vfs);
+}
+
+/// Hang blocks the call until release — models a stuck network mount without
+/// burning wall-clock on a Delay that returns immediately after charging.
+#[test]
+fn list_hang_blocks_until_gate_released() {
+    use std::sync::Arc;
+    use std::thread;
+
+    let vfs = Arc::new(FakeVfs::builder().dir("/").file("/a.txt", 1).build());
+    let (rule, gate) = FaultRule::hang(OpKind::List);
+    vfs.schedule(rule.on_path(&vp("/")));
+
+    let vfs_thread = Arc::clone(&vfs);
+    let handle = thread::spawn(move || listing(&vfs_thread, "/"));
+
+    assert!(
+        gate.wait_until_entered(Duration::from_secs(2)),
+        "list must enter the hang"
+    );
+    assert!(
+        !handle.is_finished(),
+        "list must still be blocked before release"
+    );
+    gate.release();
+    let names = handle.join().expect("list thread");
+    assert_eq!(names, vec!["a.txt"]);
+    assert_all_fired(&vfs);
+}
+
+/// Listing deadlines: hang `list`, share `vfs.clock()` with the session, advance
+/// past slow then first-batch — Slow then Failed with ListingTimeout.
+#[test]
+fn hung_list_trips_slow_then_timeout_under_shared_session_clock() {
+    use std::sync::Arc;
+    use std::thread;
+    use std::time::Instant;
+
+    use helm_core::{CoreError, EnumerationPhase, ListingDeadlinePolicy, ListingSession};
+    use helm_vfs::VPath;
+
+    let vfs = FakeVfs::builder().dir("/").file("/a.txt", 1).build();
+    let clock = vfs.clock();
+    let (rule, gate) = FaultRule::hang(OpKind::List);
+    let root = VPath::parse("/").expect("root");
+    vfs.schedule(rule.on_path(&root));
+
+    let policy = ListingDeadlinePolicy::new(
+        Duration::from_millis(50),
+        Duration::from_millis(200),
+        Duration::from_millis(500),
+    );
+    let session =
+        ListingSession::open_with_deadlines(Arc::new(vfs), root, Arc::new(clock.clone()), policy)
+            .expect("open");
+
+    assert!(gate.wait_until_entered(Duration::from_secs(2)));
+
+    clock.advance(Duration::from_millis(50));
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while session.enumeration_phase() != EnumerationPhase::Slow {
+        assert!(Instant::now() < deadline, "never reached Slow");
+        thread::yield_now();
+        thread::sleep(Duration::from_millis(1));
+    }
+    assert!(!session.is_complete(), "Slow is still incomplete");
+
+    clock.advance(Duration::from_millis(150));
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while session.enumeration_phase() != EnumerationPhase::Failed {
+        assert!(Instant::now() < deadline, "never reached Failed");
+        thread::yield_now();
+        thread::sleep(Duration::from_millis(1));
+    }
+    assert!(session.is_complete());
+    match session.first_error() {
+        Some(CoreError::ListingTimeout) => {}
+        other => panic!("expected ListingTimeout, got {other:?}"),
+    }
+    // query_window stays non-blocking after failure
+    let q_started = Instant::now();
+    let _ = session.query_window(0, 10);
+    assert!(q_started.elapsed() < Duration::from_millis(100));
+
+    gate.release();
+}
+
 /// Simulated time moves only when something steps the clock: an untargeted
 /// operation moves it not at all, each targeted call moves it by exactly the
 /// scheduled amount, and the test can still step it itself.

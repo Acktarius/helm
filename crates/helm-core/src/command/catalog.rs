@@ -47,8 +47,11 @@
 //! inside that popup rather than via its own top-level chord.
 
 use super::args::{
-    CursorToArgs, HotlistTargetArgs, JobIdArgs, NameArgs, NoArgs, PageArgs, PaneArgs, PatternArgs,
-    SortArgs,
+    ConnectionsConnectArgs, ConnectionsDeleteArgs, ConnectionsSaveArgs, CursorToArgs, FileEditArgs,
+    FindJumpArgs, FindStartArgs, HotlistTargetArgs, JobIdArgs, LocationsConnectArgs,
+    LocationsDisconnectArgs, LocationsDiscoverArgs, LocationsListArgs, LocationsOpenArgs,
+    MultiRenameArgs, NameArgs, NoArgs, PageArgs, PaneArgs, PatternArgs, SortArgs, ViewGotoArgs,
+    ViewOpenArgs, ViewSetModeArgs,
 };
 use super::meta::{Category, CommandId, CommandMeta};
 
@@ -326,10 +329,28 @@ pub fn phase2a_commands() -> Vec<CommandMeta> {
             Some("F7"),
         ),
         CommandMeta::new::<NameArgs>(
+            CommandId::new("file.pack"),
+            "Pack to Other Pane",
+            Category::File,
+            Some("Alt+F5"),
+        ),
+        CommandMeta::new::<NameArgs>(
             CommandId::new("file.create"),
             "New File",
             Category::File,
             Some("Shift+F4"),
+        ),
+        CommandMeta::new::<FileEditArgs>(
+            CommandId::new("file.edit"),
+            "Edit File",
+            Category::File,
+            Some("F4"),
+        ),
+        CommandMeta::new::<NoArgs>(
+            CommandId::new("shell.open_terminal"),
+            "Open Terminal Here",
+            Category::Panel,
+            Some("F9"),
         ),
         CommandMeta::new::<NoArgs>(
             CommandId::new("file.trash"),
@@ -343,6 +364,24 @@ pub fn phase2a_commands() -> Vec<CommandMeta> {
             Category::File,
             Some("Shift+Delete"),
         ),
+        CommandMeta::new::<MultiRenameArgs>(
+            CommandId::new("file.multi_rename.preview"),
+            "Multi-Rename Preview",
+            Category::File,
+            Some("Ctrl+M"),
+        ),
+        CommandMeta::new::<MultiRenameArgs>(
+            CommandId::new("file.multi_rename.apply"),
+            "Multi-Rename Apply",
+            Category::File,
+            None,
+        ),
+        CommandMeta::new::<NoArgs>(
+            CommandId::new("file.multi_rename.undo"),
+            "Multi-Rename Undo",
+            Category::File,
+            None,
+        ),
         // Queue control reachable through the registry (job panel / palette).
         // Unbound by default: the job panel supplies the job-specific
         // control. `Category::File` keeps it behind the same "goes through
@@ -350,6 +389,122 @@ pub fn phase2a_commands() -> Vec<CommandMeta> {
         CommandMeta::new::<JobIdArgs>(
             CommandId::new("queue.resume_recovered"),
             "Resume Recovered Job",
+            Category::File,
+            None,
+        ),
+        // --- Locations (Phase 5 Tier 1) ---------------------------------
+        // Product path for Alt+F1/F2 drive selection: list mounts, then open
+        // one into a pane. Frontends render the menu; `panel.drive_menu`
+        // remains the keymap chord id and stays unwired until a shell maps
+        // it onto these commands.
+        CommandMeta::new::<LocationsListArgs>(
+            CommandId::new("locations.list"),
+            "List Locations",
+            Category::Navigation,
+            None,
+        ),
+        CommandMeta::new::<LocationsOpenArgs>(
+            CommandId::new("locations.open"),
+            "Open Location",
+            Category::Navigation,
+            None,
+        ),
+        CommandMeta::new::<LocationsConnectArgs>(
+            CommandId::new("locations.connect"),
+            "Connect SFTP Location",
+            Category::Navigation,
+            None,
+        ),
+        CommandMeta::new::<LocationsDisconnectArgs>(
+            CommandId::new("locations.disconnect"),
+            "Disconnect Remote Location",
+            Category::Navigation,
+            None,
+        ),
+        CommandMeta::new::<LocationsDiscoverArgs>(
+            CommandId::new("locations.discover"),
+            "Discover LAN Services",
+            Category::Navigation,
+            None,
+        ),
+        // --- Saved connections (Phase 5 connection manager) -------------
+        CommandMeta::new::<NoArgs>(
+            CommandId::new("connections.list"),
+            "List Saved Connections",
+            Category::Navigation,
+            None,
+        ),
+        CommandMeta::new::<ConnectionsSaveArgs>(
+            CommandId::new("connections.save"),
+            "Save Connection",
+            Category::Navigation,
+            None,
+        ),
+        CommandMeta::new::<ConnectionsDeleteArgs>(
+            CommandId::new("connections.delete"),
+            "Delete Saved Connection",
+            Category::Navigation,
+            None,
+        ),
+        CommandMeta::new::<ConnectionsConnectArgs>(
+            CommandId::new("connections.connect"),
+            "Connect Saved Location",
+            Category::Navigation,
+            None,
+        ),
+        // --- Find files (Phase 6) ---------------------------------------
+        CommandMeta::new::<FindStartArgs>(
+            CommandId::new("find.start"),
+            "Find Files",
+            Category::Navigation,
+            Some("Alt+F7"),
+        ),
+        CommandMeta::new::<NoArgs>(
+            CommandId::new("find.cancel"),
+            "Cancel Find Files",
+            Category::Navigation,
+            None,
+        ),
+        CommandMeta::new::<FindJumpArgs>(
+            CommandId::new("find.jump"),
+            "Jump to Find Hit",
+            Category::Navigation,
+            None,
+        ),
+        CommandMeta::new::<NoArgs>(
+            CommandId::new("find.feed_to_listbox"),
+            "Feed Find Hits to Listbox",
+            Category::Navigation,
+            None,
+        ),
+        // --- Internal viewer (Phase 6) ---------------------------------
+        CommandMeta::new::<ViewOpenArgs>(
+            CommandId::new("view.open"),
+            "View File",
+            Category::File,
+            Some("F3"),
+        ),
+        CommandMeta::new::<NoArgs>(
+            CommandId::new("view.close"),
+            "Close Viewer",
+            Category::File,
+            None,
+        ),
+        CommandMeta::new::<ViewSetModeArgs>(
+            CommandId::new("view.set_mode"),
+            "Viewer Mode",
+            Category::File,
+            None,
+        ),
+        CommandMeta::new::<ViewGotoArgs>(
+            CommandId::new("view.goto"),
+            "Viewer Goto Offset",
+            Category::File,
+            None,
+        ),
+        CommandMeta::new::<NoArgs>(
+            CommandId::new("view.quick_toggle"),
+            "Toggle Quick View",
             Category::File,
             None,
         ),
@@ -409,6 +564,26 @@ mod tests {
             "select.pattern_deselect",
             "select.invert",
             "select.all",
+            "locations.list",
+            "locations.open",
+            "locations.connect",
+            "locations.disconnect",
+            "locations.discover",
+            "connections.list",
+            "connections.save",
+            "connections.delete",
+            "connections.connect",
+            "find.start",
+            "find.cancel",
+            "find.jump",
+            "find.feed_to_listbox",
+            "file.edit",
+            "shell.open_terminal",
+            "view.open",
+            "view.close",
+            "view.set_mode",
+            "view.goto",
+            "view.quick_toggle",
         ] {
             assert!(
                 ids.contains(expected),
@@ -434,9 +609,13 @@ mod tests {
             "file.move",
             "file.rename",
             "file.mkdir",
+            "file.pack",
             "file.create",
             "file.delete_permanent",
             "file.trash",
+            "file.multi_rename.preview",
+            "file.multi_rename.apply",
+            "file.multi_rename.undo",
         ] {
             assert!(
                 ids.contains(&expected),
@@ -468,6 +647,76 @@ mod tests {
         assert!(
             rendered.contains("\"name\""),
             "file.create's schema must mention its `name` field, got {rendered}"
+        );
+    }
+
+    /// command-registry / open-terminal: `shell.open_terminal` is discoverable
+    /// with NoArgs and F9 default binding.
+    #[test]
+    fn shell_open_terminal_is_enumerable_with_no_args_and_f9_default() {
+        let registry = build_registry();
+        let meta = registry
+            .enumerate()
+            .into_iter()
+            .find(|m| m.id.as_str() == "shell.open_terminal")
+            .expect("shell.open_terminal must be in the catalog");
+        assert_eq!(meta.title, "Open Terminal Here");
+        assert_eq!(meta.category, Category::Panel);
+        assert_eq!(meta.default_binding, Some("F9"));
+        let no_args_schema =
+            schemars::gen::SchemaGenerator::default().into_root_schema_for::<NoArgs>();
+        assert_eq!(meta.args_schema, no_args_schema);
+
+        let ranked = registry.fuzzy_match("Terminal");
+        assert!(
+            ranked
+                .iter()
+                .any(|m| m.id.as_str() == "shell.open_terminal"),
+            "fuzzy must find shell.open_terminal for a subsequence of its title"
+        );
+    }
+
+    /// command-registry / external-editor: `file.edit` is discoverable with
+    /// optional path args and F4 default binding.
+    #[test]
+    fn file_edit_is_enumerable_with_optional_path_and_f4_default() {
+        let registry = build_registry();
+        let meta = registry
+            .enumerate()
+            .into_iter()
+            .find(|m| m.id.as_str() == "file.edit")
+            .expect("file.edit must be in the catalog");
+        assert_eq!(meta.title, "Edit File");
+        assert_eq!(meta.category, Category::File);
+        assert_eq!(meta.default_binding, Some("F4"));
+        let edit_schema =
+            schemars::gen::SchemaGenerator::default().into_root_schema_for::<FileEditArgs>();
+        assert_eq!(meta.args_schema, edit_schema);
+
+        let ranked = registry.fuzzy_match("Edit");
+        assert!(
+            ranked.iter().any(|m| m.id.as_str() == "file.edit"),
+            "fuzzy must find file.edit for a subsequence of its title"
+        );
+    }
+
+    /// archive-pack / command-registry: `file.pack` is discoverable with NameArgs.
+    #[test]
+    fn file_pack_is_enumerable_with_name_args_schema() {
+        let registry = build_registry();
+        let meta = registry
+            .enumerate()
+            .into_iter()
+            .find(|m| m.id.as_str() == "file.pack")
+            .expect("file.pack must be in the catalog");
+        assert_eq!(meta.title, "Pack to Other Pane");
+        assert_eq!(meta.category, Category::File);
+        assert_eq!(meta.default_binding, Some("Alt+F5"));
+        let name_args_schema =
+            schemars::gen::SchemaGenerator::default().into_root_schema_for::<NameArgs>();
+        assert_eq!(
+            meta.args_schema, name_args_schema,
+            "file.pack must require a NameArgs name field"
         );
     }
 
@@ -638,5 +887,253 @@ mod tests {
             .find(|m| m.id.as_str() == "queue.resume_recovered")
             .expect("queue.resume_recovered missing from the catalog");
         assert_eq!(meta.default_binding, None);
+    }
+
+    /// Phase 5: `locations.list` / `locations.open` / `locations.connect` /
+    /// `locations.disconnect` / `locations.discover` are discoverable with
+    /// their argument schemas.
+    #[test]
+    fn locations_commands_are_enumerable_with_expected_schemas() {
+        let registry = build_registry();
+        let enumerated = registry.enumerate();
+
+        let list = enumerated
+            .iter()
+            .find(|m| m.id.as_str() == "locations.list")
+            .expect("locations.list missing");
+        assert_eq!(list.category, Category::Navigation);
+        assert_eq!(
+            list.args_schema,
+            schemars::gen::SchemaGenerator::default().into_root_schema_for::<LocationsListArgs>()
+        );
+
+        let open = enumerated
+            .iter()
+            .find(|m| m.id.as_str() == "locations.open")
+            .expect("locations.open missing");
+        assert_eq!(open.category, Category::Navigation);
+        let open_schema =
+            schemars::gen::SchemaGenerator::default().into_root_schema_for::<LocationsOpenArgs>();
+        assert_eq!(open.args_schema, open_schema);
+        let rendered = serde_json::to_string(&open.args_schema).expect("schema serializes");
+        assert!(
+            rendered.contains("\"id\"") && rendered.contains("\"pane\""),
+            "locations.open schema must name id and pane, got {rendered}"
+        );
+
+        let connect = enumerated
+            .iter()
+            .find(|m| m.id.as_str() == "locations.connect")
+            .expect("locations.connect missing");
+        assert_eq!(connect.category, Category::Navigation);
+        let connect_schema = schemars::gen::SchemaGenerator::default()
+            .into_root_schema_for::<LocationsConnectArgs>();
+        assert_eq!(connect.args_schema, connect_schema);
+        let connect_rendered =
+            serde_json::to_string(&connect.args_schema).expect("schema serializes");
+        assert!(
+            connect_rendered.contains("\"host\"") && connect_rendered.contains("\"password\""),
+            "locations.connect schema must name host and password, got {connect_rendered}"
+        );
+
+        let disconnect = enumerated
+            .iter()
+            .find(|m| m.id.as_str() == "locations.disconnect")
+            .expect("locations.disconnect missing");
+        assert_eq!(disconnect.category, Category::Navigation);
+        assert_eq!(
+            disconnect.args_schema,
+            schemars::gen::SchemaGenerator::default()
+                .into_root_schema_for::<LocationsDisconnectArgs>()
+        );
+
+        let discover = enumerated
+            .iter()
+            .find(|m| m.id.as_str() == "locations.discover")
+            .expect("locations.discover missing");
+        assert_eq!(discover.category, Category::Navigation);
+        assert_eq!(
+            discover.args_schema,
+            schemars::gen::SchemaGenerator::default()
+                .into_root_schema_for::<LocationsDiscoverArgs>()
+        );
+        let discover_rendered =
+            serde_json::to_string(&discover.args_schema).expect("schema serializes");
+        assert!(
+            discover_rendered.contains("\"timeout_ms\""),
+            "locations.discover schema must name timeout_ms, got {discover_rendered}"
+        );
+    }
+
+    /// Phase 5 connection manager: `connections.*` enumerable + fuzzy titles.
+    #[test]
+    fn connections_commands_are_enumerable_with_expected_schemas() {
+        let registry = build_registry();
+        let enumerated = registry.enumerate();
+
+        for id in [
+            "connections.list",
+            "connections.save",
+            "connections.delete",
+            "connections.connect",
+        ] {
+            assert!(
+                enumerated.iter().any(|m| m.id.as_str() == id),
+                "missing `{id}`"
+            );
+        }
+
+        let connect = enumerated
+            .iter()
+            .find(|m| m.id.as_str() == "connections.connect")
+            .expect("connections.connect");
+        assert_eq!(connect.category, Category::Navigation);
+        assert!(
+            connect.title.to_ascii_lowercase().contains("saved"),
+            "connect title should reference saved location, got {:?}",
+            connect.title
+        );
+        let connect_schema_json =
+            serde_json::to_string(&connect.args_schema).expect("schema serializes");
+        assert!(
+            !connect_schema_json.contains("\"password\""),
+            "connections.connect must not take a password, got {connect_schema_json}"
+        );
+
+        let ranked = registry.fuzzy_match("Connect Saved");
+        assert!(
+            ranked
+                .iter()
+                .any(|m| m.id.as_str() == "connections.connect"),
+            "fuzzy must find connections.connect for 'Connect Saved'"
+        );
+
+        let save = enumerated
+            .iter()
+            .find(|m| m.id.as_str() == "connections.save")
+            .expect("connections.save");
+        let save_schema =
+            schemars::gen::SchemaGenerator::default().into_root_schema_for::<ConnectionsSaveArgs>();
+        assert_eq!(save.args_schema, save_schema);
+        let save_rendered = serde_json::to_string(&save.args_schema).expect("schema serializes");
+        assert!(
+            save_rendered.contains("\"nickname\"")
+                && save_rendered.contains("\"host\"")
+                && !save_rendered.contains("\"password\""),
+            "connections.save must name nickname/host and omit password, got {save_rendered}"
+        );
+    }
+
+    /// Phase 6 find-files: `find.*` enumerable + fuzzy “Find files” title.
+    #[test]
+    fn find_commands_are_enumerable_with_find_files_title() {
+        let registry = build_registry();
+        let enumerated = registry.enumerate();
+
+        for id in [
+            "find.start",
+            "find.cancel",
+            "find.jump",
+            "find.feed_to_listbox",
+        ] {
+            assert!(
+                enumerated.iter().any(|m| m.id.as_str() == id),
+                "missing `{id}`"
+            );
+        }
+
+        let start = enumerated
+            .iter()
+            .find(|m| m.id.as_str() == "find.start")
+            .expect("find.start");
+        assert_eq!(start.category, Category::Navigation);
+        assert_eq!(start.default_binding, Some("Alt+F7"));
+        assert!(
+            start.title.to_ascii_lowercase().contains("find files"),
+            "find.start title must reference find files, got {:?}",
+            start.title
+        );
+        let start_schema =
+            schemars::gen::SchemaGenerator::default().into_root_schema_for::<FindStartArgs>();
+        assert_eq!(start.args_schema, start_schema);
+
+        let ranked = registry.fuzzy_match("Find Files");
+        assert!(
+            ranked.iter().any(|m| m.id.as_str() == "find.start"),
+            "fuzzy must find find.start for a subsequence of its title"
+        );
+    }
+
+    /// Phase 6 viewer: `view.*` enumerable + F3 default on `view.open`.
+    #[test]
+    fn view_commands_are_enumerable_with_f3_default() {
+        let registry = build_registry();
+        let enumerated = registry.enumerate();
+
+        for id in [
+            "view.open",
+            "view.close",
+            "view.set_mode",
+            "view.goto",
+            "view.quick_toggle",
+        ] {
+            assert!(
+                enumerated.iter().any(|m| m.id.as_str() == id),
+                "missing `{id}`"
+            );
+        }
+
+        let open = enumerated
+            .iter()
+            .find(|m| m.id.as_str() == "view.open")
+            .expect("view.open");
+        assert_eq!(open.category, Category::File);
+        assert_eq!(open.default_binding, Some("F3"));
+        assert!(
+            open.title.to_ascii_lowercase().contains("view"),
+            "view.open title must reference view, got {:?}",
+            open.title
+        );
+        let open_schema =
+            schemars::gen::SchemaGenerator::default().into_root_schema_for::<ViewOpenArgs>();
+        assert_eq!(open.args_schema, open_schema);
+
+        let ranked = registry.fuzzy_match("View File");
+        assert!(
+            ranked.iter().any(|m| m.id.as_str() == "view.open"),
+            "fuzzy must find view.open for a subsequence of its title"
+        );
+    }
+
+    /// Phase 6c: `view.quick_toggle` catalog entry + fuzzy (command-registry
+    /// delta). Dispatch behavior is asserted in `workspace::quick_view`.
+    #[test]
+    fn view_quick_toggle_is_enumerable_and_fuzzy_findable() {
+        let registry = build_registry();
+        let meta = registry
+            .enumerate()
+            .into_iter()
+            .find(|m| m.id.as_str() == "view.quick_toggle")
+            .expect("view.quick_toggle must be registered");
+        assert_eq!(meta.category, Category::File);
+        assert_eq!(
+            meta.default_binding, None,
+            "Ctrl+Q binding is keymap task 2.1, not catalog default_binding"
+        );
+        assert!(
+            meta.title.to_ascii_lowercase().contains("quick"),
+            "title must mention quick view, got {:?}",
+            meta.title
+        );
+        let null_schema =
+            schemars::gen::SchemaGenerator::default().into_root_schema_for::<NoArgs>();
+        assert_eq!(meta.args_schema, null_schema);
+
+        let ranked = registry.fuzzy_match(meta.title);
+        assert!(
+            ranked.iter().any(|m| m.id.as_str() == "view.quick_toggle"),
+            "fuzzy must find view.quick_toggle for its title {:?}",
+            meta.title
+        );
     }
 }

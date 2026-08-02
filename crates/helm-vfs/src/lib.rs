@@ -13,10 +13,18 @@ mod local_write;
 mod mount;
 mod name;
 mod provider;
+mod sftp;
+mod sftp_conn;
+/// Embedded SFTP server for tests and CI product loops.
+pub mod sftp_fixture;
 mod vpath;
 
+#[cfg(feature = "unrar")]
+pub use archive::RarArchiveProvider;
 pub use archive::{
-    is_archive_extension, sniff_archive, ArchiveKind, TarArchiveProvider, ZipArchiveProvider,
+    is_archive_extension, member_names_for_sources, pack_and_publish, pack_kind_from_name,
+    sniff_archive, ArchiveKind, PackInput, SevenZArchiveProvider, TarArchiveProvider,
+    ZipArchiveProvider,
 };
 pub use error::{Result, VfsError};
 pub use local::LocalProvider;
@@ -28,6 +36,8 @@ pub use provider::{
     VfsProvider, WatchEvent, WatchEventKind, WatchGuard, WatchSender, WatchStream, WriteHandle,
     WriteOptions, WriteSink,
 };
+pub use sftp::SftpProvider;
+pub use sftp_conn::{SftpConnectOptions, SftpConnection, SftpReconnectPolicy};
 pub use vpath::{VPath, VPathError};
 
 #[cfg(test)]

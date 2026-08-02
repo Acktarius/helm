@@ -2,30 +2,58 @@
 
 mod clock;
 mod command;
+mod connections;
 mod dispatch;
 mod error;
+mod find;
 mod keymap;
 mod listing;
+mod listing_deadline;
+mod locations;
+mod multi_rename;
+mod name_filter;
 mod selection;
 mod session;
+mod viewer;
 mod workspace;
 
 pub use clock::{Clock, SystemClock};
 pub use command::{
-    phase2a_commands, Category, CommandId, CommandMeta, CursorToArgs, HotlistTargetArgs, JobIdArgs,
-    NoArgs, PageArgs, PaneArgs, PaneSide, PatternArgs, Registry, SortArgs,
+    phase2a_commands, CaseArg, Category, CommandId, CommandMeta, ConnectionsConnectArgs,
+    ConnectionsDeleteArgs, ConnectionsSaveArgs, CursorToArgs, FileEditArgs, FindJumpArgs,
+    FindStartArgs, HotlistTargetArgs, JobIdArgs, LocationsConnectArgs, LocationsDisconnectArgs,
+    LocationsDiscoverArgs, LocationsListArgs, LocationsOpenArgs, MultiRenameArgs, NameArgs, NoArgs,
+    PageArgs, PaneArgs, PaneSide, PatternArgs, Registry, SortArgs, ViewGotoArgs, ViewModeArg,
+    ViewOpenArgs, ViewSetModeArgs,
+};
+pub use connections::{
+    default_path as connections_default_path, ConnectionKind, ConnectionStore, SavedConnection,
 };
 pub use dispatch::{handle_command, handle_query, to_api_event};
 pub use error::{CoreError, Result};
+pub use find::{FindHit, FindOptions, FindQuery, FindSession};
 pub use keymap::{
     default_keymap, default_keymap_with_terminal, load_keymap, terminal_keymap, Binding, Chord,
     Key, Keymap, Modifiers, Resolution, Resolver,
 };
 pub use listing::{list_window, EntryFlags, EntryId, ListingTable, RowRef, SortDirection, SortKey};
+pub use listing_deadline::{EnumerationPhase, ListingDeadlinePolicy};
+pub use locations::{
+    candidate_from_service, location_id, locations_from_snapshot, sftp_location_id,
+    sftp_mount_root, DiscoveredKind, DiscoveredLocationCandidate, Location, LocationKind,
+};
+pub use multi_rename::{
+    preview as multi_rename_preview, CaseTransform, MultiRenameRules, PreviewRow, PreviewStatus,
+};
 pub use session::{DirectorySizeHandle, ListingSession, ListingUpdated};
+pub use viewer::{
+    DetectedEncoding, HexRow, HexWindow, ImageFormat, ImageInfo, ResolvedMode, SyntaxKind,
+    SyntaxSpan, TextLine, TextWindow, ViewerMode, ViewerOpenOptions, ViewerSession,
+};
 pub use workspace::{
-    commands::build_registry, EventBus, EventSubscription, History, Hotlist, HotlistEntry,
-    PaneColumn, Tab, TabId, TaggedEvent, Workspace, WorkspaceEvent,
+    commands::build_registry, AutoReconnectOptions, AutoReconnectReport, DiscoverServicesResult,
+    EventBus, EventSubscription, History, Hotlist, HotlistEntry, PaneColumn, Tab, TabId,
+    TaggedEvent, Workspace, WorkspaceEvent,
 };
 
 #[cfg(test)]
@@ -75,6 +103,8 @@ mod listing_tests {
             generation: _,
             cursor_index: _,
             complete,
+            enumeration_phase: _,
+            listing_error: _,
         } = table.query_window(0, 100);
         assert_eq!(total, 4);
         let names: Vec<&str> = rows.iter().map(|r| r.name.as_str()).collect();

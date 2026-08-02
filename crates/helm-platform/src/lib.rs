@@ -5,6 +5,10 @@
 //!
 //! - [`drives`] — drive / mount enumeration (`DriveCache`, `DriveProbe`, …)
 //! - [`trash`] — OS trash / recycle-bin port (`Trash`, `OsTrash`, `FakeTrash`)
+//! - [`editor`] — external editor launch port (`EditorLauncher`, `OsEditorLauncher`, …)
+//! - [`terminal`] — external terminal launch port (`TerminalLauncher`, `OsTerminalLauncher`, …)
+//! - [`credentials`] — OS keychain port (`CredentialStore`, `OsKeychain`, …)
+//! - [`discovery`] — LAN DNS-SD browse (`DiscoveryProbe`, `FakeDiscovery`, …)
 //! - [`paths`] — Helm data-directory resolution
 //!
 //! # Consuming the trash port
@@ -19,11 +23,66 @@
 //! The port is **fail-closed**: a trash error means the path was not removed
 //! permanently. Permanent delete stays on `VfsProvider::delete` — never a
 //! fallback inside this crate. No Helm env knobs configure trash behavior.
+//!
+//! # Consuming the editor port
+//!
+//! ```ignore
+//! use helm_platform::editor::{
+//!     FakeEditor, OsEditorLauncher, EditorLauncher, EditorError, resolve_editor_program,
+//! };
+//! ```
+//!
+//! Production injects [`editor::OsEditorLauncher`]; tests inject
+//! [`editor::FakeEditor`]. Resolve the program via [`editor::resolve_editor_program`]
+//! (`VISUAL` then `EDITOR`).
+//!
+//! # Consuming the terminal port
+//!
+//! ```ignore
+//! use helm_platform::terminal::{
+//!     FakeTerminal, OsTerminalLauncher, TerminalLauncher, TerminalError,
+//!     resolve_terminal_program, default_terminal_program,
+//! };
+//! ```
+//!
+//! Production injects [`terminal::OsTerminalLauncher`]; tests inject
+//! [`terminal::FakeTerminal`]. Resolve the program via
+//! [`terminal::resolve_terminal_program`] (`HELM_TERMINAL`, then platform default).
+//!
+//! # Consuming the credential port
+//!
+//! ```ignore
+//! use helm_platform::credentials::{
+//!     FakeCredentialStore, OsKeychain, CredentialStore, SFTP_SERVICE, sftp_account,
+//! };
+//! ```
+//!
+//! Production injects [`credentials::OsKeychain`]; tests inject
+//! [`credentials::FakeCredentialStore`]. Helm must not write secrets into
+//! Helm-owned config files.
+//!
+//! # Consuming the discovery port
+//!
+//! ```ignore
+//! use helm_platform::discovery::{
+//!     DiscoveryProbe, FakeDiscovery, MdnsDiscoveryProbe, SERVICE_TYPE_SMB,
+//!     SERVICE_TYPE_SFTP_SSH,
+//! };
+//! ```
+//!
+//! Production injects [`discovery::MdnsDiscoveryProbe`]; tests / CI inject
+//! [`discovery::FakeDiscovery`] (JSON fixture). Discover lists candidates only
+//! — it does not register Locations (callers: `locations.discover` /
+//! `helm-cli discover`).
 
 use thiserror::Error;
 
+pub mod credentials;
+pub mod discovery;
 pub mod drives;
+pub mod editor;
 pub mod paths;
+pub mod terminal;
 pub mod trash;
 
 /// Errors from platform (OS) integration.

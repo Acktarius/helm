@@ -40,7 +40,9 @@ use helm_api::{ConflictDecision, ConflictPolicy, JobState};
 
 use crate::job::{JobSpec, PlanItem};
 use crate::journal::{ItemOutcome, Journal};
-use crate::runner::{execute, Control, ControlState, Executed, ItemContext};
+use crate::runner::{
+    execute, execute_pack_members, pack_batch_end, Control, ControlState, Executed, ItemContext,
+};
 
 /// Lock a mutex, recovering the inner value even if a prior panic poisoned it.
 ///
@@ -831,19 +833,25 @@ fn run_job(shared: Arc<Shared>, id: u64) {
                 return;
             };
             match record.control.state() {
-                ControlState::Run => record
-                    .items
-                    .get(record.cursor)
-                    .cloned()
-                    .map(|item| (item, effective_policy(record), record.cursor)),
+                ControlState::Run => {
+                    let cursor = record.cursor;
+                    let end = pack_batch_end(&record.items, cursor);
+                    if cursor >= record.items.len() {
+                        None
+                    } else {
+                        let batch = record.items[cursor..end].to_vec();
+                        Some((batch, effective_policy(record), cursor))
+                    }
+                }
                 _ => None,
             }
         };
 
-        let Some((item, policy, cursor)) = taken else {
+        let Some((batch, policy, cursor)) = taken else {
             finish(&shared, id);
             return;
         };
+        let item = batch[0].clone();
 
         // A guarded item — the removal half of a cross-device move — runs only
         // if the copy phase was clean. Checked here rather than in the runner
@@ -855,6 +863,10 @@ fn run_job(shared: Arc<Shared>, id: u64) {
             })
         };
 
+        // Bytes the within-item sink already reported (absolute, last sink
+        // argument). Pack announces per member; copy announces per
+        // `PROGRESS_STEP`. Done tops up with `bytes - announced` either way.
+        let mut announced_bytes = 0u64;
         let outcome = if guard_blocked {
             Executed::Skipped
         } else {
@@ -904,23 +916,33 @@ fn run_job(shared: Arc<Shared>, id: u64) {
                     }
                 }
             };
-            execute(
-                &item,
-                &ItemContext {
-                    provider: &*shared.provider,
-                    policy,
-                    control,
-                    progress: Some(&sink),
-                    staging_tag: tag,
-                    trash: &*shared.trash,
-                },
-            )
+            let ctx = ItemContext {
+                provider: &*shared.provider,
+                policy,
+                control,
+                progress: Some(&sink),
+                staging_tag: tag,
+                trash: &*shared.trash,
+            };
+            let outcome = if item.action() == crate::ItemAction::PackMember {
+                execute_pack_members(&batch, &ctx)
+            } else {
+                execute(&item, &ctx)
+            };
+            announced_bytes = *lock(&announced);
+            outcome
+        };
+
+        let batch_len = if item.action() == crate::ItemAction::PackMember {
+            batch.len()
+        } else {
+            1
         };
 
         // Fold the outcome back into the record. This is the checkpoint: the
         // item boundary, which is where the provider's atomic publish already
         // makes "done" a durable fact (ADR-0012).
-        let mut checkpoint: Option<(ItemOutcome, u64)> = None;
+        let mut checkpoints: Vec<(usize, ItemOutcome, u64)> = Vec::new();
         let mut expanded: Option<Vec<PlanItem>> = None;
         let (event, stop) = {
             let mut jobs = lock(&shared.jobs);
@@ -935,28 +957,38 @@ fn run_job(shared: Arc<Shared>, id: u64) {
             record.once = None;
             match outcome {
                 Executed::Done { bytes } => {
-                    checkpoint = Some((ItemOutcome::Done, bytes));
-                    record.cursor += 1;
-                    record.progress.items_done += 1;
-                    // The within-item sink already counted this item's bytes.
-                    // Top up only the remainder, so a file smaller than one
-                    // progress step is still counted and a larger one is not
-                    // counted twice.
+                    checkpoints.push((cursor, ItemOutcome::Done, bytes));
+                    for offset in 1..batch_len {
+                        checkpoints.push((cursor + offset, ItemOutcome::Done, 0));
+                    }
+                    record.cursor = record.cursor.saturating_add(batch_len);
+                    record.progress.items_done =
+                        record.progress.items_done.saturating_add(batch_len as u64);
+                    // The within-item sink already counted what it announced.
+                    // Top up only the unannounced remainder — works for copy
+                    // (`PROGRESS_STEP` cadence) and pack (per-member cadence).
                     record.progress.bytes_done = record
                         .progress
                         .bytes_done
-                        .saturating_add(unannounced_remainder(bytes));
+                        .saturating_add(bytes.saturating_sub(announced_bytes));
                 }
                 Executed::Skipped => {
-                    checkpoint = Some((ItemOutcome::Skipped, 0));
-                    record.cursor += 1;
-                    record.skipped += 1;
-                    record.progress.items_done += 1;
+                    for offset in 0..batch_len {
+                        checkpoints.push((cursor + offset, ItemOutcome::Skipped, 0));
+                    }
+                    record.cursor = record.cursor.saturating_add(batch_len);
+                    record.skipped = record.skipped.saturating_add(batch_len as u64);
+                    record.progress.items_done =
+                        record.progress.items_done.saturating_add(batch_len as u64);
                 }
                 Executed::Failed(error) => {
-                    checkpoint = Some((ItemOutcome::Failed, 0));
-                    record.cursor += 1;
-                    record.progress.items_done += 1;
+                    checkpoints.push((cursor, ItemOutcome::Failed, 0));
+                    for offset in 1..batch_len {
+                        checkpoints.push((cursor + offset, ItemOutcome::Skipped, 0));
+                    }
+                    record.cursor = record.cursor.saturating_add(batch_len);
+                    record.progress.items_done =
+                        record.progress.items_done.saturating_add(batch_len as u64);
                     record.failures.push(ItemFailure {
                         path: item.target().display(),
                         error,
@@ -1000,16 +1032,17 @@ fn run_job(shared: Arc<Shared>, id: u64) {
                 }
                 // Neither consumed nor recorded: a resumed job redoes this
                 // item from the start, which is what an item-boundary
-                // checkpoint means.
+                // checkpoint means. For a pack batch that means the whole
+                // archive encode runs again — never a half-published dest.
                 Executed::Interrupted => {}
             }
             let event = shared.touch(&mut jobs, id);
             (event, stop)
         };
 
-        if let Some((outcome, bytes)) = checkpoint {
+        for (index, outcome, bytes) in checkpoints {
             if let Err(err) = journal_write(&shared, |journal| {
-                journal.finished(JobId::new(id), cursor, outcome, bytes)
+                journal.finished(JobId::new(id), index, outcome, bytes)
             }) {
                 fail_job(&shared, id, &err);
                 return;
@@ -1070,16 +1103,6 @@ fn effective_policy(record: &JobRecord) -> ConflictPolicy {
         .once
         .or(record.for_the_rest)
         .map_or(record.spec.conflict_policy, ConflictDecision::as_policy)
-}
-
-/// How many of an item's bytes the within-item sink did *not* already report.
-///
-/// The sink announces in whole [`crate::PROGRESS_STEP`] units as bytes
-/// accumulate, so what is left when the item completes is the remainder.
-/// Named rather than inlined because "why is this a modulo" is the first
-/// question anyone reading the byte accounting will have.
-fn unannounced_remainder(bytes: u64) -> u64 {
-    bytes % crate::PROGRESS_STEP
 }
 
 /// The job ran out of items, or control told it to stop.

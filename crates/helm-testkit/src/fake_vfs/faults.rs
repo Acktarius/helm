@@ -12,13 +12,24 @@
 //! ```text
 //! FaultRule = effect  ×  target(op kind, scope)  ×  trigger
 //!
-//! effect  : Fail(VfsError) | ShortWrite(cap) | Delay(Duration) | Abandon
+//! effect  : Fail(VfsError) | ShortWrite(cap) | Delay(Duration) | Hang | Abandon
 //! scope   : one path | the Nth path this op kind touches | any path
 //! trigger : after N calls | after N bytes
 //! ```
 //!
 //! "The second write of the fourth file" is
 //! `FaultRule::fail(OpKind::WriteChunk, err).on_nth_path(4).after_calls(1)`.
+//!
+//! # Listing deadlines
+//!
+//! [`FaultRule::delay`] on [`OpKind::List`] charges [`FakeVfs::clock`](super::FakeVfs::clock)
+//! (nothing sleeps). [`FaultRule::hang`] blocks the call until the test
+//! [`HangGate::release`]s — use hang when a [`helm_core::ListingSession`] must
+//! observe Slow then timeout: share `vfs.clock()` with
+//! `ListingSession::open_with_deadlines`, hang `list`, advance the clock past
+//! thresholds, then release. A pure delay that returns entries immediately
+//! after charging races the first-batch land and often never trips
+//! first-batch timeout.
 //!
 //! # Determinism
 //!
@@ -45,10 +56,13 @@
 //! *abandonment* kills it, so nothing can publish afterwards.
 
 use std::fmt;
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 
 use helm_vfs::{VPath, VfsError};
 
+use super::util::lock_or_recover;
 use crate::clock::TestClock;
 
 /// The operation a fault targets.
@@ -149,6 +163,14 @@ enum Effect {
     /// on every runner. Time in this harness moves only when something steps
     /// `TestClock` — the test, or this effect.
     Delay(Duration),
+    /// Block the matching call until the paired [`HangGate`] is released.
+    ///
+    /// Unlike [`Self::Delay`], this *does* wait on the caller thread — that is
+    /// the point: model a hung network `list` so a listing session can advance
+    /// an injected clock and observe Slow / timeout while the call is still
+    /// outstanding. The gate is the only sleep in the harness; simulated time
+    /// still never moves unless something steps the clock.
+    Hang(HangGate),
     /// Kill the write handle where it stands: discard everything staged and
     /// refuse every later call on it, including `finish`.
     ///
@@ -160,6 +182,73 @@ enum Effect {
     /// assert "the destination is absent" without ever proving the handle
     /// was actually dead.
     Abandon,
+}
+
+/// Shared release handle for [`FaultRule::hang`].
+///
+/// Clone freely — every clone watches the same gate. Typical flow:
+/// schedule a hang rule, open the session, [`Self::wait_until_entered`],
+/// advance the shared clock, then [`Self::release`].
+#[derive(Debug, Clone)]
+pub struct HangGate {
+    inner: Arc<HangInner>,
+}
+
+#[derive(Debug)]
+struct HangInner {
+    released: Mutex<bool>,
+    changed: Condvar,
+    entered: AtomicBool,
+}
+
+impl HangGate {
+    /// Create a closed gate (calls block until [`Self::release`]).
+    pub fn new() -> Self {
+        Self {
+            inner: Arc::new(HangInner {
+                released: Mutex::new(false),
+                changed: Condvar::new(),
+                entered: AtomicBool::new(false),
+            }),
+        }
+    }
+
+    /// Poll until a hang effect has entered the wait, or `timeout` elapses.
+    pub fn wait_until_entered(&self, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        while !self.inner.entered.load(Ordering::SeqCst) {
+            if Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::yield_now();
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        true
+    }
+
+    /// Unblock every waiter. Idempotent.
+    pub fn release(&self) {
+        *lock_or_recover(&self.inner.released) = true;
+        self.inner.changed.notify_all();
+    }
+
+    fn await_release(&self) {
+        self.inner.entered.store(true, Ordering::SeqCst);
+        let mut released = lock_or_recover(&self.inner.released);
+        while !*released {
+            released = self
+                .inner
+                .changed
+                .wait(released)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+    }
+}
+
+impl Default for HangGate {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 /// A rule outcome that ends the chunk without accepting a byte.
@@ -228,6 +317,16 @@ impl FaultRule {
     /// [`FakeVfs::clock`](super::FakeVfs::clock) — the test, or this effect.
     pub fn delay(op: OpKind, delay: Duration) -> Self {
         Self::new(op, Effect::Delay(delay))
+    }
+
+    /// Block matching calls until the returned [`HangGate`] is released.
+    ///
+    /// For listing-deadline tests: hang `list`, share [`FakeVfs::clock`](super::FakeVfs::clock)
+    /// with the session, advance past slow / first-batch thresholds, then
+    /// release. See module docs.
+    pub fn hang(op: OpKind) -> (Self, HangGate) {
+        let gate = HangGate::new();
+        (Self::new(op, Effect::Hang(gate.clone())), gate)
     }
 
     /// Simulate a process that died mid-write: discard everything staged and
@@ -318,6 +417,7 @@ impl FaultRule {
             Effect::Fail(err) => format!("fail with {err:?}"),
             Effect::ShortWrite(cap) => format!("accept at most {cap} bytes of"),
             Effect::Delay(d) => format!("charge {d:?} to the clock on"),
+            Effect::Hang(_) => "hang".to_owned(),
             Effect::Abandon => "abandon the handle during".to_owned(),
         };
         let scope = match &self.scope {
@@ -416,7 +516,9 @@ impl FaultSchedule {
     /// Every rule watching this event advances its own counter; the first
     /// triggered failure (in insertion order) decides the outcome, and
     /// delays accumulate regardless — a slow operation that then fails is one
-    /// scenario, not two.
+    /// scenario, not two. Hang gates block after counters/delays are applied
+    /// and before the outcome returns, so the call stays outstanding while
+    /// the test advances a shared clock.
     pub(crate) fn before_call(&mut self, op: OpKind, path: &VPath) -> CallOutcome {
         // The error travels with the index rather than being looked up again
         // afterwards: a second lookup needs a catch-all arm for variants that
@@ -424,6 +526,7 @@ impl FaultSchedule {
         // failing effect is added.
         let mut failure: Option<(usize, VfsError)> = None;
         let mut delay = Duration::ZERO;
+        let mut hang: Option<HangGate> = None;
 
         for (index, rule) in self.rules.iter_mut().enumerate() {
             if !rule.matches(op, path) {
@@ -439,6 +542,10 @@ impl FaultSchedule {
                     delay += *d;
                     rule.fired += 1;
                 }
+                Effect::Hang(gate) => {
+                    hang = hang.or_else(|| Some(gate.clone()));
+                    rule.fired += 1;
+                }
                 // Neither has anything to act on in a whole call: only a chunk
                 // write has bytes to shorten, and only an open write handle
                 // can be abandoned. `FaultRule::{short_write,abandon}` both
@@ -450,6 +557,9 @@ impl FaultSchedule {
         }
 
         self.charge(delay);
+        if let Some(gate) = hang {
+            gate.await_release();
+        }
 
         match failure {
             Some((index, err)) => {
@@ -474,6 +584,7 @@ impl FaultSchedule {
         let mut terminal: Option<(usize, Terminal)> = None;
         let mut cap = offered;
         let mut delay = Duration::ZERO;
+        let mut hang: Option<HangGate> = None;
 
         for (index, rule) in self.rules.iter_mut().enumerate() {
             if !rule.matches(OpKind::WriteChunk, dest) {
@@ -514,10 +625,18 @@ impl FaultSchedule {
                     delay += *d;
                     rule.fired += 1;
                 }
+                // Hang on a chunk is legal but uncommon; treat like whole-call hang.
+                Effect::Hang(gate) => {
+                    hang = hang.or_else(|| Some(gate.clone()));
+                    rule.fired += 1;
+                }
             }
         }
 
         self.charge(delay);
+        if let Some(gate) = hang {
+            gate.await_release();
+        }
 
         if let Some((index, outcome)) = terminal {
             self.rules[index].fired += 1;

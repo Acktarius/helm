@@ -1,0 +1,18 @@
+{
+  "change": "phase-6-external-editor",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "core-external-editor-unit",
+      "cmd": "cargo test -p helm-platform -- editor -- --nocapture 2>&1 | tee /tmp/e2e-ee-plat.txt; cargo test -p helm-core -- file_edit -- --nocapture 2>&1 | tee /tmp/e2e-ee-core.txt; rg -q 'test result: ok' /tmp/e2e-ee-plat.txt && rg -q 'test result: ok' /tmp/e2e-ee-core.txt && ! rg -q 'FAILED' /tmp/e2e-ee-plat.txt && ! rg -q 'FAILED' /tmp/e2e-ee-core.txt && echo EE_CORE_OK",
+      "expect": "EE_CORE_OK",
+      "timeoutMs": 300000
+    },
+    {
+      "name": "cli-external-editor-loop",
+      "cmd": "bash openspec/changes/archive/2026-08-02-phase-6-external-editor/scripts/e2e-external-editor.sh",
+      "expect": "EXTERNAL_EDITOR_E2E_OK",
+      "timeoutMs": 600000
+    }
+  ]
+}

@@ -1,0 +1,886 @@
+//! Recursive find engine: name (+ optional content) search over any VFS.
+//!
+//! [`FindSession`] walks via [`VfsProvider::list`], skips symlink directories,
+//! scans file contents with overlapping chunked [`ReadHandle::read`], and
+//! exposes hits through a bounded [`query_window`](FindSession::query_window)
+//! → [`WindowResult`] surface (same wire shape as listings).
+
+mod content;
+mod engine;
+
+pub use engine::{FindHit, FindOptions, FindQuery, FindSession};
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::mpsc::{self, Receiver, Sender};
+    use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+    use std::thread;
+    use std::time::{Duration, Instant};
+
+    use helm_api::EnumerationPhase as ApiEnumerationPhase;
+    use helm_testkit::FakeVfs;
+    use helm_vfs::{
+        Capabilities, DirEntry, FileType, ListOptions, ListingStream, Metadata, ReadHandle,
+        ReadSource, TargetKind, VPath, VfsError, VfsName, VfsProvider,
+    };
+
+    use super::{FindOptions, FindQuery, FindSession};
+    use crate::clock::test_support::LocalTestClock;
+    use crate::listing_deadline::{EnumerationPhase, ListingDeadlinePolicy};
+    use crate::Clock;
+
+    fn lock_or_recover<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+        mutex.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Spin until `predicate` or a bounded wall deadline (scheduling only —
+    /// assertions never measure wall-clock).
+    fn wait_for(mut predicate: impl FnMut() -> bool, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        loop {
+            if predicate() {
+                return true;
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
+            thread::yield_now();
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    const POLL_TIMEOUT: Duration = Duration::from_secs(5);
+
+    fn root() -> VPath {
+        VPath::parse("/").expect("root")
+    }
+
+    fn wait_complete(session: &FindSession) {
+        assert!(
+            wait_for(|| session.is_complete(), POLL_TIMEOUT),
+            "find session must complete within poll budget"
+        );
+    }
+
+    fn hit_paths(session: &FindSession) -> Vec<String> {
+        let window = session.query_window(0, u32::MAX);
+        window.rows.into_iter().map(|r| r.name).collect()
+    }
+
+    #[test]
+    fn nested_name_match_under_dirs() {
+        let vfs = FakeVfs::builder()
+            .dir("/")
+            .dir("/a")
+            .dir("/a/b")
+            .file("/a/b/target.txt", 1)
+            .file("/a/other.txt", 1)
+            .build();
+
+        let session = FindSession::start(Arc::new(vfs), FindQuery::new(root(), "target.txt", None))
+            .expect("start");
+        wait_complete(&session);
+
+        let paths = hit_paths(&session);
+        assert!(
+            paths.iter().any(|p| p == "/a/b/target.txt"),
+            "expected nested hit, got {paths:?}"
+        );
+        assert!(
+            !paths.iter().any(|p| p == "/a/other.txt"),
+            "unrelated file must not match exact name pattern"
+        );
+        assert_eq!(session.enumeration_phase(), EnumerationPhase::Complete);
+        let window = session.query_window(0, 10);
+        assert!(window.complete);
+        assert_eq!(window.enumeration_phase, ApiEnumerationPhase::Complete);
+    }
+
+    #[test]
+    fn glob_and_substring_name_patterns() {
+        let vfs = FakeVfs::builder()
+            .dir("/")
+            .file("/alpha.rs", 1)
+            .file("/beta.rs.bak", 1)
+            .file("/README.md", 1)
+            .file("/readME.txt", 1)
+            .file("/notes.txt", 1)
+            .build();
+        let provider: Arc<dyn VfsProvider + Send + Sync> = Arc::new(vfs);
+
+        let glob = FindSession::start(Arc::clone(&provider), FindQuery::new(root(), "*.rs", None))
+            .expect("start glob");
+        wait_complete(&glob);
+        let glob_hits = hit_paths(&glob);
+        assert_eq!(
+            glob_hits,
+            vec!["/alpha.rs".to_owned()],
+            "glob must match whole name only"
+        );
+
+        let sub = FindSession::start(provider, FindQuery::new(root(), "readme", None))
+            .expect("start substring");
+        wait_complete(&sub);
+        let mut sub_hits = hit_paths(&sub);
+        sub_hits.sort();
+        assert_eq!(
+            sub_hits,
+            vec!["/README.md".to_owned(), "/readME.txt".to_owned()],
+            "substring is case-insensitive"
+        );
+    }
+
+    #[test]
+    fn content_hit_with_empty_name_scans_all_regular_files() {
+        let vfs = FakeVfs::builder()
+            .dir("/")
+            .dir("/docs")
+            .file_with_content("/docs/a.txt", "hello needle world")
+            .file_with_content("/docs/b.txt", "no match here")
+            .dir("/docs/skip_me")
+            .build();
+
+        let session = FindSession::start(
+            Arc::new(vfs),
+            FindQuery::new(root(), "", Some("needle".into())),
+        )
+        .expect("start");
+        wait_complete(&session);
+
+        let paths = hit_paths(&session);
+        assert_eq!(paths, vec!["/docs/a.txt".to_owned()]);
+    }
+
+    #[test]
+    fn content_match_across_chunk_boundary() {
+        // Needle straddles two 4-byte chunks: "xxNE" | "EDLEyy"
+        let vfs = FakeVfs::builder()
+            .dir("/")
+            .file_with_content("/span.txt", "xxNEEDLEyy")
+            .file_with_content("/miss.txt", "xxNExxEDLEyy")
+            .build();
+
+        let session = FindSession::start_with_options(
+            Arc::new(vfs),
+            FindQuery::new(root(), "", Some("NEEDLE".into())),
+            FindOptions { chunk_size: 4 },
+            Arc::new(LocalTestClock::new()) as Arc<dyn Clock>,
+            ListingDeadlinePolicy::default(),
+        )
+        .expect("start");
+        wait_complete(&session);
+
+        let paths = hit_paths(&session);
+        assert_eq!(
+            paths,
+            vec!["/span.txt".to_owned()],
+            "overlap must catch a needle that straddles chunks; got {paths:?}"
+        );
+    }
+
+    #[test]
+    fn content_scan_uses_bounded_chunks_not_read_to_end() {
+        let max_buf = Arc::new(AtomicUsize::new(0));
+        let provider = Arc::new(ChunkSpyProvider {
+            max_buf: Arc::clone(&max_buf),
+            payload: b"aaaFIND_MEbbb".to_vec(),
+        });
+
+        let chunk_size = 8;
+        let session = FindSession::start_with_options(
+            provider,
+            FindQuery::new(root(), "", Some("FIND_ME".into())),
+            FindOptions { chunk_size },
+            Arc::new(LocalTestClock::new()) as Arc<dyn Clock>,
+            ListingDeadlinePolicy::default(),
+        )
+        .expect("start");
+        wait_complete(&session);
+
+        assert_eq!(hit_paths(&session), vec!["/payload.bin".to_owned()]);
+        let observed = max_buf.load(Ordering::SeqCst);
+        assert!(
+            observed > 0 && observed <= chunk_size,
+            "find must read via bounded buffers (≤ {chunk_size}), observed max {observed}"
+        );
+    }
+
+    #[test]
+    fn cancel_stops_further_hits() {
+        let (provider, gate) = GatedTreeProvider::new();
+        let session = FindSession::start(
+            provider as Arc<dyn VfsProvider + Send + Sync>,
+            FindQuery::new(root(), "*.txt", None),
+        )
+        .expect("start");
+
+        // Root, then /first (lands hit.txt). /second stays gated until after cancel.
+        gate.release_next_list();
+        gate.release_next_list();
+        assert!(
+            wait_for(|| session.query_window(0, 10).total >= 1, POLL_TIMEOUT),
+            "first hit must land before cancel"
+        );
+        let before = session.query_window(0, 10).total;
+
+        session.cancel();
+        // Remaining directories would add more hits if walk continued.
+        gate.release_all();
+
+        wait_complete(&session);
+        let after = session.query_window(0, u32::MAX).total;
+        assert_eq!(
+            after,
+            before,
+            "cancel must stop appending hits (before={before}, after={after}, paths={:?})",
+            hit_paths(&session)
+        );
+        assert!(
+            session.is_complete(),
+            "cancelled session must report completion"
+        );
+    }
+
+    #[test]
+    fn cancel_during_content_scan_does_not_land_hit() {
+        // One file; needle only appears after the gated second chunk. Cancel
+        // while the second read is blocked — without mid-scan cancel polling
+        // the worker would finish the file and push a hit after release.
+        let (provider, gate) = GatedContentProvider::new(b"xxxxNEEDLE");
+        let session = FindSession::start_with_options(
+            provider as Arc<dyn VfsProvider + Send + Sync>,
+            FindQuery::new(root(), "", Some("NEEDLE".into())),
+            FindOptions { chunk_size: 4 },
+            Arc::new(LocalTestClock::new()) as Arc<dyn Clock>,
+            ListingDeadlinePolicy::default(),
+        )
+        .expect("start");
+
+        assert!(
+            wait_for(|| gate.second_read_entered(), POLL_TIMEOUT),
+            "content scan must reach the gated second chunk"
+        );
+        session.cancel();
+        gate.release_second_read();
+
+        wait_complete(&session);
+        assert_eq!(
+            hit_paths(&session),
+            Vec::<String>::new(),
+            "cancel mid-content-scan must not land a later-chunk hit"
+        );
+    }
+
+    #[test]
+    fn query_window_pages_and_reflects_completion() {
+        let vfs = FakeVfs::builder()
+            .dir("/")
+            .file("/a.txt", 1)
+            .file("/b.txt", 1)
+            .file("/c.txt", 1)
+            .file("/d.txt", 1)
+            .file("/e.txt", 1)
+            .build();
+
+        let session = FindSession::start(Arc::new(vfs), FindQuery::new(root(), "*.txt", None))
+            .expect("start");
+        wait_complete(&session);
+
+        let page = session.query_window(0, 2);
+        assert!(page.rows.len() <= 2);
+        assert_eq!(page.rows.len(), 2);
+        assert_eq!(page.total, 5, "total must reflect all known hits");
+        assert!(page.complete);
+        assert_eq!(page.enumeration_phase, ApiEnumerationPhase::Complete);
+
+        let next = session.query_window(2, 2);
+        assert_eq!(next.rows.len(), 2);
+        assert_eq!(next.total, 5);
+
+        let full = session.query_window(0, 100);
+        assert_eq!(full.rows.len(), 5);
+        // Window must be a contiguous slice of the full result order.
+        assert_eq!(&page.rows[..], &full.rows[0..2]);
+        assert_eq!(&next.rows[..], &full.rows[2..4]);
+    }
+
+    #[test]
+    fn symlink_directories_are_not_descended() {
+        let provider = Arc::new(SymlinkTreeProvider);
+        let session = FindSession::start(provider, FindQuery::new(root(), "secret.txt", None))
+            .expect("start");
+        wait_complete(&session);
+
+        let paths = hit_paths(&session);
+        assert!(
+            !paths.iter().any(|p| p == "/link/secret.txt"),
+            "must not walk through symlink-to-dir; got {paths:?}"
+        );
+        assert!(
+            paths.iter().any(|p| p == "/real/secret.txt"),
+            "real directory descendants must still match; got {paths:?}"
+        );
+    }
+
+    #[test]
+    fn start_returns_without_blocking_on_hung_list() {
+        let (provider, tx) = HungListProvider::new();
+        let session = FindSession::start(provider, FindQuery::new(root(), "x", None))
+            .expect("start must not wait on list");
+        // If start blocked on list, we would not reach query_window until unblocked.
+        let window = session.query_window(0, 10);
+        assert!(!window.complete);
+        assert_eq!(window.total, 0);
+        session.cancel();
+        drop(tx); // wake the hung list so the worker can observe cancel and finish
+        wait_complete(&session);
+    }
+
+    /// Regression: listing's `first_batch_by` (~200ms, zero hits) must not
+    /// abort a recursive find. Walk empty filler dirs past that threshold on
+    /// a TestClock, then land the late hit — find must Complete with the hit
+    /// (not Fail empty). No wall-clock assertions.
+    #[test]
+    fn first_hit_after_listing_first_batch_deadline_still_completes() {
+        let clock = LocalTestClock::new();
+        let (provider, gate) = DelayedHitProvider::new();
+        let session = FindSession::start_with_options(
+            provider as Arc<dyn VfsProvider + Send + Sync>,
+            FindQuery::new(root(), "target.txt", None),
+            FindOptions::default(),
+            Arc::new(clock.clone()) as Arc<dyn Clock>,
+            // Default listing policy: first_batch_by = 200ms. Find must ignore it.
+            ListingDeadlinePolicy::default(),
+        )
+        .expect("start");
+
+        assert!(
+            wait_for(|| gate.filler_entered(), POLL_TIMEOUT),
+            "worker must enter filler list before we advance the clock"
+        );
+        // Past listing first_batch_by with zero hits — the old find worker
+        // would Fail on the next apply_deadlines before listing /hitdir.
+        clock.advance(Duration::from_millis(250));
+        gate.release_filler();
+
+        wait_complete(&session);
+        assert_eq!(
+            session.enumeration_phase(),
+            EnumerationPhase::Complete,
+            "find must not apply listing first_batch_by; window={:?}",
+            session.query_window(0, 10)
+        );
+        let paths = hit_paths(&session);
+        assert!(
+            paths.iter().any(|p| p == "/hitdir/target.txt"),
+            "late first hit must still land; got {paths:?}"
+        );
+    }
+
+    #[test]
+    fn root_list_failure_surfaces_failed_phase_and_listing_error() {
+        let provider = Arc::new(FailRootListProvider);
+        let session = FindSession::start(provider, FindQuery::new(root(), "x", None))
+            .expect("start must return Ok; list errors land as Failed");
+        wait_complete(&session);
+
+        assert_eq!(session.enumeration_phase(), EnumerationPhase::Failed);
+        let window = session.query_window(0, 10);
+        assert!(window.complete);
+        assert_eq!(window.enumeration_phase, ApiEnumerationPhase::Failed);
+        assert_eq!(window.total, 0);
+        assert!(
+            window.listing_error.is_some(),
+            "Failed find must expose listing_error on the window"
+        );
+    }
+
+    // --- test doubles -------------------------------------------------------
+
+    /// Spy provider: one file whose `read` records the largest buffer size
+    /// offered to [`ReadHandle::read`].
+    struct ChunkSpyProvider {
+        max_buf: Arc<AtomicUsize>,
+        payload: Vec<u8>,
+    }
+
+    impl VfsProvider for ChunkSpyProvider {
+        fn capabilities(&self) -> Capabilities {
+            Capabilities {
+                list: true,
+                read: true,
+                ..Capabilities::default()
+            }
+        }
+
+        fn list(&self, path: &VPath, _opts: ListOptions) -> helm_vfs::Result<ListingStream> {
+            if path.segments().is_empty() {
+                Ok(ListingStream::from_entries(vec![DirEntry {
+                    name: VfsName::from("payload.bin"),
+                    metadata: Metadata {
+                        file_type: FileType::File,
+                        is_hidden: false,
+                        size: self.payload.len() as u64,
+                        mtime: None,
+                    },
+                }]))
+            } else {
+                Ok(ListingStream::from_entries(vec![]))
+            }
+        }
+
+        fn read(&self, _path: &VPath) -> helm_vfs::Result<ReadHandle> {
+            Ok(ReadHandle::new(Box::new(SpySource {
+                data: self.payload.clone(),
+                pos: 0,
+                max_buf: Arc::clone(&self.max_buf),
+            })))
+        }
+    }
+
+    struct SpySource {
+        data: Vec<u8>,
+        pos: usize,
+        max_buf: Arc<AtomicUsize>,
+    }
+
+    impl ReadSource for SpySource {
+        fn read_chunk(&mut self, buf: &mut [u8]) -> helm_vfs::Result<usize> {
+            self.max_buf.fetch_max(buf.len(), Ordering::SeqCst);
+            let remain = self.data.len().saturating_sub(self.pos);
+            let take = remain.min(buf.len());
+            buf[..take].copy_from_slice(&self.data[self.pos..self.pos + take]);
+            self.pos += take;
+            Ok(take)
+        }
+    }
+
+    /// Tree with `/first/hit.txt` and `/second/hit.txt`; each `list` waits
+    /// for an explicit release so the test can cancel between them.
+    struct GatedTreeProvider {
+        releases: Mutex<Receiver<()>>,
+    }
+
+    struct GateHandle {
+        tx: Sender<()>,
+    }
+
+    impl GateHandle {
+        fn release_next_list(&self) {
+            self.tx.send(()).expect("worker still waiting");
+        }
+
+        fn release_all(&self) {
+            // Enough tokens for remaining list calls in this fixture.
+            for _ in 0..8 {
+                let _ = self.tx.send(());
+            }
+        }
+    }
+
+    impl GatedTreeProvider {
+        fn new() -> (Arc<Self>, GateHandle) {
+            let (tx, rx) = mpsc::channel();
+            (
+                Arc::new(Self {
+                    releases: Mutex::new(rx),
+                }),
+                GateHandle { tx },
+            )
+        }
+
+        fn wait_for_release(&self) {
+            let rx = lock_or_recover(&self.releases);
+            let _ = rx.recv();
+        }
+    }
+
+    impl VfsProvider for GatedTreeProvider {
+        fn capabilities(&self) -> Capabilities {
+            Capabilities {
+                list: true,
+                ..Capabilities::default()
+            }
+        }
+
+        fn list(&self, path: &VPath, _opts: ListOptions) -> helm_vfs::Result<ListingStream> {
+            self.wait_for_release();
+
+            let segs = path.segments();
+            let entries = if segs.is_empty() {
+                vec![
+                    DirEntry {
+                        name: VfsName::from("first"),
+                        metadata: Metadata {
+                            file_type: FileType::Dir,
+                            is_hidden: false,
+                            size: 0,
+                            mtime: None,
+                        },
+                    },
+                    DirEntry {
+                        name: VfsName::from("second"),
+                        metadata: Metadata {
+                            file_type: FileType::Dir,
+                            is_hidden: false,
+                            size: 0,
+                            mtime: None,
+                        },
+                    },
+                ]
+            } else if segs.len() == 1
+                && (segs[0].display() == "first" || segs[0].display() == "second")
+            {
+                // Distinct parents, same leaf name — cancel must not append the
+                // second parent's hit after cancel is observed.
+                vec![DirEntry {
+                    name: VfsName::from("hit.txt"),
+                    metadata: Metadata {
+                        file_type: FileType::File,
+                        is_hidden: false,
+                        size: 1,
+                        mtime: None,
+                    },
+                }]
+            } else {
+                vec![]
+            };
+            Ok(ListingStream::from_entries(entries))
+        }
+    }
+
+    /// `/real/secret.txt` plus a symlink-to-dir that would reveal
+    /// `/via-link/secret.txt` if followed.
+    struct SymlinkTreeProvider;
+
+    impl VfsProvider for SymlinkTreeProvider {
+        fn capabilities(&self) -> Capabilities {
+            Capabilities {
+                list: true,
+                ..Capabilities::default()
+            }
+        }
+
+        fn list(&self, path: &VPath, _opts: ListOptions) -> helm_vfs::Result<ListingStream> {
+            let segs = path.segments();
+            let entries = if segs.is_empty() {
+                vec![
+                    DirEntry {
+                        name: VfsName::from("real"),
+                        metadata: Metadata {
+                            file_type: FileType::Dir,
+                            is_hidden: false,
+                            size: 0,
+                            mtime: None,
+                        },
+                    },
+                    DirEntry {
+                        name: VfsName::from("link"),
+                        metadata: Metadata {
+                            file_type: FileType::Symlink {
+                                target: Some(TargetKind::Dir),
+                            },
+                            is_hidden: false,
+                            size: 0,
+                            mtime: None,
+                        },
+                    },
+                ]
+            } else if segs.len() == 1 && segs[0].display() == "real" {
+                vec![DirEntry {
+                    name: VfsName::from("secret.txt"),
+                    metadata: Metadata {
+                        file_type: FileType::File,
+                        is_hidden: false,
+                        size: 1,
+                        mtime: None,
+                    },
+                }]
+            } else if segs.len() == 1 && segs[0].display() == "link" {
+                // Would only be reached if find incorrectly descended the symlink.
+                vec![DirEntry {
+                    name: VfsName::from("secret.txt"),
+                    metadata: Metadata {
+                        file_type: FileType::File,
+                        is_hidden: false,
+                        size: 1,
+                        mtime: None,
+                    },
+                }]
+            } else {
+                vec![]
+            };
+            Ok(ListingStream::from_entries(entries))
+        }
+    }
+
+    /// Single-file provider whose content read blocks on the *second*
+    /// `read_chunk` until released — so a test can cancel mid-scan.
+    struct GatedContentProvider {
+        payload: Vec<u8>,
+        second_entered: Arc<AtomicBool>,
+        second_gate: Mutex<Option<Receiver<()>>>,
+    }
+
+    struct ContentGateHandle {
+        second_entered: Arc<AtomicBool>,
+        release_tx: Mutex<Option<Sender<()>>>,
+    }
+
+    impl ContentGateHandle {
+        fn second_read_entered(&self) -> bool {
+            self.second_entered.load(Ordering::SeqCst)
+        }
+
+        fn release_second_read(&self) {
+            if let Some(tx) = lock_or_recover(&self.release_tx).take() {
+                let _ = tx.send(());
+            }
+        }
+    }
+
+    impl GatedContentProvider {
+        fn new(payload: &[u8]) -> (Arc<Self>, ContentGateHandle) {
+            let (tx, rx) = mpsc::channel();
+            let second_entered = Arc::new(AtomicBool::new(false));
+            (
+                Arc::new(Self {
+                    payload: payload.to_vec(),
+                    second_entered: Arc::clone(&second_entered),
+                    second_gate: Mutex::new(Some(rx)),
+                }),
+                ContentGateHandle {
+                    second_entered,
+                    release_tx: Mutex::new(Some(tx)),
+                },
+            )
+        }
+    }
+
+    impl VfsProvider for GatedContentProvider {
+        fn capabilities(&self) -> Capabilities {
+            Capabilities {
+                list: true,
+                read: true,
+                ..Capabilities::default()
+            }
+        }
+
+        fn list(&self, path: &VPath, _opts: ListOptions) -> helm_vfs::Result<ListingStream> {
+            if path.segments().is_empty() {
+                Ok(ListingStream::from_entries(vec![DirEntry {
+                    name: VfsName::from("payload.bin"),
+                    metadata: Metadata {
+                        file_type: FileType::File,
+                        is_hidden: false,
+                        size: self.payload.len() as u64,
+                        mtime: None,
+                    },
+                }]))
+            } else {
+                Ok(ListingStream::from_entries(vec![]))
+            }
+        }
+
+        fn read(&self, _path: &VPath) -> helm_vfs::Result<ReadHandle> {
+            // Move the receiver into the source (one read handle per test).
+            let gate = lock_or_recover(&self.second_gate).take();
+            Ok(ReadHandle::new(Box::new(GatedContentSource {
+                data: self.payload.clone(),
+                pos: 0,
+                reads: 0,
+                second_entered: Arc::clone(&self.second_entered),
+                second_gate: gate,
+            })))
+        }
+    }
+
+    struct GatedContentSource {
+        data: Vec<u8>,
+        pos: usize,
+        reads: usize,
+        second_entered: Arc<AtomicBool>,
+        second_gate: Option<Receiver<()>>,
+    }
+
+    impl ReadSource for GatedContentSource {
+        fn read_chunk(&mut self, buf: &mut [u8]) -> helm_vfs::Result<usize> {
+            self.reads = self.reads.saturating_add(1);
+            if self.reads == 2 {
+                self.second_entered.store(true, Ordering::SeqCst);
+                if let Some(rx) = self.second_gate.take() {
+                    let _ = rx.recv();
+                }
+            }
+            let remain = self.data.len().saturating_sub(self.pos);
+            let take = remain.min(buf.len());
+            buf[..take].copy_from_slice(&self.data[self.pos..self.pos + take]);
+            self.pos += take;
+            Ok(take)
+        }
+    }
+
+    /// Root → `/filler` (gated) + `/hitdir`; after clock past first_batch_by,
+    /// releasing filler lets the walk reach `/hitdir/target.txt`.
+    struct DelayedHitProvider {
+        filler_releases: Mutex<Option<Receiver<()>>>,
+        filler_entered: Arc<AtomicBool>,
+    }
+
+    struct DelayedHitGate {
+        filler_entered: Arc<AtomicBool>,
+        release_tx: Mutex<Option<Sender<()>>>,
+    }
+
+    impl DelayedHitGate {
+        fn filler_entered(&self) -> bool {
+            self.filler_entered.load(Ordering::SeqCst)
+        }
+
+        fn release_filler(&self) {
+            if let Some(tx) = lock_or_recover(&self.release_tx).take() {
+                let _ = tx.send(());
+            }
+        }
+    }
+
+    impl DelayedHitProvider {
+        fn new() -> (Arc<Self>, DelayedHitGate) {
+            let (tx, rx) = mpsc::channel();
+            let filler_entered = Arc::new(AtomicBool::new(false));
+            (
+                Arc::new(Self {
+                    filler_releases: Mutex::new(Some(rx)),
+                    filler_entered: Arc::clone(&filler_entered),
+                }),
+                DelayedHitGate {
+                    filler_entered,
+                    release_tx: Mutex::new(Some(tx)),
+                },
+            )
+        }
+    }
+
+    impl VfsProvider for DelayedHitProvider {
+        fn capabilities(&self) -> Capabilities {
+            Capabilities {
+                list: true,
+                ..Capabilities::default()
+            }
+        }
+
+        fn list(&self, path: &VPath, _opts: ListOptions) -> helm_vfs::Result<ListingStream> {
+            let segs = path.segments();
+            let entries = if segs.is_empty() {
+                vec![
+                    DirEntry {
+                        name: VfsName::from("filler"),
+                        metadata: Metadata {
+                            file_type: FileType::Dir,
+                            is_hidden: false,
+                            size: 0,
+                            mtime: None,
+                        },
+                    },
+                    DirEntry {
+                        name: VfsName::from("hitdir"),
+                        metadata: Metadata {
+                            file_type: FileType::Dir,
+                            is_hidden: false,
+                            size: 0,
+                            mtime: None,
+                        },
+                    },
+                ]
+            } else if segs.len() == 1 && segs[0].display() == "filler" {
+                self.filler_entered.store(true, Ordering::SeqCst);
+                if let Some(rx) = lock_or_recover(&self.filler_releases).take() {
+                    let _ = rx.recv();
+                }
+                // No name hits here — only burn walk time on the session clock.
+                vec![DirEntry {
+                    name: VfsName::from("noise.txt"),
+                    metadata: Metadata {
+                        file_type: FileType::File,
+                        is_hidden: false,
+                        size: 1,
+                        mtime: None,
+                    },
+                }]
+            } else if segs.len() == 1 && segs[0].display() == "hitdir" {
+                vec![DirEntry {
+                    name: VfsName::from("target.txt"),
+                    metadata: Metadata {
+                        file_type: FileType::File,
+                        is_hidden: false,
+                        size: 1,
+                        mtime: None,
+                    },
+                }]
+            } else {
+                vec![]
+            };
+            Ok(ListingStream::from_entries(entries))
+        }
+    }
+
+    /// Root `list` always fails — find must surface Failed + listing_error.
+    struct FailRootListProvider;
+
+    impl VfsProvider for FailRootListProvider {
+        fn capabilities(&self) -> Capabilities {
+            Capabilities {
+                list: true,
+                ..Capabilities::default()
+            }
+        }
+
+        fn list(&self, path: &VPath, _opts: ListOptions) -> helm_vfs::Result<ListingStream> {
+            Err(VfsError::Other {
+                message: format!("injected root list denial for {}", path.display()),
+            })
+        }
+    }
+
+    /// `list` blocks until the sender is dropped / a message arrives.
+    struct HungListProvider {
+        block: Mutex<Option<Receiver<()>>>,
+        entered: AtomicBool,
+    }
+
+    impl HungListProvider {
+        fn new() -> (Arc<Self>, Sender<()>) {
+            let (tx, rx) = mpsc::channel();
+            (
+                Arc::new(Self {
+                    block: Mutex::new(Some(rx)),
+                    entered: AtomicBool::new(false),
+                }),
+                tx,
+            )
+        }
+    }
+
+    impl VfsProvider for HungListProvider {
+        fn capabilities(&self) -> Capabilities {
+            Capabilities {
+                list: true,
+                ..Capabilities::default()
+            }
+        }
+
+        fn list(&self, _path: &VPath, _opts: ListOptions) -> helm_vfs::Result<ListingStream> {
+            self.entered.store(true, Ordering::SeqCst);
+            let rx = lock_or_recover(&self.block)
+                .take()
+                .ok_or_else(|| VfsError::Other {
+                    message: "HungListProvider::list called twice".into(),
+                })?;
+            // Block until cancelled path drops interest (sender dropped) or
+            // test sends. Either way we return empty after waking.
+            let _ = rx.recv();
+            Ok(ListingStream::from_entries(vec![]))
+        }
+    }
+}

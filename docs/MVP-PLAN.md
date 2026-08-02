@@ -154,8 +154,8 @@ Still open in 3A-ii: the three-OS verification run and the closing self-audit.
 / macOS Trash), `file.trash` on `F8`/`Delete`, and `helm-cli trash` on the same queued path;
 `Shift+Delete` stays permanent. **Phase 3D (`phase-3d-shift-f4-new-file`)** lands Shift+F4
 **create-only**: `file.create`, `JobRequest::CreateFile`, and `helm-cli new-file` publish a
-zero-byte file under Fail; opening an editor after create remains deferred (F4 external editor
-is still Phase 6). **Provider-negotiated fast paths remain deferred** — they are optimisations
+zero-byte file under Fail; create stays create-only (F4 / `file.edit` landed later
+in Phase 6d). **Provider-negotiated fast paths remain deferred** — they are optimisations
 under an interface 3A-ii exists to define.
 
 Sequenced this way so the engine is never written against a harness incapable of falsifying it.
@@ -185,11 +185,14 @@ This is cheap *because* of P2 — panes, cursor, selection, sorting, and the que
 
 The first proof that the VFS abstraction earns its keep.
 
-**STATUS 2026-08-01 — slice (i) done.** Zip / tar / tar.gz providers list/read/write
-(rewrite-on-commit), workspace `nav.enter` / parent mount lifecycle, trash-as-member-delete,
-`cargo-fuzz` + corpus with Linux CI corpus-replay smoke, and product-loop e2e
-(enter → ls → copy out/in → parent) are landed. **Slice (ii) next:** pack job /
-Alt+F5, 7z, rar/`unrar`, extract wizards, encrypted archives.
+**STATUS 2026-08-01 — slice (i) done; slice (ii) pack/7z/rar done.** Zip / tar /
+tar.gz providers list/read/write (rewrite-on-commit), workspace `nav.enter` / parent
+mount lifecycle, trash-as-member-delete, `cargo-fuzz` + corpus with Linux CI
+corpus-replay smoke, and product-loop e2e (enter → ls → copy out/in → parent) are
+landed. **Slice (ii) landed:** pack job + `file.pack` / Alt+F5 (`.zip` / `.tar` /
+`.tar.gz` / `.tgz`), 7z read-only enter + copy-out, rar behind default-off `unrar`
+(R5), 7z fuzz corpus in default CI, and product-loop e2e (pack zip; enter 7z →
+copy out). **Still deferred in Phase 4:** extract wizards, encrypted archives.
 
 - Zip and tar/gz providers: browse (Enter/Ctrl+PgDn descends into the archive), read, and write (pack via Alt+F5-style command, add/delete entries where format allows).
 - 7z and rar providers: read-only browse + unpack.
@@ -203,28 +206,28 @@ Alt+F5, 7z, rar/`unrar`, extract wizards, encrypted archives.
 Seamless remote browsing, Spacedrive-style in feel: no separate "FTP client" mode, no modal connection dialog blocking the app — remote locations appear alongside local drives and behave identically. Design details in §3 below.
 
 - **Locations model** in core: a unified registry of browsable roots — local drives, OS network mounts, saved remote connections, discovered NAS devices — surfaced in the Alt+F1/F2 menu, hotlist, and palette.
-- **Tier 1 — OS-mounted network filesystems** (near-free, ships first): UNC paths on Windows, existing SMB/NFS mounts on Linux/macOS through the local provider, with network-aware behavior (streaming listings render partial results; slow-mount detection so a dead NAS never freezes a pane — budgets: UI never blocks, spinner within 50 ms, listing streams within 200 ms of first entry).
-- **Tier 2 — SFTP provider** (`russh`/`russh-sftp`, pure Rust): full VFS provider — browse, transfer, watch-less capability degradation handled by the capabilities system; connection pooling and reconnect-with-backoff in a shared remote-connection layer built to be reused by SMB.
-- **Tier 3 — in-app SMB provider**: browse NAS shares without requiring the user to mount anything. Implementation is spike-gated (§4, R1): pure-Rust SMB2/3 client if viable, else `libsmbclient` bindings, else Tier-1 fallback via assisted OS mounting. Guest and password auth for MVP.
-- **Discovery**: mDNS/DNS-SD (`_smb._tcp`, `_sftp-ssh._tcp`) so NAS boxes on the LAN appear automatically in the drive menu — the "it just shows up" moment.
+- **Tier 1 — OS-mounted network filesystems** (**shipped in core + `helm-cli`**): UNC paths on Windows, existing SMB/NFS mounts on Linux/macOS through the local provider. Location registry + `locations.list` / `locations.open`; `helm-cli workspace` proves list→open with injectable drive fixtures (no real NAS required in CI). Streaming listing budgets / slow-mount detection for dead NAS (UI never blocks, spinner within 50 ms, listing streams within 200 ms of first entry) **shipped** — session deadlines, API `enumeration_phase` / `ListingTimeout`, and `helm-cli workspace --hang-list` product-loop e2e. `LocationKind` includes System / Local / Network (and Remote for in-app remotes below).
+- **Tier 2 — SFTP provider** (`russh`/`russh-sftp`, pure Rust): **browse + transfer + reconnect + keychain/TOFU shipped** — `SftpProvider` list/metadata/read/write (`mkdir`/`delete`/`rename`; watch Unsupported), `LocationKind::Remote`, `locations.connect` / `disconnect` / `open` via MountTable, local↔SFTP `file.copy` through the operation queue (cross-mount Engine + `helm-cli` workspace dual-pane e2e via `sftp-fixture`). **Proven:** reconnect-with-backoff and mid-transfer offset resume; OS keychain password store/retrieve (`keyring` via `helm-platform`); host-key TOFU with `accept_new_host_key` and typed mismatch. Still deferred in this tier: connection pooling (shared remote-connection layer remains a follow-up reused by SMB).
+- **Tier 3 — NAS via assisted OS mount** (**decision shipped — ADR-0038**): MVP browses NAS shares the OS already mounted (SMB/CIFS/NFS, mapped/UNC) as `LocationKind::Network` through LocalProvider — same Locations list/open path as Tier 1, plus docs recipes and `helm-cli drives --kind network [--require-network]` verify. **Not** in-app SMB and **not** GPL/`libsmbclient` in the default build. R1 spike (`spikes/smb-viability/`) found pure-Rust crates immature for shipping and rejected libsmbclient; in-app `SmbProvider` remains deferred until a pure-Rust client is clearly viable.
+- **Discovery** (**shipped in core + `helm-cli`** — ADR-0039): mDNS/DNS-SD browse for `_smb._tcp` and `_sftp-ssh._tcp` via `helm-platform` `DiscoveryProbe` + `MdnsDiscoveryProbe` (`mdns-sd`); `helm-cli discover` with `--discovery-fixture` for CI (no LAN). Results are connect/mount **candidates** — SFTP → `locations.connect` / saved-connection targets; SMB → OS-mount hints + optional correlation with existing `LocationKind::Network` mounts (ADR-0038). Discover does **not** auto-register Locations. Product loop: `openspec/changes/archive/2026-08-01-phase-5-mdns-discovery/scripts/e2e-mdns-discovery.sh`. Continuous browse stream remains deferred.
 - **Credential store**: OS keychain via `keyring` (Secret Service / Windows Credential Manager / macOS Keychain). Helm never writes secrets to its own config files.
-- **Connection manager UI**: saved locations with nickname, auto-reconnect, palette-searchable ("connect nas-media").
+- **Connection manager** (**shipped at CLI/core** — ADR-0040; UI chrome deferred post-MVP): saved SFTP locations in `data_dir()/connections.toml` (nickname, host/port/user, optional `remote_root` / `auto_reconnect`); command ids `connections.list` / `save` / `delete` / `connect`; `helm-cli connections` + workspace `--connections-store` / `--no-auto-reconnect` / `--fake-credentials`. Palette-searchable titles ("Connect saved location") — heavy desktop/TUI chrome still post-MVP.
 - Operation queue over remote: transfers are ordinary jobs — pausable, resumable after reconnect, with throughput display.
 
-**Exit:** browse a real NAS (SMB) and an SFTP host in a pane next to a local disk; copy both directions through the standard queue; pull the network cable mid-transfer → job pauses and resumes cleanly on reconnect; all of it drivable via `helm-cli connect`/`ls`/`cp`; fault-injection suite extended with latency/disconnect scenarios.
+**Exit:** browse a real NAS (SMB) and an SFTP host in a pane next to a local disk; copy both directions through the standard queue; pull the network cable mid-transfer → job pauses and resumes cleanly on reconnect; all of it drivable via `helm-cli` (`connections` / `locations.connect` / `ls` / copy); fault-injection suite extended with latency/disconnect scenarios. **Connection-manager P2 complete** (CLI/core + fixture e2e); desktop/TUI chrome deferred.
 
 ### Phase 6 — Find, view, and power tools (3–4 weeks)
 
 The remaining daily-driver TC features, all VFS-generic so they work on archives and remote for free.
 
-- **Alt+F7 find files**: name patterns + content search, scoped to any VFS location, streaming results into a results panel that acts as a virtual listing (Enter jumps to file; results feed selections/operations — TC's "feed to listbox").
-- **F3 internal viewer**: text (large-file capable, encoding detection), hex, and images; syntax highlighting for common formats.
-- **Ctrl+Q quick view panel**: the inactive pane becomes a live preview of the file under the cursor — one of TC's most-loved features and cheap once the viewer exists.
-- **F4**: opens the user's configured external editor (internal editing is post-MVP).
-- **Ctrl+M multi-rename**, basic: search/replace, counters, case transforms, live preview, undo as a single queued operation.
-- Space-computed directory sizes cached per listing; "open terminal here" command.
+- **Slice 6a — Alt+F7 find files** (**shipped at CLI/core** — ADR-0041; UI chrome deferred): name patterns + optional UTF-8 content search, scoped to any VFS location via recursive `VfsProvider::list` walk (no global index). Hits stream into a `FindSession` virtual listing (`query_window` → `WindowResult`). Commands `find.start` / `cancel` / `jump` / `feed_to_listbox`; default binding `Alt+F7` → `find.start`; `helm-cli find` + workspace `exec find.*` / `query find`. MVP feed-to-listbox selects same-directory hits only. Product loop: `openspec/changes/archive/2026-08-02-phase-6-find-files/scripts/e2e-find-files.sh`. Desktop/TUI results panel chrome remains post-MVP.
+- **Slice 6b — F3 internal viewer** (**shipped at CLI/core** — ADR-0042; UI chrome deferred): streaming `ViewerSession` over any readable VFS path — text (sparse line index + re-open/skip, UTF-8 / lossy encoding report), hex dump windows, image magic + dimensions (optional small preview); best-effort window-local syntax spans for common extensions. Never full-file load (`ReadHandle` chunks only). Commands `view.open` / `close` / `set_mode` / `goto`; default binding `F3` → `view.open`; `helm-cli view` (alias `viewer`) + workspace `exec view.*` / `query view`. Product loop: `openspec/changes/archive/2026-08-02-phase-6-viewer/scripts/e2e-viewer.sh`. Desktop/TUI viewer chrome remains post-MVP.
+- **Slice 6c — Ctrl+Q quick view** (**shipped at CLI/core**; UI chrome deferred): inactive-pane overlay preview of the active cursor file via a dedicated quick-view `ViewerSession` (independent of F3). Listings on both panes are preserved; disable clears the overlay session. Live sync on cursor move; directories keep mode on with no file preview. Command `view.quick_toggle`; default binding `Ctrl+Q`; workspace `exec view.quick_toggle` / `query quick-view`. Product loop: `openspec/changes/archive/2026-08-02-phase-6-quick-view/scripts/e2e-quick-view.sh`. Desktop/TUI inactive-pane chrome remains post-MVP.
+- **Slice 6d — F4 external editor** (**shipped at CLI/core**): `file.edit` resolves `VISUAL` then `EDITOR`, maps the target through `to_os_path`, and launches via platform `EditorLauncher` (does not wait for exit). Local OS paths only — remotes/archives refused with an action hint; directories refused. Default binding `F4` → `file.edit`; `Shift+F4` remains create-only (`file.create`). `helm-cli edit` + workspace `exec file.edit`. No internal editor (post-MVP). Product loop: `openspec/changes/archive/2026-08-02-phase-6-external-editor/scripts/e2e-external-editor.sh`.
+- **Slice 6e — Ctrl+M multi-rename** (**shipped at CLI/core**; UI chrome deferred): literal search/replace on chosen-path basenames, `[C]` counter, case transforms, live preview (`file.multi_rename.preview`), apply as one `MultiRename` op-queue job with single-slot undo (`file.multi_rename.apply` / `file.multi_rename.undo`). Default binding `Ctrl+M` → preview; `helm-cli multi-rename` + workspace `exec file.multi_rename.*`. Product loop: `openspec/changes/archive/2026-08-02-phase-6-multi-rename/scripts/e2e-multi-rename.sh`.
+- **Slice 6f — Space dir sizes + open terminal here** (**shipped at CLI/core** — ADR-0046): `Space` / `select.toggle_size` still toggles selection and, on directories, computes size asynchronously into the listing cache (cancel on navigate). `shell.open_terminal` (`F9`) opens a platform terminal with cwd = active pane path via `TerminalLauncher` (`HELM_TERMINAL` override, then OS default); local `to_os_path` only — remotes/archives refused. `helm-cli terminal` / `open-terminal` + workspace `exec shell.open_terminal`. Product loop: `openspec/changes/archive/2026-08-02-phase-6-dir-sizes-terminal/scripts/e2e-dir-sizes-terminal.sh`.
 
-**Exit:** search/view/rename drivable headless; viewer handles a 2 GB log without loading it into memory; multi-rename undo verified by the harness.
+**Exit:** search/view/rename/edit/dir-size/terminal drivable headless (**Phase 6 P2 complete** via CLI/core); viewer handles a 2 GB log without loading it into memory (FakeVfs + bounded buffers); multi-rename undo verified by the harness. Desktop/TUI chrome for find/viewer/QV/multi-rename remains post-MVP.
 
 ### Phase 7 — Polish, hardening, release (3–4 weeks)
 
@@ -271,11 +274,11 @@ Run spikes early, timeboxed, before their dependent phase commits to an approach
 
 | # | Risk | Impact | Spike / mitigation | When |
 |---|---|---|---|---|
-| R1 | **In-app SMB client viability.** Pure-Rust SMB2/3 crates are young; `libsmbclient` bindings add a native dependency and licensing (GPL) questions for distribution | Phase 5 core promise | 1-week spike: connect/browse/read against Samba + a real consumer NAS with candidate crates vs `libsmbclient` vs assisted-OS-mount fallback. Decision recorded as ADR | Before Phase 5, can run during Phase 3 |
+| R1 | **In-app SMB client viability.** Pure-Rust SMB2/3 crates are young; `libsmbclient` bindings add a native dependency and licensing (GPL) questions for distribution | Phase 5 core promise | **Decided (ADR-0038):** assisted OS mount for MVP Tier 3; spike notes in `spikes/smb-viability/`; in-app SMB deferred. Revisit when pure-Rust client is clearly production-ready | Closed for MVP; reopen as `phase-5-smb-provider` if crates mature |
 | R2 | **Tauri IPC on the hot path** — windowed queries must stay < 5 ms roundtrip | Phase 2 scrolling feel | Benchmarked in Phase 0/1 plumbing with raw-payload IPC; fallback design (shared-memory ring or local socket) sketched but only built if the budget fails | Phase 1 |
 | R3 | **Webview DnD and shell integration** (drag out to Finder/Explorer) is historically weak in webviews | UX completeness | Timebox: in-app DnD ships in MVP; drag-out to OS is best-effort per platform, honestly documented if deferred | Phase 2 spike |
 | R4 | **macOS signing/notarization + entitlements** for network volumes and keychain | Release | Set up the signing pipeline in Phase 2, not Phase 7 — first notarized dev build early | Phase 2 |
-| R5 | **`unrar` licensing** (freeware license, not FOSS) | Distribution | Isolate behind the VFS provider so it's a build-time feature flag; decide bundling per-channel | Phase 4 |
+| R5 | **`unrar` licensing** (freeware license, not FOSS) | Distribution | Isolated behind default-off `helm-vfs`/`helm-core`/`helm-cli` Cargo feature `unrar` (see `docs/running-helm.md` § Entering an archive). Bundling per release channel still TBD | Phase 4 |
 | R6 | **Windows long-path + hostile-name edge cases** silently corrupting operations | Data safety | Fixture library covers them from Phase 1; real-FS CI matrix on all OSes from Phase 0 | Continuous |
 | R7 | **Scope creep toward TC parity** | MVP never ships | The §1 out-of-scope table is a contract; additions require removing something or a written decision-log entry | Continuous |
 | R8 | **Foreclosing the remote-core topology** — an `helm-api` addition that assumes same-process (handles, shared memory, callbacks, non-resumable events) silently kills the post-MVP remote core ([ADR-0004](adr/0004-remote-core-topology-ssh-stdio.md)) | Post-MVP flagship option lost | Standing review question on every API change: "could this call cross a socket?"; events stay invalidation-shaped and resumable | Continuous |
@@ -295,7 +298,7 @@ The release checklist, phrased as user capabilities (each must also pass headles
 - [ ] Copy from NAS → local → SFTP host through one identical workflow, surviving a disconnect
 - [ ] Find files by name and content anywhere, including inside archives and remote shares
 - [ ] View any file instantly (text/hex/image), quick-view in the other pane with Ctrl+Q
-- [ ] Batch-rename with live preview and single-step undo
+- [x] Batch-rename with live preview and single-step undo
 - [ ] Find any command by fuzzy name in the palette and see its keybinding
 - [ ] Restore my exact panes, tabs, and connections on restart
 - [ ] Do all of the above on Linux, Windows, and macOS with signed, installable builds

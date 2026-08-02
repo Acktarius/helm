@@ -115,6 +115,13 @@ pub enum CoreError {
     /// `hotlist.add` (or added under a different label).
     #[error("no hotlist entry named `{0}`")]
     UnknownHotlistEntry(String),
+    /// `locations.open` named an id that is not in the current locations
+    /// registry (drive cache mapping). The pane path is left unchanged.
+    #[error("no location is registered under id `{0}`")]
+    UnknownLocation(String),
+    /// `locations.connect` had no explicit password and no keychain entry.
+    #[error("no credential found for SFTP account `{0}`")]
+    CredentialMissing(String),
     /// Group 5 follow-up (cursor movement): `cursor.to` named a row index
     /// that isn't in the active tab's active view right now — rejected
     /// rather than silently clamped, per the workspace-session spec's
@@ -155,6 +162,91 @@ pub enum CoreError {
     /// The operation engine refused the request.
     #[error("operation engine: {0}")]
     Ops(String),
+    /// Listing enumeration hit a deadline (first-batch or hard abort) before
+    /// finishing — see [`crate::ListingDeadlinePolicy`].
+    #[error("listing timed out before enumeration finished")]
+    ListingTimeout,
+    /// Connections TOML could not be parsed for the saved-connection schema.
+    #[error("connections TOML could not be parsed: {0}")]
+    ConnectionsSyntax(String),
+    /// A connections store nickname was not found (delete/get/connect).
+    #[error("no saved connection named `{0}`")]
+    ConnectionsNotFound(String),
+    /// A saved connection used a kind other than the MVP-supported set (`sftp`).
+    #[error("unsupported connection kind `{kind}` (MVP supports `sftp` only)")]
+    ConnectionsKind {
+        /// The unsupported kind string from the store or save request.
+        kind: String,
+    },
+    /// Reading or writing the connections file (or resolving its default path)
+    /// failed for an I/O reason other than "file missing" on list.
+    #[error("connections store I/O error: {0}")]
+    ConnectionsIo(String),
+    /// `find.cancel` / `find.jump` / `find.feed_to_listbox` with no active
+    /// [`crate::FindSession`] on the workspace.
+    #[error("no find session is active")]
+    NoFindSession,
+    /// `find.jump` named a hit index outside the current results.
+    #[error("find hit index {index} is out of range ({total} hit(s))")]
+    FindHitOutOfRange {
+        /// The out-of-range index requested.
+        index: u64,
+        /// How many hits the active find session currently has.
+        total: u64,
+    },
+    /// `view.close` / `view.set_mode` / `view.goto` / viewer queries with no
+    /// active [`crate::ViewerSession`] on the workspace.
+    #[error("no viewer session is active")]
+    NoViewerSession,
+    /// `file.edit` ran with neither `VISUAL` nor `EDITOR` set to a non-empty
+    /// program path.
+    #[error("external editor not configured: {hint}")]
+    EditorNotConfigured {
+        /// Human-readable hint naming both env vars and what to set.
+        hint: String,
+    },
+    /// `file.edit` targeted a path whose provider has no local OS mapping
+    /// (remote, archive, FakeVfs, …).
+    #[error("cannot open `{path}` in an external editor: no local OS path")]
+    EditorPathUnsupported {
+        /// Display form of the refused VPath.
+        path: String,
+    },
+    /// The external editor process could not be started (spawn/refuse).
+    #[error("cannot launch external editor: {reason}")]
+    EditorLaunch {
+        /// Human-readable reason from the platform launcher.
+        reason: String,
+    },
+    /// `shell.open_terminal` ran with neither `HELM_TERMINAL` nor a usable
+    /// platform default available.
+    #[error("external terminal not configured: {hint}")]
+    TerminalNotConfigured {
+        /// Human-readable hint naming `HELM_TERMINAL` and what to set.
+        hint: String,
+    },
+    /// `shell.open_terminal` targeted a pane path whose provider has no local
+    /// OS mapping (remote, archive, FakeVfs, …).
+    #[error("cannot open a terminal at `{path}`: no local OS path")]
+    TerminalPathUnsupported {
+        /// Display form of the refused VPath.
+        path: String,
+    },
+    /// The external terminal process could not be started (spawn/refuse).
+    #[error("cannot launch external terminal: {reason}")]
+    TerminalLaunch {
+        /// Human-readable reason from the platform launcher.
+        reason: String,
+    },
+    /// `file.multi_rename.apply` refused: preview contains Collision or Invalid.
+    #[error("multi-rename apply refused: preview has collision or invalid rows")]
+    MultiRenameCollision,
+    /// `file.multi_rename.undo` with no armed undo slot.
+    #[error("no multi-rename undo is available")]
+    MultiRenameNoUndo,
+    /// `file.multi_rename.undo` while the prior apply job is not yet Completed.
+    #[error("multi-rename apply job has not completed cleanly yet")]
+    MultiRenameApplyIncomplete,
 }
 
 /// Result alias for core fallible paths.
@@ -256,6 +348,16 @@ fn classify(err: &CoreError) -> (helm_api::ApiErrorKind, Option<String>, Option<
             Some(name.clone()),
             Some("add the entry with hotlist.add first"),
         ),
+        CoreError::UnknownLocation(id) => (
+            Kind::UnknownLocation,
+            Some(id.clone()),
+            Some("re-run locations.list and pick a current id"),
+        ),
+        CoreError::CredentialMissing(account) => (
+            Kind::CredentialMissing,
+            Some(account.clone()),
+            Some("pass a password or store one in the OS keychain"),
+        ),
         CoreError::CursorIndexOutOfRange { index, .. } => (
             Kind::CursorIndexOutOfRange,
             Some(index.to_string()),
@@ -277,6 +379,91 @@ fn classify(err: &CoreError) -> (helm_api::ApiErrorKind, Option<String>, Option<
             None,
             Some("open a workspace first, or use a query that doesn't need one"),
         ),
+        CoreError::ListingTimeout => (
+            Kind::ListingTimeout,
+            None,
+            Some("retry later, or open a different path"),
+        ),
+        CoreError::ConnectionsSyntax(_) => (
+            Kind::ConnectionsSyntax,
+            None,
+            Some("fix the connections TOML and reload"),
+        ),
+        CoreError::ConnectionsNotFound(nickname) => (
+            Kind::ConnectionsNotFound,
+            Some(nickname.clone()),
+            Some("save the connection first, or pick an existing nickname"),
+        ),
+        CoreError::ConnectionsKind { kind } => (
+            Kind::ConnectionsKind,
+            Some(kind.clone()),
+            Some("use kind `sftp` (MVP)"),
+        ),
+        CoreError::ConnectionsIo(_) => (
+            Kind::ConnectionsIo,
+            None,
+            Some("check the connections file path and permissions"),
+        ),
+        CoreError::NoFindSession => (
+            Kind::NoFindSession,
+            None,
+            Some("start a find with find.start first"),
+        ),
+        CoreError::FindHitOutOfRange { index, .. } => (
+            Kind::FindHitOutOfRange,
+            Some(index.to_string()),
+            Some("choose an index within the current find results"),
+        ),
+        CoreError::NoViewerSession => (
+            Kind::NoViewerSession,
+            None,
+            Some("open a file with view.open first"),
+        ),
+        CoreError::EditorNotConfigured { .. } => (
+            Kind::EditorNotConfigured,
+            None,
+            Some("set VISUAL or EDITOR to a non-empty program path"),
+        ),
+        CoreError::EditorPathUnsupported { path } => (
+            Kind::EditorPathUnsupported,
+            Some(path.clone()),
+            Some("use a local path, or copy the file out first"),
+        ),
+        CoreError::EditorLaunch { .. } => (
+            Kind::EditorLaunch,
+            None,
+            Some("check the editor program path and try again"),
+        ),
+        CoreError::TerminalNotConfigured { .. } => (
+            Kind::TerminalNotConfigured,
+            None,
+            Some("set HELM_TERMINAL to a non-empty program path"),
+        ),
+        CoreError::TerminalPathUnsupported { path } => (
+            Kind::TerminalPathUnsupported,
+            Some(path.clone()),
+            Some("use a local Location"),
+        ),
+        CoreError::TerminalLaunch { .. } => (
+            Kind::TerminalLaunch,
+            None,
+            Some("check the terminal program path and try again"),
+        ),
+        CoreError::MultiRenameCollision => (
+            Kind::MultiRenameCollision,
+            None,
+            Some("fix colliding or invalid destination names and retry"),
+        ),
+        CoreError::MultiRenameNoUndo => (
+            Kind::MultiRenameNoUndo,
+            None,
+            Some("apply a multi-rename first, then undo"),
+        ),
+        CoreError::MultiRenameApplyIncomplete => (
+            Kind::MultiRenameApplyIncomplete,
+            None,
+            Some("wait for the multi-rename job to finish, then undo"),
+        ),
     }
 }
 
@@ -294,6 +481,8 @@ fn vfs_target(err: &VfsError) -> Option<String> {
         // The destination is the useful half: a caller told "cannot rename
         // across a boundary" wants to know where it was trying to land.
         VfsError::CrossDevice { to, .. } => Some(to.clone()),
+        VfsError::HostKeyUntrusted { host, port, .. }
+        | VfsError::HostKeyMismatch { host, port, .. } => Some(format!("{host}:{port}")),
         VfsError::InvalidInput { .. } | VfsError::Other { .. } | VfsError::Io { .. } => None,
     }
 }
@@ -373,8 +562,10 @@ mod tests {
                 count: 1,
             },
             CoreError::UnknownHotlistEntry("x".into()),
+            CoreError::UnknownLocation("x".into()),
             CoreError::CursorIndexOutOfRange { index: 1, total: 1 },
             CoreError::NoWorkspace,
+            CoreError::ListingTimeout,
         ];
 
         let kinds: Vec<helm_api::ApiErrorKind> = samples

@@ -1,5 +1,6 @@
 ---
 source: crates/helm-api/src/lib.rs
+assertion_line: 1976
 expression: rendered
 ---
 {
@@ -217,6 +218,20 @@ expression: rendered
           ]
         },
         {
+          "description": "`locations.open` named an id not in the current locations registry.",
+          "type": "string",
+          "enum": [
+            "UnknownLocation"
+          ]
+        },
+        {
+          "description": "`locations.connect` had no password and no keychain entry.",
+          "type": "string",
+          "enum": [
+            "CredentialMissing"
+          ]
+        },
+        {
           "description": "`cursor.to` named a row index outside the active view.",
           "type": "string",
           "enum": [
@@ -249,6 +264,125 @@ expression: rendered
           "type": "string",
           "enum": [
             "Ops"
+          ]
+        },
+        {
+          "description": "Listing enumeration hit a first-batch or hard deadline.",
+          "type": "string",
+          "enum": [
+            "ListingTimeout"
+          ]
+        },
+        {
+          "description": "Connections TOML could not be parsed for the saved-connection schema.",
+          "type": "string",
+          "enum": [
+            "ConnectionsSyntax"
+          ]
+        },
+        {
+          "description": "A connections store nickname was not found.",
+          "type": "string",
+          "enum": [
+            "ConnectionsNotFound"
+          ]
+        },
+        {
+          "description": "A saved connection used an unsupported kind (MVP: `sftp` only).",
+          "type": "string",
+          "enum": [
+            "ConnectionsKind"
+          ]
+        },
+        {
+          "description": "Reading or writing the connections file failed.",
+          "type": "string",
+          "enum": [
+            "ConnectionsIo"
+          ]
+        },
+        {
+          "description": "A find command ran with no active find session on the workspace.",
+          "type": "string",
+          "enum": [
+            "NoFindSession"
+          ]
+        },
+        {
+          "description": "`find.jump` named a hit index outside the current results.",
+          "type": "string",
+          "enum": [
+            "FindHitOutOfRange"
+          ]
+        },
+        {
+          "description": "A viewer command or query ran with no active viewer session.",
+          "type": "string",
+          "enum": [
+            "NoViewerSession"
+          ]
+        },
+        {
+          "description": "`file.edit` with neither `VISUAL` nor `EDITOR` configured.",
+          "type": "string",
+          "enum": [
+            "EditorNotConfigured"
+          ]
+        },
+        {
+          "description": "`file.edit` targeted a path without a local OS mapping.",
+          "type": "string",
+          "enum": [
+            "EditorPathUnsupported"
+          ]
+        },
+        {
+          "description": "The external editor process could not be started.",
+          "type": "string",
+          "enum": [
+            "EditorLaunch"
+          ]
+        },
+        {
+          "description": "`shell.open_terminal` with neither `HELM_TERMINAL` nor a platform default.",
+          "type": "string",
+          "enum": [
+            "TerminalNotConfigured"
+          ]
+        },
+        {
+          "description": "`shell.open_terminal` targeted a path without a local OS mapping.",
+          "type": "string",
+          "enum": [
+            "TerminalPathUnsupported"
+          ]
+        },
+        {
+          "description": "The external terminal process could not be started.",
+          "type": "string",
+          "enum": [
+            "TerminalLaunch"
+          ]
+        },
+        {
+          "description": "`file.multi_rename.apply` refused because preview had Collision/Invalid.",
+          "type": "string",
+          "enum": [
+            "MultiRenameCollision"
+          ]
+        },
+        {
+          "description": "`file.multi_rename.undo` with no armed undo slot (or empty slot).",
+          "type": "string",
+          "enum": [
+            "MultiRenameNoUndo"
+          ]
+        },
+        {
+          "description": "`file.multi_rename.undo` while the apply job has not completed cleanly.",
+          "type": "string",
+          "enum": [
+            "MultiRenameApplyIncomplete"
           ]
         }
       ]
@@ -651,6 +785,39 @@ expression: rendered
           "type": "string",
           "enum": [
             "Fail"
+          ]
+        }
+      ]
+    },
+    "EnumerationPhase": {
+      "description": "Lifecycle of a tab's provider enumeration — wire mirror of core's listing-deadline phase.\n\nQueryable via [`WindowResult::enumeration_phase`] so a remote frontend can show a spinner (Slow) or error (Failed) without in-process access to `ListingSession` (ADR-0004). Prefer this over [`WindowResult::complete`] alone: Failed also sets `complete = true`, so `complete` cannot distinguish a successful empty directory from a timed-out listing.",
+      "oneOf": [
+        {
+          "description": "Enumeration in progress; not yet past the slow threshold (or a batch has already landed).",
+          "type": "string",
+          "enum": [
+            "Streaming"
+          ]
+        },
+        {
+          "description": "Still empty past the session slow threshold — show a spinner.",
+          "type": "string",
+          "enum": [
+            "Slow"
+          ]
+        },
+        {
+          "description": "Provider stream exhausted successfully.",
+          "type": "string",
+          "enum": [
+            "Complete"
+          ]
+        },
+        {
+          "description": "Timed out or provider `list` failed; no further rows will land.",
+          "type": "string",
+          "enum": [
+            "Failed"
           ]
         }
       ]
@@ -1616,13 +1783,14 @@ expression: rendered
       "type": "object",
       "required": [
         "complete",
+        "enumeration_phase",
         "generation",
         "rows",
         "total"
       ],
       "properties": {
         "complete": {
-          "description": "Whether the owning tab's enumeration has finished landing every entry — `false` means this window may still grow or reorder as more batches arrive. `true` when produced with no session context (e.g. `ListingTable::query_window` called directly, outside a `ListingSession` — there is nothing left to stream in that case).\n\nThis is the wire-level answer to \"is this listing still streaming?\" — without it, that state existed only in-process (`helm_core::ListingSession::is_complete`), unreachable to any remote frontend (ADR-0004), which is exactly the transport- neutrality violation the ADR exists to prevent. A caller that wants a deterministic, fully-landed window polls `Query::ListWindow` until this is `true` — the same repaint it already issues, no extra round trip.",
+          "description": "Whether the owning tab's enumeration has finished landing every entry — `false` means this window may still grow or reorder as more batches arrive. `true` when produced with no session context (e.g. `ListingTable::query_window` called directly, outside a `ListingSession` — there is nothing left to stream in that case).\n\nThis is the wire-level answer to \"is this listing still streaming?\" — without it, that state existed only in-process (`helm_core::ListingSession::is_complete`), unreachable to any remote frontend (ADR-0004), which is exactly the transport- neutrality violation the ADR exists to prevent. A caller that wants a deterministic, fully-landed window polls `Query::ListWindow` until this is `true` — the same repaint it already issues, no extra round trip.\n\nNote: a listing timeout also sets `complete = true`. Use [`Self::enumeration_phase`] / [`Self::listing_error`] to tell success from failure.",
           "type": "boolean"
         },
         "cursor_index": {
@@ -1634,11 +1802,30 @@ expression: rendered
           "format": "uint64",
           "minimum": 0.0
         },
+        "enumeration_phase": {
+          "description": "Enumeration lifecycle — see [`EnumerationPhase`]. A bare `ListingTable` (no session) reports [`EnumerationPhase::Complete`].",
+          "allOf": [
+            {
+              "$ref": "#/definitions/EnumerationPhase"
+            }
+          ]
+        },
         "generation": {
           "description": "The listing's current generation counter (see `helm_core::ListingSession::generation`). `0` when the window was produced with no session context (e.g. `ListingTable::query_window` called directly, outside a `ListingSession`) — a real session always overwrites this with its own monotonically increasing counter.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0.0
+        },
+        "listing_error": {
+          "description": "When [`Self::enumeration_phase`] is [`EnumerationPhase::Failed`], the wire error (listing timeout, VFS denial, …). `None` otherwise — including while still streaming/slow.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ApiError"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "rows": {
           "type": "array",

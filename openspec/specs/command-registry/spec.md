@@ -115,3 +115,146 @@ The command registry SHALL contain a stable `file.create` command that submits a
 - **WHEN** `file.create` is dispatched without a name
 - **THEN** argument validation returns a typed error and no job is submitted
 
+### Requirement: Pack is a registered NameArgs command
+The command registry SHALL contain a stable `file.pack` command that submits a pack job for a caller-supplied archive file name relative to the other pane’s current directory. Its argument schema MUST require a non-empty name. Sources MUST follow the same selection-or-cursor rule as `file.copy`.
+
+#### Scenario: Pack is discoverable
+- **WHEN** the registry is enumerated and searched for pack
+- **THEN** `file.pack` is offered
+
+#### Scenario: Missing name is rejected
+- **WHEN** `file.pack` is dispatched without a name
+- **THEN** argument validation returns a typed error and no job is submitted
+
+### Requirement: Locations list and open are registered commands
+The command registry SHALL contain stable `locations.list` and `locations.open` commands. `locations.open` MUST require a location id argument. Listing MAY accept an optional refresh flag (or a separate refresh command) so callers can force a re-probe.
+
+#### Scenario: List is discoverable
+- **WHEN** the registry is enumerated and searched for locations
+- **THEN** `locations.list` is offered
+
+#### Scenario: Open without id is rejected
+- **WHEN** `locations.open` is dispatched without a location id
+- **THEN** argument validation returns a typed error and no navigation occurs
+
+### Requirement: Drive menu is not permanently unwired
+The product path for Alt+F1/F2 SHALL use `locations.list` / `locations.open` (frontend-rendered menu). `panel.drive_menu` MUST NOT remain the only documented drive-menu entry while permanently returning `CommandNotWired` with no locations alternative — either it is wired to the locations workflow or docs/tests treat `locations.*` as the drive-menu contract and stop requiring fail-closed forever for drive selection.
+
+#### Scenario: Locations open is wired
+- **WHEN** `locations.open` is dispatched with a valid id against a workspace
+- **THEN** it does not return `CommandNotWired`
+
+### Requirement: Saved-connection commands are registered
+The command registry SHALL register stable ids `connections.list`,
+`connections.save`, `connections.delete`, and `connections.connect` with
+human-readable titles suitable for palette search (including connect-by-nickname
+wording), categories, and typed argument schemas. These commands MUST be
+enumerable and fuzzy-matchable like other registry entries.
+
+#### Scenario: connections.connect is registered
+- **WHEN** the registry is enumerated
+- **THEN** it includes `connections.connect` with a title referencing saved
+  location or nickname connect
+
+#### Scenario: Fuzzy finds connect saved
+- **WHEN** the registry fuzzy matcher is queried with a subsequence of the
+  connect-saved title
+- **THEN** `connections.connect` appears in the ranked results
+
+### Requirement: Find commands are registered
+The command registry SHALL register stable ids `find.start`, `find.cancel`,
+`find.jump`, and `find.feed_to_listbox` with human-readable titles suitable for
+palette search (including “Find files” wording), categories, and typed argument
+schemas. These commands MUST be enumerable and fuzzy-matchable like other
+registry entries.
+
+#### Scenario: find.start is registered
+- **WHEN** the registry is enumerated
+- **THEN** it includes `find.start` with a title referencing find files
+
+#### Scenario: Fuzzy finds find files
+- **WHEN** the registry fuzzy matcher is queried with a subsequence of the find
+  files title
+- **THEN** `find.start` appears in the ranked results
+
+### Requirement: Viewer commands are registered
+The command registry SHALL include `view.open`, `view.close`, and
+`view.set_mode` (and `view.goto` when implemented) with human-readable titles,
+categories, and schemars-backed argument schemas. Viewer behaviour MUST be
+reachable only through these registered commands.
+
+#### Scenario: view.open is invokable by id
+- **WHEN** `view.open` is dispatched with a valid path argument (or resolves
+  the active cursor file)
+- **THEN** a viewer session becomes active for that path
+
+#### Scenario: view.close is invokable by id
+- **WHEN** `view.close` is dispatched with an active viewer
+- **THEN** the viewer session is cleared
+
+### Requirement: view.quick_toggle is registered
+The command registry SHALL include `view.quick_toggle` with a human-readable
+title, category, and schemars-backed argument schema (empty / null args
+acceptable). Quick view MUST be reachable through this registered command.
+
+#### Scenario: view.quick_toggle is invokable by id
+- **WHEN** `view.quick_toggle` is dispatched
+- **THEN** quick-view mode flips between enabled and disabled
+
+#### Scenario: Fuzzy finds quick view
+- **WHEN** the registry fuzzy matcher is queried with a subsequence of the
+  quick view title
+- **THEN** `view.quick_toggle` appears in the ranked results
+
+### Requirement: file.edit opens the external editor
+The command registry SHALL contain a stable `file.edit` command that opens the
+configured external editor for a caller-supplied path or, when the path is
+omitted/empty, the active pane cursor file. Argument schema MUST allow an
+optional path. Behaviour MUST match the `external-editor` capability (resolve
+editor, `to_os_path`, refuse non-local/directories).
+
+#### Scenario: file.edit is discoverable
+- **WHEN** the registry is enumerated and searched for edit
+- **THEN** `file.edit` is offered
+
+#### Scenario: file.edit with path is invokable by id
+- **WHEN** `file.edit` is dispatched with a valid local file path and an
+  editor is configured
+- **THEN** the external editor launcher is invoked for that path
+
+#### Scenario: file.edit without path uses cursor
+- **WHEN** `file.edit` is dispatched with omitted path and the active cursor
+  is a local file
+- **THEN** the launcher is invoked for the cursor file's OS path
+
+### Requirement: Multi-rename commands are registered
+The command registry SHALL contain stable ids `file.multi_rename.preview`,
+`file.multi_rename.apply`, and `file.multi_rename.undo`. Preview and apply
+MUST accept rule arguments (search/replace, counter start/step/width, case).
+Behaviour MUST match the `multi-rename` capability (preview without writes;
+apply submits one MultiRename job; undo submits the reverse job).
+
+#### Scenario: Multi-rename commands are discoverable
+- **WHEN** the registry is enumerated and searched for multi_rename
+- **THEN** preview, apply, and undo commands are offered
+
+#### Scenario: Preview is invokable by id
+- **WHEN** `file.multi_rename.preview` is dispatched with valid rules and a
+  non-empty selection
+- **THEN** a preview payload is returned and no MultiRename job is submitted
+
+#### Scenario: Apply submits a MultiRename job
+- **WHEN** `file.multi_rename.apply` is dispatched with valid non-colliding
+  rules and a non-empty selection
+- **THEN** exactly one MultiRename job is submitted
+
+### Requirement: shell.open_terminal is registered
+The command registry SHALL register `shell.open_terminal` as an executable
+command that opens a platform terminal in the active pane directory (local OS
+path via `to_os_path`, refuse non-local with typed error).
+
+#### Scenario: shell.open_terminal is listed and dispatchable
+- **WHEN** the command catalog is queried
+- **THEN** `shell.open_terminal` is present and can be executed through the
+  workspace dispatch path
+

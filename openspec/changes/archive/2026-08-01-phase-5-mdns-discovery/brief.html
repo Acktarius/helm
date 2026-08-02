@@ -1,0 +1,80 @@
+<!-- forge-brief-specs-hash:0ad9cabd85a5b3d9 -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Brief — phase-5-mdns-discovery</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 48rem; margin: 2rem auto; padding: 0 1rem; line-height: 1.45; color: #111; }
+    h1 { font-size: 1.35rem; }
+    h2 { font-size: 1.1rem; margin-top: 1.5rem; }
+    .stamp { color: #066; font-weight: 600; }
+    code { font-size: 0.9em; }
+    ul { padding-left: 1.2rem; }
+  </style>
+  <script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+  <script>mermaid.initialize({ startOnLoad: true });</script>
+</head>
+<body>
+  <p class="stamp">APPROVED (user: autonomous Forge finish; approvals waived)</p>
+  <h1>Phase 5 — mDNS / DNS-SD discovery</h1>
+
+  <h2>TL;DR</h2>
+  <p>
+    After this change, Helm can discover LAN SMB and SFTP services advertised
+    via mDNS and list them from the CLI. Discovered SFTP hosts become easy
+    connect targets; discovered SMB shares become OS-mount hints (or link to
+    an already-mounted network Location). CI uses a fixture — no real LAN
+    required.
+  </p>
+
+  <h2>What you'll get</h2>
+  <ul>
+    <li><code>helm-cli discover</code> (fixture-backed) listing SMB + SFTP services</li>
+    <li>Platform discovery probe with a fake for tests and a native mDNS browse</li>
+    <li>SFTP discoveries feed <code>locations.connect</code>; SMB stays assisted-mount</li>
+    <li>Docs / MVP-PLAN Discovery row updated; ADR for the probe boundary</li>
+  </ul>
+
+  <h2>How it works</h2>
+  <pre class="mermaid">
+flowchart LR
+  Probe[DiscoveryProbe] --> Snap[Discovery snapshot]
+  Snap --> CLI[helm-cli discover]
+  Snap --> SFTP[SFTP host:port → connect]
+  Snap --> SMB[SMB hint → OS mount / network Location]
+  </pre>
+  <p>
+    Discoveries are candidates, not automatic Locations. Opening a pane still
+    requires a connected remote or an OS mount — same rules as today.
+  </p>
+
+  <h2>What changes for you</h2>
+  <ul>
+    <li>New: <code>helm-cli discover --discovery-fixture …</code> for CI / demos</li>
+    <li>On a real LAN: native browse finds <code>_smb._tcp</code> and <code>_sftp-ssh._tcp</code></li>
+    <li>No change to how you connect SFTP or mount SMB — discovery only surfaces targets</li>
+  </ul>
+
+  <h2>Risks and open questions</h2>
+  <ul>
+    <li>Multicast often blocked in containers — live browse is LAN-only; fixture is the CI path</li>
+    <li>SMB instance names may not match mount paths — matching is best-effort</li>
+  </ul>
+
+  <h2>Out of scope</h2>
+  <ul>
+    <li>Auto-connect / auto-mount on discovery</li>
+    <li>In-app SMB client / connection-manager UI</li>
+    <li>Desktop drive-menu chrome (CLI is enough for P2)</li>
+  </ul>
+
+  <h2>Work overview</h2>
+  <ul>
+    <li>Platform probe + fake + mdns-sd (4 tasks)</li>
+    <li>Core discover command + matching helpers (3 tasks)</li>
+    <li>CLI + e2e product loop (3 tasks)</li>
+    <li>Docs / ADR / acceptance (3 tasks)</li>
+  </ul>
+</body>
+</html>

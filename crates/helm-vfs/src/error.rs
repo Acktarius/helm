@@ -105,6 +105,36 @@ pub enum VfsError {
         message: String,
     },
 
+    /// SSH host key is unknown (not present in `known_hosts`).
+    ///
+    /// Raised by [`crate::SftpProvider::connect`] when
+    /// `insecure_accept_any_host_key` is false, `accept_new_host_key` is
+    /// false, and the server key is not present in the OpenSSH-format
+    /// known_hosts file. Use `accept_new_host_key` to record it (TOFU).
+    #[error("SSH host key not trusted for {host}:{port} (fingerprint {fingerprint})")]
+    HostKeyUntrusted {
+        /// Hostname or IP that presented the key.
+        host: String,
+        /// TCP port of the SSH connection.
+        port: u16,
+        /// SHA256 fingerprint of the presented key (for prompts / CLI).
+        fingerprint: String,
+    },
+
+    /// SSH host key changed relative to the recorded `known_hosts` entry.
+    ///
+    /// Raised when the server presents a different key for the same host:port.
+    /// `accept_new_host_key` MUST NOT overwrite a changed key.
+    #[error("SSH host key mismatch for {host}:{port} (fingerprint {fingerprint})")]
+    HostKeyMismatch {
+        /// Hostname or IP that presented the key.
+        host: String,
+        /// TCP port of the SSH connection.
+        port: u16,
+        /// SHA256 fingerprint of the presented (new) key.
+        fingerprint: String,
+    },
+
     /// Other provider-level failure with actionable context.
     #[error("{message}")]
     Other {

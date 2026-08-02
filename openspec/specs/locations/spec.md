@@ -1,0 +1,86 @@
+# locations Specification
+
+## Purpose
+TBD - created by archiving change phase-5-locations-os-network. Update Purpose after archive.
+## Requirements
+### Requirement: Location model for browsable roots
+`helm-core` SHALL define a `Location` as a browsable root with a stable string id, display label, kind (**system, local, network, or remote**), and a root path usable with the VFS mount table. For OS mounts the root remains an absolute filesystem path for LocalProvider. For connected remotes the root identifies the mounted remote Location (opaque/stable id path) served by the remote provider. Location ids MUST be derived deterministically so the same OS mount or same remote connection identity yields the same id across refreshes in one process.
+
+#### Scenario: Id stable across refresh
+- **WHEN** the same mount root is present in two consecutive drive snapshots
+- **THEN** the Location id for that root is identical in both `locations.list` results
+
+#### Scenario: Kind reflects volume classification
+- **WHEN** the platform marks a mount as network
+- **THEN** the corresponding Location kind is network
+
+#### Scenario: Connected SFTP is remote kind
+- **WHEN** an SFTP connection is registered as a Location
+- **THEN** its kind is remote (not system/local/network OS mount)
+
+### Requirement: Registry lists OS drives as Locations
+The workspace SHALL expose a locations list built from the platform drive cache (system, local, and network OS mounts). An explicit refresh MUST re-probe the platform cache before listing. Partial platform enumeration errors MUST NOT drop successfully enumerated locations.
+
+#### Scenario: List includes system root
+- **WHEN** `locations.list` runs against a probe that returns a system root
+- **THEN** the result includes a Location for that root
+
+#### Scenario: Refresh picks up a new mount
+- **WHEN** a new mount appears in the probe and locations are refreshed then listed
+- **THEN** the new Location appears in the list
+
+### Requirement: Open location navigates a pane
+`locations.open` SHALL accept a location id and navigate the target pane’s active tab to that Location’s root. An unknown id MUST return a typed error without changing the pane path. Opening MUST use the existing navigation/listing path against whatever provider the MountTable resolves — **LocalProvider for OS roots, SFTP (or other remote) provider for remote Locations** — not a special UI-only remote mode.
+
+#### Scenario: Open moves pane to root
+- **WHEN** `locations.open` runs with a known id for `/mnt/nas`
+- **THEN** the target pane’s path is `/mnt/nas` (or the platform-normalized equivalent)
+
+#### Scenario: Open remote uses SFTP mount
+- **WHEN** `locations.open` runs with a connected remote Location id
+- **THEN** the pane path becomes that Location’s root and listing entries come from the SFTP provider
+
+#### Scenario: Unknown id refuses
+- **WHEN** `locations.open` runs with an id not in the current registry
+- **THEN** a typed error is returned and the pane path is unchanged
+
+### Requirement: Docs describe assisted NAS mount workflow
+Product documentation SHALL describe how to mount an SMB (or NFS) share with
+the OS on Linux, macOS, and Windows, then list and open it in Helm as a
+network Location (`query locations` / `locations.open`), contrasting this
+with in-app SFTP (`locations.connect`).
+
+#### Scenario: Running-helm covers assisted mount
+- **WHEN** an operator follows `docs/running-helm.md` assisted-network section
+- **THEN** they can mount a share outside Helm, see `kind=network` in
+  `query locations` (or `helm-cli drives --kind network`), and open it into a
+  pane
+
+### Requirement: Discovered SFTP feeds connect targets
+Discovered `_sftp-ssh._tcp` services SHALL be exposable as connect-target
+metadata (host, port, instance label) suitable for a subsequent
+`locations.connect` without inventing a new Location kind. Discovery MUST NOT
+perform authentication or store credentials.
+
+#### Scenario: Discover then connect shape
+- **WHEN** discover returns an SFTP service at host `nas.local` port `22`
+- **THEN** the discover result includes host and port that a caller can pass to
+  `locations.connect` (credentials still resolved per credentials-keychain rules)
+
+### Requirement: Discovered SMB correlates with network Locations
+Discovered `_smb._tcp` services SHALL be surfaced as OS-mount hints. When a
+current network Location plausibly matches the discovered instance (best-effort
+label/host correlation), the discover result MAY include that Location id.
+Discovery MUST NOT mount SMB in-process and MUST NOT register a Location for an
+unmounted share.
+
+#### Scenario: Unmounted SMB is hint-only
+- **WHEN** discover finds an SMB service and no network Location matches
+- **THEN** the result describes the service as a mount hint without adding a
+  Location
+
+#### Scenario: Mounted SMB links Location id
+- **WHEN** discover finds an SMB service that correlates with an existing
+  network Location
+- **THEN** the discover result includes that Location’s id alongside the
+  service metadata

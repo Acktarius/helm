@@ -1,0 +1,24 @@
+{
+  "change": "phase-5-smb-spike",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "assisted-network-mount MVP path",
+      "library": "helm-platform DriveCache VolumeKind::Network + helm-core LocationKind::Network",
+      "runtimeOwner": "locations.list / locations.open via LocalProvider",
+      "writes": "none (OS mounts share outside Helm)",
+      "reads": "OS mount table → network Locations → pane listing",
+      "uiConsumer": "helm-cli workspace query locations + locations.open; helm-cli drives --kind network",
+      "evidence": "cargo test -p helm-cli workspace_locations; e2e-assisted-network.sh; ADR-0038"
+    },
+    {
+      "capability": "platform-drives CLI network filter",
+      "library": "helm-cli run_drives --kind / --require-network",
+      "runtimeOwner": "helm-cli drives subcommand",
+      "writes": "none",
+      "reads": "DriveCache native or test probe; filter by VolumeKind",
+      "uiConsumer": "helm-cli drives --kind network [--require-network]",
+      "evidence": "cargo test -p helm-cli drives_kind; e2e-assisted-network.sh"
+    }
+  ]
+}

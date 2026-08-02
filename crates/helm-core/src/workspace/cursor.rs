@@ -90,11 +90,19 @@ impl Workspace {
     /// background enumeration/watch patches — this crate never holds a
     /// lock across that gap), it's a no-op rather than a panic or a stale
     /// cursor.
+    ///
+    /// After landing, refreshes the quick-view session when that overlay is
+    /// enabled (and clears any leftover when disabled — see
+    /// [`Self::sync_quick_view`]). Relative moves, absolute jumps, and
+    /// `select.toggle`'s advance all share this choke point.
     fn land_cursor_at(&mut self, target: u64) {
-        let tab = self.active_tab_mut();
-        if let Some(id) = tab.session().id_at(target) {
-            tab.set_cursor(Some(id));
+        {
+            let tab = self.active_tab_mut();
+            if let Some(id) = tab.session().id_at(target) {
+                tab.set_cursor(Some(id));
+            }
         }
+        self.sync_quick_view();
     }
 
     /// Shared engine for the four relative movements

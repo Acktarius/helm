@@ -153,22 +153,25 @@ fn from_drive_snapshot_mounts_come_from_the_snapshot_not_a_hardcoded_real_os_pat
     std::fs::write(dir.path().join("marker.txt"), b"hi").expect("write marker file");
 
     #[cfg(unix)]
-    let (entry_label, query) = ("ignored-on-unix".to_string(), "/");
+    let (entry_label, query_path) = {
+        let vp = VPath::from_os_path(dir.path()).expect("tempdir must map to a VPath");
+        ("ignored-on-unix".to_string(), vp)
+    };
     #[cfg(windows)]
-    let (entry_label, query) = ("Z:".to_string(), "/Z");
+    let (entry_label, query_path) = ("Z:".to_string(), VPath::parse("/Z").expect("valid path"));
 
     let snapshot = DriveSnapshot {
         entries: vec![DriveEntry {
             root: dir.path().to_path_buf(),
             label: entry_label,
-            kind: VolumeKind::Other,
+            kind: VolumeKind::Local,
         }],
         errors: Vec::new(),
     };
 
     let table = MountTable::from_drive_snapshot(&snapshot);
     let (provider, relative) = table
-        .resolve(&VPath::parse(query).expect("valid query path"))
+        .resolve(&query_path)
         .expect("the fake entry must be mounted");
 
     let names: Vec<_> = provider
@@ -182,5 +185,41 @@ fn from_drive_snapshot_mounts_come_from_the_snapshot_not_a_hardcoded_real_os_pat
         "listing must reflect the snapshot's own root ({:?}), not a real \
          OS drive — got {names:?}",
         dir.path()
+    );
+}
+
+/// Phase 5 multi-mount: a snapshot with `/` plus a nested network root must
+/// still resolve ordinary paths under `/` through the system provider — not
+/// let the nested mount overwrite the root VPath.
+#[test]
+#[cfg(unix)]
+fn unix_multi_mount_snapshot_keeps_root_covering_ordinary_paths() {
+    let snapshot = DriveSnapshot {
+        entries: vec![
+            DriveEntry {
+                root: PathBuf::from("/"),
+                label: "/".into(),
+                kind: VolumeKind::System,
+            },
+            DriveEntry {
+                root: PathBuf::from("/mnt/nas"),
+                label: "nas".into(),
+                kind: VolumeKind::Network,
+            },
+        ],
+        errors: Vec::new(),
+    };
+    let table = MountTable::from_drive_snapshot(&snapshot);
+    let (provider, relative) = table
+        .resolve(&VPath::parse("/tmp/some/path").expect("valid"))
+        .expect("/ must still cover /tmp/...");
+    assert_eq!(relative.display(), "/tmp/some/path");
+    let (nas_provider, nas_rel) = table
+        .resolve(&VPath::parse("/mnt/nas/readme").expect("valid"))
+        .expect("network root must mount at its own VPath");
+    assert_eq!(nas_rel.display(), "/readme");
+    assert!(
+        !std::sync::Arc::ptr_eq(&provider, &nas_provider),
+        "nested network mount must be a distinct provider from `/`"
     );
 }

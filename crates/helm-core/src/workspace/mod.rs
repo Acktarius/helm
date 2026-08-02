@@ -26,40 +26,74 @@
 //! - [`commands`] — [`commands::build_registry`]: wires the navigation/
 //!   lifecycle/hotlist/filter/selection methods above onto
 //!   [`crate::phase2a_commands`]'s ids (Task 5.4's registry half).
+//! - [`locations`] — OS drive + connected-remote Locations registry
+//!   (`locations.list` / `locations.open` / `locations.connect` /
+//!   `locations.disconnect` / `locations.discover`) fed by an injectable
+//!   [`helm_platform::drives::DriveCache`] plus in-process remote mounts and
+//!   an injectable [`helm_platform::discovery::DiscoveryProbe`].
+//! - [`connections`] — saved-connection TOML store wiring
+//!   (`connections.list` / `save` / `delete` / `connect`) and best-effort
+//!   [`Workspace::run_auto_reconnect`].
+//! - [`find`] — active [`crate::FindSession`] (`find.start` / `cancel` /
+//!   `jump` / `feed_to_listbox`).
+//! - [`view`] — active [`crate::ViewerSession`] (`view.open` / `close` /
+//!   `set_mode` / `goto` + window queries).
+//! - [`edit`] — external editor open (`file.edit`) via injectable
+//!   [`helm_platform::editor::EditorLauncher`].
+//! - [`terminal`] — external terminal open (`shell.open_terminal`) via
+//!   injectable [`helm_platform::terminal::TerminalLauncher`].
+//! - [`quick_view`] — quick-view overlay (`view.quick_toggle` + sync /
+//!   window queries), independent of the F3 [`view`] session.
 //!
 //! # What this module deliberately does not implement
-//! - `panel.drive_menu` / `nav.history_list` — both surface a menu, a
-//!   frontend concern with no core-side action to wire yet; see
-//!   [`commands`]'s module docs.
+//! - `panel.drive_menu` / `nav.history_list` — both surface a menu. Drive
+//!   selection's product path is `locations.list` + `locations.open`
+//!   (frontend-rendered); `panel.drive_menu` remains a chord placeholder
+//!   that fails closed until a UI shell wires Alt+F1/F2 to those commands.
 //! - `palette.open` — the command palette itself is a frontend concern.
 
+mod connections;
 mod cursor;
+mod edit;
 mod events;
+mod find;
 mod history;
 mod hotlist;
 mod lifecycle;
+mod locations;
+mod multi_rename;
 mod navigation;
 mod pane;
+mod quick_view;
 mod selection;
 mod tab;
+mod terminal;
+mod view;
 
 pub mod commands;
 
+pub use connections::{AutoReconnectOptions, AutoReconnectReport};
 pub use events::{EventBus, EventSubscription, TaggedEvent, WorkspaceEvent};
 pub use history::History;
 pub use hotlist::{Hotlist, HotlistEntry};
+pub use locations::DiscoverServicesResult;
 pub use pane::PaneColumn;
 pub use tab::{Tab, TabId};
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use helm_platform::drives::DriveCache;
 use helm_vfs::{MountTable, MountedProvider, VPath};
 
 use crate::clock::{Clock, SystemClock};
 use crate::command::PaneSide;
-use crate::error::Result;
+use crate::connections::ConnectionStore;
+use crate::error::{CoreError, Result};
+use crate::find::FindSession;
+use crate::locations::Location;
 use crate::session::ListingSession;
+use crate::viewer::ViewerSession;
 
 /// Resolve `path` through `mounts` and open a fresh, watch-driven session on
 /// it.
@@ -93,6 +127,18 @@ fn open_session(
     clock: &Arc<dyn Clock>,
 ) -> Result<ListingSession> {
     let (provider, relative) = mounts.resolve(path)?;
+    // Fail closed for missing / non-directory targets *before* replacing a
+    // tab session. `ListingSession::open*` no longer waits on `list`, so
+    // this cheap metadata probe restores navigate's "open fails → tab
+    // untouched" contract without stalling on a hung readdir. (A hung
+    // `metadata` call is a separate hostility; listing deadlines cover
+    // the enumerate path.)
+    let meta = provider.metadata(&relative).map_err(CoreError::from)?;
+    if !meta.is_dir() {
+        return Err(CoreError::Vfs(helm_vfs::VfsError::NotADirectory {
+            path: relative.display(),
+        }));
+    }
     ListingSession::open_with_watch(provider, relative, Arc::clone(clock))
 }
 
@@ -143,6 +189,49 @@ pub struct Workspace {
     /// [`Self::new_with_clock`] lets a caller (tests wanting deterministic
     /// watch-debounce timing) supply their own.
     clock: Arc<dyn Clock>,
+    /// Platform drive / mount enumeration cache behind `locations.*`.
+    /// Production uses [`DriveCache::native`]; tests inject a fake probe via
+    /// [`Self::new_with_drives`].
+    drives: DriveCache,
+    /// Connected remote Locations (SFTP, …), keyed by Location id.
+    remote_locations: HashMap<String, Location>,
+    /// Credential store for remote passwords (OS keychain in production).
+    credentials: Arc<dyn helm_platform::credentials::CredentialStore>,
+    /// LAN discovery probe behind `locations.discover`.
+    /// Production uses [`helm_platform::discovery::MdnsDiscoveryProbe`];
+    /// tests inject [`helm_platform::discovery::FakeDiscovery`].
+    discovery: Arc<dyn helm_platform::discovery::DiscoveryProbe>,
+    /// Optional saved-connections TOML store (`connections.*`). `None` means
+    /// no persistence — list is empty; save/delete refuse with a typed error.
+    connection_store: Option<ConnectionStore>,
+    /// Active recursive find session (`find.*`), if any.
+    find_session: Option<FindSession>,
+    /// Cursor index into find results for `find.jump` when index is omitted.
+    find_cursor: usize,
+    /// Active internal viewer session (`view.*`), if any.
+    viewer_session: Option<ViewerSession>,
+    /// Window offset for `view.goto` / scripting queries (line or hex row).
+    viewer_offset: u64,
+    /// Quick-view overlay enabled (`view.quick_toggle`). Independent of
+    /// [`Self::viewer_session`]; may be true with no session when the cursor
+    /// is on a directory.
+    quick_view_enabled: bool,
+    /// Active quick-view preview session, if any.
+    quick_view_session: Option<ViewerSession>,
+    /// Injectable external-editor launcher (`file.edit`).
+    /// Production uses [`helm_platform::editor::OsEditorLauncher`]; tests
+    /// inject [`helm_platform::editor::FakeEditor`] via
+    /// [`Self::set_editor_launcher`].
+    editor_launcher: Arc<dyn helm_platform::editor::EditorLauncher>,
+    /// Injectable external-terminal launcher (`shell.open_terminal`).
+    /// Production uses [`helm_platform::terminal::OsTerminalLauncher`]; tests
+    /// inject [`helm_platform::terminal::FakeTerminal`] via
+    /// [`Self::set_terminal_launcher`].
+    terminal_launcher: Arc<dyn helm_platform::terminal::TerminalLauncher>,
+    /// Last multi-rename preview rows (`file.multi_rename.preview` / apply).
+    multi_rename_preview: Option<Vec<crate::PreviewRow>>,
+    /// Single-slot multi-rename undo armed by a successful apply submit.
+    multi_rename_undo: Option<multi_rename::MultiRenameUndoSlot>,
 }
 
 impl std::fmt::Debug for Workspace {
@@ -187,6 +276,41 @@ impl Workspace {
         right_path: VPath,
         clock: Arc<dyn Clock>,
     ) -> Result<Self> {
+        Self::new_with_clock_and_drives(mounts, left_path, right_path, clock, DriveCache::native())
+    }
+
+    /// Like [`Self::new`], but with an injectable [`DriveCache`] for
+    /// `locations.list` / `locations.open` (tests substitute a fake
+    /// [`helm_platform::drives::DriveProbe`]).
+    ///
+    /// # Errors
+    /// Same as [`Self::new`].
+    pub fn new_with_drives(
+        mounts: MountTable,
+        left_path: VPath,
+        right_path: VPath,
+        drives: DriveCache,
+    ) -> Result<Self> {
+        Self::new_with_clock_and_drives(
+            mounts,
+            left_path,
+            right_path,
+            Arc::new(SystemClock),
+            drives,
+        )
+    }
+
+    /// Full constructor: explicit clock and drive cache.
+    ///
+    /// # Errors
+    /// Same as [`Self::new`].
+    pub fn new_with_clock_and_drives(
+        mounts: MountTable,
+        left_path: VPath,
+        right_path: VPath,
+        clock: Arc<dyn Clock>,
+        drives: DriveCache,
+    ) -> Result<Self> {
         let mounts = MountedProvider::new(mounts);
         let bus = EventBus::new();
         let mut next_tab_id = 0u64;
@@ -213,7 +337,48 @@ impl Workspace {
             next_tab_id,
             size_jobs: HashMap::new(),
             clock,
+            drives,
+            remote_locations: HashMap::new(),
+            credentials: Arc::new(helm_platform::credentials::OsKeychain),
+            discovery: Arc::new(helm_platform::discovery::MdnsDiscoveryProbe::new()),
+            connection_store: None,
+            find_session: None,
+            find_cursor: 0,
+            viewer_session: None,
+            viewer_offset: 0,
+            quick_view_enabled: false,
+            quick_view_session: None,
+            editor_launcher: edit::default_editor_launcher(),
+            terminal_launcher: terminal::default_terminal_launcher(),
+            multi_rename_preview: None,
+            multi_rename_undo: None,
         })
+    }
+
+    /// Replace the credential store (tests inject [`helm_platform::credentials::FakeCredentialStore`]).
+    pub fn set_credential_store(
+        &mut self,
+        store: Arc<dyn helm_platform::credentials::CredentialStore>,
+    ) {
+        self.credentials = store;
+    }
+
+    /// Borrow the workspace credential store.
+    pub fn credentials(&self) -> &dyn helm_platform::credentials::CredentialStore {
+        self.credentials.as_ref()
+    }
+
+    /// Replace the discovery probe (tests inject [`helm_platform::discovery::FakeDiscovery`]).
+    pub fn set_discovery_probe(
+        &mut self,
+        probe: Arc<dyn helm_platform::discovery::DiscoveryProbe>,
+    ) {
+        self.discovery = probe;
+    }
+
+    /// Borrow the workspace discovery probe.
+    pub fn discovery_probe(&self) -> &dyn helm_platform::discovery::DiscoveryProbe {
+        self.discovery.as_ref()
     }
 
     /// Shared mounted facade for `Engine::open` (task 1.4): same interior

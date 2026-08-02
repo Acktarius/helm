@@ -1,0 +1,24 @@
+{
+  "change": "phase-5-sftp-provider",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "sftp-provider (browse VFS)",
+      "library": "helm-vfs SftpProvider (russh/russh-sftp)",
+      "runtimeOwner": "SftpProvider::connect / list / metadata / read",
+      "writes": "N/A (browse-only; write Unsupported)",
+      "reads": "remote SFTP tree via VfsProvider",
+      "uiConsumer": "MountTable → ListingSession; helm-cli",
+      "evidence": "cargo test -p helm-vfs -- sftp; fixture server"
+    },
+    {
+      "capability": "remote-connect / locations.connect",
+      "library": "helm-core LocationKind::Remote + command handlers",
+      "runtimeOwner": "locations.connect / disconnect / open",
+      "writes": "MountTable + remote Location registry",
+      "reads": "SftpConnectOptions / HELM_SFTP_*",
+      "uiConsumer": "helm-cli workspace; desktop/TUI later",
+      "evidence": "core locations tests; e2e-sftp-browse.sh"
+    }
+  ]
+}

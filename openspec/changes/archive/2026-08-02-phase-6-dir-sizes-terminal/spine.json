@@ -1,0 +1,42 @@
+{
+  "change": "phase-6-dir-sizes-terminal",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "async dir size cache on listing",
+      "library": "helm-core selection compute_dir_size + DirectorySizeHandle",
+      "runtimeOwner": "select.toggle_size command handler",
+      "writes": "listing Row.size for current enumeration",
+      "reads": "VFS recursive list under cursor directory",
+      "uiConsumer": "helm-cli query window / workspace exec",
+      "evidence": "cargo test -p helm-core -- toggle_size; e2e-dir-sizes-terminal.sh"
+    },
+    {
+      "capability": "open terminal here",
+      "library": "helm-platform TerminalLauncher + helm-core shell.open_terminal",
+      "runtimeOwner": "shell.open_terminal command handler",
+      "writes": "N/A (detached OS spawn)",
+      "reads": "pane path via to_os_path + HELM_TERMINAL",
+      "uiConsumer": "helm-cli terminal / exec shell.open_terminal",
+      "evidence": "cargo test -p helm-platform -- terminal; cargo test -p helm-core -- open_terminal; e2e-dir-sizes-terminal.sh"
+    },
+    {
+      "capability": "command-registry + keymap F9/Space",
+      "library": "helm-core catalog + default.toml",
+      "runtimeOwner": "command registry / keymap resolve",
+      "writes": "N/A",
+      "reads": "catalog + keymap data",
+      "uiConsumer": "helm-cli keymap resolve",
+      "evidence": "cargo test -p helm-core -- keymap"
+    },
+    {
+      "capability": "helm-cli dir-size + terminal product loop",
+      "library": "helm-cli terminal + workspace exec",
+      "runtimeOwner": "helm-cli",
+      "writes": "stub terminal record file / listing size observation",
+      "reads": "local fixture paths",
+      "uiConsumer": "helm-cli stdout + stub artifact",
+      "evidence": "cargo test -p helm-cli -- terminal; e2e-dir-sizes-terminal.sh"
+    }
+  ]
+}

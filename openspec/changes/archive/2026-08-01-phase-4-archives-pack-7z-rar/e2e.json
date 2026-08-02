@@ -1,0 +1,24 @@
+{
+  "change": "phase-4-archives-pack-7z-rar",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "pack-ops-unit",
+      "cmd": "cargo test -p helm-ops -- pack -- --nocapture 2>&1 | tee /tmp/e2e-pack-ops.txt; rg -q 'test result: ok' /tmp/e2e-pack-ops.txt && ! rg -q 'FAILED' /tmp/e2e-pack-ops.txt && echo PACK_OPS_OK",
+      "expect": "PACK_OPS_OK",
+      "timeoutMs": 600000
+    },
+    {
+      "name": "sevenz-vfs-unit",
+      "cmd": "cargo test -p helm-vfs -- sevenz -- --nocapture 2>&1 | tee /tmp/e2e-sevenz-vfs.txt; rg -q 'test result: ok' /tmp/e2e-sevenz-vfs.txt && ! rg -q 'FAILED' /tmp/e2e-sevenz-vfs.txt && echo SEVENZ_VFS_OK",
+      "expect": "SEVENZ_VFS_OK",
+      "timeoutMs": 600000
+    },
+    {
+      "name": "cli-pack-and-sevenz-loop",
+      "cmd": "bash openspec/changes/phase-4-archives-pack-7z-rar/scripts/e2e-pack-sevenz.sh",
+      "expect": "PACK_SEVENZ_OK",
+      "timeoutMs": 600000
+    }
+  ]
+}

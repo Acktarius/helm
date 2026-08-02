@@ -1,0 +1,85 @@
+<!-- forge-brief-specs-hash:826df10297511bf3 -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Operator brief — phase-6-viewer</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 48rem; margin: 2rem auto; padding: 0 1rem; line-height: 1.5; color: #1a1a1a; }
+    h1 { font-size: 1.5rem; }
+    h2 { font-size: 1.15rem; margin-top: 1.75rem; }
+    ul { padding-left: 1.25rem; }
+    code { background: #f4f4f4; padding: 0.1em 0.35em; border-radius: 3px; font-size: 0.95em; }
+    .muted { color: #555; }
+  </style>
+  <script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+  <script>mermaid.initialize({ startOnLoad: true });</script>
+</head>
+<body>
+  <h1>F3 Internal viewer (Phase 6b)</h1>
+
+  <h2>TL;DR</h2>
+  <p>
+    After this change you can open any readable VFS file in a streaming internal viewer
+    (text, hex, or image metadata) without loading the whole file into memory — including
+    multi-GB logs — with F3 on the default keymap and a <code>helm-cli view</code> product loop.
+  </p>
+
+  <h2>What you'll get</h2>
+  <ul>
+    <li>Windowed text view with UTF-8 / lossy encoding detection.</li>
+    <li>Hex dump windows over the same streaming path.</li>
+    <li>Image sniff: format + dimensions (preview bytes only for small files).</li>
+    <li>Best-effort syntax spans on the current text window for common extensions.</li>
+    <li>Commands + F3; CLI + e2e; docs and ADR.</li>
+  </ul>
+
+  <h2>How it works</h2>
+  <p>
+    Core owns a ViewerSession. It opens the path through the normal VFS read API,
+    streams bounded chunks, and builds a sparse index so window queries can re-open and
+    skip to a byte offset. No VFS seek API in this slice — works on local, archive, and remote providers alike.
+  </p>
+  <pre class="mermaid">
+flowchart LR
+  Open[view.open / F3] --> Meta[VFS metadata]
+  Meta --> Read[ReadHandle chunks]
+  Read --> Mode{Mode}
+  Mode -->|text| Text[Line windows + encoding]
+  Mode -->|hex| Hex[Hex dump rows]
+  Mode -->|image| Img[Magic + dimensions]
+  Text --> Query[query view window]
+  Hex --> Query
+  Img --> Query
+  </pre>
+
+  <h2>What changes for you</h2>
+  <ul>
+    <li>New CLI: <code>helm-cli view PATH [--mode …] [--offset N] [--len N]</code>.</li>
+    <li>New command ids: <code>view.open</code>, <code>view.close</code>, <code>view.set_mode</code> (and <code>view.goto</code> if needed).</li>
+    <li>Default keymap: <code>F3</code> opens the viewer.</li>
+  </ul>
+
+  <h2>Risks and open questions</h2>
+  <ul>
+    <li>Jumping near the end of a multi-GB file may be slow (re-open + skip) — correctness and memory first; seek later.</li>
+    <li>Encoding detection is UTF-8 / lossy only — no full charset detector.</li>
+    <li>Image path is metadata-first; full decode polish is deferred.</li>
+  </ul>
+
+  <h2>Out of scope</h2>
+  <ul>
+    <li>Ctrl+Q quick view, VFS seek, syntect themes, desktop/TUI viewer chrome, F4 editor.</li>
+  </ul>
+
+  <h2>Work overview</h2>
+  <ul>
+    <li>Viewer engine + FakeVfs tests (5 tasks)</li>
+    <li>Commands, keymap, API (3 tasks)</li>
+    <li>helm-cli + e2e spine (3 tasks)</li>
+    <li>Docs / ADR / MVP-PLAN (3 tasks)</li>
+  </ul>
+
+  <p class="muted">Change: <code>phase-6-viewer</code> · Branch: <code>phase-6-viewer</code> · Base PR: <code>phase-6-find-files</code></p>
+</body>
+</html>

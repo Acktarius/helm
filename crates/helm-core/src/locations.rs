@@ -1,0 +1,344 @@
+//! Location model: browsable roots mapped from platform drive snapshots and
+//! connected remotes (SFTP).
+//!
+//! Platform probes return [`helm_platform::drives::DriveEntry`] values; this
+//! module owns the product-facing [`Location`] identity (stable id, label,
+//! kind, absolute root) used by `locations.list` / `locations.open`. Connected
+//! remotes use an opaque mount-table root (not an OS filesystem path) served
+//! by a remote [`helm_vfs::VfsProvider`].
+
+use std::path::{Path, PathBuf};
+
+use helm_platform::discovery::{DiscoveredService, SERVICE_TYPE_SFTP_SSH, SERVICE_TYPE_SMB};
+use helm_platform::drives::{DriveEntry, DriveSnapshot, VolumeKind};
+use helm_vfs::VPath;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+/// Coarse classification of a browsable location root.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum LocationKind {
+    /// OS system volume (`/` on Unix, `%SystemDrive%` on Windows).
+    System,
+    /// Ordinary local mount or drive.
+    Local,
+    /// Network filesystem mount (NFS/CIFS/SMB, mapped/UNC, …).
+    Network,
+    /// In-app remote connection (SFTP, …) mounted on the workspace MountTable.
+    Remote,
+}
+
+/// A browsable root suitable for VFS navigation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Location {
+    /// Stable id derived from the normalized absolute root (OS) or connection
+    /// identity (remote).
+    pub id: String,
+    /// Human-facing label (from the platform drive entry or connection).
+    pub label: String,
+    /// Coarse kind mapped from [`VolumeKind`] or [`LocationKind::Remote`].
+    pub kind: LocationKind,
+    /// Root path for the MountTable: absolute OS path for local providers, or
+    /// an opaque absolute virtual path for connected remotes.
+    pub root: PathBuf,
+}
+
+impl Location {
+    /// Map one platform drive entry into a [`Location`].
+    pub fn from_drive_entry(entry: &DriveEntry) -> Self {
+        Self {
+            id: location_id(&entry.root),
+            label: entry.label.clone(),
+            kind: location_kind(entry.kind),
+            root: entry.root.clone(),
+        }
+    }
+
+    /// Build a remote SFTP Location from connection identity.
+    ///
+    /// Id and mount root are deterministic for the same
+    /// `user@host:port` + normalized remote start path.
+    pub fn sftp(username: &str, host: &str, port: u16, remote_root: &str) -> Self {
+        let remote_root = normalize_remote_root(remote_root);
+        Self {
+            id: sftp_location_id(username, host, port, &remote_root),
+            label: format!("{username}@{host}:{port}"),
+            kind: LocationKind::Remote,
+            root: sftp_mount_root(username, host, port, &remote_root),
+        }
+    }
+}
+
+/// Map every successfully enumerated drive in `snapshot` to a [`Location`].
+///
+/// Enumeration errors are ignored here — successfully enumerated entries
+/// still become locations (partial failure must not drop them).
+pub fn locations_from_snapshot(snapshot: &DriveSnapshot) -> Vec<Location> {
+    snapshot
+        .entries
+        .iter()
+        .map(Location::from_drive_entry)
+        .collect()
+}
+
+fn location_kind(kind: VolumeKind) -> LocationKind {
+    match kind {
+        VolumeKind::System => LocationKind::System,
+        VolumeKind::Local => LocationKind::Local,
+        VolumeKind::Network => LocationKind::Network,
+    }
+}
+
+/// Deterministic id from a normalized absolute root.
+///
+/// Prefer the VFS-space display form (`VPath::from_os_path`) so the same
+/// mount yields the same id across refreshes; fall back to a lossy OS
+/// display when the path cannot map into `VPath` yet (e.g. some UNC shapes).
+pub fn location_id(root: &Path) -> String {
+    match VPath::from_os_path(root) {
+        Ok(vp) => format!("loc:{}", vp.display()),
+        Err(_) => format!("loc:{}", root.to_string_lossy()),
+    }
+}
+
+/// Deterministic Location id for an SFTP connection identity.
+pub fn sftp_location_id(username: &str, host: &str, port: u16, remote_root: &str) -> String {
+    let remote_root = normalize_remote_root(remote_root);
+    format!("loc:sftp:{username}@{host}:{port}{remote_root}")
+}
+
+/// Opaque MountTable root for an SFTP Location (`/remote/sftp/...`).
+pub fn sftp_mount_root(username: &str, host: &str, port: u16, remote_root: &str) -> PathBuf {
+    let remote_root = normalize_remote_root(remote_root);
+    let mut path = PathBuf::from("/remote/sftp");
+    path.push(host);
+    path.push(port.to_string());
+    path.push(username);
+    if remote_root != "/" {
+        for seg in remote_root.trim_start_matches('/').split('/') {
+            if !seg.is_empty() {
+                path.push(seg);
+            }
+        }
+    }
+    path
+}
+
+fn normalize_remote_root(root: &str) -> String {
+    if root.is_empty() {
+        return "/".to_owned();
+    }
+    let trimmed = root.trim_end_matches('/');
+    if trimmed.is_empty() {
+        "/".to_owned()
+    } else if trimmed.starts_with('/') {
+        trimmed.to_owned()
+    } else {
+        format!("/{trimmed}")
+    }
+}
+
+/// Coarse kind of a discovered LAN service (SMB vs SFTP).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum DiscoveredKind {
+    /// `_smb._tcp` — OS-mount hint; optional network Location correlation.
+    Smb,
+    /// `_sftp-ssh._tcp` — connect-target metadata for `locations.connect`.
+    Sftp,
+}
+
+/// One discovered service mapped into a product-facing connect/mount candidate.
+///
+/// Candidates are **not** Locations — discover never auto-registers them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct DiscoveredLocationCandidate {
+    /// DNS-SD instance label.
+    pub instance_name: String,
+    /// Full DNS-SD type (e.g. `_smb._tcp.local.`).
+    pub service_type: String,
+    /// Hostname or address usable for connect / mount hints.
+    pub host: String,
+    /// Service port.
+    pub port: u16,
+    /// SMB vs SFTP product mapping.
+    pub kind: DiscoveredKind,
+    /// When SMB correlates with an existing [`LocationKind::Network`] Location,
+    /// that Location's id; otherwise `None`.
+    pub location_id: Option<String>,
+    /// Human-facing next-step hint (connect vs OS-mount).
+    pub hint: String,
+}
+
+/// Map a platform [`DiscoveredService`] into a candidate, correlating SMB
+/// against current network Locations (best-effort label/host contains).
+///
+/// Returns `None` for unrecognized service types.
+pub fn candidate_from_service(
+    service: &DiscoveredService,
+    network_locations: &[Location],
+) -> Option<DiscoveredLocationCandidate> {
+    if service.service_type == SERVICE_TYPE_SFTP_SSH
+        || service
+            .service_type
+            .trim_end_matches('.')
+            .ends_with("_sftp-ssh._tcp")
+    {
+        return Some(DiscoveredLocationCandidate {
+            instance_name: service.instance_name.clone(),
+            service_type: service.service_type.clone(),
+            host: service.host.clone(),
+            port: service.port,
+            kind: DiscoveredKind::Sftp,
+            location_id: None,
+            hint: "SFTP connect target for locations.connect (host/port; no credentials)"
+                .to_owned(),
+        });
+    }
+    if service.service_type == SERVICE_TYPE_SMB
+        || service
+            .service_type
+            .trim_end_matches('.')
+            .ends_with("_smb._tcp")
+    {
+        let location_id = correlate_smb_network_location(service, network_locations);
+        let hint = if location_id.is_some() {
+            "SMB share matches an OS-mounted network Location (mount via OS; not auto-registered)"
+                .to_owned()
+        } else {
+            "SMB share: mount via OS; not registered as a Location until mounted".to_owned()
+        };
+        return Some(DiscoveredLocationCandidate {
+            instance_name: service.instance_name.clone(),
+            service_type: service.service_type.clone(),
+            host: service.host.clone(),
+            port: service.port,
+            kind: DiscoveredKind::Smb,
+            location_id,
+            hint,
+        });
+    }
+    None
+}
+
+/// Best-effort: case-insensitive contains of instance name or host in a
+/// Network Location's label or root. First match wins.
+fn correlate_smb_network_location(
+    service: &DiscoveredService,
+    network_locations: &[Location],
+) -> Option<String> {
+    let needles: Vec<String> = [service.instance_name.as_str(), service.host.as_str()]
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_ascii_lowercase())
+        // Strip trailing DNS dots so `nas.lan.local.` can still match paths.
+        .map(|s| s.trim_end_matches('.').to_owned())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if needles.is_empty() {
+        return None;
+    }
+    for loc in network_locations {
+        if loc.kind != LocationKind::Network {
+            continue;
+        }
+        let haystack = format!(
+            "{} {}",
+            loc.label.to_ascii_lowercase(),
+            loc.root.to_string_lossy().to_ascii_lowercase()
+        );
+        if needles.iter().any(|n| haystack.contains(n)) {
+            return Some(loc.id.clone());
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use helm_platform::drives::DriveSnapshot;
+    use helm_platform::PlatformError;
+    use std::path::PathBuf;
+
+    fn entry(root: &str, label: &str, kind: VolumeKind) -> DriveEntry {
+        DriveEntry {
+            root: PathBuf::from(root),
+            label: label.to_owned(),
+            kind,
+        }
+    }
+
+    #[test]
+    fn id_is_stable_across_refresh_for_the_same_root() {
+        let first = DriveSnapshot {
+            entries: vec![
+                entry("/", "/", VolumeKind::System),
+                entry("/mnt/nas", "nas", VolumeKind::Network),
+            ],
+            errors: Vec::new(),
+        };
+        let second = DriveSnapshot {
+            entries: vec![
+                entry("/", "/", VolumeKind::System),
+                entry("/mnt/nas", "nas", VolumeKind::Network),
+            ],
+            errors: vec![PlatformError::DriveUnavailable {
+                root: "/mnt/broken".into(),
+                reason: "offline".into(),
+            }],
+        };
+
+        let a = locations_from_snapshot(&first);
+        let b = locations_from_snapshot(&second);
+        let nas_a = a.iter().find(|l| l.root == Path::new("/mnt/nas")).unwrap();
+        let nas_b = b.iter().find(|l| l.root == Path::new("/mnt/nas")).unwrap();
+        assert_eq!(nas_a.id, nas_b.id);
+        assert!(!nas_a.id.is_empty());
+    }
+
+    #[test]
+    fn kind_reflects_volume_classification() {
+        let snapshot = DriveSnapshot {
+            entries: vec![
+                entry("/", "/", VolumeKind::System),
+                entry("/mnt/data", "data", VolumeKind::Local),
+                entry("/mnt/nas", "nas", VolumeKind::Network),
+            ],
+            errors: Vec::new(),
+        };
+        let locs = locations_from_snapshot(&snapshot);
+        assert_eq!(locs[0].kind, LocationKind::System);
+        assert_eq!(locs[1].kind, LocationKind::Local);
+        assert_eq!(locs[2].kind, LocationKind::Network);
+        assert_eq!(locs[2].label, "nas");
+    }
+
+    #[test]
+    fn partial_enumeration_errors_do_not_drop_successful_entries() {
+        let snapshot = DriveSnapshot {
+            entries: vec![entry("/", "/", VolumeKind::System)],
+            errors: vec![PlatformError::DriveUnavailable {
+                root: "Z:\\".into(),
+                reason: "not ready".into(),
+            }],
+        };
+        let locs = locations_from_snapshot(&snapshot);
+        assert_eq!(locs.len(), 1);
+        assert_eq!(locs[0].root, PathBuf::from("/"));
+    }
+
+    #[test]
+    fn connected_sftp_is_remote_kind_with_stable_id() {
+        let a = Location::sftp("helm", "127.0.0.1", 2222, "/");
+        let b = Location::sftp("helm", "127.0.0.1", 2222, "");
+        assert_eq!(a.kind, LocationKind::Remote);
+        assert_eq!(a.id, b.id);
+        assert_eq!(a.id, "loc:sftp:helm@127.0.0.1:2222/");
+        assert_eq!(a.label, "helm@127.0.0.1:2222");
+        assert_eq!(a.root, PathBuf::from("/remote/sftp/127.0.0.1/2222/helm"));
+        let nested = Location::sftp("helm", "127.0.0.1", 2222, "/home/helm");
+        assert_ne!(nested.id, a.id);
+        assert!(nested.root.ends_with("home/helm"));
+    }
+}

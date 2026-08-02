@@ -1,0 +1,86 @@
+<!-- forge-brief-specs-hash:56d6c90c6d2dbf7a -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Operator brief — phase-5-connection-manager</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 48rem; margin: 2rem auto; padding: 0 1rem; line-height: 1.5; color: #1a1a1a; }
+    h1 { font-size: 1.5rem; }
+    h2 { font-size: 1.15rem; margin-top: 1.75rem; }
+    ul { padding-left: 1.25rem; }
+    code { background: #f4f4f4; padding: 0.1em 0.35em; border-radius: 3px; font-size: 0.95em; }
+    .muted { color: #555; }
+  </style>
+</head>
+<body>
+  <h1>Saved remote connections (Phase 5 finish)</h1>
+
+  <h2>TL;DR</h2>
+  <p>
+    After this change you can save an SFTP remote under a nickname (host, user, port — never the password),
+    reconnect with that nickname from the CLI or command palette, and optionally auto-reconnect marked
+    entries when a workspace opens. This closes the last Phase 5 “connection manager” gap without building
+    a desktop settings UI.
+  </p>
+
+  <h2>What you'll get</h2>
+  <ul>
+    <li>A small TOML file of saved connections under Helm’s data directory (plus a repo example).</li>
+    <li>CLI: list / save / delete / connect-by-nickname.</li>
+    <li>Command ids for palette: connect a saved location by nickname.</li>
+    <li>Optional auto-reconnect on workspace open for entries flagged auto.</li>
+    <li>Passwords still only in the OS keychain — never written into the TOML.</li>
+    <li>Docs and Phase 5 exit notes updated; product loop proven against the SFTP fixture.</li>
+  </ul>
+
+  <h2>How it works</h2>
+  <p>
+    Non-secret connection fields live in structured TOML. Connect-by-nickname loads that row and runs the
+    same SFTP mount path you already use today, pulling the password from the keychain. Auto-reconnect is
+    just that loop at workspace open for rows marked auto — best-effort so a dead host does not block the app.
+  </p>
+  <pre class="mermaid">
+flowchart LR
+  TOML[connections.toml] --> Save[save / list / delete]
+  TOML --> Nick[connect by nickname]
+  Keychain[OS keychain] --> Nick
+  Nick --> Mount[SFTP Location mount]
+  TOML --> Open[workspace open auto]
+  Open --> Mount
+  </pre>
+
+  <h2>What changes for you</h2>
+  <ul>
+    <li>New <code>helm-cli connections …</code> commands.</li>
+    <li>Workspace may auto-connect saved remotes unless you pass an opt-out flag.</li>
+    <li>MVP-PLAN marks connection manager shipped at CLI/core; heavy UI still later.</li>
+  </ul>
+
+  <h2>Risks and open questions</h2>
+  <ul>
+    <li>Auto-reconnect can fail loudly for unreachable hosts — workspace still opens.</li>
+    <li>Only <code>sftp</code> kind in MVP; SMB stays “OS network mount”, not a saved in-app kind.</li>
+  </ul>
+
+  <h2>Out of scope</h2>
+  <ul>
+    <li>Desktop / TUI connection-manager chrome</li>
+    <li>Storing passwords in config</li>
+    <li>Connection pooling / in-app SMB provider</li>
+  </ul>
+
+  <h2>Work overview</h2>
+  <ul>
+    <li>1. Connection store in core — 3 tasks</li>
+    <li>2. Commands + workspace wiring — 3 tasks</li>
+    <li>3. helm-cli product loop — 3 tasks</li>
+    <li>4. Docs, ADR, MVP-PLAN — 3 tasks</li>
+  </ul>
+
+  <p class="muted">Approvals waived by operator for autonomous finish.</p>
+
+  <script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+  <script>mermaid.initialize({ startOnLoad: true });</script>
+</body>
+</html>

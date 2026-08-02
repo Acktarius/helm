@@ -1,0 +1,24 @@
+{
+  "change": "phase-5-mdns-discovery",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "platform-discovery-unit",
+      "cmd": "cargo test -p helm-platform discovery -- --nocapture 2>&1 | tee /tmp/e2e-mdns-platform.txt; rg -q 'test result: ok' /tmp/e2e-mdns-platform.txt && ! rg -q 'FAILED' /tmp/e2e-mdns-platform.txt && echo PLATFORM_DISCOVERY_OK",
+      "expect": "PLATFORM_DISCOVERY_OK",
+      "timeoutMs": 300000
+    },
+    {
+      "name": "cli-discover-fixture",
+      "cmd": "cargo test -p helm-cli discover -- --nocapture 2>&1 | tee /tmp/e2e-mdns-cli.txt; rg -q 'test result: ok' /tmp/e2e-mdns-cli.txt && ! rg -q 'FAILED' /tmp/e2e-mdns-cli.txt && echo CLI_DISCOVER_OK",
+      "expect": "CLI_DISCOVER_OK",
+      "timeoutMs": 300000
+    },
+    {
+      "name": "cli-mdns-discovery-loop",
+      "cmd": "bash openspec/changes/archive/2026-08-01-phase-5-mdns-discovery/scripts/e2e-mdns-discovery.sh",
+      "expect": "MDNS_DISCOVERY_E2E_OK",
+      "timeoutMs": 600000
+    }
+  ]
+}

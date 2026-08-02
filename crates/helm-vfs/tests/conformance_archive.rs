@@ -3,6 +3,10 @@
 //! Each case gets a fresh empty archive on a FakeVfs parent. Archive providers
 //! report `watch: false`; the runner skips cases whose `requires` include that
 //! flag (none today). Capability obligations still assert the watch refusal.
+//!
+//! SevenZ is read-only (`write`/`mkdir`/`delete`/`rename` false), so the
+//! write-side suite would skip every case (no way to seed an empty medium).
+//! Read/mutation contracts for 7z live in `sevenz_archive_provider.rs`.
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 

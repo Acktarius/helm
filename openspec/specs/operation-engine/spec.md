@@ -4,7 +4,7 @@
 TBD - created by archiving change phase-3a-ii-operation-engine. Update Purpose after archive.
 ## Requirements
 ### Requirement: File operations are jobs, never blocking calls
-Copy, move, delete, rename, mkdir, trash, and create-file SHALL be submitted to a queue and executed on worker threads, returning a job identifier immediately. No caller SHALL block for the duration of a filesystem operation.
+Copy, move, delete, rename, mkdir, trash, create-file, and pack SHALL be submitted to a queue and executed on worker threads, returning a job identifier immediately. No caller SHALL block for the duration of a filesystem operation.
 
 `ARCHITECTURE.md` §3 makes this a budget, not a preference: "the UI must never block on I/O". A blocking copy call is a frozen pane the first time a network mount is slow, and no amount of care at the call site fixes it afterwards.
 
@@ -15,6 +15,10 @@ Copy, move, delete, rename, mkdir, trash, and create-file SHALL be submitted to 
 #### Scenario: Queries are answerable while a job runs
 - **WHEN** a job is running
 - **THEN** job state and listing queries both answer without waiting for the job to finish
+
+#### Scenario: Pack submission returns a job id promptly
+- **WHEN** a pack of a large tree is submitted
+- **THEN** submission returns a job identifier promptly while the archive is still being built
 
 ### Requirement: A job's lifecycle is explicit and observable
 A job SHALL occupy exactly one of a closed set of states — queued, running, paused, awaiting a conflict decision, and the terminal states completed, completed-with-errors, failed and cancelled — and every transition SHALL be observable through the event stream and recoverable by query.
@@ -156,4 +160,48 @@ The operation engine SHALL accept a create-file job naming one target path. Exec
 #### Scenario: Existing path fails without replacement
 - **WHEN** a create-file job targets a path that already exists under Fail policy
 - **THEN** the item fails, the existing content is unchanged, and no staging artefact remains
+
+### Requirement: Pack job is a first-class engine request
+The operation engine SHALL implement a pack job request whose destination is a single archive file path and whose sources are one or more paths. Execution MUST go through the VFS (no direct OS archive tools as the primary path). The job MUST participate in the same lifecycle, progress, conflict, error-policy, journal, and cancellation contracts as other file-operation jobs.
+
+#### Scenario: Pack is observable like copy
+- **WHEN** a pack job is submitted and runs to completion
+- **THEN** job state transitions are queryable/observable and a clean run ends in a completed terminal state
+
+#### Scenario: Pack uses VFS only
+- **WHEN** a pack job executes
+- **THEN** source reads and destination publish go through `VfsProvider` APIs (or archive helpers built on them), not a shell-out to system `zip`/`tar` binaries
+
+### Requirement: Cross-mount copy includes SFTP mounts
+A copy job whose source and destination resolve to different mounts MUST succeed
+when one mount is local and the other is an `SftpProvider`, provided both
+providers advertise the required read/write capabilities. The job MUST go through
+the ordinary Engine path (plan → execute via VFS), not a side-channel SFTP client.
+
+#### Scenario: Local to SFTP copy settles
+- **WHEN** a copy job is submitted from a LocalProvider path to an SFTP mount path
+- **THEN** the job reaches a successful terminal state and the destination bytes
+  match the source
+
+#### Scenario: SFTP to local copy settles
+- **WHEN** a copy job is submitted from an SFTP mount path to a LocalProvider path
+- **THEN** the job reaches a successful terminal state and the destination bytes
+  match the source
+
+### Requirement: MultiRename is a first-class engine request
+The operation engine SHALL accept `JobRequest::MultiRename` carrying an ordered
+list of `(from, to)` path pairs as **one** job. Planning SHALL expand pairs into
+`MoveEntry` items (via VFS rename semantics). When applying a pair would
+overwrite a still-present participant source, the plan SHALL insert unique
+temporary destinations then final destinations within the same job. Conflict
+policy MUST fail closed on unexpected collisions (no silent overwrite).
+
+#### Scenario: MultiRename plans one item per pair
+- **WHEN** a MultiRename request with two non-conflicting pairs is scanned
+- **THEN** the plan contains MoveEntry items covering both renames in one job
+
+#### Scenario: Participant occupancy uses temps in the same job
+- **WHEN** pairs include a swap or chain where a destination is another source
+- **THEN** the plan still completes as one job using temporary intermediate
+  names and leaves entries at the final destinations
 

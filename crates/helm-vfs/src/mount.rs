@@ -131,12 +131,12 @@ impl MountTable {
     /// mapping is testable against a fake [`helm_platform::drives::DriveProbe`]
     /// without touching the real filesystem or the process-wide cache.
     ///
-    /// - Unix: one root mount, `/` -> [`LocalProvider`] rooted at the
-    ///   snapshot's entry (normally `/`, since [`helm_platform`]'s Unix
-    ///   probe enumerates only the root mount). The root `VPath` (no
-    ///   segments) is built directly via `VPath::from_segments(Vec::new())`
-    ///   rather than `VPath::parse("/")` — both produce the same value, but
-    ///   this form can't fail, so there is no infallible `Result` to unwrap.
+    /// - Unix: one mount per enumerated root — `entry.root` as a [`VPath`]
+    ///   → [`LocalProvider`] rooted at that OS path. Longest-prefix resolve
+    ///   keeps `/` covering ordinary paths while network/local mounts at
+    ///   e.g. `/mnt/nas` overlay their own provider. (Pre-Phase-5 Unix
+    ///   probes returned only `/`; multi-mount must not collapse every
+    ///   entry onto the root VPath or the last mount silently wins.)
     /// - Windows: one mount per enumerated drive, `/X` -> [`LocalProvider`]
     ///   rooted at `X:\` — matching the drive-segment mapping
     ///   [`VPath::from_os_path`] already applies to Windows paths. The
@@ -175,12 +175,13 @@ impl MountTable {
 /// nonsensical path — the same "don't half-handle a candidate we can't make
 /// sense of" policy [`DriveSnapshot::errors`] gets.
 #[cfg(unix)]
-fn mount_point_for(_entry: &DriveEntry) -> Option<VPath> {
-    // Unix has exactly one platform-local mount: the root. The physical
-    // path served still comes from `entry.root` (see `from_drive_snapshot`);
-    // only its position in `VPath` space is fixed here. Always `Some`: there
-    // is no malformed shape to reject on this branch.
-    Some(VPath::from_segments(Vec::new()))
+fn mount_point_for(entry: &DriveEntry) -> Option<VPath> {
+    // Each OS mount root maps to the same absolute VPath so longest-prefix
+    // resolve can prefer `/mnt/nas` over `/` when opening a network location.
+    // Collapsing every entry onto the root VPath (the pre-multi-mount shape)
+    // lets the last `/proc/mounts` row overwrite `LocalProvider("/")` and
+    // breaks ordinary paths like `/tmp/...`.
+    VPath::from_os_path(&entry.root).ok()
 }
 
 #[cfg(windows)]

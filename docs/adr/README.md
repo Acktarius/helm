@@ -33,3 +33,20 @@ Canonical index of ADRs for this project. See [decisions.md](../decisions.md) fo
 | 0027 | Second frontend is in-process helm-tui over the same core | Accepted | 2026-07-31 |
 | 0028 | Archives auto-mount as path-keyed VFS providers on a shared MountTable | Accepted | 2026-08-01 |
 | 0029 | Trash falls back to VFS delete when to_os_path is Unsupported | Accepted | 2026-08-01 |
+| 0030 | Pack is a first-class job; format from destination extension | Accepted | 2026-08-01 |
+| 0031 | Rar support is an opt-in unrar Cargo feature (default off) | Accepted | 2026-08-01 |
+| 0032 | Locations registry from OS drives; VolumeKind includes Network | Accepted | 2026-08-01 |
+| 0033 | Listing deadlines live on ListingSession; open never waits on list | Accepted | 2026-08-01 |
+| 0034 | SFTP is a sync VfsProvider; remotes are Locations | Accepted | 2026-08-01 |
+| 0035 | SFTP writes use staging atomic publish; transfer is ordinary Engine jobs | Accepted | 2026-08-01 |
+| 0036 | SFTP reconnect is provider-transparent offset resume | Accepted | 2026-08-01 |
+| 0037 | SFTP passwords via OS keychain; host keys TOFU with accept-new | Accepted | 2026-08-01 |
+| 0038 | MVP NAS browsing via assisted OS mounts (no in-app SMB) | Accepted | 2026-08-01 |
+| 0039 | mDNS discovery probe in platform; candidates are not Locations | Accepted | 2026-08-01 |
+| 0040 | Connection manager: TOML under data_dir; secrets stay keychain; CLI/core before UI | Accepted | 2026-08-02 |
+| 0041 | Find session is a virtual listing; chunked content; no global index | Accepted | 2026-08-02 |
+| 0042 | Streaming ViewerSession; no full-file load; re-open/skip; VFS-generic | Accepted | 2026-08-02 |
+| 0043 | Quick view is a second ViewerSession overlay; listings preserved | Accepted | 2026-08-02 |
+| 0044 | F4 opens external editor via platform port; local OS paths only | Accepted | 2026-08-02 |
+| 0045 | Multi-rename is one Engine job; undo is one reverse job | Accepted | 2026-08-02 |
+| 0046 | Open-terminal uses a platform TerminalLauncher port | Accepted | 2026-08-02 |

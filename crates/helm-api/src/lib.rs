@@ -468,6 +468,27 @@ pub struct Row {
     pub selected: bool,
 }
 
+/// Lifecycle of a tab's provider enumeration — wire mirror of core's
+/// listing-deadline phase.
+///
+/// Queryable via [`WindowResult::enumeration_phase`] so a remote frontend
+/// can show a spinner (Slow) or error (Failed) without in-process access to
+/// `ListingSession` (ADR-0004). Prefer this over [`WindowResult::complete`]
+/// alone: Failed also sets `complete = true`, so `complete` cannot distinguish
+/// a successful empty directory from a timed-out listing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+pub enum EnumerationPhase {
+    /// Enumeration in progress; not yet past the slow threshold (or a batch
+    /// has already landed).
+    Streaming,
+    /// Still empty past the session slow threshold — show a spinner.
+    Slow,
+    /// Provider stream exhausted successfully.
+    Complete,
+    /// Timed out or provider `list` failed; no further rows will land.
+    Failed,
+}
+
 /// Bounded listing window returned for [`Query::ListWindow`].
 ///
 /// `rows.len()` MUST NOT exceed the requested `len` (enforced by core).
@@ -502,7 +523,18 @@ pub struct WindowResult {
     /// a deterministic, fully-landed window polls `Query::ListWindow` until
     /// this is `true` — the same repaint it already issues, no extra round
     /// trip.
+    ///
+    /// Note: a listing timeout also sets `complete = true`. Use
+    /// [`Self::enumeration_phase`] / [`Self::listing_error`] to tell success
+    /// from failure.
     pub complete: bool,
+    /// Enumeration lifecycle — see [`EnumerationPhase`]. A bare
+    /// `ListingTable` (no session) reports [`EnumerationPhase::Complete`].
+    pub enumeration_phase: EnumerationPhase,
+    /// When [`Self::enumeration_phase`] is [`EnumerationPhase::Failed`], the
+    /// wire error (listing timeout, VFS denial, …). `None` otherwise —
+    /// including while still streaming/slow.
+    pub listing_error: Option<ApiError>,
 }
 
 /// One tab's summary within [`PaneSnapshot`] — answers part of
@@ -864,6 +896,10 @@ pub enum ApiErrorKind {
     TabIndexOutOfRange,
     /// `hotlist.go` named an entry that was never added.
     UnknownHotlistEntry,
+    /// `locations.open` named an id not in the current locations registry.
+    UnknownLocation,
+    /// `locations.connect` had no password and no keychain entry.
+    CredentialMissing,
     /// `cursor.to` named a row index outside the active view.
     CursorIndexOutOfRange,
     /// A workspace-scoped query (`Query::ListWindow`/`Workspace`/`Hotlist`)
@@ -876,6 +912,40 @@ pub enum ApiErrorKind {
     NothingChosen,
     /// The operation engine refused the request.
     Ops,
+    /// Listing enumeration hit a first-batch or hard deadline.
+    ListingTimeout,
+    /// Connections TOML could not be parsed for the saved-connection schema.
+    ConnectionsSyntax,
+    /// A connections store nickname was not found.
+    ConnectionsNotFound,
+    /// A saved connection used an unsupported kind (MVP: `sftp` only).
+    ConnectionsKind,
+    /// Reading or writing the connections file failed.
+    ConnectionsIo,
+    /// A find command ran with no active find session on the workspace.
+    NoFindSession,
+    /// `find.jump` named a hit index outside the current results.
+    FindHitOutOfRange,
+    /// A viewer command or query ran with no active viewer session.
+    NoViewerSession,
+    /// `file.edit` with neither `VISUAL` nor `EDITOR` configured.
+    EditorNotConfigured,
+    /// `file.edit` targeted a path without a local OS mapping.
+    EditorPathUnsupported,
+    /// The external editor process could not be started.
+    EditorLaunch,
+    /// `shell.open_terminal` with neither `HELM_TERMINAL` nor a platform default.
+    TerminalNotConfigured,
+    /// `shell.open_terminal` targeted a path without a local OS mapping.
+    TerminalPathUnsupported,
+    /// The external terminal process could not be started.
+    TerminalLaunch,
+    /// `file.multi_rename.apply` refused because preview had Collision/Invalid.
+    MultiRenameCollision,
+    /// `file.multi_rename.undo` with no armed undo slot (or empty slot).
+    MultiRenameNoUndo,
+    /// `file.multi_rename.undo` while the apply job has not completed cleanly.
+    MultiRenameApplyIncomplete,
 }
 
 /// A serde- and schema-derived error every core failure converts into
@@ -997,12 +1067,16 @@ mod tests {
             generation: 7,
             cursor_index: Some(0),
             complete: true,
+            enumeration_phase: EnumerationPhase::Complete,
+            listing_error: None,
         };
         let value = serde_json::to_value(&result).expect("WindowResult should serialize");
         assert_eq!(value["total"], json!(1));
         assert_eq!(value["generation"], json!(7));
         assert_eq!(value["cursor_index"], json!(0));
         assert_eq!(value["complete"], json!(true));
+        assert_eq!(value["enumeration_phase"], json!("Complete"));
+        assert_eq!(value["listing_error"], json!(null));
         assert_eq!(value["rows"][0]["name"], json!("readme.md"));
         assert_eq!(value["rows"][0]["size"], json!(128));
         assert_eq!(value["rows"][0]["is_dir"], json!(false));
@@ -1020,6 +1094,8 @@ mod tests {
             generation: 1,
             cursor_index: None,
             complete: false,
+            enumeration_phase: EnumerationPhase::Streaming,
+            listing_error: None,
         };
         let value = serde_json::to_value(&result).expect("WindowResult should serialize");
         let round_tripped: WindowResult =
@@ -1040,6 +1116,12 @@ mod tests {
                 generation: 1,
                 cursor_index: None,
                 complete,
+                enumeration_phase: if complete {
+                    EnumerationPhase::Complete
+                } else {
+                    EnumerationPhase::Streaming
+                },
+                listing_error: None,
             };
             let value = serde_json::to_value(&result).expect("WindowResult should serialize");
             assert_eq!(value["complete"], json!(complete));
@@ -1047,6 +1129,55 @@ mod tests {
                 serde_json::from_value(value).expect("WindowResult should deserialize");
             assert_eq!(round_tripped.complete, complete);
         }
+    }
+
+    /// Slow / Failed must be distinguishable on the wire from Streaming /
+    /// Complete — `complete` alone collapses Failed into "done".
+    #[test]
+    fn window_result_enumeration_phase_and_listing_error_round_trip() {
+        let slow = WindowResult {
+            rows: Vec::new(),
+            total: 0,
+            generation: 2,
+            cursor_index: None,
+            complete: false,
+            enumeration_phase: EnumerationPhase::Slow,
+            listing_error: None,
+        };
+        let value = serde_json::to_value(&slow).expect("serialize Slow");
+        assert_eq!(value["enumeration_phase"], json!("Slow"));
+        assert_eq!(value["listing_error"], json!(null));
+        let back: WindowResult = serde_json::from_value(value).expect("deserialize Slow");
+        assert_eq!(back.enumeration_phase, EnumerationPhase::Slow);
+        assert!(back.listing_error.is_none());
+
+        let failed = WindowResult {
+            rows: Vec::new(),
+            total: 0,
+            generation: 3,
+            cursor_index: None,
+            complete: true,
+            enumeration_phase: EnumerationPhase::Failed,
+            listing_error: Some(ApiError {
+                kind: ApiErrorKind::ListingTimeout,
+                target: None,
+                reason: "listing timed out before enumeration finished".into(),
+                action: Some("retry the navigation or check the mount".into()),
+            }),
+        };
+        let value = serde_json::to_value(&failed).expect("serialize Failed");
+        assert_eq!(value["enumeration_phase"], json!("Failed"));
+        assert_eq!(value["complete"], json!(true));
+        assert_eq!(
+            value.pointer("/listing_error/kind"),
+            Some(&json!("ListingTimeout"))
+        );
+        let back: WindowResult = serde_json::from_value(value).expect("deserialize Failed");
+        assert_eq!(back.enumeration_phase, EnumerationPhase::Failed);
+        assert_eq!(
+            back.listing_error.as_ref().map(|e| e.kind),
+            Some(ApiErrorKind::ListingTimeout)
+        );
     }
 
     #[test]
@@ -1420,6 +1551,8 @@ mod tests {
                 generation: 5,
                 cursor_index: Some(0),
                 complete: false,
+                enumeration_phase: EnumerationPhase::Slow,
+                listing_error: None,
             }),
             query_result_workspace: QueryResult::Workspace(WorkspaceSnapshot {
                 active_side: PaneSide::Left,
@@ -1530,6 +1663,13 @@ mod tests {
                 generation: 0,
                 cursor_index: None,
                 complete: true,
+                enumeration_phase: EnumerationPhase::Failed,
+                listing_error: Some(ApiError {
+                    kind: ApiErrorKind::ListingTimeout,
+                    target: None,
+                    reason: "listing timed out before enumeration finished".into(),
+                    action: Some("retry the navigation or check the mount".into()),
+                }),
             },
             row: Row {
                 name: "readme.md".into(),

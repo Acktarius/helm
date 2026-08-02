@@ -21,19 +21,33 @@
 //! rather than in the block below because each one turns pane state into a
 //! list of paths before it submits: `file.copy`, `file.move`,
 //! `file.rename`, `file.mkdir`, `file.create`, `file.trash`,
-//! `file.delete_permanent` — 7 ids.
+//! `file.delete_permanent` — 7 ids. Phase 4 adds `file.pack` (NameArgs;
+//! selection-or-cursor → other-pane archive path).
 //! Phase 3B adds `queue.resume_recovered` beside them (job-id arg, unbound).
+//! Phase 5 adds `locations.list` / `locations.open` /
+//! `locations.connect` / `locations.disconnect` / `locations.discover`
+//! (drive-menu + remote connect + LAN discovery product path) and
+//! `connections.list` / `connections.save` / `connections.delete` /
+//! `connections.connect` (saved-connection manager).
+//! Phase 6 adds `find.start` / `find.cancel` / `find.jump` /
+//! `find.feed_to_listbox` (recursive find session on the workspace) and
+//! `view.open` / `view.close` / `view.set_mode` / `view.goto` (internal
+//! viewer session) and `view.quick_toggle` (quick-view overlay) and
+//! `file.edit` (external editor via platform launcher) and
+//! `shell.open_terminal` (external terminal via platform launcher).
 //!
 //! # Deliberately left unwired (fail closed)
-//! - `panel.drive_menu` / `nav.history_list` — both surface a menu, a
-//!   frontend concern; there is no meaningful core-side action to wire yet,
-//!   and inventing one just to make a dispatch succeed would be exactly the
-//!   stub-with-success this project's runtime-integrity rule forbids.
+//! - `panel.drive_menu` — Alt+F1/F2 chord placeholder. Drive selection's
+//!   product contract is `locations.list` + `locations.open` (frontend
+//!   renders the menu). Leaving `panel.drive_menu` unwired is intentional
+//!   until a UI shell forwards that chord; it must not be the only
+//!   documented drive-selection path.
+//! - `nav.history_list` — surfaces a menu, a frontend concern.
 //! - `palette.open` — the command palette itself is a frontend concern.
 //!
-//! 30 + 7 file + 1 queue-control wired + 3 explicitly deferred above
-//! (`drive_menu` + `history_list` + `palette.open`) accounts
-//! for all 41 catalog entries.
+//! 30 + 8 file + 1 queue-control + 5 locations + 4 connections + 4 find +
+//! 5 view + 1 file.edit + 1 shell.open_terminal wired + 3 explicitly deferred
+//! (`drive_menu`, `history_list`, `palette.open`) accounts for the catalog.
 //!
 //! # `view.sort`'s direction (Task 5.10 follow-up)
 //! [`crate::SortArgs::direction`] is `Option`-al: an explicit direction is
@@ -52,13 +66,20 @@
 //! no-ops, `cursor.to`'s reject-not-clamp) is pinned in
 //! [`super::cursor`]'s module docs, not repeated here.
 
-use helm_vfs::{VPath, VfsName};
+use helm_vfs::{SftpConnectOptions, VPath, VfsName};
 
 use crate::command::{
-    phase2a_commands, CommandId, CursorToArgs, HotlistTargetArgs, JobIdArgs, NameArgs, NoArgs,
-    PageArgs, PaneArgs, PatternArgs, Registry, SortArgs,
+    phase2a_commands, CommandId, ConnectionsConnectArgs, ConnectionsDeleteArgs,
+    ConnectionsSaveArgs, CursorToArgs, FileEditArgs, FindJumpArgs, FindStartArgs,
+    HotlistTargetArgs, JobIdArgs, LocationsConnectArgs, LocationsDisconnectArgs,
+    LocationsDiscoverArgs, LocationsListArgs, LocationsOpenArgs, MultiRenameArgs, NameArgs, NoArgs,
+    PageArgs, PaneArgs, PatternArgs, Registry, SortArgs, ViewGotoArgs, ViewModeArg, ViewOpenArgs,
+    ViewSetModeArgs,
 };
+use crate::connections::{ConnectionKind, SavedConnection};
 use crate::error::{CoreError, Result};
+use crate::viewer::ViewerMode;
+use crate::workspace::AutoReconnectOptions;
 
 use super::Workspace;
 
@@ -135,6 +156,15 @@ fn attach_file_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
             ws.submit_job(helm_ops::JobRequest::Mkdir { path })
         },
     )?;
+    registry.attach_handler::<NameArgs, _>(CommandId::new("file.pack"), |ws, args: NameArgs| {
+        let sources = ws.chosen_paths()?;
+        let mut destination = ws.other_pane_path();
+        destination.push(VfsName::from(args.name.as_str()));
+        ws.submit_job(helm_ops::JobRequest::Pack {
+            sources,
+            destination,
+        })
+    })?;
     registry.attach_handler::<NameArgs, _>(
         CommandId::new("file.create"),
         |ws, args: NameArgs| {
@@ -150,6 +180,21 @@ fn attach_file_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
         CommandId::new("queue.resume_recovered"),
         |ws, args: JobIdArgs| ws.resume_recovered_job(args.job),
     )?;
+    registry.attach_handler::<MultiRenameArgs, _>(
+        CommandId::new("file.multi_rename.preview"),
+        |ws, args: MultiRenameArgs| {
+            ws.run_multi_rename_preview(&args)?;
+            Ok(())
+        },
+    )?;
+    registry.attach_handler::<MultiRenameArgs, _>(
+        CommandId::new("file.multi_rename.apply"),
+        |ws, args: MultiRenameArgs| ws.apply_multi_rename(&args),
+    )?;
+    registry
+        .attach_handler::<NoArgs, _>(CommandId::new("file.multi_rename.undo"), |ws, NoArgs| {
+            ws.undo_multi_rename()
+        })?;
     Ok(())
 }
 
@@ -251,7 +296,160 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
     registry
         .attach_handler::<NoArgs, _>(CommandId::new("select.all"), |ws, NoArgs| ws.select_all())?;
 
+    registry.attach_handler::<LocationsListArgs, _>(
+        CommandId::new("locations.list"),
+        |ws, args: LocationsListArgs| {
+            let _ = ws.list_locations(args.refresh);
+            Ok(())
+        },
+    )?;
+    registry.attach_handler::<LocationsOpenArgs, _>(
+        CommandId::new("locations.open"),
+        |ws, args: LocationsOpenArgs| ws.open_location(&args.id, args.pane),
+    )?;
+    registry.attach_handler::<LocationsConnectArgs, _>(
+        CommandId::new("locations.connect"),
+        |ws, args: LocationsConnectArgs| {
+            let store_password = args.store_password;
+            let _id = ws.connect_sftp_with(
+                SftpConnectOptions {
+                    host: args.host,
+                    port: args.port,
+                    username: args.username,
+                    password: args.password,
+                    remote_root: args.remote_root,
+                    insecure_accept_any_host_key: args.insecure_accept_any_host_key,
+                    accept_new_host_key: args.accept_new_host_key,
+                    known_hosts_path: args.known_hosts_path.map(std::path::PathBuf::from),
+                },
+                store_password,
+            )?;
+            Ok(())
+        },
+    )?;
+    registry.attach_handler::<LocationsDisconnectArgs, _>(
+        CommandId::new("locations.disconnect"),
+        |ws, args: LocationsDisconnectArgs| ws.disconnect_location(&args.id),
+    )?;
+    registry.attach_handler::<LocationsDiscoverArgs, _>(
+        CommandId::new("locations.discover"),
+        |ws, args: LocationsDiscoverArgs| {
+            let _ = ws.discover_services(args.timeout_ms);
+            Ok(())
+        },
+    )?;
+
+    registry.attach_handler::<NoArgs, _>(CommandId::new("connections.list"), |ws, NoArgs| {
+        let _ = ws.list_saved_connections()?;
+        Ok(())
+    })?;
+    registry.attach_handler::<ConnectionsSaveArgs, _>(
+        CommandId::new("connections.save"),
+        |ws, args: ConnectionsSaveArgs| {
+            let kind = ConnectionKind::parse(&args.kind)?;
+            ws.save_connection(SavedConnection {
+                nickname: args.nickname,
+                kind,
+                host: args.host,
+                port: args.port,
+                username: args.username,
+                remote_root: args.remote_root,
+                auto_reconnect: args.auto_reconnect,
+            })
+        },
+    )?;
+    registry.attach_handler::<ConnectionsDeleteArgs, _>(
+        CommandId::new("connections.delete"),
+        |ws, args: ConnectionsDeleteArgs| ws.delete_connection(&args.nickname),
+    )?;
+    registry.attach_handler::<ConnectionsConnectArgs, _>(
+        CommandId::new("connections.connect"),
+        |ws, args: ConnectionsConnectArgs| {
+            let _id = ws.connect_saved(
+                &args.nickname,
+                &AutoReconnectOptions {
+                    insecure_accept_any_host_key: args.insecure_accept_any_host_key,
+                    accept_new_host_key: args.accept_new_host_key,
+                    known_hosts_path: args.known_hosts_path.map(std::path::PathBuf::from),
+                },
+            )?;
+            Ok(())
+        },
+    )?;
+
+    registry.attach_handler::<FindStartArgs, _>(
+        CommandId::new("find.start"),
+        |ws, args: FindStartArgs| {
+            let root = match args.root {
+                Some(raw) => Some(VPath::parse(&raw)?),
+                None => None,
+            };
+            ws.start_find(args.name, args.content, root)
+        },
+    )?;
+    registry.attach_handler::<NoArgs, _>(CommandId::new("find.cancel"), |ws, NoArgs| {
+        ws.cancel_find()
+    })?;
+    registry.attach_handler::<FindJumpArgs, _>(
+        CommandId::new("find.jump"),
+        |ws, args: FindJumpArgs| ws.jump_find(args.index),
+    )?;
+    registry
+        .attach_handler::<NoArgs, _>(CommandId::new("find.feed_to_listbox"), |ws, NoArgs| {
+            ws.feed_find_to_listbox()
+        })?;
+
+    registry.attach_handler::<ViewOpenArgs, _>(
+        CommandId::new("view.open"),
+        |ws, args: ViewOpenArgs| {
+            let path = match args.path {
+                Some(raw) => Some(VPath::parse(&raw)?),
+                None => None,
+            };
+            let mode = args
+                .mode
+                .map(view_mode_from_arg)
+                .unwrap_or(ViewerMode::Auto);
+            ws.open_view(path, mode)
+        },
+    )?;
+    registry.attach_handler::<FileEditArgs, _>(
+        CommandId::new("file.edit"),
+        |ws, args: FileEditArgs| {
+            let path = match args.path {
+                Some(raw) if !raw.is_empty() => Some(VPath::parse(&raw)?),
+                _ => None,
+            };
+            ws.edit_file(path)
+        },
+    )?;
+    registry.attach_handler::<NoArgs, _>(CommandId::new("shell.open_terminal"), |ws, NoArgs| {
+        ws.open_terminal()
+    })?;
+    registry
+        .attach_handler::<NoArgs, _>(CommandId::new("view.close"), |ws, NoArgs| ws.close_view())?;
+    registry.attach_handler::<ViewSetModeArgs, _>(
+        CommandId::new("view.set_mode"),
+        |ws, args: ViewSetModeArgs| ws.set_view_mode(view_mode_from_arg(args.mode)),
+    )?;
+    registry.attach_handler::<ViewGotoArgs, _>(
+        CommandId::new("view.goto"),
+        |ws, args: ViewGotoArgs| ws.goto_view(args.offset),
+    )?;
+    registry.attach_handler::<NoArgs, _>(CommandId::new("view.quick_toggle"), |ws, NoArgs| {
+        ws.toggle_quick_view()
+    })?;
+
     Ok(())
+}
+
+fn view_mode_from_arg(mode: ViewModeArg) -> ViewerMode {
+    match mode {
+        ViewModeArg::Text => ViewerMode::Text,
+        ViewModeArg::Hex => ViewerMode::Hex,
+        ViewModeArg::Image => ViewerMode::Image,
+        ViewModeArg::Auto => ViewerMode::Auto,
+    }
 }
 
 // ------------------------------------------ turning panes into file lists ---
@@ -347,10 +545,19 @@ impl Workspace {
         request: helm_ops::JobRequest,
         conflict: helm_ops::ConflictPolicy,
     ) -> Result<()> {
+        self.submit_job_returning_id(request, conflict).map(|_| ())
+    }
+
+    /// Like [`Self::submit_job_with_policy`], but returns the queued job id
+    /// (multi-rename apply needs it to arm the undo slot).
+    pub(crate) fn submit_job_returning_id(
+        &mut self,
+        request: helm_ops::JobRequest,
+        conflict: helm_ops::ConflictPolicy,
+    ) -> Result<helm_api::JobId> {
         let engine = self.engine().ok_or(CoreError::NoEngine)?;
         engine
             .submit(helm_ops::JobSpec::new(request, conflict))
-            .map(|_| ())
             .map_err(crate::dispatch::from_ops)
     }
 
@@ -756,24 +963,56 @@ mod tests {
         );
     }
 
-    /// Every command id this group does NOT implement must keep failing
-    /// closed — the group brief's hard requirement: no handler may be
-    /// attached "to make a test pass" for a command this group doesn't own.
+    /// Frontend-only menu/palette ids remain fail-closed. Drive *selection*
+    /// itself is no longer permanently CommandNotWired-only: use
+    /// `locations.list` / `locations.open` (see locations module tests).
+    /// `panel.drive_menu` stays unwired as the Alt+F1/F2 chord placeholder
+    /// until a UI shell forwards it onto those commands.
     #[test]
-    fn unimplemented_command_ids_still_fail_closed_with_command_not_wired() {
+    fn frontend_menu_placeholders_still_fail_closed_with_command_not_wired() {
         let registry = build_registry().expect("registry must build");
         let vfs = FakeVfs::builder().dir("/a").build();
         let mut ws = workspace(vfs, "/a", "/a");
 
         for id in ["panel.drive_menu", "nav.history_list", "palette.open"] {
+            let args = if id == "panel.drive_menu" {
+                json!({"pane": "left"})
+            } else {
+                serde_json::Value::Null
+            };
             let err = registry
-                .dispatch(&mut ws, id, serde_json::Value::Null)
+                .dispatch(&mut ws, id, args)
                 .expect_err(&format!("`{id}` must fail closed, not silently succeed"));
             assert!(
                 matches!(&err, CoreError::CommandNotWired(unwired) if unwired == id),
                 "`{id}` must fail closed with CommandNotWired, got {err:?}"
             );
         }
+    }
+
+    /// Drive selection product path must be wired — the Phase 5 contract
+    /// that retires "drive menu is permanently CommandNotWired-only".
+    #[test]
+    fn locations_open_is_not_permanently_command_not_wired() {
+        let registry = build_registry().expect("registry must build");
+        assert!(
+            registry
+                .enumerate()
+                .iter()
+                .any(|m| m.id.as_str() == "locations.open"),
+            "locations.open must be registered"
+        );
+        // A missing-id dispatch must be InvalidArguments (handler attached),
+        // never CommandNotWired.
+        let vfs = FakeVfs::builder().dir("/a").build();
+        let mut ws = workspace(vfs, "/a", "/a");
+        let err = registry
+            .dispatch(&mut ws, "locations.open", json!({"pane": "left"}))
+            .expect_err("missing id must fail args validation");
+        assert!(
+            matches!(&err, CoreError::InvalidArguments { id, .. } if id == "locations.open"),
+            "locations.open must be wired (InvalidArguments), got {err:?}"
+        );
     }
 
     /// `select.toggle` through the registry must really toggle the cursor

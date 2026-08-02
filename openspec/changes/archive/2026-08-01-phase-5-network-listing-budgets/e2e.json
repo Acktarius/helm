@@ -1,0 +1,18 @@
+{
+  "change": "phase-5-network-listing-budgets",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "listing-deadline-unit",
+      "cmd": "cargo test -p helm-core -- deadline -- --nocapture 2>&1 | tee /tmp/e2e-listing-deadline.txt; rg -q 'test result: ok' /tmp/e2e-listing-deadline.txt && ! rg -q 'FAILED' /tmp/e2e-listing-deadline.txt && echo LISTING_DEADLINE_OK",
+      "expect": "LISTING_DEADLINE_OK",
+      "timeoutMs": 600000
+    },
+    {
+      "name": "cli-hung-list-loop",
+      "cmd": "bash openspec/changes/phase-5-network-listing-budgets/scripts/e2e-listing-deadlines.sh",
+      "expect": "LISTING_DEADLINES_E2E_OK",
+      "timeoutMs": 600000
+    }
+  ]
+}

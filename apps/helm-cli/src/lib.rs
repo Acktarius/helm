@@ -21,11 +21,13 @@
 //!
 //! `keymap resolve` (Task 8.4) and `commands list` (Task 8.5) prove the
 //! keymap and registry layers headless; `drives` proves platform drive
-//! enumeration headless. Neither has a wire-level `Query`/`Command`
-//! representation at all (chord resolution and fuzzy registry search are
-//! both absent from `helm-api`'s `Query` enum, and drive enumeration
-//! predates `helm-api` entirely) — see their `run_*` functions' doc
-//! comments for exactly what they call instead and why.
+//! enumeration headless; `discover` proves LAN DNS-SD browse headless via
+//! an injectable discovery fixture. Neither has a wire-level `Query`/
+//! `Command` representation at all (chord resolution and fuzzy registry
+//! search are both absent from `helm-api`'s `Query` enum, and drive /
+//! discovery enumeration predate or sit beside the wire API) — see their
+//! `run_*` functions' doc comments for exactly what they call instead and
+//! why.
 //!
 //! `copy`/`move`/`trash` and the `queue` subcommands (Tasks 10.5-10.8, Phase
 //! 3C trash) are this phase's only driver for the operation queue: the
@@ -49,25 +51,34 @@
 //! it measures the engine's raw cost, not the CLI's wiring — so it is
 //! deliberately out of Task 8's dispatch-routing scope.
 
+use std::fmt;
 use std::io::{self, BufRead, Read, Write};
 use std::path::{Path, PathBuf};
+use std::str::FromStr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use helm_api::{
-    ApiError, ChordResolution, Command, ConflictDecision, ConflictPolicy, Event, JobId, JobInfo,
-    JobState, JobSubmission, PaneSide, Query, QueryResult, SortDirection as ApiSortDirection,
-    SortKey as ApiSortKey, TabId, VPathRepr, WindowResult,
+    ApiError, ChordResolution, Command, ConflictDecision, ConflictPolicy, EnumerationPhase, Event,
+    JobId, JobInfo, JobState, JobSubmission, PaneSide, Query, QueryResult,
+    SortDirection as ApiSortDirection, SortKey as ApiSortKey, TabId, VPathRepr, WindowResult,
 };
 #[cfg(feature = "dev-fixtures")]
 use helm_core::list_window;
 #[cfg(feature = "dev-fixtures")]
 use helm_core::ListingSession;
 use helm_core::{
-    build_registry, default_keymap, handle_command, handle_query, to_api_event, Keymap, Registry,
-    Workspace,
+    build_registry, candidate_from_service, default_keymap, handle_command, handle_query,
+    locations_from_snapshot, to_api_event, AutoReconnectOptions, ConnectionKind, ConnectionStore,
+    DiscoveredKind, HexWindow, ImageFormat, ImageInfo, Keymap, LocationKind, Registry,
+    ResolvedMode, SavedConnection, TextWindow, Workspace,
 };
+use helm_platform::credentials::{
+    sftp_account, CredentialStore, FakeCredentialStore, SFTP_SERVICE,
+};
+use helm_platform::discovery::{DiscoveryProbe, FakeDiscovery, MdnsDiscoveryProbe};
+use helm_platform::drives::{DriveCache, DriveEntry, DriveProbe, DriveSnapshot, VolumeKind};
 use helm_vfs::{MountTable, VPath, VfsError, VfsName, VfsProvider, WriteOptions};
 use thiserror::Error;
 
@@ -84,6 +95,184 @@ pub enum CliError {
     Core(#[from] helm_core::CoreError),
     #[error("{0}")]
     Msg(String),
+}
+
+/// Password (or other secret) that never prints its value via [`Debug`].
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct RedactedString(String);
+
+impl fmt::Debug for RedactedString {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("<redacted>")
+    }
+}
+
+impl FromStr for RedactedString {
+    type Err = std::convert::Infallible;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Ok(Self(s.to_owned()))
+    }
+}
+
+impl From<RedactedString> for String {
+    fn from(value: RedactedString) -> Self {
+        value.0
+    }
+}
+
+impl AsRef<str> for RedactedString {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+/// Default SFTP connect parameters from `--sftp-*` flags / `HELM_SFTP_*` env.
+///
+/// Merged into `exec locations.connect` when the directive omits fields
+/// (including a bare `exec locations.connect` with no JSON).
+#[derive(Clone, Default)]
+pub struct SftpConnectDefaults {
+    /// Hostname or IP (`HELM_SFTP_HOST` / `--sftp-host`).
+    pub host: Option<String>,
+    /// TCP port (`HELM_SFTP_PORT` / `--sftp-port`).
+    pub port: Option<u16>,
+    /// SSH username (`HELM_SFTP_USER` / `--sftp-user`).
+    pub username: Option<String>,
+    /// Password (`HELM_SFTP_PASSWORD` / `--sftp-password`).
+    pub password: Option<RedactedString>,
+    /// Absolute remote start path (`HELM_SFTP_REMOTE_ROOT` / `--sftp-remote-root`).
+    pub remote_root: Option<String>,
+    /// Accept any SSH host key (`HELM_SFTP_INSECURE_ACCEPT_ANY_HOST_KEY`).
+    ///
+    /// For fixture/e2e only — production connect verifies known_hosts.
+    pub insecure_accept_any_host_key: bool,
+    /// Learn unknown host key (`HELM_SFTP_ACCEPT_NEW_HOST_KEY`).
+    pub accept_new_host_key: bool,
+    /// Store password in keychain after successful connect.
+    pub store_password: bool,
+    /// OpenSSH-format known_hosts path (`HELM_SFTP_KNOWN_HOSTS` / `--sftp-known-hosts`).
+    pub known_hosts_path: Option<PathBuf>,
+}
+
+impl fmt::Debug for SftpConnectDefaults {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SftpConnectDefaults")
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("username", &self.username)
+            .field("password", &self.password)
+            .field("remote_root", &self.remote_root)
+            .field(
+                "insecure_accept_any_host_key",
+                &self.insecure_accept_any_host_key,
+            )
+            .field("accept_new_host_key", &self.accept_new_host_key)
+            .field("store_password", &self.store_password)
+            .field("known_hosts_path", &self.known_hosts_path)
+            .finish()
+    }
+}
+
+/// Merge CLI/env SFTP defaults into `locations.connect` JSON args.
+///
+/// Directive JSON wins over defaults for any key already present. `Null` or
+/// an empty object means "use defaults only".
+fn merge_locations_connect_args(
+    args: serde_json::Value,
+    defaults: &SftpConnectDefaults,
+) -> Result<serde_json::Value, CliError> {
+    let mut obj = match args {
+        serde_json::Value::Null => serde_json::Map::new(),
+        serde_json::Value::Object(map) => map,
+        other => {
+            return Err(CliError::Msg(format!(
+                "locations.connect args must be a JSON object (got {other})"
+            )));
+        }
+    };
+
+    if let Some(host) = defaults.host.as_ref() {
+        obj.entry("host")
+            .or_insert_with(|| serde_json::Value::String(host.clone()));
+    }
+    if let Some(port) = defaults.port {
+        obj.entry("port")
+            .or_insert_with(|| serde_json::Value::Number(port.into()));
+    }
+    if let Some(user) = defaults.username.as_ref() {
+        obj.entry("username")
+            .or_insert_with(|| serde_json::Value::String(user.clone()));
+    }
+    if let Some(pass) = defaults.password.as_ref() {
+        obj.entry("password")
+            .or_insert_with(|| serde_json::Value::String(pass.as_ref().to_owned()));
+    }
+    if let Some(root) = defaults.remote_root.as_ref() {
+        obj.entry("remote_root")
+            .or_insert_with(|| serde_json::Value::String(root.clone()));
+    }
+    if defaults.insecure_accept_any_host_key {
+        obj.entry("insecure_accept_any_host_key")
+            .or_insert(serde_json::Value::Bool(true));
+    }
+    if defaults.accept_new_host_key {
+        obj.entry("accept_new_host_key")
+            .or_insert(serde_json::Value::Bool(true));
+    }
+    if defaults.store_password {
+        obj.entry("store_password")
+            .or_insert(serde_json::Value::Bool(true));
+    }
+    if let Some(path) = defaults.known_hosts_path.as_ref() {
+        obj.entry("known_hosts_path")
+            .or_insert_with(|| serde_json::Value::String(path.to_string_lossy().into_owned()));
+    }
+
+    Ok(serde_json::Value::Object(obj))
+}
+
+/// Merge workspace SFTP host-key defaults into `connections.connect` JSON.
+fn merge_connections_connect_args(
+    args: serde_json::Value,
+    defaults: &SftpConnectDefaults,
+) -> Result<serde_json::Value, CliError> {
+    let mut obj = match args {
+        serde_json::Value::Null => serde_json::Map::new(),
+        serde_json::Value::Object(map) => map,
+        other => {
+            return Err(CliError::Msg(format!(
+                "connections.connect args must be a JSON object (got {other})"
+            )));
+        }
+    };
+
+    if defaults.insecure_accept_any_host_key {
+        obj.entry("insecure_accept_any_host_key")
+            .or_insert(serde_json::Value::Bool(true));
+    }
+    if defaults.accept_new_host_key {
+        obj.entry("accept_new_host_key")
+            .or_insert(serde_json::Value::Bool(true));
+    }
+    if let Some(path) = defaults.known_hosts_path.as_ref() {
+        obj.entry("known_hosts_path")
+            .or_insert_with(|| serde_json::Value::String(path.to_string_lossy().into_owned()));
+    }
+
+    Ok(serde_json::Value::Object(obj))
+}
+
+/// Workspace open options for connections store + credential fixture injection.
+#[derive(Debug, Clone, Default)]
+pub struct WorkspaceConnectionsOptions {
+    /// Override connections TOML path (`--connections-store`). When `None`,
+    /// workspace opens [`ConnectionStore::open_default`] (`data_dir()/connections.toml`).
+    pub connections_store: Option<PathBuf>,
+    /// Skip auto-reconnect on workspace open (`--no-auto-reconnect`).
+    pub no_auto_reconnect: bool,
+    /// Use in-memory [`FakeCredentialStore`] (fixture / CI; no OS keychain).
+    pub fake_credentials: bool,
 }
 
 /// Bounded cap on how long `ls`'s real-directory mode waits for the
@@ -114,6 +303,43 @@ pub enum CliSortKey {
     Ext,
     Size,
     Mtime,
+}
+
+/// Viewer mode accepted by `helm-cli view --mode`.
+///
+/// Mirrors [`helm_core::ViewerMode`] / wire `ViewModeArg` lowercase strings
+/// without pulling clap into helm-core.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum)]
+pub enum CliViewMode {
+    Text,
+    Hex,
+    Image,
+    #[default]
+    Auto,
+}
+
+/// Case transform accepted by `helm-cli multi-rename --case`.
+///
+/// Mirrors [`helm_core::command::CaseArg`] lowercase wire strings without
+/// pulling clap into helm-core.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum)]
+pub enum CliCaseTransform {
+    #[default]
+    None,
+    Upper,
+    Lower,
+    Title,
+}
+
+impl CliCaseTransform {
+    fn as_wire(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Upper => "upper",
+            Self::Lower => "lower",
+            Self::Title => "title",
+        }
+    }
 }
 
 impl From<CliSortKey> for ApiSortKey {
@@ -357,6 +583,92 @@ pub enum Commands {
         #[arg(long, default_value_t = 50)]
         len: u32,
     },
+    /// Recursive find under a path (`find.start` + results window).
+    ///
+    /// Name pattern uses the same quick-filter semantics as panel filter
+    /// (substring or `*`/`?` glob). Empty `--name` with `--content` scans
+    /// all regular files for the UTF-8 substring.
+    Find {
+        /// Walk root (OS path). Defaults to `.`.
+        #[arg(long, default_value = ".")]
+        root: PathBuf,
+        /// Name pattern (substring or glob). Empty + `--content` = all files.
+        #[arg(long, default_value = "")]
+        name: String,
+        /// Optional UTF-8 content substring.
+        #[arg(long)]
+        content: Option<String>,
+        /// Window offset into find hits.
+        #[arg(long, default_value_t = 0)]
+        offset: u64,
+        /// Maximum number of hit rows to print.
+        #[arg(long, default_value_t = 50)]
+        len: u32,
+    },
+    /// Open a file in the internal viewer and print a bounded window
+    /// (text lines, hex dump rows, or image metadata).
+    #[command(visible_alias = "viewer")]
+    View {
+        /// OS path of the file to view.
+        path: PathBuf,
+        /// Display mode (`auto` sniffs image / hex / text).
+        #[arg(long, value_enum, default_value_t = CliViewMode::Auto)]
+        mode: CliViewMode,
+        /// Window offset (text line index or hex row index).
+        #[arg(long, default_value_t = 0)]
+        offset: u64,
+        /// Maximum number of text lines or hex rows to print.
+        #[arg(long, default_value_t = 50)]
+        len: u32,
+    },
+    /// Open a local file in the configured external editor (`VISUAL` / `EDITOR`).
+    ///
+    /// Dispatches the same `file.edit` command as the F4 keymap. Exits zero
+    /// once the editor process is started (does not wait for editor exit).
+    Edit {
+        /// OS path of the file to edit.
+        path: PathBuf,
+    },
+    /// Open a platform terminal with cwd = a local directory (`HELM_TERMINAL`).
+    ///
+    /// Dispatches the same `shell.open_terminal` command as the F9 keymap.
+    /// Exits zero once the terminal process is started (does not wait for
+    /// terminal exit). Local directories only — non-OS-mapped panes refuse.
+    #[command(visible_alias = "open-terminal")]
+    Terminal {
+        /// OS path of the directory to open as the terminal cwd.
+        path: PathBuf,
+    },
+    /// Apply multi-rename rules to the given paths (`file.multi_rename.apply`).
+    ///
+    /// Opens a mini workspace on the shared parent directory, selects the
+    /// named files, submits one MultiRename job, and waits for clean
+    /// completion. Paths must share a parent. Prints each destination
+    /// basename on success.
+    #[command(name = "multi-rename")]
+    MultiRename {
+        /// Paths to rename (one or more; must share a parent directory).
+        #[arg(required = true, num_args = 1.., value_name = "PATH")]
+        paths: Vec<PathBuf>,
+        /// Literal substring to find in each basename.
+        #[arg(long, default_value = "")]
+        search: String,
+        /// Replacement template; may contain `[C]` for the counter.
+        #[arg(long, default_value = "")]
+        replace: String,
+        /// Counter start value.
+        #[arg(long, default_value_t = 1)]
+        counter_start: u64,
+        /// Counter step per selected row.
+        #[arg(long, default_value_t = 1)]
+        counter_step: u64,
+        /// Zero-pad width for `[C]`.
+        #[arg(long, default_value_t = 1)]
+        counter_width: usize,
+        /// Case transform after search/replace + counter.
+        #[arg(long, value_enum, default_value_t = CliCaseTransform::None)]
+        case: CliCaseTransform,
+    },
     /// Watch a real local directory, printing each `ListingUpdated`
     /// (`generation`/`total`) event on its own line as it arrives.
     Watch {
@@ -391,9 +703,75 @@ pub enum Commands {
     /// read from stdin — see [`run_workspace`] for the directive grammar.
     Workspace {
         /// OS path both panes' initial tab open at.
+        ///
+        /// Ignored for mounts when `--hang-list` is set (`dev-fixtures`): that
+        /// mode opens an in-memory FakeVfs tree instead.
         #[arg(long)]
         root: PathBuf,
+        /// JSON drive-fixture file injected as the workspace [`DriveCache`]
+        /// probe (CI / product-loop without a real NAS). Omitted → native OS
+        /// enumeration. See [`load_drives_fixture`].
+        #[arg(long, value_name = "FILE")]
+        drives_fixture: Option<PathBuf>,
+        /// `dev-fixtures` only: open a FakeVfs workspace whose subdirectory
+        /// `NAME` hangs forever inside `list` (models a dead NAS mount). Parent
+        /// listing stays fast; entering `NAME` trips listing deadlines.
+        #[arg(long, value_name = "NAME")]
+        hang_list: Option<String>,
+        /// Default SFTP host for `exec locations.connect` (also `HELM_SFTP_HOST`).
+        #[arg(long, env = "HELM_SFTP_HOST")]
+        sftp_host: Option<String>,
+        /// Default SFTP port for `exec locations.connect` (also `HELM_SFTP_PORT`).
+        #[arg(long, env = "HELM_SFTP_PORT")]
+        sftp_port: Option<u16>,
+        /// Default SFTP username for `exec locations.connect` (also `HELM_SFTP_USER`).
+        #[arg(long, env = "HELM_SFTP_USER")]
+        sftp_user: Option<String>,
+        /// Default SFTP password for `exec locations.connect` (also `HELM_SFTP_PASSWORD`).
+        #[arg(long, env = "HELM_SFTP_PASSWORD")]
+        sftp_password: Option<RedactedString>,
+        /// Default remote start path for `exec locations.connect` (also `HELM_SFTP_REMOTE_ROOT`).
+        #[arg(long, env = "HELM_SFTP_REMOTE_ROOT")]
+        sftp_remote_root: Option<String>,
+        /// Accept any SSH host key (fixture/e2e only; also `HELM_SFTP_INSECURE_ACCEPT_ANY_HOST_KEY`).
+        #[arg(
+            long,
+            env = "HELM_SFTP_INSECURE_ACCEPT_ANY_HOST_KEY",
+            default_value_t = false
+        )]
+        sftp_insecure_accept_any_host_key: bool,
+        /// Learn unknown host key into known_hosts (also `HELM_SFTP_ACCEPT_NEW_HOST_KEY`).
+        #[arg(long, env = "HELM_SFTP_ACCEPT_NEW_HOST_KEY", default_value_t = false)]
+        sftp_accept_new_host_key: bool,
+        /// Store password in the OS keychain after successful connect (also `HELM_SFTP_STORE_PASSWORD`).
+        #[arg(long, env = "HELM_SFTP_STORE_PASSWORD", default_value_t = false)]
+        sftp_store_password: bool,
+        /// OpenSSH known_hosts path for SFTP connect / auto-reconnect (also `HELM_SFTP_KNOWN_HOSTS`).
+        #[arg(long, env = "HELM_SFTP_KNOWN_HOSTS")]
+        sftp_known_hosts: Option<PathBuf>,
+        /// Connections TOML path (default: `data_dir()/connections.toml`).
+        #[arg(long, value_name = "PATH")]
+        connections_store: Option<PathBuf>,
+        /// Skip auto-reconnect of saved connections on workspace open.
+        #[arg(long, default_value_t = false)]
+        no_auto_reconnect: bool,
+        /// Use in-memory fake credential store; seed from `--sftp-*` password
+        /// when host/user/port are set (fixture / CI; also `HELM_FAKE_CREDENTIALS`).
+        #[arg(long, env = "HELM_FAKE_CREDENTIALS", default_value_t = false)]
+        fake_credentials: bool,
     },
+    /// Manage saved remote connections (list / save / delete / connect-by-nickname).
+    Connections {
+        #[command(subcommand)]
+        action: ConnectionsAction,
+    },
+    /// Start an embedded SFTP fixture server (CI / product loop; no Docker).
+    ///
+    /// Prints one `SFTP_FIXTURE host=… port=… user=… password=… marker=…`
+    /// line, then blocks until SIGINT/SIGTERM. Serves a temp tree containing
+    /// `remote-marker.txt` at the remote root.
+    #[command(name = "sftp-fixture")]
+    SftpFixture,
     /// Keymap operations (Task 8.4).
     Keymap {
         #[command(subcommand)]
@@ -406,7 +784,37 @@ pub enum Commands {
         action: CommandsAction,
     },
     /// Enumerate mounted drives/mount roots via `helm-platform`.
-    Drives,
+    Drives {
+        /// Only print entries of this volume kind (`system` | `local` | `network`).
+        #[arg(long, value_parser = parse_drive_kind_arg)]
+        kind: Option<VolumeKind>,
+        /// Exit non-zero when no network mounts remain (implies `--kind network`
+        /// when `--kind` is omitted).
+        #[arg(long)]
+        require_network: bool,
+        /// Injectable drive list for CI / assisted-network product loops
+        /// (same JSON shape as `workspace --drives-fixture`).
+        #[arg(long, value_name = "FILE")]
+        drives_fixture: Option<PathBuf>,
+    },
+    /// Browse LAN DNS-SD services (SMB / SFTP) via `helm-platform` discovery.
+    ///
+    /// Does **not** register Locations — candidates are connect/mount hints
+    /// only. CI / product loops inject `--discovery-fixture` JSON
+    /// (`FakeDiscovery`) instead of live multicast.
+    Discover {
+        /// Injectable discovery fixture (`FakeDiscovery` JSON). Omitted → native
+        /// mDNS browse (`MdnsDiscoveryProbe`).
+        #[arg(long, value_name = "FILE")]
+        discovery_fixture: Option<PathBuf>,
+        /// Optional drives fixture for SMB ↔ network Location correlation
+        /// (same JSON shape as `workspace --drives-fixture`).
+        #[arg(long, value_name = "FILE")]
+        drives_fixture: Option<PathBuf>,
+        /// Browse timeout in milliseconds (default 2000).
+        #[arg(long, default_value_t = 2000)]
+        timeout_ms: u64,
+    },
     /// Write stdin to `path`, replacing it atomically if it exists.
     Write {
         /// Destination. Its parent directory must already exist.
@@ -589,6 +997,75 @@ pub enum CommandsAction {
     },
 }
 
+/// `helm-cli connections` subcommands (Phase 5 connection manager).
+#[derive(Debug, Subcommand)]
+pub enum ConnectionsAction {
+    /// List saved connections (one `connection:` line each).
+    List {
+        /// Connections TOML path. Omitted → platform `data_dir()/connections.toml`.
+        #[arg(long, value_name = "PATH")]
+        store: Option<PathBuf>,
+    },
+    /// Upsert a saved SFTP connection (no password — secrets stay in keychain).
+    Save {
+        /// Unique nickname within the store.
+        #[arg(long)]
+        nickname: String,
+        /// Hostname or IP.
+        #[arg(long)]
+        host: String,
+        /// SSH username.
+        #[arg(long)]
+        user: String,
+        /// TCP port (default 22).
+        #[arg(long, default_value_t = 22)]
+        port: u16,
+        /// Optional remote start path after connect.
+        #[arg(long)]
+        remote_root: Option<String>,
+        /// Flag this entry for auto-reconnect on workspace open.
+        #[arg(long, default_value_t = false)]
+        auto_reconnect: bool,
+        /// Connections TOML path. Omitted → platform `data_dir()/connections.toml`.
+        #[arg(long, value_name = "PATH")]
+        store: Option<PathBuf>,
+    },
+    /// Delete a saved connection by nickname.
+    Delete {
+        /// Nickname to remove.
+        nickname: String,
+        /// Connections TOML path. Omitted → platform `data_dir()/connections.toml`.
+        #[arg(long, value_name = "PATH")]
+        store: Option<PathBuf>,
+    },
+    /// Connect by saved nickname (password from keychain, or `--password` for fixtures).
+    Connect {
+        /// Saved connection nickname.
+        nickname: String,
+        /// Connections TOML path. Omitted → platform `data_dir()/connections.toml`.
+        #[arg(long, value_name = "PATH")]
+        store: Option<PathBuf>,
+        /// One-shot password for fixture / e2e (empty → keychain / fake store).
+        ///
+        /// When set, the CLI uses an in-memory fake credential store seeded
+        /// with this value so CI does not need Secret Service.
+        #[arg(long)]
+        password: Option<RedactedString>,
+        /// Accept any SSH host key (fixture/e2e only).
+        #[arg(long, default_value_t = false)]
+        insecure_accept_any_host_key: bool,
+        /// Learn unknown host key into known_hosts.
+        #[arg(long, default_value_t = false)]
+        accept_new_host_key: bool,
+        /// OpenSSH-format known_hosts path.
+        #[arg(long, value_name = "PATH")]
+        known_hosts: Option<PathBuf>,
+        /// Local pane root for the short-lived workspace (default: temp dir).
+        #[arg(long, value_name = "DIR")]
+        root: Option<PathBuf>,
+    },
+}
+
 /// Run the CLI with process args; write listing rows to stdout.
 pub fn run_main() -> Result<(), CliError> {
     let cli = Cli::parse();
@@ -625,12 +1102,93 @@ pub fn run_main() -> Result<(), CliError> {
             print!("{out}");
             Ok(())
         }
+        Commands::Find {
+            root,
+            name,
+            content,
+            offset,
+            len,
+        } => {
+            let out = run_find(&root, &name, content, offset, len)?;
+            print!("{out}");
+            Ok(())
+        }
+        Commands::View {
+            path,
+            mode,
+            offset,
+            len,
+        } => {
+            let out = run_view(&path, mode, offset, len)?;
+            print!("{out}");
+            Ok(())
+        }
+        Commands::Edit { path } => run_edit(&path),
+        Commands::Terminal { path } => run_terminal(&path),
+        Commands::MultiRename {
+            paths,
+            search,
+            replace,
+            counter_start,
+            counter_step,
+            counter_width,
+            case,
+        } => run_multi_rename(
+            &paths,
+            &search,
+            &replace,
+            counter_start,
+            counter_step,
+            counter_width,
+            case,
+        ),
         Commands::Watch { path, take } => run_watch_local(&path, take),
         Commands::Bench { check, entries } => run_bench(check, entries),
-        Commands::Workspace { root } => {
+        Commands::Workspace {
+            root,
+            drives_fixture,
+            hang_list,
+            sftp_host,
+            sftp_port,
+            sftp_user,
+            sftp_password,
+            sftp_remote_root,
+            sftp_insecure_accept_any_host_key,
+            sftp_accept_new_host_key,
+            sftp_store_password,
+            sftp_known_hosts,
+            connections_store,
+            no_auto_reconnect,
+            fake_credentials,
+        } => {
             let stdin = io::stdin();
-            run_workspace(&root, stdin.lock())
+            let sftp = SftpConnectDefaults {
+                host: sftp_host,
+                port: sftp_port,
+                username: sftp_user,
+                password: sftp_password,
+                remote_root: sftp_remote_root,
+                insecure_accept_any_host_key: sftp_insecure_accept_any_host_key,
+                accept_new_host_key: sftp_accept_new_host_key,
+                store_password: sftp_store_password,
+                known_hosts_path: sftp_known_hosts,
+            };
+            let connections = WorkspaceConnectionsOptions {
+                connections_store,
+                no_auto_reconnect,
+                fake_credentials,
+            };
+            run_workspace(
+                &root,
+                drives_fixture.as_deref(),
+                hang_list.as_deref(),
+                &sftp,
+                &connections,
+                stdin.lock(),
+            )
         }
+        Commands::Connections { action } => run_connections(action),
+        Commands::SftpFixture => run_sftp_fixture(),
         Commands::Keymap {
             action: KeymapAction::Resolve { chord },
         } => {
@@ -645,8 +1203,25 @@ pub fn run_main() -> Result<(), CliError> {
             print!("{out}");
             Ok(())
         }
-        Commands::Drives => {
-            let out = run_drives()?;
+        Commands::Drives {
+            kind,
+            require_network,
+            drives_fixture,
+        } => {
+            let out = run_drives(kind, require_network, drives_fixture.as_deref())?;
+            print!("{out}");
+            Ok(())
+        }
+        Commands::Discover {
+            discovery_fixture,
+            drives_fixture,
+            timeout_ms,
+        } => {
+            let out = run_discover(
+                discovery_fixture.as_deref(),
+                drives_fixture.as_deref(),
+                timeout_ms,
+            )?;
             print!("{out}");
             Ok(())
         }
@@ -1050,11 +1625,164 @@ impl DispatchContext {
 }
 
 fn open_workspace_pair(os_path: &Path) -> Result<(Workspace, DispatchContext), CliError> {
+    open_workspace_pair_with_drives(os_path, DriveCache::native())
+}
+
+fn open_workspace_pair_with_drives(
+    os_path: &Path,
+    drives: DriveCache,
+) -> Result<(Workspace, DispatchContext), CliError> {
     let vpath = canonicalize_to_vpath(os_path)?;
     let mounts = MountTable::platform_local();
-    let ws = Workspace::new(mounts, vpath.clone(), vpath)?;
+    let ws = Workspace::new_with_drives(mounts, vpath.clone(), vpath, drives)?;
     let ctx = DispatchContext::new()?;
     Ok((ws, ctx))
+}
+
+/// FakeVfs tree with one hung subdirectory (`dev-fixtures` product loop).
+///
+/// `list` on `/<hang_name>` blocks until the process exits (never released),
+/// so navigating into it trips the session first-batch deadline under
+/// [`helm_core::SystemClock`] without a real NFS/FUSE mount. Parent `/`
+/// lists normally. Workspace `open_session`'s metadata probe still runs —
+/// FakeVfs `metadata` is not hung.
+fn open_workspace_pair_with_hang_list(
+    hang_name: &str,
+    drives: DriveCache,
+) -> Result<(Workspace, DispatchContext), CliError> {
+    #[cfg(not(feature = "dev-fixtures"))]
+    {
+        let _ = (hang_name, drives);
+        return Err(CliError::Msg(
+            "--hang-list requires the `dev-fixtures` feature".to_owned(),
+        ));
+    }
+    #[cfg(feature = "dev-fixtures")]
+    {
+        use helm_testkit::{FakeVfs, FaultRule, OpKind};
+
+        if hang_name.is_empty()
+            || hang_name.contains('/')
+            || hang_name.contains('\\')
+            || hang_name.contains('\0')
+        {
+            return Err(CliError::Msg(format!(
+                "--hang-list expects a single directory name, got `{hang_name}`"
+            )));
+        }
+
+        let hung_path = format!("/{hang_name}");
+        let hang_vp = VPath::parse(&hung_path).map_err(|e| {
+            CliError::Msg(format!(
+                "--hang-list `{hang_name}` is not a valid VPath segment: {e}"
+            ))
+        })?;
+
+        let vfs = FakeVfs::builder()
+            .dir("/")
+            .dir(&hung_path)
+            .file("/sibling.txt", 1)
+            .build();
+        // Gate stays closed for the process lifetime — FaultRule holds its own
+        // HangGate clone inside the schedule.
+        let (rule, _gate) = FaultRule::hang(OpKind::List);
+        vfs.schedule(rule.on_path(&hang_vp));
+
+        let mut mounts = MountTable::new();
+        mounts.mount(VPath::from_segments(Vec::new()), Arc::new(vfs));
+        let root = VPath::parse("/").map_err(|e| CliError::Msg(e.to_string()))?;
+        let ws = Workspace::new_with_drives(mounts, root.clone(), root, drives)?;
+        let ctx = DispatchContext::new()?;
+        Ok((ws, ctx))
+    }
+}
+
+/// Fixed [`DriveProbe`] loaded from a JSON fixture — see [`load_drives_fixture`].
+struct FixtureDriveProbe {
+    snapshot: DriveSnapshot,
+}
+
+impl DriveProbe for FixtureDriveProbe {
+    fn probe(&self) -> DriveSnapshot {
+        self.snapshot.clone()
+    }
+}
+
+/// Load a JSON drives fixture into a [`DriveCache`].
+///
+/// Expected shape: a JSON array of objects with `root` (string path),
+/// `label` (string), and `kind` (`system` | `local` | `network`). Used by
+/// `helm-cli workspace --drives-fixture` so product-loop / CI never needs a
+/// real NAS mount.
+fn load_drives_fixture(path: &Path) -> Result<DriveCache, CliError> {
+    let text = std::fs::read_to_string(path).map_err(|e| {
+        CliError::Msg(format!(
+            "cannot read drives fixture {}: {e}",
+            path.display()
+        ))
+    })?;
+    let value: serde_json::Value = serde_json::from_str(&text).map_err(|e| {
+        CliError::Msg(format!(
+            "invalid drives fixture JSON {}: {e}",
+            path.display()
+        ))
+    })?;
+    let arr = value.as_array().ok_or_else(|| {
+        CliError::Msg(format!(
+            "drives fixture {}: expected a JSON array",
+            path.display()
+        ))
+    })?;
+    let mut entries = Vec::with_capacity(arr.len());
+    for (i, item) in arr.iter().enumerate() {
+        let obj = item.as_object().ok_or_else(|| {
+            CliError::Msg(format!(
+                "drives fixture {}: entry {i} must be an object",
+                path.display()
+            ))
+        })?;
+        let root = obj.get("root").and_then(|v| v.as_str()).ok_or_else(|| {
+            CliError::Msg(format!(
+                "drives fixture {}: entry {i} missing string `root`",
+                path.display()
+            ))
+        })?;
+        let label = obj.get("label").and_then(|v| v.as_str()).ok_or_else(|| {
+            CliError::Msg(format!(
+                "drives fixture {}: entry {i} missing string `label`",
+                path.display()
+            ))
+        })?;
+        let kind_str = obj.get("kind").and_then(|v| v.as_str()).ok_or_else(|| {
+            CliError::Msg(format!(
+                "drives fixture {}: entry {i} missing string `kind`",
+                path.display()
+            ))
+        })?;
+        let kind = match kind_str {
+            "system" => VolumeKind::System,
+            "local" => VolumeKind::Local,
+            "network" => VolumeKind::Network,
+            other => {
+                return Err(CliError::Msg(format!(
+                    "drives fixture {}: entry {i} unknown kind `{other}` \
+                     (expected system|local|network)",
+                    path.display()
+                )));
+            }
+        };
+        entries.push(DriveEntry {
+            root: PathBuf::from(root),
+            label: label.to_owned(),
+            kind,
+        });
+    }
+    Ok(DriveCache::new(Box::new(FixtureDriveProbe {
+        snapshot: DriveSnapshot {
+            entries,
+            errors: Vec::new(),
+        },
+    })))
 }
 
 /// Every currently open tab's window, addressed by [`TabId`] via
@@ -1254,6 +1982,422 @@ pub fn run_sort_local(
     query_window_output(&ws, &ctx, tab_id, offset, len)
 }
 
+/// Recursive find under `root`: open a [`Workspace`], dispatch `find.start`,
+/// wait for the session to complete, then print a bounded hit window
+/// (full VPath per line, same row shape as listings).
+pub fn run_find(
+    root: &Path,
+    name: &str,
+    content: Option<String>,
+    offset: u64,
+    len: u32,
+) -> Result<String, CliError> {
+    let (mut ws, ctx, _tab_id) = open_workspace_at(root)?;
+    let mut args = serde_json::json!({ "name": name });
+    if let Some(content) = content {
+        args["content"] = serde_json::Value::String(content);
+    }
+    handle_command(
+        &mut ws,
+        &ctx.registry,
+        Command::Execute {
+            id: "find.start".into(),
+            args,
+        },
+    )
+    .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
+    wait_find_ready(&ws)?;
+    let window = ws
+        .query_find_window(offset, len)
+        .ok_or_else(|| CliError::Msg("find session missing after find.start".into()))?;
+    Ok(format_window(&window))
+}
+
+/// Open `path` in the internal viewer and format a bounded window.
+///
+/// Opens a [`Workspace`] on the file's parent directory (listings need a
+/// directory root), dispatches `view.open` with the file's absolute VPath,
+/// then queries text / hex / image meta according to the resolved mode.
+pub fn run_view(path: &Path, mode: CliViewMode, offset: u64, len: u32) -> Result<String, CliError> {
+    let file_vpath = canonicalize_to_vpath(path)?;
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let (mut ws, ctx, _tab_id) = open_workspace_at(parent)?;
+    let mut args = serde_json::json!({ "path": file_vpath.display() });
+    match mode {
+        CliViewMode::Auto => {}
+        CliViewMode::Text => args["mode"] = serde_json::Value::String("text".into()),
+        CliViewMode::Hex => args["mode"] = serde_json::Value::String("hex".into()),
+        CliViewMode::Image => args["mode"] = serde_json::Value::String("image".into()),
+    }
+    handle_command(
+        &mut ws,
+        &ctx.registry,
+        Command::Execute {
+            id: "view.open".into(),
+            args,
+        },
+    )
+    .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
+    format_active_view(&mut ws, offset, len)
+}
+
+/// Open `path` in the configured external editor via `file.edit`.
+///
+/// Opens a [`Workspace`] on the file's parent directory, then dispatches
+/// `file.edit` with the file's absolute VPath. Uses the same
+/// `EditorLauncher` / `VISUAL`→`EDITOR` stack as the F4 keymap. Success
+/// means the editor process was started (does not wait for exit).
+pub fn run_edit(path: &Path) -> Result<(), CliError> {
+    let file_vpath = canonicalize_to_vpath(path)?;
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let (mut ws, ctx, _tab_id) = open_workspace_at(parent)?;
+    handle_command(
+        &mut ws,
+        &ctx.registry,
+        Command::Execute {
+            id: "file.edit".into(),
+            args: serde_json::json!({ "path": file_vpath.display() }),
+        },
+    )
+    .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
+    Ok(())
+}
+
+/// Open a platform terminal with cwd = `path` via `shell.open_terminal`.
+///
+/// `path` must be an existing local directory. Opens a [`Workspace`] rooted
+/// there and dispatches `shell.open_terminal` — the same
+/// `TerminalLauncher` / `HELM_TERMINAL` stack as the F9 keymap. Success means
+/// the terminal process was started (does not wait for exit).
+pub fn run_terminal(path: &Path) -> Result<(), CliError> {
+    let meta = std::fs::metadata(path)
+        .map_err(|e| CliError::Path(format!("{}: {e}", path.display())))?;
+    if !meta.is_dir() {
+        return Err(CliError::Msg(format!(
+            "{}: not a directory (open a local directory as the terminal cwd)",
+            path.display()
+        )));
+    }
+    let (mut ws, ctx, _tab_id) = open_workspace_at(path)?;
+    handle_command(
+        &mut ws,
+        &ctx.registry,
+        Command::Execute {
+            id: "shell.open_terminal".into(),
+            args: serde_json::json!(null),
+        },
+    )
+    .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
+    Ok(())
+}
+
+/// Apply multi-rename rules to `paths` via `file.multi_rename.apply`.
+///
+/// All paths must exist and share one parent directory. Opens a workspace
+/// rooted there, selects each basename, submits one MultiRename job through
+/// the same command stack as the keymap, waits for clean completion, and
+/// prints each destination basename. Exits non-zero on collision / job
+/// failure.
+pub fn run_multi_rename(
+    paths: &[PathBuf],
+    search: &str,
+    replace: &str,
+    counter_start: u64,
+    counter_step: u64,
+    counter_width: usize,
+    case: CliCaseTransform,
+) -> Result<(), CliError> {
+    if paths.is_empty() {
+        return Err(CliError::Msg(
+            "multi-rename requires at least one path".into(),
+        ));
+    }
+
+    let mut basenames: Vec<String> = Vec::with_capacity(paths.len());
+    let mut parent: Option<PathBuf> = None;
+    for path in paths {
+        let canonical = std::fs::canonicalize(path)
+            .map_err(|e| CliError::Path(format!("{}: {e}", path.display())))?;
+        let this_parent = canonical
+            .parent()
+            .ok_or_else(|| CliError::Msg(format!("{}: has no parent directory", path.display())))?
+            .to_path_buf();
+        match &parent {
+            None => parent = Some(this_parent),
+            Some(expected) if expected != &this_parent => {
+                return Err(CliError::Msg(
+                    "multi-rename paths must share the same parent directory".into(),
+                ));
+            }
+            Some(_) => {}
+        }
+        let name = canonical
+            .file_name()
+            .ok_or_else(|| CliError::Msg(format!("{}: has no file name", path.display())))?
+            .to_string_lossy()
+            .into_owned();
+        basenames.push(name);
+    }
+    let Some(parent) = parent else {
+        return Err(CliError::Msg(
+            "multi-rename requires at least one path".into(),
+        ));
+    };
+
+    // Bound before the workspace so the journal directory outlives the
+    // engine attached to it (same drop order as [`run_workspace`]).
+    let queue_dir = ephemeral_queue_dir()?;
+    let (mut ws, ctx, _tab_id) = open_workspace_at(&parent)?;
+    let engine = open_engine(queue_dir.path(), &ws, None)?;
+    ws.attach_engine(Arc::new(engine));
+
+    for basename in &basenames {
+        let window = window_for_pane(&ws, &ctx, PaneSide::Left)?;
+        let index = window
+            .rows
+            .iter()
+            .position(|row| row.name == *basename)
+            .ok_or_else(|| {
+                CliError::Msg(format!("`{basename}` is not visible in the parent listing"))
+            })?;
+        handle_command(
+            &mut ws,
+            &ctx.registry,
+            Command::Execute {
+                id: "cursor.to".into(),
+                args: serde_json::json!({ "index": index as u64 }),
+            },
+        )
+        .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
+        handle_command(
+            &mut ws,
+            &ctx.registry,
+            Command::Execute {
+                id: "select.toggle".into(),
+                args: serde_json::Value::Null,
+            },
+        )
+        .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
+    }
+
+    handle_command(
+        &mut ws,
+        &ctx.registry,
+        Command::Execute {
+            id: "file.multi_rename.apply".into(),
+            args: serde_json::json!({
+                "search": search,
+                "replace": replace,
+                "counter_start": counter_start,
+                "counter_step": counter_step,
+                "counter_width": counter_width,
+                "case": case.as_wire(),
+            }),
+        },
+    )
+    .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
+
+    let mut reported_through = None;
+    settle_workspace_queue(&ws, &ctx, &mut reported_through)?;
+
+    if let Some(rows) = ws.multi_rename_preview() {
+        for row in rows {
+            println!("{}", row.destination);
+        }
+    }
+    Ok(())
+}
+
+/// Format the active viewer session's window (text / hex / image meta).
+fn format_active_view(ws: &mut Workspace, offset: u64, len: u32) -> Result<String, CliError> {
+    let mode = ws
+        .viewer_session()
+        .ok_or_else(|| {
+            CliError::Msg(
+                "query view: no active viewer session (open one with exec view.open / helm-cli view)"
+                    .into(),
+            )
+        })?
+        .mode();
+    match mode {
+        ResolvedMode::Text => {
+            let window = ws
+                .query_view_text_window(offset, len)
+                .map_err(|e| CliError::Msg(e.to_string()))?;
+            Ok(format_text_window(&window))
+        }
+        ResolvedMode::Hex => {
+            let window = ws
+                .query_view_hex_window(offset, len)
+                .map_err(|e| CliError::Msg(e.to_string()))?;
+            Ok(format_hex_window(&window))
+        }
+        ResolvedMode::Image => {
+            let info = ws
+                .query_view_image_info()
+                .map_err(|e| CliError::Msg(e.to_string()))?
+                .ok_or_else(|| CliError::Msg("view: no image metadata for this file".into()))?;
+            Ok(format_image_info(&info))
+        }
+    }
+}
+
+/// Format the quick-view preview session (same shapes as [`format_active_view`]).
+fn format_quick_view(ws: &mut Workspace, offset: u64, len: u32) -> Result<String, CliError> {
+    let mode = ws
+        .quick_view_session()
+        .ok_or_else(|| {
+            CliError::Msg(
+                "query quick-view: no quick-view preview session (enable with exec view.quick_toggle on a readable file)"
+                    .into(),
+            )
+        })?
+        .mode();
+    match mode {
+        ResolvedMode::Text => {
+            let window = ws
+                .query_quick_view_text_window(offset, len)
+                .map_err(|e| CliError::Msg(e.to_string()))?;
+            Ok(format_text_window(&window))
+        }
+        ResolvedMode::Hex => {
+            let window = ws
+                .query_quick_view_hex_window(offset, len)
+                .map_err(|e| CliError::Msg(e.to_string()))?;
+            Ok(format_hex_window(&window))
+        }
+        ResolvedMode::Image => {
+            let info = ws
+                .query_quick_view_image_info()
+                .map_err(|e| CliError::Msg(e.to_string()))?
+                .ok_or_else(|| {
+                    CliError::Msg("quick-view: no image metadata for this file".into())
+                })?;
+            Ok(format_image_info(&info))
+        }
+    }
+}
+
+fn format_text_window(window: &TextWindow) -> String {
+    let mut out = String::new();
+    for line in &window.lines {
+        // 1-based line numbers for greppable e2e / human output.
+        out.push_str(&format!("L{:04}: {}\n", line.line_index + 1, line.text));
+    }
+    out
+}
+
+fn format_hex_window(window: &HexWindow) -> String {
+    let mut out = String::new();
+    for row in &window.rows {
+        out.push_str(&format!(
+            "{:08x}  {}  |{}|\n",
+            row.offset, row.hex, row.ascii
+        ));
+    }
+    out
+}
+
+fn format_image_info(info: &ImageInfo) -> String {
+    format!(
+        "format={} width={} height={}\n",
+        image_format_name(info.format),
+        info.width,
+        info.height
+    )
+}
+
+fn image_format_name(format: ImageFormat) -> &'static str {
+    match format {
+        ImageFormat::Png => "png",
+        ImageFormat::Jpeg => "jpeg",
+        ImageFormat::Gif => "gif",
+        ImageFormat::Webp => "webp",
+    }
+}
+
+/// Poll the active [`helm_core::FindSession`] until complete, or
+/// [`SESSION_COMPLETE_TIMEOUT`]. No-op when no session is attached.
+///
+/// A completed session in [`EnumerationPhase::Failed`] is an error — empty
+/// stdout with exit 0 would look like a successful find with no hits.
+fn wait_find_ready(ws: &Workspace) -> Result<(), CliError> {
+    let Some(session) = ws.find_session() else {
+        return Ok(());
+    };
+    let deadline = Instant::now() + SESSION_COMPLETE_TIMEOUT;
+    let spin_until = Instant::now() + WAIT_SPIN_WINDOW;
+    while !session.is_complete() {
+        if Instant::now() >= deadline {
+            return Err(CliError::Msg(format!(
+                "timed out after {SESSION_COMPLETE_TIMEOUT:?} waiting for find to complete"
+            )));
+        }
+        if Instant::now() < spin_until {
+            std::thread::yield_now();
+        } else {
+            std::thread::sleep(WAIT_SLEEP_TICK);
+        }
+    }
+    let window = session.query_window(0, 0);
+    if window.enumeration_phase == EnumerationPhase::Failed {
+        let detail = match window.listing_error.as_ref() {
+            Some(err) => describe_api_error(err),
+            None => "Failed".to_owned(),
+        };
+        return Err(CliError::Msg(format!("find failed: {detail}")));
+    }
+    Ok(())
+}
+
+/// Active pane side via [`Query::Workspace`] — same wire path as every other
+/// workspace read in this module.
+fn active_pane_side(ws: &Workspace, ctx: &DispatchContext) -> Result<PaneSide, CliError> {
+    let result = handle_query(Some(ws), &ctx.registry, &ctx.keymap, Query::Workspace)
+        .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
+    match result {
+        QueryResult::Workspace(snapshot) => Ok(snapshot.active_side),
+        other => unreachable!(
+            "Query::Workspace always answers with QueryResult::Workspace, got {other:?}"
+        ),
+    }
+}
+
+/// After `select.toggle_size` on a directory, poll until the listing generation
+/// advances (the size job's `DirectorySizeHandle::apply` bumps it). No-op when
+/// the cursor was not on a directory — that path starts no background job.
+fn wait_dir_size_ready(
+    ws: &Workspace,
+    ctx: &DispatchContext,
+    pane: PaneSide,
+    generation_before: u64,
+) -> Result<(), CliError> {
+    let deadline = Instant::now() + SESSION_COMPLETE_TIMEOUT;
+    let spin_until = Instant::now() + WAIT_SPIN_WINDOW;
+    loop {
+        let window = window_for_pane(ws, ctx, pane)?;
+        if window.generation > generation_before {
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            return Err(CliError::Msg(format!(
+                "timed out after {SESSION_COMPLETE_TIMEOUT:?} waiting for select.toggle_size to land"
+            )));
+        }
+        if Instant::now() < spin_until {
+            std::thread::yield_now();
+        } else {
+            std::thread::sleep(WAIT_SLEEP_TICK);
+        }
+    }
+}
+
 /// Filter a real local directory: open a [`Workspace`] on it, dispatch
 /// `Command::SetFilter` through `handle_command`, then query its bounded
 /// window and format the rows.
@@ -1378,16 +2522,41 @@ pub fn run_watch_local(os_path: &Path, take: Option<u64>) -> Result<(), CliError
 #[derive(Debug, Clone, PartialEq)]
 enum Directive {
     /// `exec <command-id>` / `exec <command-id> <json>`: dispatch a
-    /// registered command through `Command::Execute`.
+    /// registered command through `Command::Execute`, then settle + wait
+    /// for listings to complete.
     Exec { id: String, args: serde_json::Value },
+    /// Like [`Self::Exec`], but does **not** wait for listings — used to
+    /// probe Slow / mid-hang `query window` before first-batch timeout.
+    ExecNoWait { id: String, args: serde_json::Value },
+    /// `wait`: block until every open tab's listing is `complete` (or timeout).
+    Wait,
     /// `query window <pane>`: print the pane's active tab's window, one
-    /// entry name per line.
+    /// `name\tsize` line per entry (size is `Row.size` — `0` for dirs until
+    /// `select.toggle_size` lands a recursive total).
     QueryWindow { pane: PaneSide },
     /// `query selection <pane>`: print `selection: <name> <name> …` (sorted)
     /// or `selection: (none)`.
     QuerySelection { pane: PaneSide },
     /// `query cursor <pane>`: print `cursor: <name>` or `cursor: (none)`.
     QueryCursor { pane: PaneSide },
+    /// `query path <pane>`: print `path: <vpath>` for the pane's active tab.
+    QueryPath { pane: PaneSide },
+    /// `query listing-status <pane>`: print `enumeration_phase:` /
+    /// `listing_error:` from the pane's active window (listing deadlines).
+    QueryListingStatus { pane: PaneSide },
+    /// `query locations`: print each Location via [`Workspace::list_locations`]
+    /// (ids/labels/kinds/roots). Does **not** go through `locations.list`'s
+    /// command handler, which discards the `Vec`.
+    QueryLocations,
+    /// `query find`: print active find-session hits (full VPath per line), or
+    /// fail when no session is attached.
+    QueryFind,
+    /// `query view`: print the active viewer window (text / hex / image meta)
+    /// at the current `view.goto` offset, or fail when no session is attached.
+    QueryView,
+    /// `query quick-view`: print the quick-view preview window, or fail when
+    /// quick view is off / has no file preview session.
+    QueryQuickView,
 }
 
 fn parse_pane(text: &str) -> Result<PaneSide, CliError> {
@@ -1407,12 +2576,12 @@ fn parse_directive(line: &str) -> Result<Directive, CliError> {
     let keyword = head.next().unwrap_or("");
     let rest = head.next().unwrap_or("").trim();
     match keyword {
-        "exec" => {
+        "exec" | "exec-nowait" => {
             let mut it = rest.splitn(2, char::is_whitespace);
             let id = it.next().unwrap_or("").trim().to_string();
             if id.is_empty() {
                 return Err(CliError::Msg(format!(
-                    "malformed `exec` directive (no command id): {line:?}"
+                    "malformed `{keyword}` directive (no command id): {line:?}"
                 )));
             }
             let json_text = it.next().unwrap_or("").trim();
@@ -1425,23 +2594,74 @@ fn parse_directive(line: &str) -> Result<Directive, CliError> {
                     ))
                 })?
             };
-            Ok(Directive::Exec { id, args })
+            if keyword == "exec-nowait" {
+                Ok(Directive::ExecNoWait { id, args })
+            } else {
+                Ok(Directive::Exec { id, args })
+            }
+        }
+        "wait" => {
+            if !rest.is_empty() {
+                return Err(CliError::Msg(format!(
+                    "`wait` takes no arguments (got `{rest}`)"
+                )));
+            }
+            Ok(Directive::Wait)
         }
         "query" => {
             let mut it = rest.splitn(2, char::is_whitespace);
             let sub = it.next().unwrap_or("");
-            let pane = parse_pane(it.next().unwrap_or("").trim())?;
             match sub {
-                "window" => Ok(Directive::QueryWindow { pane }),
-                "selection" => Ok(Directive::QuerySelection { pane }),
-                "cursor" => Ok(Directive::QueryCursor { pane }),
+                "locations" => {
+                    if !it.next().unwrap_or("").trim().is_empty() {
+                        return Err(CliError::Msg(
+                            "query locations takes no pane (got trailing tokens)".into(),
+                        ));
+                    }
+                    Ok(Directive::QueryLocations)
+                }
+                "find" => {
+                    if !it.next().unwrap_or("").trim().is_empty() {
+                        return Err(CliError::Msg(
+                            "query find takes no pane (got trailing tokens)".into(),
+                        ));
+                    }
+                    Ok(Directive::QueryFind)
+                }
+                "view" => {
+                    if !it.next().unwrap_or("").trim().is_empty() {
+                        return Err(CliError::Msg(
+                            "query view takes no pane (got trailing tokens)".into(),
+                        ));
+                    }
+                    Ok(Directive::QueryView)
+                }
+                "quick-view" => {
+                    if !it.next().unwrap_or("").trim().is_empty() {
+                        return Err(CliError::Msg(
+                            "query quick-view takes no pane (got trailing tokens)".into(),
+                        ));
+                    }
+                    Ok(Directive::QueryQuickView)
+                }
+                "window" | "selection" | "cursor" | "path" | "listing-status" => {
+                    let pane = parse_pane(it.next().unwrap_or("").trim())?;
+                    Ok(match sub {
+                        "window" => Directive::QueryWindow { pane },
+                        "selection" => Directive::QuerySelection { pane },
+                        "cursor" => Directive::QueryCursor { pane },
+                        "path" => Directive::QueryPath { pane },
+                        "listing-status" => Directive::QueryListingStatus { pane },
+                        _ => unreachable!("matched known query sub"),
+                    })
+                }
                 other => Err(CliError::Msg(format!(
-                    "unknown query `{other}` (expected `window`, `selection`, or `cursor`)"
+                    "unknown query `{other}` (expected `window`, `selection`, `cursor`, `path`, `listing-status`, `locations`, `find`, `view`, or `quick-view`)"
                 ))),
             }
         }
         other => Err(CliError::Msg(format!(
-            "unknown directive `{other}` (expected `exec` or `query`): {line:?}"
+            "unknown directive `{other}` (expected `exec`, `exec-nowait`, `wait`, or `query`): {line:?}"
         ))),
     }
 }
@@ -1600,6 +2820,56 @@ fn window_for_pane(
     }
 }
 
+/// Active tab path for `pane` through `Query::Workspace` — same wire surface
+/// as [`active_tab_id`], so a headless script can assert `locations.open`
+/// moved the pane without reaching into `Workspace` internals.
+fn path_for_pane(
+    ws: &Workspace,
+    ctx: &DispatchContext,
+    pane: PaneSide,
+) -> Result<String, CliError> {
+    let result = handle_query(Some(ws), &ctx.registry, &ctx.keymap, Query::Workspace)
+        .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
+    let snapshot = match result {
+        QueryResult::Workspace(snapshot) => snapshot,
+        other => unreachable!(
+            "Query::Workspace always answers with QueryResult::Workspace, got {other:?}"
+        ),
+    };
+    let column = match pane {
+        PaneSide::Left => &snapshot.left,
+        PaneSide::Right => &snapshot.right,
+    };
+    let tab = column
+        .tabs
+        .iter()
+        .find(|t| t.tab == column.active_tab)
+        .ok_or_else(|| CliError::Msg("active tab missing from workspace snapshot".into()))?;
+    Ok(tab.path.as_str().to_owned())
+}
+
+fn format_location_kind(kind: helm_core::LocationKind) -> &'static str {
+    match kind {
+        helm_core::LocationKind::System => "system",
+        helm_core::LocationKind::Local => "local",
+        helm_core::LocationKind::Network => "network",
+        helm_core::LocationKind::Remote => "remote",
+    }
+}
+
+/// Print one Location line for `query locations`. Field values are
+/// space-free by convention in fixtures; roots may still contain spaces and
+/// are therefore last.
+fn print_location(loc: &helm_core::Location) {
+    println!(
+        "location: id={} kind={} label={} root={}",
+        loc.id,
+        format_location_kind(loc.kind),
+        loc.label,
+        loc.root.display()
+    );
+}
+
 /// Run a scripted `helm-cli workspace --root <DIR>` session (Tasks 8.1-8.3):
 /// open one real [`Workspace`] with both panes' initial tab at `root`, then
 /// read newline-delimited directives from `input` against it, one line at a
@@ -1610,12 +2880,47 @@ fn window_for_pane(
 ///   (bounded) for every currently open tab to finish enumerating before the
 ///   next directive runs, so a `query` right after (e.g. after `nav.enter`
 ///   or `tab.new`) never races a still-landing enumeration.
-/// - `query window <pane>` — one entry name per line (the existing `ls`
-///   format).
+/// - `exec-nowait <command-id>` — same dispatch, but skips the listing wait
+///   (and queue settle). Used with `query listing-status` / `query window`
+///   to prove mid-hang queries stay non-blocking under `--hang-list`.
+/// - `wait` — block until every open tab's listing is `complete`.
+/// - `query window <pane>` — one `name\tsize` line per entry (`Row.size`;
+///   directories stay `0` until `select.toggle_size` lands a recursive total).
+///   One-shot `ls` still prints names only.
 /// - `query selection <pane>` — `selection: <name> <name> …` sorted, or
 ///   `selection: (none)`.
 /// - `query cursor <pane>` — `cursor: <name>`, or `cursor: (none)` when
 ///   absent (unset, or filtered out of the active view).
+/// - `query path <pane>` — `path: <vpath>` for the pane's active tab.
+/// - `query listing-status <pane>` — `enumeration_phase:` / `listing_error:`
+///   from the pane's active window (Slow / Failed / ListingTimeout, …).
+/// - `query locations` — one `location: id=… kind=… label=… root=…` line per
+///   Location from [`Workspace::list_locations`] (not the discarding
+///   `locations.list` command handler).
+/// - `query find` — one full VPath per line from the active find session
+///   (`Workspace::query_find_window`); errors when no session is active.
+///   After `exec find.start`, the session waits for find completion before
+///   the next directive (same budget as listing wait).
+/// - `query view` — text / hex / image meta from the active viewer session
+///   (uses the offset last set by `exec view.goto`, default 0; window length 50)
+/// - `query quick-view` — same shapes from the quick-view preview session
+///   (offset 0; window length 50); errors when quick view has no preview
+///
+/// Optional `drives_fixture` injects a JSON drive probe (see
+/// [`load_drives_fixture`]) so locations list/open can be proven without a
+/// real NAS.
+///
+/// Optional `hang_list` (`dev-fixtures`) opens a FakeVfs workspace whose named
+/// subdirectory hangs inside `list` — product-loop proof for listing deadlines
+/// without a real network mount.
+///
+/// Optional `sftp` defaults (`--sftp-*` / `HELM_SFTP_*`) are merged into
+/// `exec locations.connect` when the directive omits fields — so a fixture
+/// product loop can `export HELM_SFTP_HOST=…` and run
+/// `exec locations.connect` with no JSON. Host-key defaults are also merged
+/// into `exec connections.connect`. Connections always attach a store
+/// (`--connections-store PATH` or default `data_dir()/connections.toml`) and
+/// may run auto-reconnect unless `--no-auto-reconnect`.
 ///
 /// Every directive goes through `helm_core::dispatch` (`Command::Execute`,
 /// `Query::Workspace`, `Query::ListWindow`) — see [`active_tab_id`] for why
@@ -1647,7 +2952,14 @@ fn window_for_pane(
 /// Adding it changes nothing for a script that does not dispatch a file
 /// operation: the grammar is unchanged, the queue starts empty, and
 /// [`settle_workspace_queue`] returns immediately when there is nothing in it.
-pub fn run_workspace(root: &Path, input: impl BufRead) -> Result<(), CliError> {
+pub fn run_workspace(
+    root: &Path,
+    drives_fixture: Option<&Path>,
+    hang_list: Option<&str>,
+    sftp: &SftpConnectDefaults,
+    connections: &WorkspaceConnectionsOptions,
+    input: impl BufRead,
+) -> Result<(), CliError> {
     // Bound BEFORE the workspace, and therefore dropped after it: locals drop
     // in reverse declaration order, and `ws` owns the `Arc<Engine>` whose
     // journal holds an open file inside this directory and whose `Drop` lets
@@ -1658,7 +2970,15 @@ pub fn run_workspace(root: &Path, input: impl BufRead) -> Result<(), CliError> {
     // `QueueSession` orders its fields for the same reason (`ws` first,
     // `_ephemeral` last).
     let queue_dir = ephemeral_queue_dir()?;
-    let (mut ws, ctx) = open_workspace_pair(root)?;
+    let drives = match drives_fixture {
+        Some(path) => load_drives_fixture(path)?,
+        None => DriveCache::native(),
+    };
+    let (mut ws, ctx) = match hang_list {
+        Some(name) => open_workspace_pair_with_hang_list(name, drives)?,
+        None => open_workspace_pair_with_drives(root, drives)?,
+    };
+    apply_workspace_connections(&mut ws, sftp, connections)?;
     let engine = open_engine(queue_dir.path(), &ws, None)?;
     ws.attach_engine(Arc::new(engine));
     wait_workspace_ready(&ws, &ctx)?;
@@ -1675,16 +2995,57 @@ pub fn run_workspace(root: &Path, input: impl BufRead) -> Result<(), CliError> {
         }
         match parse_directive(trimmed)? {
             Directive::Exec { id, args } => {
+                let args = if id == "locations.connect" {
+                    merge_locations_connect_args(args, sftp)?
+                } else if id == "connections.connect" {
+                    merge_connections_connect_args(args, sftp)?
+                } else {
+                    args
+                };
+                // `select.toggle_size` returns before the background walk
+                // finishes — capture whether we need to wait for its
+                // generation bump (directory cursor) before the next query.
+                let size_wait = if id == "select.toggle_size" {
+                    let pane = active_pane_side(&ws, &ctx)?;
+                    let window = window_for_pane(&ws, &ctx, pane)?;
+                    let cursor_is_dir = window
+                        .cursor_index
+                        .and_then(|idx| window.rows.get(idx as usize))
+                        .is_some_and(|row| row.is_dir);
+                    cursor_is_dir.then_some((pane, window.generation))
+                } else {
+                    None
+                };
                 handle_command(&mut ws, &ctx.registry, Command::Execute { id, args })
                     .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
                 // A file operation returns once the job is *queued*; the next
                 // directive must see what it did, not race it.
                 settle_workspace_queue(&ws, &ctx, &mut reported_through)?;
                 wait_workspace_ready(&ws, &ctx)?;
+                // `find.start` returns while the walk is still running — wait
+                // so `query find` / `find.jump` see completed hits.
+                wait_find_ready(&ws)?;
+                if let Some((pane, generation_before)) = size_wait {
+                    wait_dir_size_ready(&ws, &ctx, pane, generation_before)?;
+                }
+            }
+            Directive::ExecNoWait { id, args } => {
+                let args = if id == "locations.connect" {
+                    merge_locations_connect_args(args, sftp)?
+                } else if id == "connections.connect" {
+                    merge_connections_connect_args(args, sftp)?
+                } else {
+                    args
+                };
+                handle_command(&mut ws, &ctx.registry, Command::Execute { id, args })
+                    .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
+            }
+            Directive::Wait => {
+                wait_workspace_ready(&ws, &ctx)?;
             }
             Directive::QueryWindow { pane } => {
                 let window = window_for_pane(&ws, &ctx, pane)?;
-                print!("{}", format_window(&window));
+                print!("{}", format_window_with_sizes(&window));
             }
             Directive::QuerySelection { pane } => {
                 let window = window_for_pane(&ws, &ctx, pane)?;
@@ -1712,9 +3073,301 @@ pub fn run_workspace(root: &Path, input: impl BufRead) -> Result<(), CliError> {
                     None => println!("cursor: (none)"),
                 }
             }
+            Directive::QueryPath { pane } => {
+                let path = path_for_pane(&ws, &ctx, pane)?;
+                println!("path: {path}");
+            }
+            Directive::QueryListingStatus { pane } => {
+                let window = window_for_pane(&ws, &ctx, pane)?;
+                print!("{}", format_listing_status(&window));
+            }
+            Directive::QueryLocations => {
+                // Group-2 note: `locations.list`'s command handler discards the
+                // Vec — surface results through the workspace method.
+                for loc in ws.list_locations(false) {
+                    print_location(&loc);
+                }
+            }
+            Directive::QueryFind => {
+                let window = ws.query_find_window(0, u32::MAX).ok_or_else(|| {
+                    CliError::Msg(
+                        "query find: no active find session (start one with exec find.start)"
+                            .into(),
+                    )
+                })?;
+                if window.enumeration_phase == EnumerationPhase::Failed {
+                    let detail = match window.listing_error.as_ref() {
+                        Some(err) => describe_api_error(err),
+                        None => "Failed".to_owned(),
+                    };
+                    return Err(CliError::Msg(format!("find failed: {detail}")));
+                }
+                print!("{}", format_window(&window));
+            }
+            Directive::QueryView => {
+                let offset = ws.viewer_offset();
+                let out = format_active_view(&mut ws, offset, 50)?;
+                print!("{out}");
+            }
+            Directive::QueryQuickView => {
+                let out = format_quick_view(&mut ws, 0, 50)?;
+                print!("{out}");
+            }
         }
     }
     Ok(())
+}
+
+/// Attach connections store / fake credentials and optionally auto-reconnect.
+///
+/// Always attaches a store: `--connections-store PATH` when set, otherwise
+/// [`ConnectionStore::open_default`] (missing file → empty list). `--no-auto-reconnect`
+/// still skips [`Workspace::run_auto_reconnect`].
+fn apply_workspace_connections(
+    ws: &mut Workspace,
+    sftp: &SftpConnectDefaults,
+    connections: &WorkspaceConnectionsOptions,
+) -> Result<(), CliError> {
+    if connections.fake_credentials {
+        let fake = Arc::new(FakeCredentialStore::new());
+        seed_fake_credentials_from_sftp(fake.as_ref(), sftp)?;
+        ws.set_credential_store(fake as Arc<dyn CredentialStore>);
+    }
+
+    let store = connection_store_from_flag(connections.connections_store.clone())?;
+    ws.set_connection_store(store);
+    if !connections.no_auto_reconnect {
+        let report = ws.run_auto_reconnect(&auto_reconnect_opts_from_sftp(sftp));
+        for (nickname, err) in &report.failures {
+            eprintln!("auto-reconnect failed nickname={nickname}: {err}");
+        }
+        for nickname in &report.connected_nicknames {
+            println!("auto-reconnect: nickname={nickname}");
+        }
+    }
+    Ok(())
+}
+
+fn auto_reconnect_opts_from_sftp(sftp: &SftpConnectDefaults) -> AutoReconnectOptions {
+    AutoReconnectOptions {
+        insecure_accept_any_host_key: sftp.insecure_accept_any_host_key,
+        accept_new_host_key: sftp.accept_new_host_key,
+        known_hosts_path: sftp.known_hosts_path.clone(),
+    }
+}
+
+fn seed_fake_credentials_from_sftp(
+    store: &FakeCredentialStore,
+    sftp: &SftpConnectDefaults,
+) -> Result<(), CliError> {
+    let (Some(host), Some(user), Some(pass)) = (
+        sftp.host.as_ref(),
+        sftp.username.as_ref(),
+        sftp.password.as_ref(),
+    ) else {
+        return Ok(());
+    };
+    let port = sftp.port.unwrap_or(22);
+    let account = sftp_account(user, host, port);
+    store
+        .set(SFTP_SERVICE, &account, pass.as_ref())
+        .map_err(|e| CliError::Msg(format!("fake credential seed failed: {e}")))?;
+    Ok(())
+}
+
+fn connection_store_from_flag(store: Option<PathBuf>) -> Result<ConnectionStore, CliError> {
+    match store {
+        Some(path) => Ok(ConnectionStore::at(path)),
+        None => ConnectionStore::open_default().map_err(CliError::from),
+    }
+}
+
+fn print_saved_connection(c: &SavedConnection) {
+    let remote_root = c.remote_root.as_deref().unwrap_or("/");
+    println!(
+        "connection: nickname={} kind={} host={} port={} user={} remote_root={} auto_reconnect={}",
+        c.nickname,
+        c.kind.as_str(),
+        c.host,
+        c.port,
+        c.username,
+        remote_root,
+        c.auto_reconnect
+    );
+}
+
+/// Drive `helm-cli connections` subcommands.
+pub fn run_connections(action: ConnectionsAction) -> Result<(), CliError> {
+    match action {
+        ConnectionsAction::List { store } => {
+            let store = connection_store_from_flag(store)?;
+            for c in store.list()? {
+                print_saved_connection(&c);
+            }
+            Ok(())
+        }
+        ConnectionsAction::Save {
+            nickname,
+            host,
+            user,
+            port,
+            remote_root,
+            auto_reconnect,
+            store,
+        } => {
+            let store = connection_store_from_flag(store)?;
+            store.save(SavedConnection {
+                nickname: nickname.clone(),
+                kind: ConnectionKind::Sftp,
+                host,
+                port,
+                username: user,
+                remote_root,
+                auto_reconnect,
+            })?;
+            println!("saved: nickname={nickname}");
+            Ok(())
+        }
+        ConnectionsAction::Delete { nickname, store } => {
+            let store = connection_store_from_flag(store)?;
+            store.delete(&nickname)?;
+            println!("deleted: nickname={nickname}");
+            Ok(())
+        }
+        ConnectionsAction::Connect {
+            nickname,
+            store,
+            password,
+            insecure_accept_any_host_key,
+            accept_new_host_key,
+            known_hosts,
+            root,
+        } => run_connections_connect(
+            &nickname,
+            store,
+            password.as_ref(),
+            insecure_accept_any_host_key,
+            accept_new_host_key,
+            known_hosts.as_deref(),
+            root.as_deref(),
+        ),
+    }
+}
+
+fn run_connections_connect(
+    nickname: &str,
+    store: Option<PathBuf>,
+    password: Option<&RedactedString>,
+    insecure_accept_any_host_key: bool,
+    accept_new_host_key: bool,
+    known_hosts: Option<&Path>,
+    root: Option<&Path>,
+) -> Result<(), CliError> {
+    let store = connection_store_from_flag(store)?;
+    let _ephemeral_root;
+    let root_path = match root {
+        Some(path) => path,
+        None => {
+            _ephemeral_root = tempfile::tempdir()
+                .map_err(|e| CliError::Msg(format!("temp root for connections connect: {e}")))?;
+            // Seed a file so canonicalize succeeds on empty dirs where needed.
+            let marker = _ephemeral_root.path().join(".helm-cli-root");
+            std::fs::write(&marker, b"")?;
+            _ephemeral_root.path()
+        }
+    };
+
+    let (mut ws, _ctx) = open_workspace_pair(root_path)?;
+    ws.set_connection_store(store);
+
+    if let Some(pass) = password {
+        let saved = ws
+            .connection_store()
+            .ok_or_else(|| CliError::Msg("no connection store configured".into()))?
+            .get(nickname)?;
+        let fake = Arc::new(FakeCredentialStore::new());
+        let account = sftp_account(&saved.username, &saved.host, saved.port);
+        fake.set(SFTP_SERVICE, &account, pass.as_ref())
+            .map_err(|e| CliError::Msg(format!("fake credential seed failed: {e}")))?;
+        ws.set_credential_store(fake as Arc<dyn CredentialStore>);
+    }
+
+    let id = ws.connect_saved(
+        nickname,
+        &AutoReconnectOptions {
+            insecure_accept_any_host_key,
+            accept_new_host_key,
+            known_hosts_path: known_hosts.map(Path::to_path_buf),
+        },
+    )?;
+    println!("connected: nickname={nickname} id={id}");
+    for loc in ws.list_locations(false) {
+        if loc.kind == LocationKind::Remote {
+            print_location(&loc);
+        }
+    }
+    Ok(())
+}
+
+/// Start the embedded SFTP fixture server and print connection parameters.
+///
+/// Blocks until the process is killed (the e2e script starts this as a
+/// background job and `kill`s it after the browse assertions). Offline —
+/// listens on `127.0.0.1` with an ephemeral port; no Docker or public hosts.
+///
+/// On Unix, **SIGUSR1** calls [`FixtureServer::disconnect_clients`] without
+/// stopping the accept loop and prints `SFTP_FIXTURE_DISCONNECT` (reconnect
+/// e2e mid-transfer control). SIGINT/SIGTERM keep default terminate behaviour.
+pub fn run_sftp_fixture() -> Result<(), CliError> {
+    use helm_vfs::sftp_fixture::{FixtureNode, FixtureServer, FIXTURE_PASS, FIXTURE_USER};
+    use std::io::Write as _;
+
+    const MARKER: &str = "remote-marker.txt";
+    let server = FixtureServer::start(&[(MARKER, FixtureNode::File(b"e2e-ok"))]);
+    let addr = server.addr();
+    let root = server.root_path().display();
+    println!(
+        "SFTP_FIXTURE host={} port={} user={} password={} marker={MARKER} root={root}",
+        addr.ip(),
+        addr.port(),
+        FIXTURE_USER,
+        FIXTURE_PASS
+    );
+    io::stdout().flush()?;
+
+    #[cfg(unix)]
+    {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        static WANT_DISCONNECT: AtomicBool = AtomicBool::new(false);
+
+        extern "C" fn on_sigusr1(_: libc::c_int) {
+            WANT_DISCONNECT.store(true, Ordering::SeqCst);
+        }
+
+        // SAFETY: installs an async-signal-safe flag store; the main loop
+        // performs disconnect_clients outside the handler.
+        unsafe {
+            libc::signal(libc::SIGUSR1, on_sigusr1 as usize);
+        }
+
+        loop {
+            if WANT_DISCONNECT.swap(false, Ordering::SeqCst) {
+                server.disconnect_clients();
+                println!("SFTP_FIXTURE_DISCONNECT");
+                io::stdout().flush()?;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    #[cfg(not(unix))]
+    {
+        let _keep = server;
+        loop {
+            std::thread::sleep(Duration::from_secs(60 * 60));
+        }
+    }
 }
 
 /// Resolve one chord against the shipped default keymap and print the
@@ -1819,10 +3472,45 @@ pub fn run_commands_list(query: Option<&str>) -> Result<String, CliError> {
 /// truth `MountTable::platform_local` itself builds from, so this calls it
 /// directly rather than inventing a resolve-every-plausible-root workaround
 /// through `MountTable`.
-pub fn run_drives() -> Result<String, CliError> {
-    let snapshot = helm_platform::drives::DriveCache::native().read();
+fn parse_drive_kind_arg(raw: &str) -> Result<VolumeKind, String> {
+    match raw {
+        "system" => Ok(VolumeKind::System),
+        "local" => Ok(VolumeKind::Local),
+        "network" => Ok(VolumeKind::Network),
+        other => Err(format!(
+            "unknown kind `{other}` (expected system|local|network)"
+        )),
+    }
+}
+
+/// Enumerate drive roots, optionally filtered by [`VolumeKind`].
+///
+/// When `require_network` is set, only network entries are considered and an
+/// empty result is a hard error (operator verify for assisted OS mounts).
+pub fn run_drives(
+    kind: Option<VolumeKind>,
+    require_network: bool,
+    drives_fixture: Option<&Path>,
+) -> Result<String, CliError> {
+    let cache = match drives_fixture {
+        Some(path) => load_drives_fixture(path)?,
+        None => DriveCache::native(),
+    };
+    let snapshot = cache.read();
+    let filter = if require_network {
+        Some(VolumeKind::Network)
+    } else {
+        kind
+    };
     let mut out = String::new();
+    let mut matched = 0usize;
     for entry in &snapshot.entries {
+        if let Some(want) = filter {
+            if entry.kind != want {
+                continue;
+            }
+        }
+        matched += 1;
         out.push_str(&entry.root.display().to_string());
         out.push('\n');
     }
@@ -1832,7 +3520,82 @@ pub fn run_drives() -> Result<String, CliError> {
         // ones that did enumerate) — still surfaced, not silently dropped.
         eprintln!("warning: {err}");
     }
+    if require_network && matched == 0 {
+        return Err(CliError::Msg(
+            "no network mounts found — mount the share with the OS \
+             (e.g. mount.cifs / Finder / Map Network Drive), then re-run \
+             `helm-cli drives --kind network`"
+                .to_owned(),
+        ));
+    }
     Ok(out)
+}
+
+/// Browse LAN DNS-SD services and print product candidates.
+///
+/// Uses [`FakeDiscovery`] when `discovery_fixture` is set (CI / product loop);
+/// otherwise [`MdnsDiscoveryProbe`]. Optional `drives_fixture` supplies network
+/// Locations for SMB correlation. Discover never registers Locations.
+pub fn run_discover(
+    discovery_fixture: Option<&Path>,
+    drives_fixture: Option<&Path>,
+    timeout_ms: u64,
+) -> Result<String, CliError> {
+    let probe: Arc<dyn DiscoveryProbe> = match discovery_fixture {
+        Some(path) => Arc::new(FakeDiscovery::from_json_path(path).map_err(|e| {
+            CliError::Msg(format!(
+                "cannot load discovery fixture {}: {e}",
+                path.display()
+            ))
+        })?),
+        None => Arc::new(MdnsDiscoveryProbe::new()),
+    };
+
+    let network = match drives_fixture {
+        Some(path) => {
+            let cache = load_drives_fixture(path)?;
+            locations_from_snapshot(&cache.read())
+                .into_iter()
+                .filter(|l| l.kind == LocationKind::Network)
+                .collect::<Vec<_>>()
+        }
+        None => Vec::new(),
+    };
+
+    let snapshot = probe.browse(Duration::from_millis(timeout_ms));
+    for err in &snapshot.errors {
+        eprintln!("warning: {err}");
+    }
+
+    let mut out = String::new();
+    for svc in &snapshot.services {
+        let Some(candidate) = candidate_from_service(svc, &network) else {
+            continue;
+        };
+        out.push_str(&format_discovered_candidate(&candidate));
+        out.push('\n');
+    }
+    Ok(out)
+}
+
+fn format_discovered_candidate(c: &helm_core::DiscoveredLocationCandidate) -> String {
+    let kind = match c.kind {
+        DiscoveredKind::Smb => "smb",
+        DiscoveredKind::Sftp => "sftp",
+    };
+    match c.kind {
+        DiscoveredKind::Sftp => format!(
+            "discovered: kind={kind} instance={} host={} port={} hint={}",
+            c.instance_name, c.host, c.port, c.hint
+        ),
+        DiscoveredKind::Smb => {
+            let location_id = c.location_id.as_deref().unwrap_or("none");
+            format!(
+                "discovered: kind={kind} instance={} host={} port={} location_id={location_id} hint={}",
+                c.instance_name, c.host, c.port, c.hint
+            )
+        }
+    }
 }
 
 /// Env var scaling every strict §3 budget for `bench --check` (default
@@ -2194,6 +3957,34 @@ fn format_window(window: &WindowResult) -> String {
         out.push('\n');
     }
     out
+}
+
+/// Workspace `query window` rows: `name\tsize` so a scripted product loop can
+/// observe `select.toggle_size` without a separate size query.
+fn format_window_with_sizes(window: &WindowResult) -> String {
+    let mut out = String::new();
+    for row in &window.rows {
+        out.push_str(&row.name);
+        out.push('\t');
+        out.push_str(&row.size.to_string());
+        out.push('\n');
+    }
+    out
+}
+
+/// Greppable enumeration phase / error for `query listing-status`.
+fn format_listing_status(window: &WindowResult) -> String {
+    let phase = match window.enumeration_phase {
+        EnumerationPhase::Streaming => "Streaming",
+        EnumerationPhase::Slow => "Slow",
+        EnumerationPhase::Complete => "Complete",
+        EnumerationPhase::Failed => "Failed",
+    };
+    let error = match window.listing_error.as_ref() {
+        Some(err) => format!("{:?}", err.kind),
+        None => "(none)".to_owned(),
+    };
+    format!("enumeration_phase: {phase}\nlisting_error: {error}\n")
 }
 
 // ------------------------------------------------------- the operation queue ---
@@ -3449,7 +5240,9 @@ mod tests {
         let id = session
             .submit_trash(&target, true)
             .expect("submit_trash --wait must settle");
-        let info = session.job(id).expect("settled trash job must be queryable");
+        let info = session
+            .job(id)
+            .expect("settled trash job must be queryable");
 
         assert_eq!(
             info.verb, "trash",
@@ -3506,9 +5299,11 @@ mod tests {
 
         let mount_at =
             VPath::from_os_path(&fixture.path().join("backup.zip")).expect("mount vpath");
-        let local: Arc<dyn VfsProvider + Send + Sync> =
-            Arc::new(helm_vfs::LocalProvider::new(archive_root.path().to_path_buf()));
-        ws.mounted_provider().mount(mount_at.clone(), Arc::clone(&local));
+        let local: Arc<dyn VfsProvider + Send + Sync> = Arc::new(helm_vfs::LocalProvider::new(
+            archive_root.path().to_path_buf(),
+        ));
+        ws.mounted_provider()
+            .mount(mount_at.clone(), Arc::clone(&local));
 
         let mut member = mount_at;
         member.push(VfsName::from(OsStr::new("inner.txt")));
@@ -3519,5 +5314,353 @@ mod tests {
             "engine provider must share the workspace mount table so a \
              post-open mount is visible; got {meta:?}"
         );
+    }
+
+    #[test]
+    fn workspace_sftp_password_debug_is_redacted() {
+        let cli = Cli::try_parse_from([
+            "helm-cli",
+            "workspace",
+            "--root",
+            "/tmp",
+            "--sftp-password",
+            "super-secret-pass",
+        ])
+        .expect("workspace with sftp password must parse");
+        let rendered = format!("{cli:?}");
+        assert!(
+            rendered.contains("<redacted>"),
+            "Debug must mark password redacted, got {rendered}"
+        );
+        assert!(
+            !rendered.contains("super-secret-pass"),
+            "Debug must not leak sftp password, got {rendered}"
+        );
+    }
+
+    #[test]
+    fn merge_locations_connect_injects_insecure_host_key_flag() {
+        let defaults = SftpConnectDefaults {
+            host: Some("127.0.0.1".into()),
+            port: Some(2222),
+            username: Some("helm".into()),
+            password: Some(RedactedString::from_str("secret").unwrap()),
+            remote_root: Some("/".into()),
+            insecure_accept_any_host_key: true,
+            accept_new_host_key: false,
+            store_password: false,
+            known_hosts_path: None,
+        };
+        let merged =
+            merge_locations_connect_args(serde_json::Value::Null, &defaults).expect("merge");
+        assert_eq!(
+            merged.get("insecure_accept_any_host_key"),
+            Some(&serde_json::Value::Bool(true))
+        );
+        assert_eq!(
+            merged.get("password"),
+            Some(&serde_json::Value::String("secret".into()))
+        );
+    }
+
+    fn empty_sftp_defaults() -> SftpConnectDefaults {
+        SftpConnectDefaults {
+            host: None,
+            port: None,
+            username: None,
+            password: None,
+            remote_root: None,
+            insecure_accept_any_host_key: false,
+            accept_new_host_key: false,
+            store_password: false,
+            known_hosts_path: None,
+        }
+    }
+
+    /// When `--connections-store` is omitted, workspace still attaches
+    /// `data_dir()/connections.toml` so list/save/exec and auto-reconnect work
+    /// on the default product path (missing file → empty store).
+    #[test]
+    fn apply_workspace_connections_without_path_attaches_default_store() {
+        let fixture = tempfile::tempdir().expect("fixture");
+        std::fs::write(fixture.path().join("a.txt"), b"a").expect("seed");
+        let (mut ws, _) = open_workspace_pair(fixture.path()).expect("workspace");
+        assert!(
+            ws.connection_store().is_none(),
+            "fresh workspace must start without a store"
+        );
+
+        apply_workspace_connections(
+            &mut ws,
+            &empty_sftp_defaults(),
+            &WorkspaceConnectionsOptions {
+                connections_store: None,
+                no_auto_reconnect: true,
+                fake_credentials: false,
+            },
+        )
+        .expect("apply");
+
+        let store = ws
+            .connection_store()
+            .expect("default connections store must be attached when flag is omitted");
+        let expected = helm_core::connections_default_path().expect("data_dir");
+        assert_eq!(store.path(), expected.as_path());
+    }
+
+    /// Explicit `--connections-store PATH` must win over the default data_dir path.
+    #[test]
+    fn apply_workspace_connections_flag_path_wins_over_default() {
+        let fixture = tempfile::tempdir().expect("fixture");
+        std::fs::write(fixture.path().join("a.txt"), b"a").expect("seed");
+        let store_dir = tempfile::tempdir().expect("store");
+        let custom = store_dir.path().join("custom.toml");
+
+        let (mut ws, _) = open_workspace_pair(fixture.path()).expect("workspace");
+        apply_workspace_connections(
+            &mut ws,
+            &empty_sftp_defaults(),
+            &WorkspaceConnectionsOptions {
+                connections_store: Some(custom.clone()),
+                no_auto_reconnect: true,
+                fake_credentials: false,
+            },
+        )
+        .expect("apply");
+
+        let store = ws.connection_store().expect("store attached");
+        assert_eq!(store.path(), custom.as_path());
+    }
+
+    /// Env mutations are process-global; serialize tests that touch them.
+    static EDIT_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// CLI workspace open + FakeEditor inject: `file.edit` records the OS path.
+    #[test]
+    fn file_edit_with_fake_editor_records_os_path() {
+        use helm_platform::editor::{EditorLauncher, FakeEditor};
+        use std::sync::Arc;
+
+        let _guard = EDIT_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let prev_visual = std::env::var_os("VISUAL");
+        let prev_editor = std::env::var_os("EDITOR");
+        std::env::remove_var("VISUAL");
+        std::env::set_var("EDITOR", "/fake-editor-for-cli-test");
+
+        let fixture = tempfile::tempdir().expect("fixture");
+        let notes = fixture.path().join("notes.txt");
+        std::fs::write(&notes, b"hello\n").expect("seed");
+
+        let (mut ws, ctx, _) = open_workspace_at(fixture.path()).expect("workspace");
+        let fake = Arc::new(FakeEditor::new());
+        ws.set_editor_launcher(Arc::clone(&fake) as Arc<dyn EditorLauncher>);
+
+        let file_vpath = canonicalize_to_vpath(&notes).expect("vpath");
+        handle_command(
+            &mut ws,
+            &ctx.registry,
+            Command::Execute {
+                id: "file.edit".into(),
+                args: serde_json::json!({ "path": file_vpath.display() }),
+            },
+        )
+        .expect("file.edit must succeed with FakeEditor");
+
+        let launched = fake.launched();
+        assert_eq!(launched.len(), 1, "FakeEditor must record one launch");
+        assert_eq!(
+            launched[0].0,
+            PathBuf::from("/fake-editor-for-cli-test"),
+            "editor program must come from EDITOR"
+        );
+        let expected_os = notes
+            .canonicalize()
+            .expect("fixture notes must canonicalize");
+        assert_eq!(
+            launched[0].1, expected_os,
+            "FakeEditor must record the file OS path"
+        );
+
+        match prev_visual {
+            Some(v) => std::env::set_var("VISUAL", v),
+            None => std::env::remove_var("VISUAL"),
+        }
+        match prev_editor {
+            Some(v) => std::env::set_var("EDITOR", v),
+            None => std::env::remove_var("EDITOR"),
+        }
+    }
+
+    /// `run_edit` refuses when neither VISUAL nor EDITOR is set.
+    #[test]
+    fn run_edit_refuses_missing_editor() {
+        let _guard = EDIT_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let prev_visual = std::env::var_os("VISUAL");
+        let prev_editor = std::env::var_os("EDITOR");
+        std::env::remove_var("VISUAL");
+        std::env::remove_var("EDITOR");
+
+        let fixture = tempfile::tempdir().expect("fixture");
+        let notes = fixture.path().join("notes.txt");
+        std::fs::write(&notes, b"hello\n").expect("seed");
+
+        let err = run_edit(&notes).expect_err("missing editor must fail");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("EditorNotConfigured") || msg.contains("VISUAL") || msg.contains("EDITOR"),
+            "missing-editor error must be actionable, got: {msg}"
+        );
+
+        match prev_visual {
+            Some(v) => std::env::set_var("VISUAL", v),
+            None => std::env::remove_var("VISUAL"),
+        }
+        match prev_editor {
+            Some(v) => std::env::set_var("EDITOR", v),
+            None => std::env::remove_var("EDITOR"),
+        }
+    }
+
+    /// `run_edit` refuses a directory target without spawning.
+    #[test]
+    fn run_edit_refuses_directory() {
+        use helm_platform::editor::{EditorLauncher, FakeEditor};
+        use std::sync::Arc;
+
+        let _guard = EDIT_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let prev_visual = std::env::var_os("VISUAL");
+        let prev_editor = std::env::var_os("EDITOR");
+        std::env::remove_var("VISUAL");
+        std::env::set_var("EDITOR", "/fake-editor-for-cli-test");
+
+        let fixture = tempfile::tempdir().expect("fixture");
+        let sub = fixture.path().join("subdir");
+        std::fs::create_dir(&sub).expect("subdir");
+        std::fs::write(sub.join("x.txt"), b"x").expect("seed");
+
+        // Inject Fake so a mistaken spawn would be visible.
+        let (mut ws, ctx, _) = open_workspace_at(fixture.path()).expect("workspace");
+        let fake = Arc::new(FakeEditor::new());
+        ws.set_editor_launcher(Arc::clone(&fake) as Arc<dyn EditorLauncher>);
+        let dir_vpath = canonicalize_to_vpath(&sub).expect("vpath");
+        let err = handle_command(
+            &mut ws,
+            &ctx.registry,
+            Command::Execute {
+                id: "file.edit".into(),
+                args: serde_json::json!({ "path": dir_vpath.display() }),
+            },
+        )
+        .expect_err("directory must be refused");
+        assert!(
+            fake.launched().is_empty(),
+            "directory refuse must not spawn"
+        );
+        let msg = describe_api_error(&err);
+        assert!(
+            msg.to_lowercase().contains("dir") || msg.contains("IsADirectory"),
+            "directory refuse must be actionable, got: {msg}"
+        );
+
+        // Also exercise the one-shot CLI entry (uses Os launcher; no spawn on refuse).
+        let err = run_edit(&sub).expect_err("run_edit directory must fail");
+        let msg = err.to_string();
+        assert!(
+            msg.to_lowercase().contains("dir") || msg.contains("IsADirectory"),
+            "run_edit directory refuse must be actionable, got: {msg}"
+        );
+
+        match prev_visual {
+            Some(v) => std::env::set_var("VISUAL", v),
+            None => std::env::remove_var("VISUAL"),
+        }
+        match prev_editor {
+            Some(v) => std::env::set_var("EDITOR", v),
+            None => std::env::remove_var("EDITOR"),
+        }
+    }
+
+    /// Env mutations for HELM_TERMINAL are process-global; serialize.
+    static TERMINAL_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// CLI workspace open + FakeTerminal inject: `shell.open_terminal` records cwd.
+    #[test]
+    fn shell_open_terminal_with_fake_terminal_records_os_cwd() {
+        use helm_platform::terminal::{FakeTerminal, TerminalLauncher};
+        use std::sync::Arc;
+
+        let _guard = TERMINAL_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let prev = std::env::var_os("HELM_TERMINAL");
+        std::env::set_var("HELM_TERMINAL", "/fake-terminal-for-cli-test");
+
+        let fixture = tempfile::tempdir().expect("fixture");
+        let (mut ws, ctx, _) = open_workspace_at(fixture.path()).expect("workspace");
+        let fake = Arc::new(FakeTerminal::new());
+        ws.set_terminal_launcher(Arc::clone(&fake) as Arc<dyn TerminalLauncher>);
+
+        handle_command(
+            &mut ws,
+            &ctx.registry,
+            Command::Execute {
+                id: "shell.open_terminal".into(),
+                args: serde_json::json!(null),
+            },
+        )
+        .expect("shell.open_terminal must succeed with FakeTerminal");
+
+        let launched = fake.launched();
+        assert_eq!(launched.len(), 1, "FakeTerminal must record one launch");
+        assert_eq!(
+            launched[0].0,
+            PathBuf::from("/fake-terminal-for-cli-test"),
+            "terminal program must come from HELM_TERMINAL"
+        );
+        let expected_os = fixture
+            .path()
+            .canonicalize()
+            .expect("fixture must canonicalize");
+        assert_eq!(
+            launched[0].1, expected_os,
+            "FakeTerminal must record the pane OS cwd"
+        );
+
+        match prev {
+            Some(v) => std::env::set_var("HELM_TERMINAL", v),
+            None => std::env::remove_var("HELM_TERMINAL"),
+        }
+    }
+
+    /// `run_terminal` refuses a file target without spawning.
+    #[test]
+    fn run_terminal_refuses_file() {
+        let _guard = TERMINAL_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let prev = std::env::var_os("HELM_TERMINAL");
+        std::env::set_var("HELM_TERMINAL", "/fake-terminal-for-cli-test");
+
+        let fixture = tempfile::tempdir().expect("fixture");
+        let notes = fixture.path().join("notes.txt");
+        std::fs::write(&notes, b"hello\n").expect("seed");
+
+        let err = run_terminal(&notes).expect_err("file must be refused");
+        let msg = err.to_string();
+        assert!(
+            msg.to_lowercase().contains("dir") || msg.to_lowercase().contains("not a directory"),
+            "run_terminal file refuse must be actionable, got: {msg}"
+        );
+
+        match prev {
+            Some(v) => std::env::set_var("HELM_TERMINAL", v),
+            None => std::env::remove_var("HELM_TERMINAL"),
+        }
     }
 }

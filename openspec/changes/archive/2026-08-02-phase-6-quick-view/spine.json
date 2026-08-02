@@ -1,0 +1,33 @@
+{
+  "change": "phase-6-quick-view",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "quick-view overlay toggle + live cursor sync",
+      "library": "helm-core workspace quick_view_session + sync_quick_view",
+      "runtimeOwner": "view.quick_toggle + cursor mutation hooks",
+      "writes": "quick_view_enabled + ViewerSession (in-memory)",
+      "reads": "active pane cursor path + VfsProvider read",
+      "uiConsumer": "helm-cli query quick-view",
+      "evidence": "cargo test -p helm-core -- quick_view; e2e-quick-view.sh"
+    },
+    {
+      "capability": "command-registry + keymap Ctrl+Q",
+      "library": "helm-core catalog view.quick_toggle + default.toml Ctrl+Q",
+      "runtimeOwner": "command registry / keymap resolve",
+      "writes": "N/A",
+      "reads": "catalog + keymap data",
+      "uiConsumer": "helm-cli commands / chord resolve",
+      "evidence": "cargo test -p helm-core -- keymap; view_quick_toggle"
+    },
+    {
+      "capability": "helm-cli quick-view product loop",
+      "library": "helm-cli exec view.quick_toggle + query quick-view",
+      "runtimeOwner": "helm-cli workspace REPL",
+      "writes": "N/A",
+      "reads": "quick-view ViewerSession window",
+      "uiConsumer": "helm-cli stdout",
+      "evidence": "cargo test -p helm-cli --test viewer -- quick; e2e-quick-view.sh"
+    }
+  ]
+}
