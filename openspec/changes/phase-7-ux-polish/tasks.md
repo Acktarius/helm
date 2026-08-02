@@ -34,9 +34,9 @@
 
 ## 7. Empty states
 
-- [ ] 7.1 Shared empty-state CSS pattern (icon + title + hint)
-- [ ] 7.2 `FilePanel`: empty vs still-loading vs failed via `WindowResult.complete`; empty-directory state; vitest for the three-way condition
-- [ ] 7.3 `main.tsx` / `JobPanel`: workspace load failure (styled, actionable), ErrorBoundary fallback, no-active-tab, empty job panel copy
+- [x] 7.1 Shared empty-state CSS pattern (icon + title + hint)
+- [x] 7.2 `FilePanel`: empty vs still-loading vs failed via `WindowResult.complete`; empty-directory state; vitest for the three-way condition
+- [x] 7.3 `main.tsx` / `JobPanel`: workspace load failure (styled, actionable), ErrorBoundary fallback, no-active-tab, empty job panel copy
 
 ## 8. First-run keymap intro
 

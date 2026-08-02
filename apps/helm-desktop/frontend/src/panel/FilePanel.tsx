@@ -21,6 +21,7 @@ import { createEffect, createSignal, For, on, onMount, Show } from "solid-js";
 import { query } from "../api";
 import { recordRoundtrip, registerPanel } from "../instrument";
 import type { QueryResult, Row, WindowResult } from "../generated/api";
+import { panelState } from "./panelState";
 import { needsRefetch, placeRows, scrollTopToRevealCursor, windowFor, type WindowRequest } from "./window";
 
 /** Row height in CSS pixels — must match the `--row-height` token. */
@@ -98,6 +99,30 @@ function EntryIcon(props: { row: Row }) {
           <path d="M8.6 1.8V5h3.2" />
         </>
       )}
+    </svg>
+  );
+}
+
+/**
+ * The empty-state icon for a directory whose enumeration is complete with
+ * zero entries — an open folder, following {@link EntryIcon}'s inline-SVG
+ * idiom (no icon library, no emoji). Reuses the directory glyph's own path
+ * so "this folder is empty" reads as the same folder shape a user already
+ * recognizes from the row list.
+ */
+function EmptyDirectoryIcon() {
+  return (
+    <svg
+      class="empty-state__icon"
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M2 5.2v6.2a1.1 1.1 0 0 0 1.1 1.1h9.8a1.1 1.1 0 0 0 1.1-1.1V6a1.1 1.1 0 0 0-1.1-1.1H8L6.6 3.5H3.1A1.1 1.1 0 0 0 2 4.6Z" />
     </svg>
   );
 }
@@ -187,45 +212,82 @@ export function FilePanel(props: FilePanelProps) {
   onMount(publish);
   const placed = () => placeRows(rows(), held()?.offset ?? 0, window_()?.cursor_index);
 
+  // The three-way (really five-way, once "loading" and "streaming" split
+  // apart) rendering decision lives in `panelState`, a pure function tested
+  // without a DOM — this component does nothing but switch on its result.
+  const state = () => panelState(failure(), window_());
+  const failureMessage = () => {
+    const s = state();
+    return s.kind === "failed" ? s.message : null;
+  };
+  // "loading" (including pre-first-response, when `window_()` is still
+  // null) and "streaming" (a landed, incomplete window with rows already on
+  // screen) both mean "more may still arrive" — the same wait from a user's
+  // seat, just with or without rows visible underneath.
+  const stillReading = () => {
+    const kind = state().kind;
+    return kind === "loading" || kind === "streaming";
+  };
+
   return (
     <div class="panel">
-      <Show when={failure()}>
+      <Show when={failureMessage()}>
         {(message) => <p class="panel__error">{message()}</p>}
       </Show>
+      {/* The scroller stays mounted in every state — `fetchWindow` reads its
+          `clientHeight` to size the first request, so it must exist before
+          any row has ever landed, not only once there is content to scroll. */}
       <div
         class="panel__scroller"
         ref={scroller}
         onScroll={() => void fetchWindow()}
         tabindex="0"
       >
-        {/* Full-height spacer: the scrollbar reflects the whole directory
-            while only a window of rows exists in the DOM. */}
-        <div class="panel__spacer" style={{ height: `${props.total * ROW_HEIGHT}px` }}>
-          <div
-            class="panel__rows"
-            style={{ transform: `translateY(${(held()?.offset ?? 0) * ROW_HEIGHT}px)` }}
-          >
-            <For each={placed()}>
-              {(entry) => (
-                <div
-                  class={`row ${roleClass(entry.row)}`}
-                  classList={{
-                    "row--selected": entry.row.selected,
-                    "row--cursor": entry.isCursor,
-                    "row--hidden": entry.row.is_hidden,
-                  }}
-                  style={{ height: `${ROW_HEIGHT}px` }}
-                >
-                  <EntryIcon row={entry.row} />
-                  <span class="row__name">{entry.row.name}</span>
-                  <span class="row__size">{formatSize(entry.row)}</span>
-                </div>
-              )}
-            </For>
+        <Show
+          when={state().kind === "empty"}
+          fallback={
+            /* Full-height spacer: the scrollbar reflects the whole directory
+               while only a window of rows exists in the DOM. */
+            <div class="panel__spacer" style={{ height: `${props.total * ROW_HEIGHT}px` }}>
+              <div
+                class="panel__rows"
+                style={{ transform: `translateY(${(held()?.offset ?? 0) * ROW_HEIGHT}px)` }}
+              >
+                <For each={placed()}>
+                  {(entry) => (
+                    <div
+                      class={`row ${roleClass(entry.row)}`}
+                      classList={{
+                        "row--selected": entry.row.selected,
+                        "row--cursor": entry.isCursor,
+                        "row--hidden": entry.row.is_hidden,
+                      }}
+                      style={{ height: `${ROW_HEIGHT}px` }}
+                    >
+                      <EntryIcon row={entry.row} />
+                      <span class="row__name">{entry.row.name}</span>
+                      <span class="row__size">{formatSize(entry.row)}</span>
+                    </div>
+                  )}
+                </For>
+              </div>
+            </div>
+          }
+        >
+          {/* Empty directory, enumeration complete: the shared empty-state
+              pattern (icon, one-line title, one-line hint) rather than a
+              bare zero-row listing — the panel's own long-standing comment
+              about a partial listing being indistinguishable from an empty
+              one is what this state resolves, now that it renders `complete`
+              instead of only reasoning about it in a comment. */}
+          <div class="empty-state">
+            <EmptyDirectoryIcon />
+            <p class="empty-state__title">This folder is empty</p>
+            <p class="empty-state__hint">Nothing here yet — new files will appear automatically.</p>
           </div>
-        </div>
+        </Show>
       </div>
-      <Show when={window_() && !window_()!.complete}>
+      <Show when={stillReading()}>
         {/* Still enumerating: said out loud, because a partial listing that
             looks final is how a user concludes a file is missing. */}
         <p class="panel__streaming">still reading…</p>

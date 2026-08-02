@@ -1,0 +1,51 @@
+{
+  "change": "phase-7-ux-polish",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "settings-store",
+      "library": "crates/helm-core/src/settings.rs",
+      "runtimeOwner": "helm-api command/query handlers (Query::Settings, Command::UpdateSettings)",
+      "writes": "settings.toml at platform data dir",
+      "reads": "settings.toml (load at session open)",
+      "uiConsumer": "helm-cli settings; helm-desktop frontend (theme, first-run flag)",
+      "evidence": "scripts/e2e-settings.sh (set \u2192 show \u2192 file on disk)"
+    },
+    {
+      "capability": "frontend-api settings transport",
+      "library": "crates/helm-api/src/lib.rs (Query::Settings, Command::UpdateSettings)",
+      "runtimeOwner": "helm-cli + helm-desktop bridge",
+      "writes": "settings.toml via settings-store",
+      "reads": "settings-store snapshot",
+      "uiConsumer": "helm-cli settings; frontend main.tsx + intro dismissal",
+      "evidence": "insta API snapshots; scripts/e2e-settings.sh"
+    },
+    {
+      "capability": "desktop-theming",
+      "library": "apps/helm-desktop/frontend/src/styles/tokens.css + main.tsx",
+      "runtimeOwner": "helm-desktop frontend boot (pre-mount settings query)",
+      "writes": "data-theme attribute on <html>",
+      "reads": "Query::Settings; Command::UpdateSettings; ui.theme_cycle",
+      "uiConsumer": "the desktop window itself (three themes, motion budget)",
+      "evidence": "release-binary screenshots (dark/light/night-helm); HELM_UI_AUTORUN acceptance run"
+    },
+    {
+      "capability": "first-run-intro",
+      "library": "apps/helm-desktop/frontend/src (intro overlay component)",
+      "runtimeOwner": "helm-desktop frontend startup",
+      "writes": "ui.first_run_seen via Command::UpdateSettings",
+      "reads": "Query::Commands (live bindings); Query::Settings",
+      "uiConsumer": "the desktop window (first-run overlay)",
+      "evidence": "release-binary screenshots (intro shown \u2192 dismissed \u2192 flag persisted)"
+    },
+    {
+      "capability": "file-panel + desktop-shell empty states",
+      "library": "apps/helm-desktop/frontend/src/panel/FilePanel.tsx, main.tsx, queue/JobPanel.tsx, styles/base.css",
+      "runtimeOwner": "helm-desktop frontend render path",
+      "writes": "N/A (presentation only)",
+      "reads": "WindowResult.complete; workspace query failure; queue store",
+      "uiConsumer": "the desktop window (empty/loading/failed states)",
+      "evidence": "frontend vitest (three-way empty condition); screenshots"
+    }
+  ]
+}

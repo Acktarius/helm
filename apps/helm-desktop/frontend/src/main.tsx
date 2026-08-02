@@ -35,6 +35,51 @@ import type { PaneSnapshot, QueryResult, WorkspaceSnapshot } from "./generated/a
 import "./styles/tokens.css";
 import "./styles/base.css";
 
+/**
+ * Warning-triangle icon shared by the two shell-level failure states
+ * (workspace load failure, the ErrorBoundary fallback) — inline SVG
+ * following `FilePanel`'s `EntryIcon` idiom (no icon library, no emoji).
+ */
+function WarningIcon() {
+  return (
+    <svg
+      class="empty-state__icon"
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.1"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M8 1.8 14.8 13.4a1 1 0 0 1-.86 1.5H2.06a1 1 0 0 1-.86-1.5L8 1.8Z" />
+      <path d="M8 6.2v3.4" />
+      <path d="M8 12h.01" />
+    </svg>
+  );
+}
+
+/**
+ * "No tab" icon for a pane whose active tab cannot be resolved — a single
+ * empty tab outline, same inline-SVG idiom as the rest of the shell's icons.
+ */
+function NoTabIcon() {
+  return (
+    <svg
+      class="empty-state__icon"
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.1"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M1.5 5.5h4l1 1.5h8v6.5a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1Z" />
+    </svg>
+  );
+}
+
 /** Ask core for the pane/tab structure. Bounded by tab count, never by directory size. */
 async function loadWorkspace(): Promise<WorkspaceSnapshot> {
   const result: QueryResult = await query("Workspace");
@@ -111,7 +156,16 @@ function Pane(props: {
       <header class="pane__path" title={activeTab()?.path ?? ""}>
         {activeTab()?.path ?? "—"}
       </header>
-      <Show when={activeTab()} fallback={<div class="pane__body">no active tab</div>}>
+      <Show
+        when={activeTab()}
+        fallback={
+          <div class="pane__body empty-state">
+            <NoTabIcon />
+            <p class="empty-state__title">No tab selected</p>
+            <p class="empty-state__hint">Open or select a tab to browse a folder here.</p>
+          </div>
+        }
+      >
         {(tab) => (
           <FilePanel tab={tab().tab} total={tab().total} revision={props.revisionOf(tab().tab)} />
         )}
@@ -186,10 +240,17 @@ function App() {
         // re-query the active tab window instead of remounting both panes via
         // a full Workspace reload (that was the Up/Down flicker).
         if (isCursorOrSelectionOnly(outcome.id)) {
-          const ws = workspace();
-          if (ws) {
-            const pane = ws.active_side === "left" ? ws.left : ws.right;
-            setStale(pane.active_tab, (n) => n + 1);
+          // `workspace()` throws while the resource sits in a terminal error
+          // state (Solid's Suspense-oriented contract, same as the `.error`
+          // gate above) — checked first because this handler runs as
+          // `void onKeyDown(event)`, so an uncaught throw here would surface
+          // as an unhandled promise rejection, not an ErrorBoundary catch.
+          if (workspace.error == null) {
+            const ws = workspace();
+            if (ws) {
+              const pane = ws.active_side === "left" ? ws.left : ws.right;
+              setStale(pane.active_tab, (n) => n + 1);
+            }
           }
         } else {
           // Path, tabs, file ops, pane switch: snapshot must catch up.
@@ -245,6 +306,11 @@ function App() {
         scroller: panelUnderTest,
         renderedRows: renderedRowCount,
         total: () => {
+          // These two callbacks outlive the initial load — the acceptance
+          // run keeps polling through whatever the workspace resource does
+          // later, including a failure — so `workspace()`'s throw-while-
+          // errored contract has to be guarded here too, same as `onKeyDown`.
+          if (workspace.error != null) return 0;
           const ws = workspace();
           if (!ws) return 0;
           const pane = ws.active_side === "left" ? ws.left : ws.right;
@@ -253,6 +319,7 @@ function App() {
         eventsReceived: eventCount,
         roundtrips: roundtripSamples,
         timeOneQuery: async (offset: number) => {
+          if (workspace.error != null) return 0;
           const ws = workspace();
           if (!ws) return 0;
           const pane = ws.active_side === "left" ? ws.left : ws.right;
@@ -288,21 +355,47 @@ function App() {
 
   return (
     <div class="app">
+      {/* `workspace.error` is read first, and separately from `workspace()`:
+          the resource accessor throws its stored error when read reactively
+          (Solid's Suspense-oriented contract), so calling it inside `Show`'s
+          `when` before checking `.error` would route a failed initial query
+          straight to the top-level ErrorBoundary — a raw, unstyled crash
+          screen with no retry — instead of this actionable state. */}
       <Show
-        when={workspace()}
-        fallback={<div class="pane__body">opening…</div>}
+        when={workspace.error}
+        fallback={
+          <Show when={workspace()} fallback={<div class="pane__body">opening…</div>}>
+            {(ws) => (
+              <div class="panes">
+                <For each={[ws().left, ws().right]}>
+                  {(pane) => (
+                    <Pane
+                      pane={pane}
+                      active={pane.side === ws().active_side}
+                      revisionOf={(tab) => revisions[tab] ?? 0}
+                    />
+                  )}
+                </For>
+              </div>
+            )}
+          </Show>
+        }
       >
-        {(ws) => (
-          <div class="panes">
-            <For each={[ws().left, ws().right]}>
-              {(pane) => (
-                <Pane
-                  pane={pane}
-                  active={pane.side === ws().active_side}
-                  revisionOf={(tab) => revisions[tab] ?? 0}
-                />
-              )}
-            </For>
+        {(err) => (
+          <div class="pane__body empty-state empty-state--danger" role="alert">
+            <WarningIcon />
+            <p class="empty-state__title">Workspace failed to load</p>
+            <p class="empty-state__hint">
+              {err() instanceof Error ? (err() as Error).message : String(err())}
+            </p>
+            <button
+              type="button"
+              class="empty-state__action"
+              disabled={workspace.loading}
+              onClick={() => void refetch()}
+            >
+              {workspace.loading ? "Retrying…" : "Retry"}
+            </button>
           </div>
         )}
       </Show>
@@ -382,9 +475,16 @@ void loadAndApplyTheme().then(() => {
     () => (
       <ErrorBoundary
         fallback={(err: unknown) => (
-          <pre class="error">
-            {err instanceof Error ? `${err.name}: ${err.message}` : String(err)}
-          </pre>
+          // Outside `App`, so this has no access to app state and must stay
+          // self-contained — the shared empty-state pattern plus the raw
+          // error text, styled instead of a bare `<pre>` dump.
+          <div class="empty-state empty-state--danger" role="alert">
+            <WarningIcon />
+            <p class="empty-state__title">Helm hit an unexpected error</p>
+            <p class="empty-state__hint">
+              {err instanceof Error ? `${err.name}: ${err.message}` : String(err)}
+            </p>
+          </div>
         )}
       >
         <App />
