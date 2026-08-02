@@ -19,7 +19,7 @@
 
 ## 4. Theme command
 
-- [ ] 4.1 Register `ui.theme_cycle` in the command registry (no default binding), cycling system → dark → light → night-helm through `UpdateSettings`; registry snapshot updated
+- [x] 4.1 Register `ui.theme_cycle` in the command registry (no default binding), cycling system → dark → light → night-helm through `UpdateSettings`; registry snapshot updated
 
 ## 5. Desktop theming
 

@@ -35,6 +35,9 @@
 //! viewer session) and `view.quick_toggle` (quick-view overlay) and
 //! `file.edit` (external editor via platform launcher) and
 //! `shell.open_terminal` (external terminal via platform launcher).
+//! Phase 7 adds `ui.theme_cycle` (persisted-theme cycling through
+//! [`Workspace::update_settings`], the same path `Command::UpdateSettings`
+//! dispatches to).
 //!
 //! # Deliberately left unwired (fail closed)
 //! - `panel.drive_menu` — Alt+F1/F2 chord placeholder. Drive selection's
@@ -46,8 +49,9 @@
 //! - `palette.open` — the command palette itself is a frontend concern.
 //!
 //! 30 + 8 file + 1 queue-control + 5 locations + 4 connections + 4 find +
-//! 5 view + 1 file.edit + 1 shell.open_terminal wired + 3 explicitly deferred
-//! (`drive_menu`, `history_list`, `palette.open`) accounts for the catalog.
+//! 5 view + 1 file.edit + 1 shell.open_terminal + 1 ui.theme_cycle wired +
+//! 3 explicitly deferred (`drive_menu`, `history_list`, `palette.open`)
+//! accounts for the catalog.
 //!
 //! # `view.sort`'s direction (Task 5.10 follow-up)
 //! [`crate::SortArgs::direction`] is `Option`-al: an explicit direction is
@@ -439,6 +443,9 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
     registry.attach_handler::<NoArgs, _>(CommandId::new("view.quick_toggle"), |ws, NoArgs| {
         ws.toggle_quick_view()
     })?;
+    registry.attach_handler::<NoArgs, _>(CommandId::new("ui.theme_cycle"), |ws, NoArgs| {
+        ws.cycle_theme()
+    })?;
 
     Ok(())
 }
@@ -568,6 +575,44 @@ impl Workspace {
         engine
             .resume_recovered_job(job)
             .map_err(crate::dispatch::from_ops)
+    }
+
+    /// The validate-apply-save core of [`helm_api::Command::UpdateSettings`],
+    /// shared so `ui.theme_cycle` writes through the SAME path rather than
+    /// duplicating it: the store refusal ([`CoreError::SettingsIo`] when none
+    /// is configured, via [`crate::dispatch::settings_store`]), the load,
+    /// theme validation, and the atomic save are all this one function. The
+    /// update is all-or-nothing — every named field is validated before
+    /// anything is saved, so a refused update leaves the stored settings
+    /// untouched.
+    pub(crate) fn update_settings(
+        &self,
+        theme: Option<String>,
+        first_run_seen: Option<bool>,
+    ) -> Result<()> {
+        let store = crate::dispatch::settings_store(self)?;
+        let mut settings = store.load().map_err(CoreError::from)?;
+        if let Some(theme) = theme {
+            settings.ui.theme = crate::ThemeChoice::parse(&theme).map_err(CoreError::from)?;
+        }
+        if let Some(first_run_seen) = first_run_seen {
+            settings.ui.first_run_seen = first_run_seen;
+        }
+        store.save(&settings).map_err(CoreError::from)
+    }
+
+    /// `ui.theme_cycle`: advance the persisted theme one step (system → dark
+    /// → light → night-helm → system, [`crate::ThemeChoice::next`]) and save
+    /// it through [`Self::update_settings`]. A workspace with no settings
+    /// store fails closed with [`CoreError::SettingsIo`], exactly as
+    /// [`helm_api::Command::UpdateSettings`] does.
+    pub(crate) fn cycle_theme(&self) -> Result<()> {
+        let current = crate::dispatch::settings_store(self)?
+            .load()
+            .map_err(CoreError::from)?
+            .ui
+            .theme;
+        self.update_settings(Some(current.next().as_str().to_owned()), None)
     }
 }
 

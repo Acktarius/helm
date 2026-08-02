@@ -78,6 +78,8 @@ pub enum Category {
     Selection,
     /// The command palette itself.
     Palette,
+    /// Shell-level presentation settings (`ui.*` — e.g. theme cycling).
+    Ui,
 }
 
 /// One command's complete, static metadata: id, title, category, argument

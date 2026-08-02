@@ -105,6 +105,17 @@ impl ThemeChoice {
             }),
         }
     }
+
+    /// The next theme in `ui.theme_cycle`'s cycle: system → dark → light →
+    /// night-helm → system.
+    pub fn next(self) -> Self {
+        match self {
+            Self::System => Self::Dark,
+            Self::Dark => Self::Light,
+            Self::Light => Self::NightHelm,
+            Self::NightHelm => Self::System,
+        }
+    }
 }
 
 /// `[ui]` section: presentation and first-run state.
@@ -484,6 +495,18 @@ mod tests {
             .save(&Settings::default())
             .expect("save over stale tmp");
         assert_eq!(store.load().expect("load"), Settings::default());
+    }
+
+    /// `ui.theme_cycle`'s selection rule (phase-7 task 4.1): system → dark →
+    /// light → night-helm → system. Every transition is asserted on the exact
+    /// value only the correct step produces, so a reordered or skipping cycle
+    /// fails here.
+    #[test]
+    fn theme_choice_next_walks_the_full_cycle_and_wraps() {
+        assert_eq!(ThemeChoice::System.next(), ThemeChoice::Dark);
+        assert_eq!(ThemeChoice::Dark.next(), ThemeChoice::Light);
+        assert_eq!(ThemeChoice::Light.next(), ThemeChoice::NightHelm);
+        assert_eq!(ThemeChoice::NightHelm.next(), ThemeChoice::System);
     }
 
     #[test]

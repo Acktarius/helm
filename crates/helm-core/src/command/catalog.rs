@@ -508,6 +508,15 @@ pub fn phase2a_commands() -> Vec<CommandMeta> {
             Category::File,
             None,
         ),
+        // --- UI settings (Phase 7) ---------------------------------------
+        // No default binding: whether the cycle gets a chord is deferred to
+        // the config-UI change, when a picker exists to advertise it.
+        CommandMeta::new::<NoArgs>(
+            CommandId::new("ui.theme_cycle"),
+            "Cycle Theme",
+            Category::Ui,
+            None,
+        ),
     ]
 }
 
@@ -1135,5 +1144,25 @@ mod tests {
             "fuzzy must find view.quick_toggle for its title {:?}",
             meta.title
         );
+    }
+
+    /// Phase 7 task 4.1: `ui.theme_cycle` catalog entry — NoArgs, `Ui`
+    /// category, and deliberately NO default binding (whether it gets one is
+    /// deferred to the config-UI change). Dispatch behavior is asserted in
+    /// `crate::dispatch`'s settings tests.
+    #[test]
+    fn ui_theme_cycle_is_enumerable_with_no_args_and_no_default_binding() {
+        let registry = build_registry();
+        let meta = registry
+            .enumerate()
+            .into_iter()
+            .find(|m| m.id.as_str() == "ui.theme_cycle")
+            .expect("ui.theme_cycle must be registered");
+        assert_eq!(meta.title, "Cycle Theme");
+        assert_eq!(meta.category, Category::Ui);
+        assert_eq!(meta.default_binding, None);
+        let no_args_schema =
+            schemars::gen::SchemaGenerator::default().into_root_schema_for::<NoArgs>();
+        assert_eq!(meta.args_schema, no_args_schema);
     }
 }

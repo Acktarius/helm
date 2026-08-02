@@ -128,6 +128,7 @@ fn to_api_category(category: CoreCategory) -> ApiCategory {
         CoreCategory::Selection => ApiCategory::Selection,
         CoreCategory::Palette => ApiCategory::Palette,
         CoreCategory::File => ApiCategory::File,
+        CoreCategory::Ui => ApiCategory::Ui,
     }
 }
 
@@ -261,19 +262,14 @@ fn handle_command_core(
         // same pattern as the connections store). The update is
         // all-or-nothing: every named field is validated before anything is
         // saved, so a refused update leaves the stored settings untouched.
+        // The validate-apply-save logic itself lives in
+        // [`Workspace::update_settings`] — `ui.theme_cycle`'s registry
+        // handler writes through that same path rather than duplicating it.
         Command::UpdateSettings {
             theme,
             first_run_seen,
         } => {
-            let store = settings_store(workspace)?;
-            let mut settings = store.load().map_err(CoreError::from)?;
-            if let Some(theme) = theme {
-                settings.ui.theme = crate::ThemeChoice::parse(&theme).map_err(CoreError::from)?;
-            }
-            if let Some(first_run_seen) = first_run_seen {
-                settings.ui.first_run_seen = first_run_seen;
-            }
-            store.save(&settings).map_err(CoreError::from)?;
+            workspace.update_settings(theme, first_run_seen)?;
             Ok(None)
         }
     }
@@ -283,7 +279,12 @@ fn handle_command_core(
 ///
 /// [`CoreError::SettingsIo`] when the workspace holds none — the same "no
 /// store configured" refusal the connections store surfaces.
-fn settings_store(workspace: &Workspace) -> Result<&crate::SettingsStore> {
+///
+/// `pub(crate)`: [`crate::workspace::commands::Workspace::update_settings`]
+/// and `cycle_theme` reuse this helper so the registry path refuses a
+/// store-less workspace exactly the way the wire commands do — one error
+/// message, one refusal, two doors (the same arrangement as [`from_ops`]).
+pub(crate) fn settings_store(workspace: &Workspace) -> Result<&crate::SettingsStore> {
     workspace
         .settings_store()
         .ok_or_else(|| CoreError::SettingsIo("no settings store configured".into()))
@@ -1898,5 +1899,102 @@ mod dispatch_tests {
         )
         .expect_err("UpdateSettings with no store must error");
         assert_eq!(err.kind, ApiErrorKind::SettingsIo);
+    }
+
+    /// phase-7 task 4.1: dispatching the registered `ui.theme_cycle` command
+    /// advances the persisted theme one step (system → dark → light →
+    /// night-helm → system) through the same update path
+    /// `Command::UpdateSettings` uses. Each transition starts from its own
+    /// fixture value and asserts the exact next value, so a cycle that
+    /// skipped or reordered a step lands on a value the assertion rejects.
+    /// `first_run_seen` is set in every fixture so a cycle that clobbered
+    /// sibling fields fails too.
+    #[test]
+    fn theme_cycle_execute_walks_each_step_of_the_cycle() {
+        for (current, expected_next) in [
+            ("system", helm_api::ThemeChoice::Dark),
+            ("dark", helm_api::ThemeChoice::Light),
+            ("light", helm_api::ThemeChoice::NightHelm),
+            ("night-helm", helm_api::ThemeChoice::System),
+        ] {
+            let vfs = FakeVfs::builder().dir("/a").build();
+            let mut ws = workspace(vfs, "/a", "/a");
+            let registry = build_registry().expect("registry must build");
+            let keymap = test_keymap();
+            let (_dir, store) = temp_settings_store(&format!(
+                "version = 1\n[ui]\ntheme = \"{current}\"\nfirst_run_seen = true\n"
+            ));
+            ws.set_settings_store(store);
+
+            handle_command(
+                &mut ws,
+                &registry,
+                Command::Execute {
+                    id: "ui.theme_cycle".into(),
+                    args: serde_json::Value::Null,
+                },
+            )
+            .unwrap_or_else(|err| panic!("theme cycle from `{current}` must succeed: {err:?}"));
+
+            // `Query::Settings` reads the store file back, so this asserts
+            // the persisted value, not in-memory state.
+            let result = handle_query(Some(&ws), &registry, &keymap, Query::Settings)
+                .expect("Settings query must succeed");
+            assert_eq!(
+                result,
+                QueryResult::Settings(settings_snapshot(expected_next, true)),
+                "cycling from `{current}` must advance exactly one step and leave first_run_seen alone"
+            );
+        }
+    }
+
+    /// With no settings store configured, `ui.theme_cycle` fails closed with
+    /// the same typed `SettingsIo` refusal `Command::UpdateSettings` surfaces.
+    #[test]
+    fn theme_cycle_without_a_configured_store_is_a_typed_error() {
+        let vfs = FakeVfs::builder().dir("/a").build();
+        let mut ws = workspace(vfs, "/a", "/a");
+        let registry = build_registry().expect("registry must build");
+
+        let err = handle_command(
+            &mut ws,
+            &registry,
+            Command::Execute {
+                id: "ui.theme_cycle".into(),
+                args: serde_json::Value::Null,
+            },
+        )
+        .expect_err("theme cycle with no store must error");
+        assert_eq!(err.kind, ApiErrorKind::SettingsIo);
+    }
+
+    /// Unbound by default, `ui.theme_cycle` still shows up in
+    /// `Query::Commands` — with an empty bindings list.
+    #[test]
+    fn theme_cycle_is_listed_in_commands_query_with_no_bindings() {
+        let vfs = FakeVfs::builder().dir("/a").build();
+        let ws = workspace(vfs, "/a", "/a");
+        let registry = build_registry().expect("registry must build");
+        let keymap = test_keymap();
+
+        let result = handle_query(
+            Some(&ws),
+            &registry,
+            &keymap,
+            Query::Commands { query: None },
+        )
+        .expect("Commands query must succeed");
+        let QueryResult::Commands(infos) = result else {
+            panic!("expected QueryResult::Commands, got {result:?}");
+        };
+        let info = infos
+            .iter()
+            .find(|c| c.id == "ui.theme_cycle")
+            .expect("ui.theme_cycle must be listed in Query::Commands");
+        assert!(
+            info.bindings.is_empty(),
+            "ui.theme_cycle ships without a default binding, got {:?}",
+            info.bindings
+        );
     }
 }

@@ -1,5 +1,6 @@
 ---
 source: crates/helm-api/src/lib.rs
+assertion_line: 2127
 expression: rendered
 ---
 {
@@ -439,6 +440,13 @@ expression: rendered
           "type": "string",
           "enum": [
             "File"
+          ]
+        },
+        {
+          "description": "Shell-level presentation settings (`ui.*`).",
+          "type": "string",
+          "enum": [
+            "Ui"
           ]
         }
       ]

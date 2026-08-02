@@ -196,6 +196,8 @@ pub enum Category {
     Palette,
     /// File operations that go through the operation queue.
     File,
+    /// Shell-level presentation settings (`ui.*`).
+    Ui,
 }
 
 /// Imperative frontend commands (fire-and-forget or await).
