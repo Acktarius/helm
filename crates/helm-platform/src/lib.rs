@@ -45,8 +45,8 @@
 //!
 //! Production injects [`discovery::MdnsDiscoveryProbe`]; tests / CI inject
 //! [`discovery::FakeDiscovery`] (JSON fixture). Discover lists candidates only
-//! — it does not register Locations (`locations.discover` / `helm-cli discover`
-//! wire this in a later change).
+//! — it does not register Locations (callers: `locations.discover` /
+//! `helm-cli discover`).
 
 use thiserror::Error;
 

@@ -45,6 +45,6 @@ manager UI, continuous browse event stream, desktop drive-menu chrome.
 
 ## Decision record
 
-See [ADR-0039](../../docs/adr/0039-mdns-discovery-probe.md) — platform owns
-`DiscoveryProbe`; discover candidates ≠ Locations; `mdns-sd =0.19.1`; FakeDiscovery
-for CI.
+This change is recorded as ADR-0039
+(`docs/adr/0039-mdns-discovery-probe.md`) — platform owns `DiscoveryProbe`;
+discover candidates ≠ Locations; `mdns-sd =0.19.1`; FakeDiscovery for CI.
