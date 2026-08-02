@@ -71,7 +71,8 @@ use helm_core::ListingSession;
 use helm_core::{
     build_registry, candidate_from_service, default_keymap, handle_command, handle_query,
     locations_from_snapshot, to_api_event, AutoReconnectOptions, ConnectionKind, ConnectionStore,
-    DiscoveredKind, Keymap, LocationKind, Registry, SavedConnection, Workspace,
+    DiscoveredKind, HexWindow, ImageFormat, ImageInfo, Keymap, LocationKind, Registry,
+    ResolvedMode, SavedConnection, TextWindow, Workspace,
 };
 use helm_platform::credentials::{
     sftp_account, CredentialStore, FakeCredentialStore, SFTP_SERVICE,
@@ -304,6 +305,19 @@ pub enum CliSortKey {
     Ext,
     Size,
     Mtime,
+}
+
+/// Viewer mode accepted by `helm-cli view --mode`.
+///
+/// Mirrors [`helm_core::ViewerMode`] / wire `ViewModeArg` lowercase strings
+/// without pulling clap into helm-core.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum)]
+pub enum CliViewMode {
+    Text,
+    Hex,
+    Image,
+    #[default]
+    Auto,
 }
 
 impl From<CliSortKey> for ApiSortKey {
@@ -566,6 +580,22 @@ pub enum Commands {
         #[arg(long, default_value_t = 0)]
         offset: u64,
         /// Maximum number of hit rows to print.
+        #[arg(long, default_value_t = 50)]
+        len: u32,
+    },
+    /// Open a file in the internal viewer and print a bounded window
+    /// (text lines, hex dump rows, or image metadata).
+    #[command(visible_alias = "viewer")]
+    View {
+        /// OS path of the file to view.
+        path: PathBuf,
+        /// Display mode (`auto` sniffs image / hex / text).
+        #[arg(long, value_enum, default_value_t = CliViewMode::Auto)]
+        mode: CliViewMode,
+        /// Window offset (text line index or hex row index).
+        #[arg(long, default_value_t = 0)]
+        offset: u64,
+        /// Maximum number of text lines or hex rows to print.
         #[arg(long, default_value_t = 50)]
         len: u32,
     },
@@ -1014,6 +1044,16 @@ pub fn run_main() -> Result<(), CliError> {
             len,
         } => {
             let out = run_find(&root, &name, content, offset, len)?;
+            print!("{out}");
+            Ok(())
+        }
+        Commands::View {
+            path,
+            mode,
+            offset,
+            len,
+        } => {
+            let out = run_view(&path, mode, offset, len)?;
             print!("{out}");
             Ok(())
         }
@@ -1888,6 +1928,114 @@ pub fn run_find(
     Ok(format_window(&window))
 }
 
+/// Open `path` in the internal viewer and format a bounded window.
+///
+/// Opens a [`Workspace`] on the file's parent directory (listings need a
+/// directory root), dispatches `view.open` with the file's absolute VPath,
+/// then queries text / hex / image meta according to the resolved mode.
+pub fn run_view(
+    path: &Path,
+    mode: CliViewMode,
+    offset: u64,
+    len: u32,
+) -> Result<String, CliError> {
+    let file_vpath = canonicalize_to_vpath(path)?;
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let (mut ws, ctx, _tab_id) = open_workspace_at(parent)?;
+    let mut args = serde_json::json!({ "path": file_vpath.display() });
+    match mode {
+        CliViewMode::Auto => {}
+        CliViewMode::Text => args["mode"] = serde_json::Value::String("text".into()),
+        CliViewMode::Hex => args["mode"] = serde_json::Value::String("hex".into()),
+        CliViewMode::Image => args["mode"] = serde_json::Value::String("image".into()),
+    }
+    handle_command(
+        &mut ws,
+        &ctx.registry,
+        Command::Execute {
+            id: "view.open".into(),
+            args,
+        },
+    )
+    .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
+    format_active_view(&mut ws, offset, len)
+}
+
+/// Format the active viewer session's window (text / hex / image meta).
+fn format_active_view(ws: &mut Workspace, offset: u64, len: u32) -> Result<String, CliError> {
+    let mode = ws
+        .viewer_session()
+        .ok_or_else(|| {
+            CliError::Msg(
+                "query view: no active viewer session (open one with exec view.open / helm-cli view)"
+                    .into(),
+            )
+        })?
+        .mode();
+    match mode {
+        ResolvedMode::Text => {
+            let window = ws
+                .query_view_text_window(offset, len)
+                .map_err(|e| CliError::Msg(e.to_string()))?;
+            Ok(format_text_window(&window))
+        }
+        ResolvedMode::Hex => {
+            let window = ws
+                .query_view_hex_window(offset, len)
+                .map_err(|e| CliError::Msg(e.to_string()))?;
+            Ok(format_hex_window(&window))
+        }
+        ResolvedMode::Image => {
+            let info = ws
+                .query_view_image_info()
+                .map_err(|e| CliError::Msg(e.to_string()))?
+                .ok_or_else(|| CliError::Msg("view: no image metadata for this file".into()))?;
+            Ok(format_image_info(&info))
+        }
+    }
+}
+
+fn format_text_window(window: &TextWindow) -> String {
+    let mut out = String::new();
+    for line in &window.lines {
+        // 1-based line numbers for greppable e2e / human output.
+        out.push_str(&format!("L{:04}: {}\n", line.line_index + 1, line.text));
+    }
+    out
+}
+
+fn format_hex_window(window: &HexWindow) -> String {
+    let mut out = String::new();
+    for row in &window.rows {
+        out.push_str(&format!(
+            "{:08x}  {}  |{}|\n",
+            row.offset, row.hex, row.ascii
+        ));
+    }
+    out
+}
+
+fn format_image_info(info: &ImageInfo) -> String {
+    format!(
+        "format={} width={} height={}\n",
+        image_format_name(info.format),
+        info.width,
+        info.height
+    )
+}
+
+fn image_format_name(format: ImageFormat) -> &'static str {
+    match format {
+        ImageFormat::Png => "png",
+        ImageFormat::Jpeg => "jpeg",
+        ImageFormat::Gif => "gif",
+        ImageFormat::Webp => "webp",
+    }
+}
+
 /// Poll the active [`helm_core::FindSession`] until complete, or
 /// [`SESSION_COMPLETE_TIMEOUT`]. No-op when no session is attached.
 ///
@@ -2074,6 +2222,9 @@ enum Directive {
     /// `query find`: print active find-session hits (full VPath per line), or
     /// fail when no session is attached.
     QueryFind,
+    /// `query view`: print the active viewer window (text / hex / image meta)
+    /// at the current `view.goto` offset, or fail when no session is attached.
+    QueryView,
 }
 
 fn parse_pane(text: &str) -> Result<PaneSide, CliError> {
@@ -2145,6 +2296,14 @@ fn parse_directive(line: &str) -> Result<Directive, CliError> {
                     }
                     Ok(Directive::QueryFind)
                 }
+                "view" => {
+                    if !it.next().unwrap_or("").trim().is_empty() {
+                        return Err(CliError::Msg(
+                            "query view takes no pane (got trailing tokens)".into(),
+                        ));
+                    }
+                    Ok(Directive::QueryView)
+                }
                 "window" | "selection" | "cursor" | "path" | "listing-status" => {
                     let pane = parse_pane(it.next().unwrap_or("").trim())?;
                     Ok(match sub {
@@ -2157,7 +2316,7 @@ fn parse_directive(line: &str) -> Result<Directive, CliError> {
                     })
                 }
                 other => Err(CliError::Msg(format!(
-                    "unknown query `{other}` (expected `window`, `selection`, `cursor`, `path`, `listing-status`, `locations`, or `find`)"
+                    "unknown query `{other}` (expected `window`, `selection`, `cursor`, `path`, `listing-status`, `locations`, `find`, or `view`)"
                 ))),
             }
         }
@@ -2398,6 +2557,8 @@ fn print_location(loc: &helm_core::Location) {
 ///   Location from [`Workspace::list_locations`] (not the discarding
 ///   `locations.list` command handler).
 /// - `query find` — one full VPath per line from the active find session
+/// - `query view` — text / hex / image meta from the active viewer session
+///   (uses the offset last set by `exec view.goto`, default 0; window length 50)
 ///   (`Workspace::query_find_window`); errors when no session is active.
 ///   After `exec find.start`, the session waits for find completion before
 ///   the next directive (same budget as listing wait).
@@ -2582,6 +2743,11 @@ pub fn run_workspace(
                     return Err(CliError::Msg(format!("find failed: {detail}")));
                 }
                 print!("{}", format_window(&window));
+            }
+            Directive::QueryView => {
+                let offset = ws.viewer_offset();
+                let out = format_active_view(&mut ws, offset, 50)?;
+                print!("{out}");
             }
         }
     }

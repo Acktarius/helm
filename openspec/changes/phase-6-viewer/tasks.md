@@ -19,11 +19,11 @@
 
 ## 3. helm-cli product loop
 
-- [ ] 3.1 Add `helm-cli view` (alias `viewer` OK) + workspace `exec view.*` /
+- [x] 3.1 Add `helm-cli view` (alias `viewer` OK) + workspace `exec view.*` /
       `query view` as needed
-- [ ] 3.2 Add `scripts/e2e-viewer.sh` (text + hex + image meta + large-file
+- [x] 3.2 Add `scripts/e2e-viewer.sh` (text + hex + image meta + large-file
       bound)
-- [ ] 3.3 Wire `spine.json` + `e2e.json`; product-loop acceptance green
+- [x] 3.3 Wire `spine.json` + `e2e.json`; product-loop acceptance green
       `forge e2e run`
 
 ## 4. Docs, ADR, MVP-PLAN
