@@ -42,3 +42,4 @@ Canonical index of ADRs for this project. See [decisions.md](../decisions.md) fo
 | 0036 | SFTP reconnect is provider-transparent offset resume | Accepted | 2026-08-01 |
 | 0037 | SFTP passwords via OS keychain; host keys TOFU with accept-new | Accepted | 2026-08-01 |
 | 0038 | MVP NAS browsing via assisted OS mounts (no in-app SMB) | Accepted | 2026-08-01 |
+| 0039 | mDNS discovery probe in platform; candidates are not Locations | Accepted | 2026-08-01 |

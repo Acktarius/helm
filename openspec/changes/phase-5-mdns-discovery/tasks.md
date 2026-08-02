@@ -24,7 +24,7 @@
 
 ## 4. Docs, ADR, MVP-PLAN
 
-- [ ] 4.1 Document discover + fixture path in `docs/running-helm.md`; update
+- [x] 4.1 Document discover + fixture path in `docs/running-helm.md`; update
       `docs/MVP-PLAN.md` Discovery row; note `mdns-sd` in tech-stack if required
-- [ ] 4.2 Draft ADR (platform DiscoveryProbe + mdns-sd; candidates ≠ Locations)
-- [ ] 4.3 Product-loop acceptance: green `forge e2e run` for this change
+- [x] 4.2 Draft ADR (platform DiscoveryProbe + mdns-sd; candidates ≠ Locations)
+- [x] 4.3 Product-loop acceptance: green `forge e2e run` for this change

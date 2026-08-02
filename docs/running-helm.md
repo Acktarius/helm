@@ -86,6 +86,7 @@ These open a directory, do one thing, print, and exit.
 | `helm-cli filter <PATH> <PATTERN>` | Filter and print |
 | `helm-cli watch [PATH] [--take N]` | Print live `ListingUpdated` events as the directory changes |
 | `helm-cli drives` | Enumerate mount roots (`--kind`, `--require-network`, optional `--drives-fixture`) |
+| `helm-cli discover` | Browse LAN DNS-SD for SMB/SFTP (`--discovery-fixture`, optional `--drives-fixture`, `--timeout-ms`) |
 | `helm-cli keymap resolve '<CHORD>'` | Print the command a key chord is bound to |
 | `helm-cli commands list [--query <q>]` | List every command with its bindings |
 | `helm-cli bench [--check]` | Run the performance budget suite |
@@ -345,6 +346,59 @@ session. For SMB/NFS MVP, the OS owns the mount; Helm only opens it.
 
 Status: **shipped** (Tier 1 Locations + ADR-0038 assisted-mount decision + CLI
 verify + docs). In-app SmbProvider deferred.
+
+### LAN discovery (Phase 5 — mDNS/DNS-SD)
+
+Helm browses the LAN for `_smb._tcp` and `_sftp-ssh._tcp` advertisements and
+lists **connect/mount candidates** — not auto-registered Locations (ADR-0039).
+
+**Fixture / CI (no multicast):**
+
+```bash
+helm-cli discover --discovery-fixture path/to/discovery.json --timeout-ms 1
+```
+
+Fixture JSON shape (`FakeDiscovery`):
+
+```json
+{
+  "services": [
+    {
+      "instance_name": "office-nas",
+      "service_type": "_smb._tcp.local.",
+      "host": "nas.lan.local.",
+      "port": 445
+    },
+    {
+      "instance_name": "dev-box",
+      "service_type": "_sftp-ssh._tcp.local.",
+      "host": "dev.lan.local.",
+      "port": 22
+    }
+  ]
+}
+```
+
+**Live LAN:** omit `--discovery-fixture` — uses native `MdnsDiscoveryProbe`
+(`mdns-sd` via `helm-platform`). Default browse timeout is 2000 ms
+(`--timeout-ms`).
+
+**What to do with results:**
+
+- **SFTP discoveries** — feed `locations.connect` (host/port from the printed
+  line; credentials via env / keychain as in § SFTP below).
+- **SMB discoveries** — OS-mount hints only (ADR-0038): mount the share with
+  the OS, then open the resulting `LocationKind::Network` Location. Optional
+  `--drives-fixture` (same JSON as `workspace --drives-fixture`) lets discover
+  correlate an SMB advertisement with an already-mounted network Location id
+  when host/port match.
+
+Discover alone does **not** register Locations — `query locations` before and
+after discover must be unchanged. Product loop:
+`openspec/changes/phase-5-mdns-discovery/scripts/e2e-mdns-discovery.sh`.
+
+Status: **shipped** (platform probe + FakeDiscovery + CLI fixture path + native
+browse).
 
 ### SFTP remotes (Phase 5 Tier 2 browse + transfer + reconnect + credentials)
 

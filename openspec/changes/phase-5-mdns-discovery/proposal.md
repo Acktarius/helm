@@ -42,3 +42,9 @@ manager UI, continuous browse event stream, desktop drive-menu chrome.
 - **Downstream:** frontends remain thin — consume discover list when UI exists;
   P2 done via `helm-cli`.
 - **Deps:** pure-Rust `mdns-sd` only behind the native probe; tests use FakeDiscovery.
+
+## Decision record
+
+See [ADR-0039](../../docs/adr/0039-mdns-discovery-probe.md) — platform owns
+`DiscoveryProbe`; discover candidates ≠ Locations; `mdns-sd =0.19.1`; FakeDiscovery
+for CI.
