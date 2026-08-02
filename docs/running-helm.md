@@ -568,7 +568,7 @@ query view
 exec view.close
 ```
 
-Product loop: `openspec/changes/phase-6-viewer/scripts/e2e-viewer.sh`
+Product loop: `openspec/changes/archive/2026-08-02-phase-6-viewer/scripts/e2e-viewer.sh`
 (`forge e2e run`). Large-file memory bound is proven in core FakeVfs tests;
 the CLI e2e asserts a bounded first window on a moderately large real file.
 

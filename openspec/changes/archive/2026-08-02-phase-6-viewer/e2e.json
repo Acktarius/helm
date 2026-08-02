@@ -10,7 +10,7 @@
     },
     {
       "name": "cli-viewer-loop",
-      "cmd": "bash openspec/changes/phase-6-viewer/scripts/e2e-viewer.sh",
+      "cmd": "bash openspec/changes/archive/2026-08-02-phase-6-viewer/scripts/e2e-viewer.sh",
       "expect": "VIEWER_E2E_OK",
       "timeoutMs": 600000
     }

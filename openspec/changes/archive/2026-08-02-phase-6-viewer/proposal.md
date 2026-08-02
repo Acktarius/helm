@@ -45,3 +45,10 @@ decode pipeline, syntect themes, F4 external editor, desktop/TUI viewer chrome.
   via `helm-cli`.
 - **Deps:** prefer hand-rolled encoding/hex/image-header/syntax helpers; any
   new crate requires tech-stack + ADR note.
+
+## Decision record
+
+This change is recorded as ADR-0042
+(`docs/adr/0042-streaming-internal-viewer.md`) — streaming ViewerSession over
+sequential ReadHandle; sparse index + re-open/skip (no VFS seek); text/hex/
+image-meta; F3 + helm-cli view product loop.

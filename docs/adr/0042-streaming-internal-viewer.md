@@ -3,8 +3,8 @@
 - **Status**: Accepted
 - **Date**: 2026-08-02
 - **Area**: helm-core / helm-cli / Phase 6 internal viewer
-- **Related**: openspec/changes/phase-6-viewer/, ADR-0002, ADR-0005, ADR-0041,
-  MVP-PLAN Phase 6 slice 6b
+- **Related**: openspec/changes/archive/2026-08-02-phase-6-viewer/, ADR-0002,
+  ADR-0005, ADR-0041, MVP-PLAN Phase 6 slice 6b
 
 ## Context
 
@@ -76,7 +76,7 @@ be overloaded.
 
 ## References
 
-- Change: `openspec/changes/phase-6-viewer/`
-- Spec: `openspec/changes/phase-6-viewer/specs/internal-viewer/spec.md`
-- Product loop: `openspec/changes/phase-6-viewer/scripts/e2e-viewer.sh`
+- Change: `openspec/changes/archive/2026-08-02-phase-6-viewer/`
+- Spec: `openspec/specs/internal-viewer/spec.md`
+- Product loop: `openspec/changes/archive/2026-08-02-phase-6-viewer/scripts/e2e-viewer.sh`
 - Docs: `docs/running-helm.md` § Internal viewer

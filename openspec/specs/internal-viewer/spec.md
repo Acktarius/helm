@@ -1,5 +1,9 @@
-## ADDED Requirements
+# internal-viewer Specification
 
+## Purpose
+Streaming F3 internal viewer (text/hex/image-meta) over VFS ReadHandle.
+
+## Requirements
 ### Requirement: Viewer opens any readable VFS path without full-file load
 The system SHALL provide a ViewerSession that opens a caller-supplied file
 `VPath` via `VfsProvider::metadata` and `VfsProvider::read`. All product-path
@@ -68,10 +72,11 @@ larger files MUST be metadata-only on the product path.
   require loading the entire image into a preview buffer
 
 ### Requirement: Best-effort syntax spans on text windows
-For a documented set of common extensions, text window queries MAY include
-best-effort syntax highlight spans (start/end/kind) derived from simple
-keyword or regex rules applied to the current window only. Missing or unknown
-extensions MUST still return plain text rows without error.
+The system SHALL provide best-effort syntax highlight spans (start/end/kind)
+for a documented set of common extensions, derived from simple keyword or
+regex rules applied to the current text window only. Missing or unknown
+extensions MUST still return plain text rows without error; spans MAY be
+omitted for those files.
 
 #### Scenario: Known extension may include spans
 - **WHEN** a `.rs` (or other supported) file window is queried
