@@ -204,6 +204,10 @@ pub struct Workspace {
     /// Optional saved-connections TOML store (`connections.*`). `None` means
     /// no persistence — list is empty; save/delete refuse with a typed error.
     connection_store: Option<ConnectionStore>,
+    /// Optional user-settings TOML store (`Query::Settings` /
+    /// `Command::UpdateSettings`). `None` means no persistence — both
+    /// refuse with a typed error, mirroring [`Self::connection_store`].
+    settings_store: Option<crate::SettingsStore>,
     /// Active recursive find session (`find.*`), if any.
     find_session: Option<FindSession>,
     /// Cursor index into find results for `find.jump` when index is omitted.
@@ -342,6 +346,7 @@ impl Workspace {
             credentials: Arc::new(helm_platform::credentials::OsKeychain),
             discovery: Arc::new(helm_platform::discovery::MdnsDiscoveryProbe::new()),
             connection_store: None,
+            settings_store: None,
             find_session: None,
             find_cursor: 0,
             viewer_session: None,
@@ -361,6 +366,21 @@ impl Workspace {
         store: Arc<dyn helm_platform::credentials::CredentialStore>,
     ) {
         self.credentials = store;
+    }
+
+    /// Inject the user-settings store (`Query::Settings` /
+    /// `Command::UpdateSettings`) — the same injection pattern
+    /// [`Self::set_connection_store`] uses: production wires the platform
+    /// data dir's `settings.toml` (task 2.2), tests any temp path.
+    ///
+    /// [`Self::set_connection_store`]: crate::Workspace::set_connection_store
+    pub fn set_settings_store(&mut self, store: crate::SettingsStore) {
+        self.settings_store = Some(store);
+    }
+
+    /// The workspace's settings store, if one was injected.
+    pub fn settings_store(&self) -> Option<&crate::SettingsStore> {
+        self.settings_store.as_ref()
     }
 
     /// Borrow the workspace credential store.

@@ -271,6 +271,26 @@ pub enum Command {
         #[serde(default)]
         apply_to_all: bool,
     },
+
+    // --------------------------------------------------------- settings ---
+    /// Update user settings. Every field is optional: a field present in the
+    /// command is written, a field absent is left untouched — so a future
+    /// setting is a new optional field here, not a new snapshot-guarded
+    /// variant (frontend-api spec, "typed settings query and update
+    /// command").
+    ///
+    /// `theme` is a plain `String`, deliberately NOT [`ThemeChoice`]: an
+    /// invalid value must survive deserialization so core can refuse it with
+    /// a typed [`ApiError`] ([`ApiErrorKind::SettingsUnknownTheme`]) while
+    /// leaving the stored settings untouched — a serde-typed field would
+    /// fail at the transport with no typed error at all. Accepted values are
+    /// exactly [`ThemeChoice`]'s: `system | dark | light | night-helm`.
+    UpdateSettings {
+        #[serde(default)]
+        theme: Option<String>,
+        #[serde(default)]
+        first_run_seen: Option<bool>,
+    },
 }
 
 /// Synchronous-feeling reads with bounded payloads.
@@ -339,6 +359,14 @@ pub enum Query {
     /// hundred thousand entries must not be able to answer with a hundred
     /// thousand errors.
     JobErrors { job: JobId, offset: u64, len: u32 },
+    /// The current user settings (`ui.theme`, `ui.first_run_seen`) — see
+    /// [`SettingsSnapshot`]. Bounded by the settings schema size (ADR-0002),
+    /// never by anything on disk.
+    ///
+    /// Requires a live workspace, like `Query::Jobs`: the settings store
+    /// handle hangs off the workspace the way the operation engine does, so
+    /// with no workspace there is no store to ask.
+    Settings,
 }
 
 /// The answer to a [`Query`] — one variant per `Query` case, so a transport
@@ -368,6 +396,8 @@ pub enum QueryResult {
     /// caller that could not learn the id would have to guess which of the
     /// queue's jobs was its own.
     JobQueued(JobId),
+    /// Answers [`Query::Settings`].
+    Settings(SettingsSnapshot),
 }
 
 /// The outcome of resolving a chord sequence against a keymap — the wire
@@ -860,6 +890,47 @@ pub struct JobErrorWindow {
     pub total: u64,
 }
 
+// -------------------------------------------------------------- settings ---
+
+/// Theme selection carried by [`UiSettingsSnapshot`].
+///
+/// Wire-level mirror of `helm_core::ThemeChoice` — see [`SortKey`]'s doc
+/// comment for why this is a distinct type rather than a shared one.
+/// Serialized with the settings file's own spelling (`system`, `dark`,
+/// `light`, `night-helm`), so the wire and a hand-edited `settings.toml`
+/// agree on the vocabulary.
+///
+/// [`Command::UpdateSettings`] deliberately carries the theme as a plain
+/// `String` instead — see that variant's doc comment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum ThemeChoice {
+    /// Follow the OS light/dark preference.
+    System,
+    /// Always dark.
+    Dark,
+    /// Always light.
+    Light,
+    /// Helm's signature near-black theme.
+    NightHelm,
+}
+
+/// The `[ui]` settings section, on the wire — part of [`SettingsSnapshot`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct UiSettingsSnapshot {
+    pub theme: ThemeChoice,
+    /// Set once the first-run keymap intro has been dismissed.
+    pub first_run_seen: bool,
+}
+
+/// The current user settings — answers [`Query::Settings`]. Bounded by the
+/// settings schema size (two fields today), never by anything on disk
+/// (ADR-0002).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SettingsSnapshot {
+    pub ui: UiSettingsSnapshot,
+}
+
 /// Machine-readable classification of an [`ApiError`].
 ///
 /// Maps 1:1 onto `helm_core::CoreError`'s variants (see that crate's
@@ -946,6 +1017,16 @@ pub enum ApiErrorKind {
     MultiRenameNoUndo,
     /// `file.multi_rename.undo` while the apply job has not completed cleanly.
     MultiRenameApplyIncomplete,
+    /// Settings TOML could not be parsed for the settings schema.
+    SettingsSyntax,
+    /// The settings file declares a schema version this build doesn't support.
+    SettingsUnsupportedVersion,
+    /// `Command::UpdateSettings` (or the settings file) named a theme outside
+    /// `system | dark | light | night-helm`.
+    SettingsUnknownTheme,
+    /// Reading or writing the settings file failed, or no settings store is
+    /// configured on the workspace.
+    SettingsIo,
 }
 
 /// A serde- and schema-derived error every core failure converts into
@@ -995,6 +1076,7 @@ pub struct PublicApiSurface {
     pub query_result_job: QueryResult,
     pub query_result_job_errors: QueryResult,
     pub query_result_job_queued: QueryResult,
+    pub query_result_settings: QueryResult,
     pub event: Event,
     pub event_job: Event,
     pub job_submission: JobSubmission,
@@ -1643,6 +1725,12 @@ mod tests {
                 total: 1,
             }),
             query_result_job_queued: QueryResult::JobQueued(JobId::new(5)),
+            query_result_settings: QueryResult::Settings(SettingsSnapshot {
+                ui: UiSettingsSnapshot {
+                    theme: ThemeChoice::NightHelm,
+                    first_run_seen: true,
+                },
+            }),
             job_submission: JobSubmission::Copy {
                 sources: vec![VPathRepr::from("/a.txt")],
                 destination: VPathRepr::from("/dst"),
@@ -1966,6 +2054,67 @@ mod tests {
         let round_tripped: JobSubmission =
             serde_json::from_value(value).expect("CreateFile should deserialize");
         assert_eq!(round_tripped, submission);
+    }
+
+    /// `Command::UpdateSettings` carries only optional fields: an omitted
+    /// field deserializes as `None` (left untouched by core), a present one
+    /// round-trips — the frontend-api spec's "one update command with
+    /// optional fields" requirement.
+    #[test]
+    fn update_settings_command_fields_are_all_optional() {
+        let empty: Command = serde_json::from_str(r#"{"UpdateSettings":{}}"#)
+            .expect("UpdateSettings with no fields must deserialize");
+        assert_eq!(
+            empty,
+            Command::UpdateSettings {
+                theme: None,
+                first_run_seen: None,
+            }
+        );
+
+        let partial = Command::UpdateSettings {
+            theme: None,
+            first_run_seen: Some(true),
+        };
+        let value = serde_json::to_value(&partial).expect("serialize");
+        assert_eq!(
+            value.pointer("/UpdateSettings/first_run_seen"),
+            Some(&json!(true))
+        );
+        let round_tripped: Command = serde_json::from_value(value).expect("deserialize");
+        assert_eq!(round_tripped, partial);
+    }
+
+    #[test]
+    fn query_settings_serializes_as_unit_variant() {
+        assert_eq!(
+            serde_json::to_value(Query::Settings).expect("serialize"),
+            json!("Settings")
+        );
+    }
+
+    /// `QueryResult::Settings` answers `Query::Settings` with the current
+    /// snapshot; the theme serializes with the settings file's own spelling
+    /// (`night-helm`, kebab-case) so wire and hand-edited TOML agree.
+    #[test]
+    fn settings_query_result_round_trips_theme_and_first_run() {
+        let result = QueryResult::Settings(SettingsSnapshot {
+            ui: UiSettingsSnapshot {
+                theme: ThemeChoice::NightHelm,
+                first_run_seen: true,
+            },
+        });
+        let value = serde_json::to_value(&result).expect("serialize");
+        assert_eq!(
+            value.pointer("/Settings/ui/theme"),
+            Some(&json!("night-helm"))
+        );
+        assert_eq!(
+            value.pointer("/Settings/ui/first_run_seen"),
+            Some(&json!(true))
+        );
+        let round_tripped: QueryResult = serde_json::from_value(value).expect("deserialize");
+        assert_eq!(round_tripped, result);
     }
 
     #[test]

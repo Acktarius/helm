@@ -1,6 +1,5 @@
 ---
 source: crates/helm-api/src/lib.rs
-assertion_line: 1976
 expression: rendered
 ---
 {
@@ -23,6 +22,7 @@ expression: rendered
     "query_result_job_errors",
     "query_result_job_queued",
     "query_result_jobs",
+    "query_result_settings",
     "query_result_window",
     "query_result_workspace",
     "row",
@@ -69,6 +69,9 @@ expression: rendered
       "$ref": "#/definitions/QueryResult"
     },
     "query_result_jobs": {
+      "$ref": "#/definitions/QueryResult"
+    },
+    "query_result_settings": {
       "$ref": "#/definitions/QueryResult"
     },
     "query_result_window": {
@@ -383,6 +386,34 @@ expression: rendered
           "type": "string",
           "enum": [
             "MultiRenameApplyIncomplete"
+          ]
+        },
+        {
+          "description": "Settings TOML could not be parsed for the settings schema.",
+          "type": "string",
+          "enum": [
+            "SettingsSyntax"
+          ]
+        },
+        {
+          "description": "The settings file declares a schema version this build doesn't support.",
+          "type": "string",
+          "enum": [
+            "SettingsUnsupportedVersion"
+          ]
+        },
+        {
+          "description": "`Command::UpdateSettings` (or the settings file) named a theme outside `system | dark | light | night-helm`.",
+          "type": "string",
+          "enum": [
+            "SettingsUnknownTheme"
+          ]
+        },
+        {
+          "description": "Reading or writing the settings file failed, or no settings store is configured on the workspace.",
+          "type": "string",
+          "enum": [
+            "SettingsIo"
           ]
         }
       ]
@@ -699,6 +730,35 @@ expression: rendered
                   "type": "integer",
                   "format": "uint64",
                   "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Update user settings. Every field is optional: a field present in the command is written, a field absent is left untouched — so a future setting is a new optional field here, not a new snapshot-guarded variant (frontend-api spec, \"typed settings query and update command\").\n\n`theme` is a plain `String`, deliberately NOT [`ThemeChoice`]: an invalid value must survive deserialization so core can refuse it with a typed [`ApiError`] ([`ApiErrorKind::SettingsUnknownTheme`]) while leaving the stored settings untouched — a serde-typed field would fail at the transport with no typed error at all. Accepted values are exactly [`ThemeChoice`]'s: `system | dark | light | night-helm`.",
+          "type": "object",
+          "required": [
+            "UpdateSettings"
+          ],
+          "properties": {
+            "UpdateSettings": {
+              "type": "object",
+              "properties": {
+                "first_run_seen": {
+                  "default": null,
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "theme": {
+                  "default": null,
+                  "type": [
+                    "string",
+                    "null"
+                  ]
                 }
               }
             }
@@ -1514,6 +1574,13 @@ expression: rendered
             }
           },
           "additionalProperties": false
+        },
+        {
+          "description": "The current user settings (`ui.theme`, `ui.first_run_seen`) — see [`SettingsSnapshot`]. Bounded by the settings schema size (ADR-0002), never by anything on disk.\n\nRequires a live workspace, like `Query::Jobs`: the settings store handle hangs off the workspace the way the operation engine does, so with no workspace there is no store to ask.",
+          "type": "string",
+          "enum": [
+            "Settings"
+          ]
         }
       ]
     },
@@ -1654,6 +1721,19 @@ expression: rendered
             }
           },
           "additionalProperties": false
+        },
+        {
+          "description": "Answers [`Query::Settings`].",
+          "type": "object",
+          "required": [
+            "Settings"
+          ],
+          "properties": {
+            "Settings": {
+              "$ref": "#/definitions/SettingsSnapshot"
+            }
+          },
+          "additionalProperties": false
         }
       ]
     },
@@ -1700,6 +1780,18 @@ expression: rendered
           "type": "integer",
           "format": "uint64",
           "minimum": 0.0
+        }
+      }
+    },
+    "SettingsSnapshot": {
+      "description": "The current user settings — answers [`Query::Settings`]. Bounded by the settings schema size (two fields today), never by anything on disk (ADR-0002).",
+      "type": "object",
+      "required": [
+        "ui"
+      ],
+      "properties": {
+        "ui": {
+          "$ref": "#/definitions/UiSettingsSnapshot"
         }
       }
     },
@@ -1775,6 +1867,56 @@ expression: rendered
           "type": "integer",
           "format": "uint64",
           "minimum": 0.0
+        }
+      }
+    },
+    "ThemeChoice": {
+      "description": "Theme selection carried by [`UiSettingsSnapshot`].\n\nWire-level mirror of `helm_core::ThemeChoice` — see [`SortKey`]'s doc comment for why this is a distinct type rather than a shared one. Serialized with the settings file's own spelling (`system`, `dark`, `light`, `night-helm`), so the wire and a hand-edited `settings.toml` agree on the vocabulary.\n\n[`Command::UpdateSettings`] deliberately carries the theme as a plain `String` instead — see that variant's doc comment.",
+      "oneOf": [
+        {
+          "description": "Follow the OS light/dark preference.",
+          "type": "string",
+          "enum": [
+            "system"
+          ]
+        },
+        {
+          "description": "Always dark.",
+          "type": "string",
+          "enum": [
+            "dark"
+          ]
+        },
+        {
+          "description": "Always light.",
+          "type": "string",
+          "enum": [
+            "light"
+          ]
+        },
+        {
+          "description": "Helm's signature near-black theme.",
+          "type": "string",
+          "enum": [
+            "night-helm"
+          ]
+        }
+      ]
+    },
+    "UiSettingsSnapshot": {
+      "description": "The `[ui]` settings section, on the wire — part of [`SettingsSnapshot`].",
+      "type": "object",
+      "required": [
+        "first_run_seen",
+        "theme"
+      ],
+      "properties": {
+        "first_run_seen": {
+          "description": "Set once the first-run keymap intro has been dismissed.",
+          "type": "boolean"
+        },
+        "theme": {
+          "$ref": "#/definitions/ThemeChoice"
         }
       }
     },

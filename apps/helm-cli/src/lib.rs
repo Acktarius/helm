@@ -269,6 +269,10 @@ pub struct WorkspaceConnectionsOptions {
     /// Override connections TOML path (`--connections-store`). When `None`,
     /// workspace opens [`ConnectionStore::open_default`] (`data_dir()/connections.toml`).
     pub connections_store: Option<PathBuf>,
+    /// Override settings TOML path (`--settings-store`). When `None`,
+    /// workspace opens [`helm_core::SettingsStore::open_default`]
+    /// (`data_dir()/settings.toml`).
+    pub settings_store: Option<PathBuf>,
     /// Skip auto-reconnect on workspace open (`--no-auto-reconnect`).
     pub no_auto_reconnect: bool,
     /// Use in-memory [`FakeCredentialStore`] (fixture / CI; no OS keychain).
@@ -752,6 +756,9 @@ pub enum Commands {
         /// Connections TOML path (default: `data_dir()/connections.toml`).
         #[arg(long, value_name = "PATH")]
         connections_store: Option<PathBuf>,
+        /// Settings TOML path (default: `data_dir()/settings.toml`).
+        #[arg(long, value_name = "PATH")]
+        settings_store: Option<PathBuf>,
         /// Skip auto-reconnect of saved connections on workspace open.
         #[arg(long, default_value_t = false)]
         no_auto_reconnect: bool,
@@ -1158,6 +1165,7 @@ pub fn run_main() -> Result<(), CliError> {
             sftp_store_password,
             sftp_known_hosts,
             connections_store,
+            settings_store,
             no_auto_reconnect,
             fake_credentials,
         } => {
@@ -1175,6 +1183,7 @@ pub fn run_main() -> Result<(), CliError> {
             };
             let connections = WorkspaceConnectionsOptions {
                 connections_store,
+                settings_store,
                 no_auto_reconnect,
                 fake_credentials,
             };
@@ -3118,11 +3127,14 @@ pub fn run_workspace(
     Ok(())
 }
 
-/// Attach connections store / fake credentials and optionally auto-reconnect.
+/// Attach connections store / settings store / fake credentials and
+/// optionally auto-reconnect.
 ///
-/// Always attaches a store: `--connections-store PATH` when set, otherwise
-/// [`ConnectionStore::open_default`] (missing file → empty list). `--no-auto-reconnect`
-/// still skips [`Workspace::run_auto_reconnect`].
+/// Always attaches both stores: `--connections-store PATH` /
+/// `--settings-store PATH` when set, otherwise [`ConnectionStore::open_default`]
+/// (missing file → empty list) / [`helm_core::SettingsStore::open_default`]
+/// (missing file → defaults). `--no-auto-reconnect` still skips
+/// [`Workspace::run_auto_reconnect`].
 fn apply_workspace_connections(
     ws: &mut Workspace,
     sftp: &SftpConnectDefaults,
@@ -3136,6 +3148,9 @@ fn apply_workspace_connections(
 
     let store = connection_store_from_flag(connections.connections_store.clone())?;
     ws.set_connection_store(store);
+    ws.set_settings_store(settings_store_from_flag(
+        connections.settings_store.clone(),
+    )?);
     if !connections.no_auto_reconnect {
         let report = ws.run_auto_reconnect(&auto_reconnect_opts_from_sftp(sftp));
         for (nickname, err) in &report.failures {
@@ -3179,6 +3194,15 @@ fn connection_store_from_flag(store: Option<PathBuf>) -> Result<ConnectionStore,
     match store {
         Some(path) => Ok(ConnectionStore::at(path)),
         None => ConnectionStore::open_default().map_err(CliError::from),
+    }
+}
+
+fn settings_store_from_flag(store: Option<PathBuf>) -> Result<helm_core::SettingsStore, CliError> {
+    match store {
+        Some(path) => Ok(helm_core::SettingsStore::at(path)),
+        None => helm_core::SettingsStore::open_default()
+            .map_err(helm_core::CoreError::from)
+            .map_err(CliError::from),
     }
 }
 
@@ -5395,6 +5419,7 @@ mod tests {
             &empty_sftp_defaults(),
             &WorkspaceConnectionsOptions {
                 connections_store: None,
+                settings_store: None,
                 no_auto_reconnect: true,
                 fake_credentials: false,
             },
@@ -5422,6 +5447,7 @@ mod tests {
             &empty_sftp_defaults(),
             &WorkspaceConnectionsOptions {
                 connections_store: Some(custom.clone()),
+                settings_store: None,
                 no_auto_reconnect: true,
                 fake_credentials: false,
             },
@@ -5430,6 +5456,132 @@ mod tests {
 
         let store = ws.connection_store().expect("store attached");
         assert_eq!(store.path(), custom.as_path());
+    }
+
+    /// When `--settings-store` is omitted, the session attaches
+    /// `data_dir()/settings.toml` so settings commands work on the default
+    /// product path (missing file → defaults). Path comparison only — the
+    /// test never reads or writes the real data dir.
+    #[test]
+    fn apply_workspace_connections_without_settings_path_attaches_default_store() {
+        let fixture = tempfile::tempdir().expect("fixture");
+        std::fs::write(fixture.path().join("a.txt"), b"a").expect("seed");
+        let (mut ws, _) = open_workspace_pair(fixture.path()).expect("workspace");
+        assert!(
+            ws.settings_store().is_none(),
+            "fresh workspace must start without a settings store"
+        );
+
+        apply_workspace_connections(
+            &mut ws,
+            &empty_sftp_defaults(),
+            &WorkspaceConnectionsOptions {
+                connections_store: None,
+                settings_store: None,
+                no_auto_reconnect: true,
+                fake_credentials: false,
+            },
+        )
+        .expect("apply");
+
+        let store = ws
+            .settings_store()
+            .expect("default settings store must be attached when flag is omitted");
+        let expected = helm_core::settings_default_path().expect("data_dir");
+        assert_eq!(store.path(), expected.as_path());
+    }
+
+    /// Explicit `--settings-store PATH` must win over the default data_dir path.
+    #[test]
+    fn apply_workspace_connections_settings_flag_path_wins_over_default() {
+        let fixture = tempfile::tempdir().expect("fixture");
+        std::fs::write(fixture.path().join("a.txt"), b"a").expect("seed");
+        let store_dir = tempfile::tempdir().expect("store");
+        let custom = store_dir.path().join("custom-settings.toml");
+
+        let (mut ws, _) = open_workspace_pair(fixture.path()).expect("workspace");
+        apply_workspace_connections(
+            &mut ws,
+            &empty_sftp_defaults(),
+            &WorkspaceConnectionsOptions {
+                connections_store: None,
+                settings_store: Some(custom.clone()),
+                no_auto_reconnect: true,
+                fake_credentials: false,
+            },
+        )
+        .expect("apply");
+
+        let store = ws.settings_store().expect("settings store attached");
+        assert_eq!(store.path(), custom.as_path());
+    }
+
+    /// phase-7-ux-polish task 2.2: the exec session's production setup
+    /// ([`run_workspace`] → [`apply_workspace_connections`]) attaches a
+    /// settings store at the injected path, so `Query::Settings` /
+    /// `Command::UpdateSettings` work through the CLI's session — and the
+    /// update's domain side effect lands in the injected TOML, never the
+    /// real data dir.
+    #[test]
+    fn workspace_session_settings_round_trip_through_dispatch() {
+        let fixture = tempfile::tempdir().expect("fixture");
+        std::fs::write(fixture.path().join("a.txt"), b"a").expect("seed");
+        let store_dir = tempfile::tempdir().expect("store dir");
+        let settings_path = store_dir.path().join("settings.toml");
+
+        let (mut ws, ctx) = open_workspace_pair(fixture.path()).expect("workspace");
+        apply_workspace_connections(
+            &mut ws,
+            &empty_sftp_defaults(),
+            &WorkspaceConnectionsOptions {
+                connections_store: Some(store_dir.path().join("connections.toml")),
+                settings_store: Some(settings_path.clone()),
+                no_auto_reconnect: true,
+                fake_credentials: false,
+            },
+        )
+        .expect("apply");
+
+        let snapshot = handle_query(Some(&ws), &ctx.registry, &ctx.keymap, Query::Settings)
+            .expect("settings query must succeed once the session wires the store");
+        match snapshot {
+            QueryResult::Settings(settings) => {
+                assert_eq!(settings.ui.theme, helm_api::ThemeChoice::System);
+                assert!(!settings.ui.first_run_seen);
+            }
+            other => panic!("expected a settings snapshot, got {other:?}"),
+        }
+
+        handle_command(
+            &mut ws,
+            &ctx.registry,
+            Command::UpdateSettings {
+                theme: Some("dark".to_owned()),
+                first_run_seen: Some(true),
+            },
+        )
+        .expect("settings update must succeed");
+
+        // The domain side effect: the update landed in the injected file.
+        let body = std::fs::read_to_string(&settings_path).expect("settings file written");
+        assert!(
+            body.contains("theme = \"dark\""),
+            "settings.toml must carry the updated theme, got: {body}"
+        );
+        assert!(
+            body.contains("first_run_seen = true"),
+            "settings.toml must carry the updated flag, got: {body}"
+        );
+
+        let snapshot =
+            handle_query(Some(&ws), &ctx.registry, &ctx.keymap, Query::Settings).expect("re-query");
+        match snapshot {
+            QueryResult::Settings(settings) => {
+                assert_eq!(settings.ui.theme, helm_api::ThemeChoice::Dark);
+                assert!(settings.ui.first_run_seen);
+            }
+            other => panic!("expected a settings snapshot, got {other:?}"),
+        }
     }
 
     /// Env mutations are process-global; serialize tests that touch them.

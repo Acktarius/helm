@@ -18,6 +18,7 @@
 //! | ------ | ---- |
 //! | [`state`] | the one `Workspace`, queue attach, and the lock around it |
 //! | [`queue_dir`] | durable queue path policy (`HELM_QUEUE_DIR` / platform default) |
+//! | [`settings_file`] | settings file path policy (`HELM_SETTINGS_FILE` / platform default) |
 //! | [`bridge`] | the only place the renderer meets `helm-api` — forwards, never decides |
 //! | [`events`] | forwarding core's invalidation events to the webview |
 //! | [`webkit`] | the Linux blank-window workaround R9 found |
@@ -29,6 +30,7 @@ mod error;
 mod events;
 pub mod queue_dir;
 mod queue_loop;
+pub mod settings_file;
 mod state;
 mod webkit;
 

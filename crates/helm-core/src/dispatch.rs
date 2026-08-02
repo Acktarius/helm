@@ -256,7 +256,37 @@ fn handle_command_core(
                 .map_err(from_ops)?;
             Ok(None)
         }
+
+        // Settings ride on the store handle injected into the workspace (the
+        // same pattern as the connections store). The update is
+        // all-or-nothing: every named field is validated before anything is
+        // saved, so a refused update leaves the stored settings untouched.
+        Command::UpdateSettings {
+            theme,
+            first_run_seen,
+        } => {
+            let store = settings_store(workspace)?;
+            let mut settings = store.load().map_err(CoreError::from)?;
+            if let Some(theme) = theme {
+                settings.ui.theme = crate::ThemeChoice::parse(&theme).map_err(CoreError::from)?;
+            }
+            if let Some(first_run_seen) = first_run_seen {
+                settings.ui.first_run_seen = first_run_seen;
+            }
+            store.save(&settings).map_err(CoreError::from)?;
+            Ok(None)
+        }
     }
+}
+
+/// The settings store a settings command or query is answered from.
+///
+/// [`CoreError::SettingsIo`] when the workspace holds none — the same "no
+/// store configured" refusal the connections store surfaces.
+fn settings_store(workspace: &Workspace) -> Result<&crate::SettingsStore> {
+    workspace
+        .settings_store()
+        .ok_or_else(|| CoreError::SettingsIo("no settings store configured".into()))
 }
 
 /// The queue a job command or query is answered from.
@@ -380,6 +410,34 @@ fn handle_query_core(
         Query::ResolveChord { sequence } => Ok(QueryResult::ChordResolution(
             resolve_chord_sequence(keymap, &sequence)?,
         )),
+        Query::Settings => {
+            let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
+            let settings = settings_store(workspace)?.load().map_err(CoreError::from)?;
+            Ok(QueryResult::Settings(to_api_settings_snapshot(&settings)))
+        }
+    }
+}
+
+/// Map core's [`crate::Settings`] onto the wire's
+/// [`helm_api::SettingsSnapshot`] — the answer to `Query::Settings`.
+fn to_api_settings_snapshot(settings: &crate::Settings) -> helm_api::SettingsSnapshot {
+    helm_api::SettingsSnapshot {
+        ui: helm_api::UiSettingsSnapshot {
+            theme: to_api_theme(settings.ui.theme),
+            first_run_seen: settings.ui.first_run_seen,
+        },
+    }
+}
+
+/// Map core's [`crate::ThemeChoice`] onto the wire's
+/// [`helm_api::ThemeChoice`] — see [`to_core_sort_key`] for why the wire
+/// mirrors the engine's enum instead of sharing it.
+fn to_api_theme(theme: crate::ThemeChoice) -> helm_api::ThemeChoice {
+    match theme {
+        crate::ThemeChoice::System => helm_api::ThemeChoice::System,
+        crate::ThemeChoice::Dark => helm_api::ThemeChoice::Dark,
+        crate::ThemeChoice::Light => helm_api::ThemeChoice::Light,
+        crate::ThemeChoice::NightHelm => helm_api::ThemeChoice::NightHelm,
     }
 }
 
@@ -1672,5 +1730,173 @@ mod dispatch_tests {
             vec!["keep.txt"],
             "row names specifically — data a dropped event never carried in the first place"
         );
+    }
+
+    // --------------------------------------------------------- settings ---
+
+    fn temp_settings_store(body: &str) -> (tempfile::TempDir, crate::SettingsStore) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("settings.toml");
+        std::fs::write(&path, body).expect("write settings fixture");
+        (dir, crate::SettingsStore::at(path))
+    }
+
+    fn settings_snapshot(
+        theme: helm_api::ThemeChoice,
+        first_run_seen: bool,
+    ) -> helm_api::SettingsSnapshot {
+        helm_api::SettingsSnapshot {
+            ui: helm_api::UiSettingsSnapshot {
+                theme,
+                first_run_seen,
+            },
+        }
+    }
+
+    /// `Query::Settings` answers with the store's CURRENT contents. The
+    /// fixture's values differ from every default (`dark`, not `system`;
+    /// `true`, not `false`), so a handler that returned defaults instead of
+    /// reading the store would fail here.
+    #[test]
+    fn settings_query_returns_the_stores_current_values() {
+        let vfs = FakeVfs::builder().dir("/a").build();
+        let mut ws = workspace(vfs, "/a", "/a");
+        let registry = build_registry().expect("registry must build");
+        let keymap = test_keymap();
+        let (_dir, store) =
+            temp_settings_store("version = 1\n[ui]\ntheme = \"dark\"\nfirst_run_seen = true\n");
+        ws.set_settings_store(store);
+
+        let result = handle_query(Some(&ws), &registry, &keymap, Query::Settings)
+            .expect("Settings query must succeed");
+        assert_eq!(
+            result,
+            QueryResult::Settings(settings_snapshot(helm_api::ThemeChoice::Dark, true)),
+            "the query must reflect the stored file, not defaults"
+        );
+    }
+
+    /// frontend-api spec scenario: a partial update writes only the named
+    /// field; a field absent from the command is left untouched. The fixture
+    /// starts at NON-default values on both fields so an implementation that
+    /// wrote defaults for absent fields would be caught. Both directions are
+    /// exercised (flag-only update, then theme-only update).
+    #[test]
+    fn update_settings_touches_only_the_named_fields() {
+        let vfs = FakeVfs::builder().dir("/a").build();
+        let mut ws = workspace(vfs, "/a", "/a");
+        let registry = build_registry().expect("registry must build");
+        let keymap = test_keymap();
+        let (_dir, store) =
+            temp_settings_store("version = 1\n[ui]\ntheme = \"dark\"\nfirst_run_seen = false\n");
+        let path = store.path().to_owned();
+        ws.set_settings_store(store);
+
+        // Name only `first_run_seen`: theme must stay `dark`.
+        handle_command(
+            &mut ws,
+            &registry,
+            Command::UpdateSettings {
+                theme: None,
+                first_run_seen: Some(true),
+            },
+        )
+        .expect("partial update must succeed");
+        let result = handle_query(Some(&ws), &registry, &keymap, Query::Settings)
+            .expect("Settings query must succeed");
+        assert_eq!(
+            result,
+            QueryResult::Settings(settings_snapshot(helm_api::ThemeChoice::Dark, true)),
+            "an update naming only first_run_seen must leave the theme alone"
+        );
+
+        // Name only `theme`: first_run_seen must stay `true`.
+        handle_command(
+            &mut ws,
+            &registry,
+            Command::UpdateSettings {
+                theme: Some("night-helm".into()),
+                first_run_seen: None,
+            },
+        )
+        .expect("theme-only update must succeed");
+        let result = handle_query(Some(&ws), &registry, &keymap, Query::Settings)
+            .expect("Settings query must succeed");
+        assert_eq!(
+            result,
+            QueryResult::Settings(settings_snapshot(helm_api::ThemeChoice::NightHelm, true)),
+            "an update naming only the theme must leave first_run_seen alone"
+        );
+
+        let on_disk = std::fs::read_to_string(&path).expect("read settings file");
+        assert!(
+            on_disk.contains("theme = \"night-helm\"") && on_disk.contains("first_run_seen = true"),
+            "the file on disk must show the same state the query reports, got:\n{on_disk}"
+        );
+    }
+
+    /// frontend-api spec scenario: a theme outside
+    /// `system | dark | light | night-helm` is refused with a typed error and
+    /// the stored settings are unchanged — including the VALID field sent in
+    /// the same command (the update is all-or-nothing).
+    #[test]
+    fn update_settings_with_an_invalid_theme_is_rejected_leaving_the_store_untouched() {
+        let vfs = FakeVfs::builder().dir("/a").build();
+        let mut ws = workspace(vfs, "/a", "/a");
+        let registry = build_registry().expect("registry must build");
+        let keymap = test_keymap();
+        let (_dir, store) =
+            temp_settings_store("version = 1\n[ui]\ntheme = \"dark\"\nfirst_run_seen = true\n");
+        ws.set_settings_store(store);
+
+        let err = handle_command(
+            &mut ws,
+            &registry,
+            Command::UpdateSettings {
+                theme: Some("neon".into()),
+                first_run_seen: Some(false),
+            },
+        )
+        .expect_err("an unknown theme must be refused");
+        assert_eq!(err.kind, ApiErrorKind::SettingsUnknownTheme);
+        assert_eq!(err.target.as_deref(), Some("neon"));
+        assert!(
+            err.action.is_some(),
+            "an invalid theme has an actionable next step (the valid values)"
+        );
+
+        let result = handle_query(Some(&ws), &registry, &keymap, Query::Settings)
+            .expect("Settings query must succeed");
+        assert_eq!(
+            result,
+            QueryResult::Settings(settings_snapshot(helm_api::ThemeChoice::Dark, true)),
+            "a refused update must leave the stored settings — all of them — unchanged"
+        );
+    }
+
+    /// With no settings store configured on the workspace, both the query
+    /// and the command refuse with a typed error — the same "no store
+    /// configured" refusal the connections store surfaces.
+    #[test]
+    fn settings_without_a_configured_store_is_a_typed_error() {
+        let vfs = FakeVfs::builder().dir("/a").build();
+        let mut ws = workspace(vfs, "/a", "/a");
+        let registry = build_registry().expect("registry must build");
+        let keymap = test_keymap();
+
+        let err = handle_query(Some(&ws), &registry, &keymap, Query::Settings)
+            .expect_err("Settings query with no store must error");
+        assert_eq!(err.kind, ApiErrorKind::SettingsIo);
+
+        let err = handle_command(
+            &mut ws,
+            &registry,
+            Command::UpdateSettings {
+                theme: None,
+                first_run_seen: Some(true),
+            },
+        )
+        .expect_err("UpdateSettings with no store must error");
+        assert_eq!(err.kind, ApiErrorKind::SettingsIo);
     }
 }

@@ -17,6 +17,7 @@ use helm_vfs::{MountTable, VPath};
 
 use crate::error::ShellError;
 use crate::queue_dir::prepare_queue_dir;
+use crate::settings_file::resolve_settings_store;
 
 /// Everything the shell owns, behind one lock.
 ///
@@ -34,6 +35,12 @@ pub struct ShellState {
     /// Non-fatal: the navigation shell still opens. Write commands stay
     /// unavailable until an engine is attached.
     queue_error: Option<String>,
+    /// Actionable reason the settings store could not be resolved.
+    ///
+    /// Non-fatal, same as the queue: the shell still opens, and settings
+    /// commands fail closed with the typed "no settings store configured"
+    /// refusal rather than a false success.
+    settings_error: Option<String>,
 }
 
 struct Inner {
@@ -73,6 +80,14 @@ impl ShellState {
             Err(reason) => (None, Some(reason)),
         };
 
+        let settings_error = match resolve_settings_store() {
+            Ok(store) => {
+                workspace.set_settings_store(store);
+                None
+            }
+            Err(reason) => Some(reason),
+        };
+
         Ok(Self {
             inner: Mutex::new(Inner {
                 workspace,
@@ -81,6 +96,7 @@ impl ShellState {
             }),
             queue_dir,
             queue_error,
+            settings_error,
         })
     }
 
@@ -92,6 +108,11 @@ impl ShellState {
     /// Actionable queue-location failure from open, if any.
     pub fn queue_error(&self) -> Option<&str> {
         self.queue_error.as_deref()
+    }
+
+    /// Actionable settings-resolution failure from open, if any.
+    pub fn settings_error(&self) -> Option<&str> {
+        self.settings_error.as_deref()
     }
 
     /// Whether the shell claims file / job commands are available.
@@ -219,5 +240,64 @@ mod tests {
             err.to_string().contains("no-such-dir"),
             "the error must name the path, got {err}"
         );
+    }
+
+    /// phase-7-ux-polish task 2.2: the shell wires a settings store at open
+    /// (path from `HELM_SETTINGS_FILE`, else the platform data dir), so
+    /// `Query::Settings` / `Command::UpdateSettings` work through the shell's
+    /// production entry point (the bridge) — and the update's domain side
+    /// effect lands in the override file, never the real data dir.
+    #[test]
+    fn settings_round_trip_through_the_shell_state() {
+        use crate::settings_file::{ENV_LOCK, SETTINGS_FILE_ENV};
+
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("a.txt"), b"a").expect("write");
+        let settings_dir = tempfile::tempdir().expect("settings dir");
+        let settings_file = settings_dir.path().join("settings.toml");
+        let previous = std::env::var_os(SETTINGS_FILE_ENV);
+        std::env::set_var(SETTINGS_FILE_ENV, &settings_file);
+
+        let state = workspace_at(dir.path());
+
+        let snapshot = crate::bridge::ask(&state, Query::Settings)
+            .expect("settings query must succeed once the shell wires the store");
+        match snapshot {
+            QueryResult::Settings(settings) => {
+                assert_eq!(settings.ui.theme, helm_api::ThemeChoice::System);
+                assert!(!settings.ui.first_run_seen);
+            }
+            other => panic!("expected a settings snapshot, got {other:?}"),
+        }
+
+        crate::bridge::dispatch(
+            &state,
+            helm_api::Command::UpdateSettings {
+                theme: Some("dark".to_owned()),
+                first_run_seen: None,
+            },
+        )
+        .expect("settings update must succeed");
+
+        // The domain side effect: the update landed in the override file.
+        let body = std::fs::read_to_string(&settings_file).expect("settings file written");
+        assert!(
+            body.contains("theme = \"dark\""),
+            "settings.toml must carry the updated theme, got: {body}"
+        );
+
+        let snapshot = crate::bridge::ask(&state, Query::Settings).expect("re-query");
+        match snapshot {
+            QueryResult::Settings(settings) => {
+                assert_eq!(settings.ui.theme, helm_api::ThemeChoice::Dark);
+            }
+            other => panic!("expected a settings snapshot, got {other:?}"),
+        }
+
+        match previous {
+            Some(value) => std::env::set_var(SETTINGS_FILE_ENV, value),
+            None => std::env::remove_var(SETTINGS_FILE_ENV),
+        }
     }
 }

@@ -247,6 +247,31 @@ pub enum CoreError {
     /// `file.multi_rename.undo` while the prior apply job is not yet Completed.
     #[error("multi-rename apply job has not completed cleanly yet")]
     MultiRenameApplyIncomplete,
+    /// Settings TOML could not be parsed for the settings schema (the
+    /// message names the file and the offending key, from
+    /// [`crate::SettingsError::Syntax`]).
+    #[error("settings TOML could not be parsed: {0}")]
+    SettingsSyntax(String),
+    /// The settings file declares a schema version this build doesn't
+    /// understand.
+    #[error("settings file declares unsupported version {found} (this build supports version {supported})")]
+    SettingsUnsupportedVersion {
+        /// The version read from the file.
+        found: u64,
+        /// The version this build supports.
+        supported: u32,
+    },
+    /// `Command::UpdateSettings` (or the settings file) named a theme
+    /// outside the schema's set. The refused update leaves the stored
+    /// settings unchanged.
+    #[error(
+        "invalid theme `{0}` for key `ui.theme` (expected system | dark | light | night-helm)"
+    )]
+    SettingsUnknownTheme(String),
+    /// Reading or writing the settings file (or resolving its default path)
+    /// failed — or no settings store is configured on the workspace.
+    #[error("settings store I/O error: {0}")]
+    SettingsIo(String),
 }
 
 /// Result alias for core fallible paths.
@@ -275,6 +300,30 @@ impl From<CoreError> for helm_api::ApiError {
             target,
             reason,
             action: action.map(str::to_owned),
+        }
+    }
+}
+
+/// Convert a [`crate::SettingsError`] into a [`CoreError`] — one arm per
+/// variant, mapped faithfully (no collapsing into one stringly variant), so
+/// `Query::Settings` / `Command::UpdateSettings` failures reach the wire with
+/// their own [`helm_api::ApiErrorKind`] each (see [`classify`]).
+impl From<crate::SettingsError> for CoreError {
+    fn from(err: crate::SettingsError) -> Self {
+        match err {
+            crate::SettingsError::Syntax { path, reason } => {
+                // The variant's own display already says "could not be
+                // parsed" — carry only path + reason here so the phrasing
+                // renders once, not twice.
+                CoreError::SettingsSyntax(format!("`{path}`: {reason}"))
+            }
+            crate::SettingsError::UnsupportedVersion { found, supported } => {
+                CoreError::SettingsUnsupportedVersion { found, supported }
+            }
+            crate::SettingsError::UnknownTheme { theme } => CoreError::SettingsUnknownTheme(theme),
+            crate::SettingsError::Io { path, reason } => {
+                CoreError::SettingsIo(format!("`{path}`: {reason}"))
+            }
         }
     }
 }
@@ -464,6 +513,26 @@ fn classify(err: &CoreError) -> (helm_api::ApiErrorKind, Option<String>, Option<
             None,
             Some("wait for the multi-rename job to finish, then undo"),
         ),
+        CoreError::SettingsSyntax(_) => (
+            Kind::SettingsSyntax,
+            None,
+            Some("fix the settings TOML and reload"),
+        ),
+        CoreError::SettingsUnsupportedVersion { supported, .. } => (
+            Kind::SettingsUnsupportedVersion,
+            Some(supported.to_string()),
+            Some("fix or remove the `version` field in settings.toml"),
+        ),
+        CoreError::SettingsUnknownTheme(theme) => (
+            Kind::SettingsUnknownTheme,
+            Some(theme.clone()),
+            Some("use one of: system, dark, light, night-helm"),
+        ),
+        CoreError::SettingsIo(_) => (
+            Kind::SettingsIo,
+            None,
+            Some("check the settings file path and permissions"),
+        ),
     }
 }
 
@@ -520,6 +589,28 @@ mod tests {
         assert_eq!(api_err.target.as_deref(), Some("7"));
     }
 
+    /// phase-7-ux-polish review follow-up: the rendered message must state
+    /// the parse failure once — the variant's own prefix plus the inner
+    /// [`crate::SettingsError::Syntax`] display used to repeat the
+    /// "could not be parsed" phrasing.
+    #[test]
+    fn settings_syntax_renders_the_parse_failure_once() {
+        let err = CoreError::from(crate::SettingsError::Syntax {
+            path: "/tmp/x/settings.toml".to_owned(),
+            reason: "expected an equals sign at line 3".to_owned(),
+        });
+        let rendered = err.to_string();
+        assert_eq!(
+            rendered,
+            "settings TOML could not be parsed: `/tmp/x/settings.toml`: expected an equals sign at line 3"
+        );
+        assert_eq!(
+            rendered.matches("could not be parsed").count(),
+            1,
+            "the parse phrasing must appear exactly once, got: {rendered}"
+        );
+    }
+
     /// Every `CoreError` variant must classify to a DISTINCT `ApiErrorKind`
     /// — the mutation-testing-relevant guard for "map them faithfully, do
     /// not collapse everything into one stringly variant": a `classify` body
@@ -566,6 +657,13 @@ mod tests {
             CoreError::CursorIndexOutOfRange { index: 1, total: 1 },
             CoreError::NoWorkspace,
             CoreError::ListingTimeout,
+            CoreError::SettingsSyntax("bad".into()),
+            CoreError::SettingsUnsupportedVersion {
+                found: 99,
+                supported: 1,
+            },
+            CoreError::SettingsUnknownTheme("neon".into()),
+            CoreError::SettingsIo("denied".into()),
         ];
 
         let kinds: Vec<helm_api::ApiErrorKind> = samples

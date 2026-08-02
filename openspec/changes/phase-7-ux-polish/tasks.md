@@ -8,9 +8,9 @@
 
 ## 2. API surface + core wiring
 
-- [ ] 2.1 `Query::Settings` + `Command::UpdateSettings` (all fields optional) in `helm-api`, handled against the store; invalid theme value rejected with typed error, stored settings unchanged; regenerate insta snapshots
-- [ ] 2.2 Wire the store into the core session with injectable path (default: platform data dir), so CLI and desktop share it
-- [ ] 2.3 Regenerate frontend TS types (`npm run generate:api`) and fix any consumer fallout
+- [x] 2.1 `Query::Settings` + `Command::UpdateSettings` (all fields optional) in `helm-api`, handled against the store; invalid theme value rejected with typed error, stored settings unchanged; regenerate insta snapshots
+- [x] 2.2 Wire the store into the core session with injectable path (default: platform data dir), so CLI and desktop share it
+- [x] 2.3 Regenerate frontend TS types (`npm run generate:api`) and fix any consumer fallout
 
 ## 3. CLI (P2 loop)
 

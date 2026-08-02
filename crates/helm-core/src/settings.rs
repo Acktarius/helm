@@ -5,7 +5,9 @@
 //! [`Settings::default`]. Malformed TOML, an unknown `version`, or a field
 //! of the wrong type fails fast naming the offending key; fields that are
 //! absent take their defaults, so a future v2 can add fields without a
-//! migration.
+//! migration. A file with no `version` key parses as the current schema
+//! version — deliberate: missing fields take defaults, and `version` is
+//! just another field.
 //!
 //! # Schema (v1)
 //! ```toml
