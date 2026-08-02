@@ -82,8 +82,12 @@ runs during 2A so 2B never starts on an unvalidated assumption.
 that proves the API under a render loop — Tauri window, SolidJS app, design tokens,
 virtualized panel over windowed queries, dual panes and tabs, keymap wiring, live
 invalidation, and an automated acceptance run. `2B-ii` carries the rest of the list below:
-command palette, directory hotlist, per-pane history UI, finished light/dark themes, and
-the Playwright suite. Two exit criteria are **not** met and are held by 2B-ii: session
+command palette, directory hotlist, per-pane history UI, and the Playwright suite —
+finished theming shipped separately, in `phase-7-ux-polish` (below), not here: three
+persisted themes (dark, light, night-helm, plus a `system` mode that defers to the OS via
+media query), contrast-checked, with `ui.theme_cycle` in the command registry but no
+default keybinding yet (tracked as finding F23; a picker lands with the Config UI bullet
+below). Two exit criteria are **not** met and are held by 2B-ii: session
 state does not yet restore on restart, and the scrolling budget is measured but
 unenforced until R9 has a host worth believing (see the risk register). The shell is a
 navigator — and after Phase 3B it is also a file manager: the desktop attaches the operation
@@ -231,7 +235,17 @@ The remaining daily-driver TC features, all VFS-generic so they work on archives
 
 ### Phase 7 — Polish, hardening, release (3–4 weeks)
 
-- Theme polish (light/dark + one signature Helm theme), motion/micro-interaction pass, empty states, first-run experience with keymap intro.
+- **Shipped (`phase-7-ux-polish`):** theme polish (light/dark + night-helm signature theme,
+  persisted, contrast-checked); a chrome motion pass (panel/UI-chrome transitions only —
+  rows are deliberately excluded from motion, enforced by `check:row-motion` across 19
+  violation shapes); empty states; first-run keymap intro (real dismissal, driven and
+  proven against a real window via `HELM_UI_AUTORUN=intro` — window-driven acceptance, not
+  the headless `helm-cli` (P2) surface). One gap: the `ui.theme_cycle` command ships
+  registered but with no default keybinding and no command palette to reach it, so no user
+  input can trigger a theme change today — the persisted theme still applies correctly on
+  boot, and the live re-apply path is proven the same window-driven way, by driving
+  `execute("ui.theme_cycle")` directly (finding F23, left open; the picker that makes it
+  reachable is the Config UI bullet below).
 - Config UI (keymap editor with TC-preset overlay, themes, editor/viewer settings) — config format is versioned and human-readable from Phase 2.
 - Soak: nightly suite promoted to release gate — 1M-file tree copy, watch storms, 10k-navigation leak check, hours-long remote transfers.
 - Packaging: MSI/winget, dmg + notarization, AppImage/deb/rpm/Flatpak; auto-update channel; signing pipeline.

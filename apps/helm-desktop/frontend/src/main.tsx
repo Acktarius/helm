@@ -38,6 +38,7 @@ import { JobPanel } from "./queue/JobPanel";
 import { ProgressStrip } from "./queue/ProgressStrip";
 import { createQueueStore } from "./queue/store";
 import { applyTheme } from "./theme";
+import { reportThemeCycleResult, themeCycleAutorunRequested } from "./theme-cycle-autorun";
 import type {
   PaneSnapshot,
   QueryResult,
@@ -300,6 +301,49 @@ function App(props: AppProps) {
     await reportIntroResult(introAutorunSucceeded(persisted));
   }
 
+  /**
+   * F23 / route 2 (Part B), `HELM_UI_AUTORUN=theme-cycle`: prove the
+   * `desktop-shell` spec's "Theme command applies live" scenario — the theme
+   * changing *without a restart* — which the cold-boot `resolved_theme` field
+   * on the ordinary acceptance run (route 1, Part A) cannot touch, since that
+   * only ever observes whatever theme the process booted with.
+   *
+   * `ui.theme_cycle` ships with no default binding (task 4.1, deliberate), so
+   * no chord can ever resolve to it — `ChordResolver.feed` has nothing to
+   * feed. This calls `execute` directly instead: the same function
+   * `resolver.feed` and `submitNamedCommand` call, imported from the same
+   * `./api` module, so it is genuinely the production dispatch path and not
+   * a parallel one invented for the test. The only thing missing really is
+   * the binding.
+   *
+   * After dispatch, this calls `loadAndApplyTheme()` — production code, not
+   * harness code: it is the exact re-apply the `onKeyDown` switch below
+   * triggers for a *bound* `ui.theme_cycle` execution, doing a real
+   * `Query::Settings` round trip against core rather than assuming what
+   * `execute` wrote. That distinction matters here the same way it did for
+   * the intro (see `runIntroAutorun`'s doc): if `execute` silently failed to
+   * persist, this re-query would read back the *old* theme and `before` would
+   * equal `after`, which `themeCycleAutorunSucceeded` treats as failure — the
+   * assertion cannot pass on a dispatch that did nothing.
+   *
+   * What this does NOT do, on purpose: write `data-theme` itself, or assume
+   * a target value. Both would make the token pass regardless of whether the
+   * dispatch or the re-apply actually worked.
+   */
+  async function runThemeCycleAutorun(): Promise<void> {
+    const before = document.documentElement.getAttribute("data-theme");
+    try {
+      await execute("ui.theme_cycle");
+    } catch (err) {
+      console.error("theme-cycle autorun: execute(\"ui.theme_cycle\") failed", err);
+      await reportThemeCycleResult(before, before);
+      return;
+    }
+    await loadAndApplyTheme();
+    const after = document.documentElement.getAttribute("data-theme");
+    await reportThemeCycleResult(before, after);
+  }
+
   async function submitNamedCommand(commandId: string, rawName: string) {
     const args = confirmedNameArgs(rawName);
     if (args == null) {
@@ -411,6 +455,15 @@ function App(props: AppProps) {
     void introAutorunRequested().then((wanted) => {
       if (!wanted) return;
       void runIntroAutorun();
+    });
+
+    // F23 / route 2 (Part B): HELM_UI_AUTORUN=theme-cycle drives
+    // execute("ui.theme_cycle") directly (see `runThemeCycleAutorun`'s doc —
+    // there is no binding for the resolver to reach) and confirms the
+    // resolved theme changed with no restart.
+    void themeCycleAutorunRequested().then((wanted) => {
+      if (!wanted) return;
+      void runThemeCycleAutorun();
     });
 
     // An acceptance run drives this same window: same assets, same code path,

@@ -51,3 +51,24 @@ export function applyTheme(theme: string): void {
     document.documentElement.setAttribute("data-theme", attr);
   }
 }
+
+/**
+ * Did `HELM_UI_AUTORUN=theme-cycle` actually flip the resolved theme?
+ *
+ * F23 / route 2 (Part B): the autorun reads `data-theme` before dispatching
+ * `execute("ui.theme_cycle")`, re-applies the persisted theme (a real
+ * `Query::Settings` round trip, same call a bound key's handler makes), reads
+ * `data-theme` again, and hands both raw strings here. `!==` is deliberately
+ * the whole rule — this function does not know or assert core's cycle order
+ * (system → dark → light → night-helm → system, `settings.rs`); duplicating
+ * that here would drift the moment the cycle changes. What it must catch is
+ * the no-op case: a dispatch that silently failed, or a re-apply that never
+ * ran, both leave `before === after`, which reads as failure here exactly as
+ * it would against a stubbed handler.
+ */
+export function themeCycleAutorunSucceeded(
+  before: string | null,
+  after: string | null,
+): boolean {
+  return before !== after;
+}

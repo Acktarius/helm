@@ -95,6 +95,14 @@ pub fn run(root: Option<PathBuf>) -> Result<(), ShellError> {
                     // `report_intro_result` in `acceptance.rs`.
                     acceptance::spawn_watchdog();
                 }
+                acceptance::AutorunMode::ThemeCycle => {
+                    // Same shape as Intro: the DOM attribute and the
+                    // `execute("ui.theme_cycle")` call both live in the
+                    // frontend, so the watchdog is the only thing Rust needs
+                    // to do here — see `theme_cycle_autorun_requested` /
+                    // `report_theme_cycle_result` in `acceptance.rs`.
+                    acceptance::spawn_watchdog();
+                }
                 acceptance::AutorunMode::Off => {}
             }
             Ok(())
@@ -106,7 +114,9 @@ pub fn run(root: Option<PathBuf>) -> Result<(), ShellError> {
             acceptance::autorun_requested,
             acceptance::report_acceptance,
             acceptance::intro_autorun_requested,
-            acceptance::report_intro_result
+            acceptance::report_intro_result,
+            acceptance::theme_cycle_autorun_requested,
+            acceptance::report_theme_cycle_result
         ])
         .run(tauri::generate_context!())
         .map_err(|err| ShellError::Startup(err.to_string()))

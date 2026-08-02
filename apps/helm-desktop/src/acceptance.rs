@@ -58,6 +58,14 @@ pub(crate) const SHOW_AND_WAIT_OK: &str = "SHOW_AND_WAIT_OK";
 /// non-`ok` branch for what that now produces instead.
 pub(crate) const INTRO_UI_OK: &str = "INTRO_UI_OK";
 
+/// Machine-readable success token for `HELM_UI_AUTORUN=theme-cycle` (F23 /
+/// route 2, Part B): `execute("ui.theme_cycle")` — the same `execute` a
+/// keybinding would reach, since `ui.theme_cycle` ships with none by
+/// deliberate task-4.1 design — changed the `data-theme` attribute with no
+/// restart. See `report_theme_cycle_result` for what "changed" means and why
+/// that, not a hardcoded target value, is the thing asserted.
+pub(crate) const THEME_CYCLE_UI_OK: &str = "THEME_CYCLE_UI_OK";
+
 /// Set to `1` on a host whose graphics can be trusted to time a frame — bare
 /// metal with real acceleration. Absent means "measure and report, do not
 /// enforce".
@@ -80,6 +88,14 @@ pub(crate) enum AutorunMode {
     /// nothing outside the window can send it a synthetic Esc; the frontend
     /// has to drive its own dismissal path instead.
     Intro,
+    /// F23 / route 2 (Part B), `HELM_UI_AUTORUN=theme-cycle`: dispatch
+    /// `execute("ui.theme_cycle")` — the real command-dispatch path, the same
+    /// one a keybinding would reach — and confirm the resolved `data-theme`
+    /// attribute changed with no restart. Separate from `Acceptance` (which
+    /// only reports whatever theme booted the process, `resolved_theme`) and
+    /// from `Intro`: this is the one autorun mode that proves a *live*
+    /// settings change reaches the DOM.
+    ThemeCycle,
 }
 
 /// How long the shell waits for the frontend's report before giving up.
@@ -118,6 +134,14 @@ pub(crate) struct Report {
     /// against a saturated event loop would be measuring the wrong thing.
     #[serde(default)]
     pub roundtrip_under_scroll_ms: Vec<f64>,
+    /// What `document.documentElement` actually resolved `data-theme` to
+    /// (`"dark" | "light" | "night-helm"`, or `None` in system mode — see
+    /// `theme.ts`'s `ThemeAttribute`). F23 / route 1: this is the only way
+    /// the theme e2e script can assert that a persisted `ui.theme` reached
+    /// the DOM before first render, since nothing else in the shipped
+    /// desktop can drive `ui.theme_cycle` to prove it interactively.
+    #[serde(default)]
+    pub resolved_theme: Option<String>,
 }
 
 /// A single verdict line, for a human and for a script.
@@ -134,6 +158,10 @@ pub(crate) struct Verdict {
     pub roundtrip_p95_ms: f64,
     /// Contended roundtrip p95 — informational, never a gate.
     pub roundtrip_under_scroll_p95_ms: f64,
+    /// Passthrough of [`Report::resolved_theme`] — never judged here (only
+    /// the e2e script that set `ui.theme` knows what value to expect), only
+    /// carried into the machine-readable line so it can assert on it.
+    pub resolved_theme: Option<String>,
     pub failures: Vec<String>,
 }
 
@@ -144,6 +172,7 @@ pub(crate) fn autorun_mode() -> AutorunMode {
         Ok(value) if value == "queue" => AutorunMode::Queue,
         Ok(value) if value == "queue-restart" => AutorunMode::QueueRestart,
         Ok(value) if value == "intro" => AutorunMode::Intro,
+        Ok(value) if value == "theme-cycle" => AutorunMode::ThemeCycle,
         _ => AutorunMode::Off,
     }
 }
@@ -247,6 +276,7 @@ pub(crate) fn judge(report: &Report, timing_enforced: bool) -> Verdict {
         roundtrip_p50_ms: percentile(&report.roundtrip_ms, 50.0),
         roundtrip_p95_ms: roundtrip_p95,
         roundtrip_under_scroll_p95_ms: percentile(&report.roundtrip_under_scroll_ms, 95.0),
+        resolved_theme: report.resolved_theme.clone(),
         failures,
     }
 }
@@ -341,6 +371,60 @@ pub(crate) fn report_intro_result(ok: bool) {
     std::process::exit(i32::from(!ok));
 }
 
+/// Is this a theme-cycle live-update autorun (F23 / route 2, Part B)?
+///
+/// Separate from [`intro_autorun_requested`] and [`autorun_requested`] for
+/// the same reason those two are separate from each other: each query's
+/// contract is "run exactly this scenario", and a frontend that got `true`
+/// from the wrong one would drive the wrong script against a window set up
+/// for something else.
+#[tauri::command]
+pub(crate) fn theme_cycle_autorun_requested() -> bool {
+    matches!(autorun_mode(), AutorunMode::ThemeCycle)
+}
+
+/// Render an optional resolved-theme attribute for the `before=`/`after=`
+/// diagnostic and success token — `None` (system mode, no `data-theme`
+/// attribute) renders as the literal `"none"` rather than an empty string,
+/// so `rg -q 'before=none after=dark'` in the e2e script has something fixed
+/// to match rather than an ambiguous gap.
+///
+/// Pure and free of `tauri::command` so it is testable without a window —
+/// same split as `judge` above.
+fn format_theme_attr(value: &Option<String>) -> String {
+    value.clone().unwrap_or_else(|| "none".to_owned())
+}
+
+/// Receive what the frontend's theme-cycle autorun actually observed —
+/// `data-theme` immediately before and after driving `execute("ui.theme_cycle")`
+/// — print the machine-readable token, and exit.
+///
+/// `ok` is decided by the frontend (`themeCycleAutorunSucceeded` in
+/// `theme.ts`, unit-tested there) from nothing but those two raw strings: a
+/// no-op dispatch, a silently-failed persist, or a re-apply that never ran
+/// would all leave `before == after`, which is refused here exactly like a
+/// stub handler must be. This module does not re-derive `ok` from `before`/
+/// `after` itself — the wire only carries the verdict plus the two values a
+/// human or a script needs to see *why*.
+#[tauri::command]
+pub(crate) fn report_theme_cycle_result(ok: bool, before: Option<String>, after: Option<String>) {
+    let before_s = format_theme_attr(&before);
+    let after_s = format_theme_attr(&after);
+    if ok {
+        println!("{THEME_CYCLE_UI_OK} before={before_s} after={after_s}");
+    } else {
+        eprintln!(
+            "helm-desktop theme-cycle autorun: data-theme did not change after \
+             execute(\"ui.theme_cycle\") (before={before_s}, after={after_s}) — the dispatch may \
+             have failed, or the post-execute re-apply never ran; check the settings store path \
+             is writable and that core actually advanced the cycle"
+        );
+    }
+    use std::io::Write;
+    let _ = std::io::stdout().flush();
+    std::process::exit(i32::from(!ok));
+}
+
 /// Receive the frontend's measurements, judge them, print, and exit.
 ///
 /// Exits the process directly rather than returning: this *is* the run, and
@@ -415,6 +499,7 @@ mod tests {
             frame_ms: vec![10.0; 100],
             roundtrip_ms: vec![1.0; 100],
             roundtrip_under_scroll_ms: vec![30.0; 100],
+            resolved_theme: None,
         }
     }
 
@@ -444,6 +529,9 @@ mod tests {
         std::env::set_var(AUTORUN_VAR, "intro");
         assert_eq!(autorun_mode(), AutorunMode::Intro);
 
+        std::env::set_var(AUTORUN_VAR, "theme-cycle");
+        assert_eq!(autorun_mode(), AutorunMode::ThemeCycle);
+
         std::env::set_var(AUTORUN_VAR, "nope");
         assert_eq!(autorun_mode(), AutorunMode::Off);
 
@@ -451,6 +539,26 @@ mod tests {
             Some(value) => std::env::set_var(AUTORUN_VAR, value),
             None => std::env::remove_var(AUTORUN_VAR),
         }
+    }
+
+    /// F23 / route 2 (Part B): `report_theme_cycle_result`'s wire format for
+    /// the before/after attribute values — this is what the e2e script greps
+    /// for a value it can pin exactly, so `None` must render as a fixed,
+    /// distinguishable token rather than an empty string a regex could
+    /// mistake for "missing".
+    #[test]
+    fn format_theme_attr_renders_none_and_some_distinctly() {
+        assert_eq!(format_theme_attr(&None), "none");
+        assert_eq!(format_theme_attr(&Some("dark".to_owned())), "dark");
+        // "none" is not a legal theme name (see `theme.ts`'s EXPLICIT_THEMES /
+        // `ThemeAttribute`), so a real `Some("none")` — which should never
+        // happen, but a wire format must not coincide with its own no-value
+        // marker — is still distinguishable in the surrounding `before=`/
+        // `after=` text since only the `None` arm takes this string literal.
+        assert_ne!(
+            format_theme_attr(&None),
+            format_theme_attr(&Some("night-helm".to_owned()))
+        );
     }
 
     /// Task 8.5, and the WebKitGTK failure this whole module exists for.
@@ -600,5 +708,44 @@ mod tests {
         assert_eq!(percentile(&[], 95.0), 0.0);
         let samples = vec![1.0, 2.0, 3.0, 4.0, 100.0];
         assert!(percentile(&samples, 50.0) <= percentile(&samples, 95.0));
+    }
+
+    /// F23 / route 1: the theme e2e script sets `ui.theme` via `helm-cli`,
+    /// launches the desktop against that store, and greps the rendered
+    /// output for what `data-theme` actually resolved to. That only works if
+    /// the value survives `judge` into `Verdict` and `render` prints it —
+    /// this guards both hops with a value ("night-helm") that differs from
+    /// every other string already in `good()`'s fixture, so a `judge` that
+    /// dropped or overwrote the field would be caught rather than coincide.
+    #[test]
+    fn resolved_theme_travels_from_report_to_the_rendered_output() {
+        let verdict = judge(
+            &Report {
+                resolved_theme: Some("night-helm".to_owned()),
+                ..good()
+            },
+            true,
+        );
+        assert_eq!(verdict.resolved_theme.as_deref(), Some("night-helm"));
+        assert!(
+            render(&verdict).contains("night-helm"),
+            "the rendered line must carry the resolved theme so a script can grep it"
+        );
+    }
+
+    /// System mode resolves to no `data-theme` attribute at all — the report
+    /// carries `None`, not the string `"system"` or `"null"`, and that must
+    /// still travel through `judge` unchanged rather than being coerced into
+    /// a truthy placeholder.
+    #[test]
+    fn a_system_theme_reports_no_attribute() {
+        let verdict = judge(
+            &Report {
+                resolved_theme: None,
+                ..good()
+            },
+            true,
+        );
+        assert_eq!(verdict.resolved_theme, None);
     }
 }

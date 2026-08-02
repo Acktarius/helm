@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { themeAttribute } from "./theme";
+import { themeAttribute, themeCycleAutorunSucceeded } from "./theme";
 
 describe("mapping a persisted theme to the data-theme attribute", () => {
   afterEach(() => {
@@ -41,5 +41,21 @@ describe("mapping a persisted theme to the data-theme attribute", () => {
     themeAttribute("system");
 
     expect(warn).not.toHaveBeenCalled();
+  });
+});
+
+describe("judging whether HELM_UI_AUTORUN=theme-cycle actually flipped the theme", () => {
+  it("succeeds when the resolved attribute differs after execute(\"ui.theme_cycle\")", () => {
+    expect(themeCycleAutorunSucceeded(null, "dark")).toBe(true);
+    expect(themeCycleAutorunSucceeded("dark", "light")).toBe(true);
+    expect(themeCycleAutorunSucceeded("night-helm", null)).toBe(true);
+  });
+
+  it("fails when the attribute is unchanged — the guard a no-op dispatch must trip", () => {
+    // The exact case a stub handler (or a dispatch that silently failed to
+    // persist, or a re-apply that never ran) would produce: `before` and
+    // `after` read the same value because nothing really happened.
+    expect(themeCycleAutorunSucceeded("dark", "dark")).toBe(false);
+    expect(themeCycleAutorunSucceeded(null, null)).toBe(false);
   });
 });

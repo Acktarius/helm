@@ -46,5 +46,5 @@
 
 ## 9. Product loop + docs
 
-- [ ] 9.1 Product-loop acceptance: green `forge e2e run` (settings CLI loop + desktop theme/intro evidence)
-- [ ] 9.2 Docs sweep: `docs/MVP-PLAN.md` 2B-ii theme note updated; loader-schema comment next to the settings module; AGENTS.md config section cross-checked
+- [x] 9.1 Product-loop acceptance: green `forge e2e run` (settings CLI loop + desktop theme/intro evidence)
+- [x] 9.2 Docs sweep: `docs/MVP-PLAN.md` 2B-ii theme note updated; loader-schema comment next to the settings module (already satisfied by 1.1 — no second copy added); AGENTS.md config section cross-checked (`HELM_SETTINGS_FILE` added to `.env.example`; no `settings.toml.example` — judgment call recorded in the group review)

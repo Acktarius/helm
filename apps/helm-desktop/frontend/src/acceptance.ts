@@ -30,6 +30,17 @@ export interface Report {
   roundtrip_ms: number[];
   /** The same queries measured *during* the scripted scroll, for contrast. */
   roundtrip_under_scroll_ms: number[];
+  /**
+   * What `document.documentElement` actually resolved `data-theme` to
+   * (`"dark" | "light" | "night-helm"`, or `null` in system mode — mirrors
+   * `theme.ts`'s `ThemeAttribute`). F23 / route 1: `ui.theme_cycle` has no
+   * reachable trigger in the shipped desktop (no default binding, no
+   * command palette), so this is the only end-to-end evidence that a
+   * persisted theme reaches the DOM before first render — the e2e script
+   * sets `ui.theme` via `helm-cli`, launches the desktop against that
+   * store, and greps this field.
+   */
+  resolved_theme: string | null;
 }
 
 /** Idle windowed queries to time for R2. */
@@ -143,6 +154,7 @@ export async function runAcceptance(hooks: AcceptanceHooks): Promise<void> {
     frame_ms: [],
     roundtrip_ms: [],
     roundtrip_under_scroll_ms: [],
+    resolved_theme: null,
   };
 
   try {
@@ -179,6 +191,11 @@ export async function runAcceptance(hooks: AcceptanceHooks): Promise<void> {
       frame_ms: frames,
       roundtrip_ms: idle,
       roundtrip_under_scroll_ms: hooks.roundtrips().slice(beforeScroll),
+      // Read directly off the root element rather than threaded through
+      // `hooks`: by the time `runAcceptance` runs, boot's `loadAndApplyTheme`
+      // has already set (or cleared) the attribute — this reports what
+      // actually landed on the DOM, not what was requested.
+      resolved_theme: document.documentElement.getAttribute("data-theme"),
     };
   } catch (err) {
     // Reported rather than swallowed: the shell will fail the run on the
