@@ -18,11 +18,11 @@
 
 ## 3. helm-cli product loop
 
-- [ ] 3.1 Add `helm-cli connections` subcommands (list/save/delete/connect) and
+- [x] 3.1 Add `helm-cli connections` subcommands (list/save/delete/connect) and
       workspace auto-reconnect flag wiring
-- [ ] 3.2 Add `scripts/e2e-connection-manager.sh` (fixture SFTP: save→list→
+- [x] 3.2 Add `scripts/e2e-connection-manager.sh` (fixture SFTP: save→list→
       connect-by-nickname→locations→delete; auto-reconnect open)
-- [ ] 3.3 Wire `spine.json` + `e2e.json`; product-loop acceptance green
+- [x] 3.3 Wire `spine.json` + `e2e.json`; product-loop acceptance green
       `forge e2e run`
 
 ## 4. Docs, ADR, MVP-PLAN

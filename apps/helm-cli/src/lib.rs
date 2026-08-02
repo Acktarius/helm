@@ -70,8 +70,11 @@ use helm_core::list_window;
 use helm_core::ListingSession;
 use helm_core::{
     build_registry, candidate_from_service, default_keymap, handle_command, handle_query,
-    locations_from_snapshot, to_api_event, DiscoveredKind, Keymap, LocationKind, Registry,
-    Workspace,
+    locations_from_snapshot, to_api_event, AutoReconnectOptions, ConnectionKind, ConnectionStore,
+    DiscoveredKind, Keymap, LocationKind, Registry, SavedConnection, Workspace,
+};
+use helm_platform::credentials::{
+    sftp_account, CredentialStore, FakeCredentialStore, SFTP_SERVICE,
 };
 use helm_platform::discovery::{DiscoveryProbe, FakeDiscovery, MdnsDiscoveryProbe};
 use helm_platform::drives::{DriveCache, DriveEntry, DriveProbe, DriveSnapshot, VolumeKind};
@@ -147,6 +150,8 @@ pub struct SftpConnectDefaults {
     pub accept_new_host_key: bool,
     /// Store password in keychain after successful connect.
     pub store_password: bool,
+    /// OpenSSH-format known_hosts path (`HELM_SFTP_KNOWN_HOSTS` / `--sftp-known-hosts`).
+    pub known_hosts_path: Option<PathBuf>,
 }
 
 impl fmt::Debug for SftpConnectDefaults {
@@ -163,6 +168,7 @@ impl fmt::Debug for SftpConnectDefaults {
             )
             .field("accept_new_host_key", &self.accept_new_host_key)
             .field("store_password", &self.store_password)
+            .field("known_hosts_path", &self.known_hosts_path)
             .finish()
     }
 }
@@ -217,8 +223,56 @@ fn merge_locations_connect_args(
         obj.entry("store_password")
             .or_insert(serde_json::Value::Bool(true));
     }
+    if let Some(path) = defaults.known_hosts_path.as_ref() {
+        obj.entry("known_hosts_path").or_insert_with(|| {
+            serde_json::Value::String(path.to_string_lossy().into_owned())
+        });
+    }
 
     Ok(serde_json::Value::Object(obj))
+}
+
+/// Merge workspace SFTP host-key defaults into `connections.connect` JSON.
+fn merge_connections_connect_args(
+    args: serde_json::Value,
+    defaults: &SftpConnectDefaults,
+) -> Result<serde_json::Value, CliError> {
+    let mut obj = match args {
+        serde_json::Value::Null => serde_json::Map::new(),
+        serde_json::Value::Object(map) => map,
+        other => {
+            return Err(CliError::Msg(format!(
+                "connections.connect args must be a JSON object (got {other})"
+            )));
+        }
+    };
+
+    if defaults.insecure_accept_any_host_key {
+        obj.entry("insecure_accept_any_host_key")
+            .or_insert(serde_json::Value::Bool(true));
+    }
+    if defaults.accept_new_host_key {
+        obj.entry("accept_new_host_key")
+            .or_insert(serde_json::Value::Bool(true));
+    }
+    if let Some(path) = defaults.known_hosts_path.as_ref() {
+        obj.entry("known_hosts_path").or_insert_with(|| {
+            serde_json::Value::String(path.to_string_lossy().into_owned())
+        });
+    }
+
+    Ok(serde_json::Value::Object(obj))
+}
+
+/// Workspace open options for connections store + credential fixture injection.
+#[derive(Debug, Clone, Default)]
+pub struct WorkspaceConnectionsOptions {
+    /// Injectable connections TOML path (`--connections-store`).
+    pub connections_store: Option<PathBuf>,
+    /// Skip auto-reconnect even when a store is injected.
+    pub no_auto_reconnect: bool,
+    /// Use in-memory [`FakeCredentialStore`] (fixture / CI; no OS keychain).
+    pub fake_credentials: bool,
 }
 
 /// Bounded cap on how long `ls`'s real-directory mode waits for the
@@ -573,6 +627,24 @@ pub enum Commands {
         /// Store password in the OS keychain after successful connect (also `HELM_SFTP_STORE_PASSWORD`).
         #[arg(long, env = "HELM_SFTP_STORE_PASSWORD", default_value_t = false)]
         sftp_store_password: bool,
+        /// OpenSSH known_hosts path for SFTP connect / auto-reconnect (also `HELM_SFTP_KNOWN_HOSTS`).
+        #[arg(long, env = "HELM_SFTP_KNOWN_HOSTS")]
+        sftp_known_hosts: Option<PathBuf>,
+        /// Injectable connections TOML (`--connections-store PATH`).
+        #[arg(long, value_name = "PATH")]
+        connections_store: Option<PathBuf>,
+        /// Skip auto-reconnect of saved connections on workspace open.
+        #[arg(long, default_value_t = false)]
+        no_auto_reconnect: bool,
+        /// Use in-memory fake credential store; seed from `--sftp-*` password
+        /// when host/user/port are set (fixture / CI; also `HELM_FAKE_CREDENTIALS`).
+        #[arg(long, env = "HELM_FAKE_CREDENTIALS", default_value_t = false)]
+        fake_credentials: bool,
+    },
+    /// Manage saved remote connections (list / save / delete / connect-by-nickname).
+    Connections {
+        #[command(subcommand)]
+        action: ConnectionsAction,
     },
     /// Start an embedded SFTP fixture server (CI / product loop; no Docker).
     ///
@@ -806,6 +878,75 @@ pub enum CommandsAction {
     },
 }
 
+/// `helm-cli connections` subcommands (Phase 5 connection manager).
+#[derive(Debug, Subcommand)]
+pub enum ConnectionsAction {
+    /// List saved connections (one `connection:` line each).
+    List {
+        /// Connections TOML path. Omitted → platform `data_dir()/connections.toml`.
+        #[arg(long, value_name = "PATH")]
+        store: Option<PathBuf>,
+    },
+    /// Upsert a saved SFTP connection (no password — secrets stay in keychain).
+    Save {
+        /// Unique nickname within the store.
+        #[arg(long)]
+        nickname: String,
+        /// Hostname or IP.
+        #[arg(long)]
+        host: String,
+        /// SSH username.
+        #[arg(long)]
+        user: String,
+        /// TCP port (default 22).
+        #[arg(long, default_value_t = 22)]
+        port: u16,
+        /// Optional remote start path after connect.
+        #[arg(long)]
+        remote_root: Option<String>,
+        /// Flag this entry for auto-reconnect on workspace open.
+        #[arg(long, default_value_t = false)]
+        auto_reconnect: bool,
+        /// Connections TOML path. Omitted → platform `data_dir()/connections.toml`.
+        #[arg(long, value_name = "PATH")]
+        store: Option<PathBuf>,
+    },
+    /// Delete a saved connection by nickname.
+    Delete {
+        /// Nickname to remove.
+        nickname: String,
+        /// Connections TOML path. Omitted → platform `data_dir()/connections.toml`.
+        #[arg(long, value_name = "PATH")]
+        store: Option<PathBuf>,
+    },
+    /// Connect by saved nickname (password from keychain, or `--password` for fixtures).
+    Connect {
+        /// Saved connection nickname.
+        nickname: String,
+        /// Connections TOML path. Omitted → platform `data_dir()/connections.toml`.
+        #[arg(long, value_name = "PATH")]
+        store: Option<PathBuf>,
+        /// One-shot password for fixture / e2e (empty → keychain / fake store).
+        ///
+        /// When set, the CLI uses an in-memory fake credential store seeded
+        /// with this value so CI does not need Secret Service.
+        #[arg(long)]
+        password: Option<RedactedString>,
+        /// Accept any SSH host key (fixture/e2e only).
+        #[arg(long, default_value_t = false)]
+        insecure_accept_any_host_key: bool,
+        /// Learn unknown host key into known_hosts.
+        #[arg(long, default_value_t = false)]
+        accept_new_host_key: bool,
+        /// OpenSSH-format known_hosts path.
+        #[arg(long, value_name = "PATH")]
+        known_hosts: Option<PathBuf>,
+        /// Local pane root for the short-lived workspace (default: temp dir).
+        #[arg(long, value_name = "DIR")]
+        root: Option<PathBuf>,
+    },
+}
+
 /// Run the CLI with process args; write listing rows to stdout.
 pub fn run_main() -> Result<(), CliError> {
     let cli = Cli::parse();
@@ -856,6 +997,10 @@ pub fn run_main() -> Result<(), CliError> {
             sftp_insecure_accept_any_host_key,
             sftp_accept_new_host_key,
             sftp_store_password,
+            sftp_known_hosts,
+            connections_store,
+            no_auto_reconnect,
+            fake_credentials,
         } => {
             let stdin = io::stdin();
             let sftp = SftpConnectDefaults {
@@ -867,15 +1012,23 @@ pub fn run_main() -> Result<(), CliError> {
                 insecure_accept_any_host_key: sftp_insecure_accept_any_host_key,
                 accept_new_host_key: sftp_accept_new_host_key,
                 store_password: sftp_store_password,
+                known_hosts_path: sftp_known_hosts,
+            };
+            let connections = WorkspaceConnectionsOptions {
+                connections_store,
+                no_auto_reconnect,
+                fake_credentials,
             };
             run_workspace(
                 &root,
                 drives_fixture.as_deref(),
                 hang_list.as_deref(),
                 &sftp,
+                &connections,
                 stdin.lock(),
             )
         }
+        Commands::Connections { action } => run_connections(action),
         Commands::SftpFixture => run_sftp_fixture(),
         Commands::Keymap {
             action: KeymapAction::Resolve { chord },
@@ -2146,7 +2299,9 @@ fn print_location(loc: &helm_core::Location) {
 /// Optional `sftp` defaults (`--sftp-*` / `HELM_SFTP_*`) are merged into
 /// `exec locations.connect` when the directive omits fields — so a fixture
 /// product loop can `export HELM_SFTP_HOST=…` and run
-/// `exec locations.connect` with no JSON.
+/// `exec locations.connect` with no JSON. Host-key defaults are also merged
+/// into `exec connections.connect`. Optional `connections` injects a
+/// connections TOML store and may run auto-reconnect before directives.
 ///
 /// Every directive goes through `helm_core::dispatch` (`Command::Execute`,
 /// `Query::Workspace`, `Query::ListWindow`) — see [`active_tab_id`] for why
@@ -2183,6 +2338,7 @@ pub fn run_workspace(
     drives_fixture: Option<&Path>,
     hang_list: Option<&str>,
     sftp: &SftpConnectDefaults,
+    connections: &WorkspaceConnectionsOptions,
     input: impl BufRead,
 ) -> Result<(), CliError> {
     // Bound BEFORE the workspace, and therefore dropped after it: locals drop
@@ -2203,6 +2359,7 @@ pub fn run_workspace(
         Some(name) => open_workspace_pair_with_hang_list(name, drives)?,
         None => open_workspace_pair_with_drives(root, drives)?,
     };
+    apply_workspace_connections(&mut ws, sftp, connections)?;
     let engine = open_engine(queue_dir.path(), &ws, None)?;
     ws.attach_engine(Arc::new(engine));
     wait_workspace_ready(&ws, &ctx)?;
@@ -2221,6 +2378,8 @@ pub fn run_workspace(
             Directive::Exec { id, args } => {
                 let args = if id == "locations.connect" {
                     merge_locations_connect_args(args, sftp)?
+                } else if id == "connections.connect" {
+                    merge_connections_connect_args(args, sftp)?
                 } else {
                     args
                 };
@@ -2234,6 +2393,8 @@ pub fn run_workspace(
             Directive::ExecNoWait { id, args } => {
                 let args = if id == "locations.connect" {
                     merge_locations_connect_args(args, sftp)?
+                } else if id == "connections.connect" {
+                    merge_connections_connect_args(args, sftp)?
                 } else {
                     args
                 };
@@ -2288,6 +2449,193 @@ pub fn run_workspace(
                     print_location(&loc);
                 }
             }
+        }
+    }
+    Ok(())
+}
+
+/// Inject connections store / fake credentials and optionally auto-reconnect.
+fn apply_workspace_connections(
+    ws: &mut Workspace,
+    sftp: &SftpConnectDefaults,
+    connections: &WorkspaceConnectionsOptions,
+) -> Result<(), CliError> {
+    if connections.fake_credentials {
+        let fake = Arc::new(FakeCredentialStore::new());
+        seed_fake_credentials_from_sftp(fake.as_ref(), sftp)?;
+        ws.set_credential_store(fake as Arc<dyn CredentialStore>);
+    }
+
+    if let Some(path) = connections.connections_store.as_ref() {
+        ws.set_connection_store(ConnectionStore::at(path.clone()));
+        if !connections.no_auto_reconnect {
+            let report = ws.run_auto_reconnect(&auto_reconnect_opts_from_sftp(sftp));
+            for (nickname, err) in &report.failures {
+                eprintln!("auto-reconnect failed nickname={nickname}: {err}");
+            }
+            for nickname in &report.connected_nicknames {
+                println!("auto-reconnect: nickname={nickname}");
+            }
+        }
+    }
+    Ok(())
+}
+
+fn auto_reconnect_opts_from_sftp(sftp: &SftpConnectDefaults) -> AutoReconnectOptions {
+    AutoReconnectOptions {
+        insecure_accept_any_host_key: sftp.insecure_accept_any_host_key,
+        accept_new_host_key: sftp.accept_new_host_key,
+        known_hosts_path: sftp.known_hosts_path.clone(),
+    }
+}
+
+fn seed_fake_credentials_from_sftp(
+    store: &FakeCredentialStore,
+    sftp: &SftpConnectDefaults,
+) -> Result<(), CliError> {
+    let (Some(host), Some(user), Some(pass)) =
+        (sftp.host.as_ref(), sftp.username.as_ref(), sftp.password.as_ref())
+    else {
+        return Ok(());
+    };
+    let port = sftp.port.unwrap_or(22);
+    let account = sftp_account(user, host, port);
+    store
+        .set(SFTP_SERVICE, &account, pass.as_ref())
+        .map_err(|e| CliError::Msg(format!("fake credential seed failed: {e}")))?;
+    Ok(())
+}
+
+fn connection_store_from_flag(store: Option<PathBuf>) -> Result<ConnectionStore, CliError> {
+    match store {
+        Some(path) => Ok(ConnectionStore::at(path)),
+        None => ConnectionStore::open_default().map_err(CliError::from),
+    }
+}
+
+fn print_saved_connection(c: &SavedConnection) {
+    let remote_root = c.remote_root.as_deref().unwrap_or("/");
+    println!(
+        "connection: nickname={} kind={} host={} port={} user={} remote_root={} auto_reconnect={}",
+        c.nickname,
+        c.kind.as_str(),
+        c.host,
+        c.port,
+        c.username,
+        remote_root,
+        c.auto_reconnect
+    );
+}
+
+/// Drive `helm-cli connections` subcommands.
+pub fn run_connections(action: ConnectionsAction) -> Result<(), CliError> {
+    match action {
+        ConnectionsAction::List { store } => {
+            let store = connection_store_from_flag(store)?;
+            for c in store.list()? {
+                print_saved_connection(&c);
+            }
+            Ok(())
+        }
+        ConnectionsAction::Save {
+            nickname,
+            host,
+            user,
+            port,
+            remote_root,
+            auto_reconnect,
+            store,
+        } => {
+            let store = connection_store_from_flag(store)?;
+            store.save(SavedConnection {
+                nickname: nickname.clone(),
+                kind: ConnectionKind::Sftp,
+                host,
+                port,
+                username: user,
+                remote_root,
+                auto_reconnect,
+            })?;
+            println!("saved: nickname={nickname}");
+            Ok(())
+        }
+        ConnectionsAction::Delete { nickname, store } => {
+            let store = connection_store_from_flag(store)?;
+            store.delete(&nickname)?;
+            println!("deleted: nickname={nickname}");
+            Ok(())
+        }
+        ConnectionsAction::Connect {
+            nickname,
+            store,
+            password,
+            insecure_accept_any_host_key,
+            accept_new_host_key,
+            known_hosts,
+            root,
+        } => run_connections_connect(
+            &nickname,
+            store,
+            password.as_ref(),
+            insecure_accept_any_host_key,
+            accept_new_host_key,
+            known_hosts.as_deref(),
+            root.as_deref(),
+        ),
+    }
+}
+
+fn run_connections_connect(
+    nickname: &str,
+    store: Option<PathBuf>,
+    password: Option<&RedactedString>,
+    insecure_accept_any_host_key: bool,
+    accept_new_host_key: bool,
+    known_hosts: Option<&Path>,
+    root: Option<&Path>,
+) -> Result<(), CliError> {
+    let store = connection_store_from_flag(store)?;
+    let _ephemeral_root;
+    let root_path = match root {
+        Some(path) => path,
+        None => {
+            _ephemeral_root = tempfile::tempdir().map_err(|e| {
+                CliError::Msg(format!("temp root for connections connect: {e}"))
+            })?;
+            // Seed a file so canonicalize succeeds on empty dirs where needed.
+            let marker = _ephemeral_root.path().join(".helm-cli-root");
+            std::fs::write(&marker, b"")?;
+            _ephemeral_root.path()
+        }
+    };
+
+    let (mut ws, _ctx) = open_workspace_pair(root_path)?;
+    ws.set_connection_store(store);
+
+    if let Some(pass) = password {
+        let saved = ws
+            .connection_store()
+            .ok_or_else(|| CliError::Msg("no connection store configured".into()))?
+            .get(nickname)?;
+        let fake = Arc::new(FakeCredentialStore::new());
+        let account = sftp_account(&saved.username, &saved.host, saved.port);
+        fake.set(SFTP_SERVICE, &account, pass.as_ref())
+            .map_err(|e| CliError::Msg(format!("fake credential seed failed: {e}")))?;
+        ws.set_credential_store(fake as Arc<dyn CredentialStore>);
+    }
+
+    let id = ws.connect_saved(
+        nickname,
+        &AutoReconnectOptions {
+            insecure_accept_any_host_key,
+            accept_new_host_key,
+            known_hosts_path: known_hosts.map(Path::to_path_buf),
+        },
+    )?;
+    println!("connected: nickname={nickname} id={id}");
+    for loc in ws.list_locations(false) {
+        if loc.kind == LocationKind::Remote {
+            print_location(&loc);
         }
     }
     Ok(())
@@ -4320,6 +4668,7 @@ mod tests {
             insecure_accept_any_host_key: true,
             accept_new_host_key: false,
             store_password: false,
+            known_hosts_path: None,
         };
         let merged =
             merge_locations_connect_args(serde_json::Value::Null, &defaults).expect("merge");
