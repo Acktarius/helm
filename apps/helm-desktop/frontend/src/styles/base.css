@@ -522,7 +522,8 @@ body {
 .conflict-card__btn,
 .conflict-card__dismiss,
 .name-prompt__btn,
-.empty-state__action {
+.empty-state__action,
+.intro-overlay__btn {
   margin: 0;
   padding: var(--space-1) var(--space-3);
   border: 1px solid var(--border-subtle);
@@ -541,7 +542,8 @@ body {
 .conflict-card__btn:hover,
 .conflict-card__dismiss:hover,
 .name-prompt__btn:hover,
-.empty-state__action:hover {
+.empty-state__action:hover,
+.intro-overlay__btn:hover {
   background: var(--surface-hover);
   border-color: var(--border-strong);
 }
@@ -550,7 +552,8 @@ body {
 .conflict-card__btn:active,
 .conflict-card__dismiss:active,
 .name-prompt__btn:active,
-.empty-state__action:active {
+.empty-state__action:active,
+.intro-overlay__btn:active {
   background: var(--surface-sunken);
 }
 
@@ -782,15 +785,164 @@ body {
 }
 
 .name-prompt__btn--primary,
-.name-prompt__btn--primary:hover {
+.name-prompt__btn--primary:hover,
+.intro-overlay__btn--primary,
+.intro-overlay__btn--primary:hover {
   border-color: transparent;
   background: var(--accent);
   color: var(--accent-ink);
   font-weight: 600;
 }
 
-.name-prompt__btn--primary:hover {
+.name-prompt__btn--primary:hover,
+.intro-overlay__btn--primary:hover {
   background: var(--accent-hover);
+}
+
+/* ---- first-run keymap intro ----
+   D8: native `<dialog>` (not `NamePrompt`'s `role="dialog"` div — see that
+   component's own header comment for why the two are deliberately
+   different) so `showModal()` gives Esc handling, focus trapping, and
+   top-layer stacking without hand-rolling any of it. The UA's default
+   dialog chrome (centered box, system border/background) is reset first,
+   then rebuilt from the same surface/border/text roles every other
+   overlay in this file uses. */
+.intro-overlay {
+  border: none;
+  padding: 0;
+  width: min(34rem, 92vw);
+  max-height: 80vh;
+  margin: auto;
+  border-radius: var(--radius-md);
+  background: var(--surface-raised);
+  color: var(--text-primary);
+  box-shadow: 0 0 0 1px var(--border-strong);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  /* Mounts via `<Show when={introOpen()}>` in main.tsx — same mount-time
+     entrance idiom as `.name-prompt` / `.conflict-card`. */
+  animation: chrome-entrance var(--motion-slow) var(--ease-out);
+}
+
+.intro-overlay::backdrop {
+  background: var(--scrim);
+}
+
+.intro-overlay__header {
+  padding: var(--space-4) var(--space-4) var(--space-2);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.intro-overlay__title {
+  margin: 0 0 var(--space-1);
+  font-size: var(--text-lg);
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.intro-overlay__hint {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+}
+
+.intro-overlay__body {
+  /* Not `flex: 1; min-height: 0`: that shorthand sets `flex-basis: 0%`, and
+     this dialog's own height is intrinsic (hug-content, not stretched by an
+     ancestor) — on this project's WebKitGTK build, a `flex-basis: 0` column
+     child inside a hug-height flex container measured as zero-height
+     instead of falling back to its content's max-content size, so the
+     whole command list silently failed to paint (caught by task 8.3's
+     screenshot verification, not by any DOM-free vitest run — the same
+     class of defect `acceptance.rs`'s module doc describes). An explicit
+     cap plus its own scrollbar sidesteps the auto-height flex-grow path
+     entirely. */
+  max-height: 60vh;
+  overflow-y: auto;
+  padding: var(--space-2) var(--space-4);
+}
+
+.intro-overlay__loading {
+  margin: 0;
+  padding: var(--space-4) 0;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+}
+
+/* The degraded body shown when `Query::Commands` fails — the registry
+   couldn't be read, so the intro has nothing live to show, but the dialog
+   (and its Dismiss button) must stay up rather than crash the shell. Same
+   danger role `.empty-state--danger` / `.statusbar__error` use elsewhere,
+   already gated by `check:contrast` under "danger text on raised surface". */
+.intro-overlay__error {
+  margin: 0;
+  padding: var(--space-4) 0;
+  color: var(--danger);
+  font-size: var(--text-sm);
+}
+
+.intro-overlay__group {
+  padding: var(--space-3) 0;
+}
+
+.intro-overlay__group + .intro-overlay__group {
+  border-top: 1px solid var(--border-subtle);
+}
+
+.intro-overlay__category {
+  margin: 0 0 var(--space-1);
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.intro-overlay__commands {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.intro-overlay__command {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-3);
+  font-size: var(--text-sm);
+}
+
+.intro-overlay__command-title {
+  color: var(--text-primary);
+}
+
+.intro-overlay__command-bindings {
+  flex-shrink: 0;
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+}
+
+/* Function-key commands are the ones a new user reaches for first (F3-F9's
+   TC-derived workflow, `docs/ARCHITECTURE.md` §7.1) — made prominent by
+   sorting first within each category (`groupCommandsForIntro`) and, here,
+   by accenting the binding itself rather than leaving it the same muted
+   secondary text every other row uses. */
+.intro-overlay__command--fkey .intro-overlay__command-bindings {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.intro-overlay__actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-1);
+  padding: var(--space-3) var(--space-4);
+  border-top: 1px solid var(--border-subtle);
 }
 
 /* ---- reduced motion ----

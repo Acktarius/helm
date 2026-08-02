@@ -40,9 +40,9 @@
 
 ## 8. First-run keymap intro
 
-- [ ] 8.1 Intro overlay component: native `<dialog>`, content from live `Query::Commands` grouped by category, F-key commands prominent; shown only when `first_run_seen = false`
-- [ ] 8.2 Dismissal (Esc / Enter / button) → `UpdateSettings { first_run_seen: true }`; while open, no chord reaches the workspace; vitest for visibility, dismissal, chord isolation
-- [ ] 8.3 Screenshot verification: intro renders on first run, gone after dismissal (`settings.toml` shows the flag)
+- [x] 8.1 Intro overlay component: native `<dialog>`, content from live `Query::Commands` grouped by category, F-key commands prominent; shown only when `first_run_seen = false`
+- [x] 8.2 Dismissal (Esc / Enter / button) → `UpdateSettings { first_run_seen: true }`; while open, no chord reaches the workspace; vitest for visibility, dismissal, chord isolation
+- [x] 8.3 Screenshot verification: intro renders on first run, gone after dismissal (`settings.toml` shows the flag) — plus `HELM_UI_AUTORUN=intro`, which drives the real dismissal path and asserts the persisted flag via a fresh `Query::Settings`
 
 ## 9. Product loop + docs
 

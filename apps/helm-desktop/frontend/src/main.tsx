@@ -21,6 +21,13 @@ import {
   renderedRowCount,
   roundtripSamples,
 } from "./instrument";
+import { introAutorunRequested, reportIntroResult } from "./intro/autorun";
+import { IntroOverlay } from "./intro/IntroOverlay";
+import {
+  introAutorunSucceeded,
+  shouldShowIntro,
+  shouldSuppressChordsForIntro,
+} from "./intro/registry";
 import { NamePrompt } from "./keys/NamePrompt";
 import { confirmedNameArgs } from "./keys/namePrompt";
 import { isCursorOrSelectionOnly } from "./keys/refreshClass";
@@ -31,7 +38,12 @@ import { JobPanel } from "./queue/JobPanel";
 import { ProgressStrip } from "./queue/ProgressStrip";
 import { createQueueStore } from "./queue/store";
 import { applyTheme } from "./theme";
-import type { PaneSnapshot, QueryResult, WorkspaceSnapshot } from "./generated/api";
+import type {
+  PaneSnapshot,
+  QueryResult,
+  SettingsSnapshot,
+  WorkspaceSnapshot,
+} from "./generated/api";
 import "./styles/tokens.css";
 import "./styles/base.css";
 
@@ -99,19 +111,28 @@ async function loadWorkspace(): Promise<WorkspaceSnapshot> {
  * without a restart). A settings query failure must not block either path —
  * it leaves the attribute as it was (system, on first boot) and lets the
  * rest of the shell surface its own errors.
+ *
+ * Returns the fetched snapshot (or `null` on failure/mismatch) rather than
+ * discarding it: boot also needs `ui.first_run_seen` to decide whether to
+ * show the intro (`intro/registry.ts`'s `shouldShowIntro`), and reusing this
+ * one query for both is one local IPC call instead of two. The post-cycle
+ * re-apply call site (below) still just discards the return value — it only
+ * ever wanted the theme side effect.
  */
-async function loadAndApplyTheme(): Promise<void> {
+async function loadAndApplyTheme(): Promise<SettingsSnapshot | null> {
   try {
     const result: QueryResult = await query("Settings");
     if ("Settings" in result) {
       applyTheme(result.Settings.ui.theme);
-    } else {
-      // The bridge answered a different query than the one asked (see
-      // loadWorkspace above) — logged, not thrown: boot must not block on it.
-      console.error(`expected a Settings result, got ${Object.keys(result)[0]}`);
+      return result.Settings;
     }
+    // The bridge answered a different query than the one asked (see
+    // loadWorkspace above) — logged, not thrown: boot must not block on it.
+    console.error(`expected a Settings result, got ${Object.keys(result)[0]}`);
+    return null;
   } catch (err) {
     console.error("could not load settings for theming", err);
+    return null;
   }
 }
 
@@ -174,7 +195,14 @@ function Pane(props: {
   );
 }
 
-function App() {
+interface AppProps {
+  /** Whether the boot-time `Query::Settings` snapshot says the first-run
+   *  intro has not been dismissed yet — decided before mount (`shouldShowIntro`)
+   *  so the dialog either exists or doesn't from the very first frame. */
+  initialShowIntro: boolean;
+}
+
+function App(props: AppProps) {
   const [workspace, { refetch }] = createResource(loadWorkspace);
   const [pending, setPending] = createSignal<readonly string[]>([]);
   const [message, setMessage] = createSignal<string | null>(null);
@@ -183,6 +211,14 @@ function App() {
   const [writesAvailable, setWritesAvailable] = createSignal(true);
   // Pending mkdir/rename command id while the name modal is open; null = closed.
   const [namePromptId, setNamePromptId] = createSignal<string | null>(null);
+  // First-run intro visibility. Closed by `IntroOverlay`'s own dismissal
+  // path (`onDismissed`), never written here directly.
+  const [introOpen, setIntroOpen] = createSignal(props.initialShowIntro);
+  // The dialog's own `close()`, handed up by `IntroOverlay.exposeClose` once
+  // it mounts — task 8.3's autorun calls this exact function so it drives
+  // the same dismissal path the button does, rather than writing the
+  // settings flag itself. Null until the overlay has mounted and exposed it.
+  let introDismiss: (() => void) | null = null;
   // Per-tab revision counter. Keyed by tab so an event for the left pane does
   // not make the right pane re-read a directory nothing touched — which on a
   // slow network share would be a real cost, not a theoretical one.
@@ -198,6 +234,71 @@ function App() {
 
   const setStale = (tab: number, next: (n: number) => number) =>
     setRevisions(tab, (current) => next(current ?? 0));
+
+  /**
+   * Task 8.3's `HELM_UI_AUTORUN=intro` route: wait for the intro to mount
+   * and expose its dialog's `close()`, call it (the same call the button's
+   * `onClick` makes), then confirm what actually happened rather than
+   * assuming success.
+   *
+   * Important: the dialog closing is *not* proof the settings write landed.
+   * A `<dialog>`'s `.close()` flips its `open` attribute unconditionally,
+   * even when the `UpdateSettings` dispatch its `close` handler triggers
+   * fails (an unwritable settings path, a core refusal) — so reporting
+   * `!introOpen()` as success (an earlier version of this function did)
+   * prints `INTRO_UI_OK` on a write that never happened. So after the
+   * dialog closes, this re-issues `Query::Settings` fresh and requires the
+   * persisted flag (`introAutorunSucceeded`) before reporting ok — the same
+   * distinction `helm-cli settings` would show a human checking by hand.
+   *
+   * Polling, not an event: `introDismiss` and `introOpen` are plain
+   * variables/signals here, not promises, and this mirrors `acceptance.ts`'s
+   * own `waitForRows` — the established shape for "wait on this window's
+   * state from outside its render cycle" in this codebase.
+   */
+  async function runIntroAutorun(): Promise<void> {
+    const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+    const deadline = performance.now() + 30_000;
+
+    while (introDismiss == null && performance.now() < deadline) {
+      await sleep(50);
+    }
+    if (introDismiss == null) {
+      console.error("intro autorun: the intro never exposed its dismissal path");
+      await reportIntroResult(false);
+      return;
+    }
+
+    introDismiss();
+
+    while (introOpen() && performance.now() < deadline) {
+      await sleep(50);
+    }
+    if (introOpen()) {
+      console.error("intro autorun: the dialog never closed after close() was called");
+      await reportIntroResult(false);
+      return;
+    }
+
+    // Re-query rather than trust `!introOpen()`: the dialog can close
+    // (`.close()` always flips `open`) even when the `UpdateSettings`
+    // dispatch inside the `close` handler failed — see this function's doc.
+    let persisted: SettingsSnapshot | null = null;
+    try {
+      const result: QueryResult = await query("Settings");
+      if ("Settings" in result) {
+        persisted = result.Settings;
+      } else {
+        console.error(
+          `intro autorun: expected a Settings result, got ${Object.keys(result)[0]}`,
+        );
+      }
+    } catch (err) {
+      console.error("intro autorun: could not re-query settings to verify persistence", err);
+    }
+
+    await reportIntroResult(introAutorunSucceeded(persisted));
+  }
 
   async function submitNamedCommand(commandId: string, rawName: string) {
     const args = confirmedNameArgs(rawName);
@@ -218,6 +319,14 @@ function App() {
     // While the name prompt owns focus, do not feed chords (Esc/Enter belong
     // to the modal — cancel must never dispatch a file command).
     if (namePromptId() != null) {
+      return;
+    }
+    // Same precedent, for the intro: while it owns focus, no chord may reach
+    // the workspace. This has to come before `resolver.feed` below — feeding
+    // the resolver mutates its pending-chord state even when the outcome is
+    // then discarded, and a half-consumed prefix chord would survive the
+    // intro and change what the user's next keypress does.
+    if (shouldSuppressChordsForIntro(introOpen())) {
       return;
     }
 
@@ -296,6 +405,14 @@ function App() {
         setWritesAvailable(false);
       });
 
+    // Task 8.3: HELM_UI_AUTORUN=intro drives the intro's own dismissal path
+    // (via `introDismiss`, exposed once `IntroOverlay` mounts) rather than
+    // writing the settings flag directly — see `runIntroAutorun`'s doc.
+    void introAutorunRequested().then((wanted) => {
+      if (!wanted) return;
+      void runIntroAutorun();
+    });
+
     // An acceptance run drives this same window: same assets, same code path,
     // measured. A separate build would measure something other than what
     // ships.
@@ -355,6 +472,16 @@ function App() {
 
   return (
     <div class="app">
+      {/* Native `<dialog>` renders in the top layer regardless of DOM
+          position (D8) — mounted here, once, only while `introOpen()`. */}
+      <Show when={introOpen()}>
+        <IntroOverlay
+          onDismissed={() => setIntroOpen(false)}
+          exposeClose={(close) => {
+            introDismiss = close;
+          }}
+        />
+      </Show>
       {/* `workspace.error` is read first, and separately from `workspace()`:
           the resource accessor throws its stored error when read reactively
           (Solid's Suspense-oriented contract), so calling it inside `Show`'s
@@ -469,8 +596,12 @@ if (!root) {
 // Settings load — and `data-theme` is set — before the first `render()` call,
 // per "the shell applies the persisted theme before first render": mounting
 // first and applying the attribute after would paint one frame in whatever
-// theme the OS default happens to be.
-void loadAndApplyTheme().then(() => {
+// theme the OS default happens to be. The same snapshot also decides
+// whether the first-run intro should be present from the very first frame
+// (`shouldShowIntro`) — a `null` snapshot (query failed) means "don't show
+// it": an intro that cannot confirm `first_run_seen` has nothing honest to
+// render from the registry either.
+void loadAndApplyTheme().then((settings) => {
   render(
     () => (
       <ErrorBoundary
@@ -487,7 +618,7 @@ void loadAndApplyTheme().then(() => {
           </div>
         )}
       >
-        <App />
+        <App initialShowIntro={settings != null && shouldShowIntro(settings)} />
       </ErrorBoundary>
     ),
     root,

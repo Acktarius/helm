@@ -105,6 +105,13 @@
   --scrollbar-thumb: oklch(0.38 0.01 255);
   --scrollbar-thumb-hover: oklch(0.48 0.012 255);
 
+  /* A dark translucent scrim behind a true modal (`<dialog>::backdrop`,
+     first used by the first-run intro). Deliberately not re-picked per
+     theme like the surface roles above: a modal backdrop reads as "the
+     page behind this is inactive" regardless of light/dark theme, the same
+     convention native `<dialog>`/`prompt()` UA styling already uses. */
+  --scrim: oklch(0.08 0.01 255 / 0.55);
+
   /* ---- motion ----
      Near-zero by default. Scrolling a 100k-row list is the performance
      budget; an animation on a row is a frame the budget cannot spare.

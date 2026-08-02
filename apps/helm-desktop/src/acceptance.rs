@@ -45,6 +45,19 @@ pub(crate) const QUEUE_UI_OK: &str = "QUEUE_UI_OK";
 /// Machine-readable success token for `HELM_UI_AUTORUN=queue-restart`.
 pub(crate) const SHOW_AND_WAIT_OK: &str = "SHOW_AND_WAIT_OK";
 
+/// Machine-readable success token for `HELM_UI_AUTORUN=intro` (task 8.3):
+/// the intro rendered, dismissed itself through its own real dismissal
+/// path, and — this is the part the token actually asserts — a
+/// `Query::Settings` the frontend re-issued *after* dismissal showed
+/// `first_run_seen = true` on a fresh read, not merely that the dialog
+/// closed. Those are different claims: a `<dialog>`'s `.close()` flips its
+/// `open` attribute unconditionally, even when the `UpdateSettings`
+/// dispatch it triggers fails (an unwritable settings path, a core
+/// refusal), so "the dialog closed" alone was verified to print this token
+/// with exit 0 on a write that never landed — see `report_intro_result`'s
+/// non-`ok` branch for what that now produces instead.
+pub(crate) const INTRO_UI_OK: &str = "INTRO_UI_OK";
+
 /// Set to `1` on a host whose graphics can be trusted to time a frame — bare
 /// metal with real acceleration. Absent means "measure and report, do not
 /// enforce".
@@ -61,6 +74,12 @@ pub(crate) enum AutorunMode {
     Queue,
     /// Phase 3B restart: abandoned work visible, idle without ResumeRecovered.
     QueueRestart,
+    /// Task 8.3: the first-run intro drives its own dismissal and exits —
+    /// see `frontend/src/intro/autorun.ts` and `main.tsx`'s
+    /// `runIntroAutorun`. There is no `xdotool` on the box this runs on, so
+    /// nothing outside the window can send it a synthetic Esc; the frontend
+    /// has to drive its own dismissal path instead.
+    Intro,
 }
 
 /// How long the shell waits for the frontend's report before giving up.
@@ -124,6 +143,7 @@ pub(crate) fn autorun_mode() -> AutorunMode {
         Ok(value) if value == "1" => AutorunMode::Acceptance,
         Ok(value) if value == "queue" => AutorunMode::Queue,
         Ok(value) if value == "queue-restart" => AutorunMode::QueueRestart,
+        Ok(value) if value == "intro" => AutorunMode::Intro,
         _ => AutorunMode::Off,
     }
 }
@@ -282,6 +302,45 @@ pub(crate) fn autorun_requested() -> bool {
     matches!(autorun_mode(), AutorunMode::Acceptance)
 }
 
+/// Is this an intro-dismissal autorun (task 8.3)?
+///
+/// Separate from [`autorun_requested`] rather than folded into it: that
+/// query's contract is specifically "run the scroll/R2 scenario", and a
+/// frontend that got `true` from it would try to scroll a panel the intro
+/// is covering. Two questions, two answers.
+#[tauri::command]
+pub(crate) fn intro_autorun_requested() -> bool {
+    matches!(autorun_mode(), AutorunMode::Intro)
+}
+
+/// Receive what the frontend's intro autorun actually observed after
+/// driving dismissal, print the machine-readable token, and exit.
+///
+/// Mirrors [`report_acceptance`]: only the frontend can see the outcome, so
+/// it reports rather than the shell polling state it has no access to. `ok`
+/// means the frontend re-issued `Query::Settings` *after* dismissal and
+/// found `first_run_seen = true` on that fresh read — not merely that the
+/// dialog closed (`main.tsx`'s `runIntroAutorun` used to report
+/// `!introOpen()`, and a settings write that silently failed still leaves
+/// the dialog closed, which is exactly the false-positive `INTRO_UI_OK`'s
+/// doc comment now warns about).
+#[tauri::command]
+pub(crate) fn report_intro_result(ok: bool) {
+    if ok {
+        println!("{INTRO_UI_OK}");
+    } else {
+        eprintln!(
+            "helm-desktop intro autorun: dismissal did not persist first_run_seen (the dialog \
+             never closed, the frontend never reached it to drive it, the settings re-query after \
+             dismissal could not be answered, or it came back and still showed first_run_seen = \
+             false — check the settings store path is writable)"
+        );
+    }
+    use std::io::Write;
+    let _ = std::io::stdout().flush();
+    std::process::exit(i32::from(!ok));
+}
+
 /// Receive the frontend's measurements, judge them, print, and exit.
 ///
 /// Exits the process directly rather than returning: this *is* the run, and
@@ -381,6 +440,9 @@ mod tests {
 
         std::env::set_var(AUTORUN_VAR, "queue-restart");
         assert_eq!(autorun_mode(), AutorunMode::QueueRestart);
+
+        std::env::set_var(AUTORUN_VAR, "intro");
+        assert_eq!(autorun_mode(), AutorunMode::Intro);
 
         std::env::set_var(AUTORUN_VAR, "nope");
         assert_eq!(autorun_mode(), AutorunMode::Off);

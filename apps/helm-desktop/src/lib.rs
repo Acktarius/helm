@@ -86,6 +86,15 @@ pub fn run(root: Option<PathBuf>) -> Result<(), ShellError> {
                     acceptance::spawn_watchdog();
                     queue_loop::spawn(app.handle().clone(), queue_loop::QueueScenario::Restart);
                 }
+                acceptance::AutorunMode::Intro => {
+                    // The watchdog is the only Rust-side involvement: unlike
+                    // Queue/QueueRestart (driven entirely against
+                    // `ShellState`), the intro's dismissal is frontend state
+                    // (a Solid signal, a `<dialog>`) that only the frontend
+                    // can observe — see `intro_autorun_requested` /
+                    // `report_intro_result` in `acceptance.rs`.
+                    acceptance::spawn_watchdog();
+                }
                 acceptance::AutorunMode::Off => {}
             }
             Ok(())
@@ -95,7 +104,9 @@ pub fn run(root: Option<PathBuf>) -> Result<(), ShellError> {
             bridge::run_query,
             bridge::queue_status,
             acceptance::autorun_requested,
-            acceptance::report_acceptance
+            acceptance::report_acceptance,
+            acceptance::intro_autorun_requested,
+            acceptance::report_intro_result
         ])
         .run(tauri::generate_context!())
         .map_err(|err| ShellError::Startup(err.to_string()))
