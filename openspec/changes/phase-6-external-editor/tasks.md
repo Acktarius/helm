@@ -10,9 +10,9 @@
 
 ## 3. helm-cli product loop
 
-- [ ] 3.1 Add `helm-cli edit` + workspace `exec file.edit`; CLI/integration tests with Fake or stub
-- [ ] 3.2 Add `scripts/e2e-external-editor.sh` (fake editor script records argv; assert path; unsupported/missing-editor cases as needed)
-- [ ] 3.3 Wire `spine.json` + `e2e.json`; product-loop acceptance green `forge e2e run`
+- [x] 3.1 Add `helm-cli edit` + workspace `exec file.edit`; CLI/integration tests with Fake or stub
+- [x] 3.2 Add `scripts/e2e-external-editor.sh` (fake editor script records argv; assert path; unsupported/missing-editor cases as needed)
+- [x] 3.3 Wire `spine.json` + `e2e.json`; product-loop acceptance green `forge e2e run`
 
 ## 4. Docs
 

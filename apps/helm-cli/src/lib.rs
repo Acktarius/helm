@@ -597,6 +597,14 @@ pub enum Commands {
         #[arg(long, default_value_t = 50)]
         len: u32,
     },
+    /// Open a local file in the configured external editor (`VISUAL` / `EDITOR`).
+    ///
+    /// Dispatches the same `file.edit` command as the F4 keymap. Exits zero
+    /// once the editor process is started (does not wait for editor exit).
+    Edit {
+        /// OS path of the file to edit.
+        path: PathBuf,
+    },
     /// Watch a real local directory, printing each `ListingUpdated`
     /// (`generation`/`total`) event on its own line as it arrives.
     Watch {
@@ -1051,6 +1059,7 @@ pub fn run_main() -> Result<(), CliError> {
             print!("{out}");
             Ok(())
         }
+        Commands::Edit { path } => run_edit(&path),
         Commands::Watch { path, take } => run_watch_local(&path, take),
         Commands::Bench { check, entries } => run_bench(check, entries),
         Commands::Workspace {
@@ -1951,6 +1960,31 @@ pub fn run_view(path: &Path, mode: CliViewMode, offset: u64, len: u32) -> Result
     )
     .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
     format_active_view(&mut ws, offset, len)
+}
+
+/// Open `path` in the configured external editor via `file.edit`.
+///
+/// Opens a [`Workspace`] on the file's parent directory, then dispatches
+/// `file.edit` with the file's absolute VPath. Uses the same
+/// `EditorLauncher` / `VISUAL`→`EDITOR` stack as the F4 keymap. Success
+/// means the editor process was started (does not wait for exit).
+pub fn run_edit(path: &Path) -> Result<(), CliError> {
+    let file_vpath = canonicalize_to_vpath(path)?;
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let (mut ws, ctx, _tab_id) = open_workspace_at(parent)?;
+    handle_command(
+        &mut ws,
+        &ctx.registry,
+        Command::Execute {
+            id: "file.edit".into(),
+            args: serde_json::json!({ "path": file_vpath.display() }),
+        },
+    )
+    .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
+    Ok(())
 }
 
 /// Format the active viewer session's window (text / hex / image meta).
@@ -5095,5 +5129,161 @@ mod tests {
 
         let store = ws.connection_store().expect("store attached");
         assert_eq!(store.path(), custom.as_path());
+    }
+
+    /// Env mutations are process-global; serialize tests that touch them.
+    static EDIT_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// CLI workspace open + FakeEditor inject: `file.edit` records the OS path.
+    #[test]
+    fn file_edit_with_fake_editor_records_os_path() {
+        use helm_platform::editor::{EditorLauncher, FakeEditor};
+        use std::sync::Arc;
+
+        let _guard = EDIT_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let prev_visual = std::env::var_os("VISUAL");
+        let prev_editor = std::env::var_os("EDITOR");
+        std::env::remove_var("VISUAL");
+        std::env::set_var("EDITOR", "/fake-editor-for-cli-test");
+
+        let fixture = tempfile::tempdir().expect("fixture");
+        let notes = fixture.path().join("notes.txt");
+        std::fs::write(&notes, b"hello\n").expect("seed");
+
+        let (mut ws, ctx, _) = open_workspace_at(fixture.path()).expect("workspace");
+        let fake = Arc::new(FakeEditor::new());
+        ws.set_editor_launcher(Arc::clone(&fake) as Arc<dyn EditorLauncher>);
+
+        let file_vpath = canonicalize_to_vpath(&notes).expect("vpath");
+        handle_command(
+            &mut ws,
+            &ctx.registry,
+            Command::Execute {
+                id: "file.edit".into(),
+                args: serde_json::json!({ "path": file_vpath.display() }),
+            },
+        )
+        .expect("file.edit must succeed with FakeEditor");
+
+        let launched = fake.launched();
+        assert_eq!(launched.len(), 1, "FakeEditor must record one launch");
+        assert_eq!(
+            launched[0].0,
+            PathBuf::from("/fake-editor-for-cli-test"),
+            "editor program must come from EDITOR"
+        );
+        let expected_os = notes
+            .canonicalize()
+            .expect("fixture notes must canonicalize");
+        assert_eq!(
+            launched[0].1, expected_os,
+            "FakeEditor must record the file OS path"
+        );
+
+        match prev_visual {
+            Some(v) => std::env::set_var("VISUAL", v),
+            None => std::env::remove_var("VISUAL"),
+        }
+        match prev_editor {
+            Some(v) => std::env::set_var("EDITOR", v),
+            None => std::env::remove_var("EDITOR"),
+        }
+    }
+
+    /// `run_edit` refuses when neither VISUAL nor EDITOR is set.
+    #[test]
+    fn run_edit_refuses_missing_editor() {
+        let _guard = EDIT_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let prev_visual = std::env::var_os("VISUAL");
+        let prev_editor = std::env::var_os("EDITOR");
+        std::env::remove_var("VISUAL");
+        std::env::remove_var("EDITOR");
+
+        let fixture = tempfile::tempdir().expect("fixture");
+        let notes = fixture.path().join("notes.txt");
+        std::fs::write(&notes, b"hello\n").expect("seed");
+
+        let err = run_edit(&notes).expect_err("missing editor must fail");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("EditorNotConfigured")
+                || msg.contains("VISUAL")
+                || msg.contains("EDITOR"),
+            "missing-editor error must be actionable, got: {msg}"
+        );
+
+        match prev_visual {
+            Some(v) => std::env::set_var("VISUAL", v),
+            None => std::env::remove_var("VISUAL"),
+        }
+        match prev_editor {
+            Some(v) => std::env::set_var("EDITOR", v),
+            None => std::env::remove_var("EDITOR"),
+        }
+    }
+
+    /// `run_edit` refuses a directory target without spawning.
+    #[test]
+    fn run_edit_refuses_directory() {
+        use helm_platform::editor::{EditorLauncher, FakeEditor};
+        use std::sync::Arc;
+
+        let _guard = EDIT_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let prev_visual = std::env::var_os("VISUAL");
+        let prev_editor = std::env::var_os("EDITOR");
+        std::env::remove_var("VISUAL");
+        std::env::set_var("EDITOR", "/fake-editor-for-cli-test");
+
+        let fixture = tempfile::tempdir().expect("fixture");
+        let sub = fixture.path().join("subdir");
+        std::fs::create_dir(&sub).expect("subdir");
+        std::fs::write(sub.join("x.txt"), b"x").expect("seed");
+
+        // Inject Fake so a mistaken spawn would be visible.
+        let (mut ws, ctx, _) = open_workspace_at(fixture.path()).expect("workspace");
+        let fake = Arc::new(FakeEditor::new());
+        ws.set_editor_launcher(Arc::clone(&fake) as Arc<dyn EditorLauncher>);
+        let dir_vpath = canonicalize_to_vpath(&sub).expect("vpath");
+        let err = handle_command(
+            &mut ws,
+            &ctx.registry,
+            Command::Execute {
+                id: "file.edit".into(),
+                args: serde_json::json!({ "path": dir_vpath.display() }),
+            },
+        )
+        .expect_err("directory must be refused");
+        assert!(
+            fake.launched().is_empty(),
+            "directory refuse must not spawn"
+        );
+        let msg = describe_api_error(&err);
+        assert!(
+            msg.to_lowercase().contains("dir") || msg.contains("IsADirectory"),
+            "directory refuse must be actionable, got: {msg}"
+        );
+
+        // Also exercise the one-shot CLI entry (uses Os launcher; no spawn on refuse).
+        let err = run_edit(&sub).expect_err("run_edit directory must fail");
+        let msg = err.to_string();
+        assert!(
+            msg.to_lowercase().contains("dir") || msg.contains("IsADirectory"),
+            "run_edit directory refuse must be actionable, got: {msg}"
+        );
+
+        match prev_visual {
+            Some(v) => std::env::set_var("VISUAL", v),
+            None => std::env::remove_var("VISUAL"),
+        }
+        match prev_editor {
+            Some(v) => std::env::set_var("EDITOR", v),
+            None => std::env::remove_var("EDITOR"),
+        }
     }
 }
