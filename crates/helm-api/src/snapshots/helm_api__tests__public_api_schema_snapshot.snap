@@ -313,6 +313,13 @@ expression: rendered
           "enum": [
             "FindHitOutOfRange"
           ]
+        },
+        {
+          "description": "A viewer command or query ran with no active viewer session.",
+          "type": "string",
+          "enum": [
+            "NoViewerSession"
+          ]
         }
       ]
     },

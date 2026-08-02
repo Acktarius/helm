@@ -138,6 +138,21 @@ mod tests {
     }
 
     #[test]
+    fn view_open_args_accept_null_and_empty_object() {
+        let from_null: ViewOpenArgs =
+            serde_json::from_value(serde_json::Value::Null).expect("null");
+        assert_eq!(from_null, ViewOpenArgs::default());
+        let from_obj: ViewOpenArgs =
+            serde_json::from_value(serde_json::json!({})).expect("empty object");
+        assert_eq!(from_obj, ViewOpenArgs::default());
+        let with_path: ViewOpenArgs =
+            serde_json::from_value(serde_json::json!({ "path": "/a.txt", "mode": "hex" }))
+                .expect("full");
+        assert_eq!(with_path.path.as_deref(), Some("/a.txt"));
+        assert_eq!(with_path.mode, Some(ViewModeArg::Hex));
+    }
+
+    #[test]
     fn pattern_args_round_trips_through_json() {
         let args = PatternArgs {
             pattern: "*.rs".into(),
@@ -490,4 +505,68 @@ pub struct FindJumpArgs {
     /// Hit index in the find results window. Omitted → results cursor.
     #[serde(default)]
     pub index: Option<u64>,
+}
+
+/// Viewer display mode for `view.open` / `view.set_mode` (wire string).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum ViewModeArg {
+    Text,
+    Hex,
+    Image,
+    Auto,
+}
+
+/// Open the internal viewer (`view.open`).
+///
+/// `path` omitted → active pane cursor file. `mode` omitted → Auto.
+///
+/// Deserializes from JSON `null` as well as `{}` so the F3 keymap chord
+/// (no fixed args) can dispatch without a dialog.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, JsonSchema)]
+pub struct ViewOpenArgs {
+    /// Optional file path (display form). Omitted → cursor entry.
+    #[serde(default)]
+    pub path: Option<String>,
+    /// Optional mode override. Omitted → Auto.
+    #[serde(default)]
+    pub mode: Option<ViewModeArg>,
+}
+
+impl<'de> Deserialize<'de> for ViewOpenArgs {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct Raw {
+            #[serde(default)]
+            path: Option<String>,
+            #[serde(default)]
+            mode: Option<ViewModeArg>,
+        }
+        let raw = Option::<Raw>::deserialize(deserializer)?;
+        Ok(match raw {
+            None => Self::default(),
+            Some(r) => Self {
+                path: r.path,
+                mode: r.mode,
+            },
+        })
+    }
+}
+
+/// Switch viewer mode on an open session (`view.set_mode`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ViewSetModeArgs {
+    /// Target mode (`text` / `hex` / `image` / `auto`).
+    pub mode: ViewModeArg,
+}
+
+/// Set the scripting window offset (`view.goto`).
+///
+/// Offset is a text line index or hex row index, depending on mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ViewGotoArgs {
+    /// Window start offset (0-based).
+    pub offset: u64,
 }

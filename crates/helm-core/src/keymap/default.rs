@@ -312,6 +312,7 @@ mod tests {
     fn tc_file_operation_chords_resolve() {
         let keymap = default_keymap().expect("load");
         for (chord, id) in [
+            ("F3", "view.open"),
             ("F5", "file.copy"),
             ("Alt+F5", "file.pack"),
             ("F6", "file.move"),
@@ -325,6 +326,17 @@ mod tests {
         ] {
             assert_eq!(command_id(&resolve_one(&keymap, chord)), id, "{chord}");
         }
+    }
+
+    /// keymap spec: F3 resolves to view.open (Phase 6 internal viewer).
+    #[test]
+    fn f3_resolves_to_view_open() {
+        let keymap = default_keymap().expect("load");
+        assert_eq!(
+            command_id(&resolve_one(&keymap, "F3")),
+            "view.open",
+            "F3 must bind view.open"
+        );
     }
 
     /// keymap spec: Alt+F7 resolves to find.start (Phase 6 find-files).

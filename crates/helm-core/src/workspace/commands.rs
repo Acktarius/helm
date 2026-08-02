@@ -30,7 +30,9 @@
 //! `connections.list` / `connections.save` / `connections.delete` /
 //! `connections.connect` (saved-connection manager).
 //! Phase 6 adds `find.start` / `find.cancel` / `find.jump` /
-//! `find.feed_to_listbox` (recursive find session on the workspace).
+//! `find.feed_to_listbox` (recursive find session on the workspace) and
+//! `view.open` / `view.close` / `view.set_mode` / `view.goto` (internal
+//! viewer session).
 //!
 //! # Deliberately left unwired (fail closed)
 //! - `panel.drive_menu` — Alt+F1/F2 chord placeholder. Drive selection's
@@ -41,8 +43,8 @@
 //! - `nav.history_list` — surfaces a menu, a frontend concern.
 //! - `palette.open` — the command palette itself is a frontend concern.
 //!
-//! 30 + 8 file + 1 queue-control + 5 locations + 4 connections + 4 find
-//! wired + 3 explicitly deferred above (`drive_menu` + `history_list` +
+//! 30 + 8 file + 1 queue-control + 5 locations + 4 connections + 4 find +
+//! 4 view wired + 3 explicitly deferred (`drive_menu`, `history_list`,
 //! `palette.open`) accounts for the catalog.
 //!
 //! # `view.sort`'s direction (Task 5.10 follow-up)
@@ -69,9 +71,11 @@ use crate::command::{
     ConnectionsSaveArgs, CursorToArgs, FindJumpArgs, FindStartArgs, HotlistTargetArgs, JobIdArgs,
     LocationsConnectArgs, LocationsDisconnectArgs, LocationsDiscoverArgs, LocationsListArgs,
     LocationsOpenArgs, NameArgs, NoArgs, PageArgs, PaneArgs, PatternArgs, Registry, SortArgs,
+    ViewGotoArgs, ViewModeArg, ViewOpenArgs, ViewSetModeArgs,
 };
 use crate::connections::{ConnectionKind, SavedConnection};
 use crate::error::{CoreError, Result};
+use crate::viewer::ViewerMode;
 use crate::workspace::AutoReconnectOptions;
 
 use super::Workspace;
@@ -377,7 +381,41 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
             ws.feed_find_to_listbox()
         })?;
 
+    registry.attach_handler::<ViewOpenArgs, _>(
+        CommandId::new("view.open"),
+        |ws, args: ViewOpenArgs| {
+            let path = match args.path {
+                Some(raw) => Some(VPath::parse(&raw)?),
+                None => None,
+            };
+            let mode = args
+                .mode
+                .map(view_mode_from_arg)
+                .unwrap_or(ViewerMode::Auto);
+            ws.open_view(path, mode)
+        },
+    )?;
+    registry
+        .attach_handler::<NoArgs, _>(CommandId::new("view.close"), |ws, NoArgs| ws.close_view())?;
+    registry.attach_handler::<ViewSetModeArgs, _>(
+        CommandId::new("view.set_mode"),
+        |ws, args: ViewSetModeArgs| ws.set_view_mode(view_mode_from_arg(args.mode)),
+    )?;
+    registry.attach_handler::<ViewGotoArgs, _>(
+        CommandId::new("view.goto"),
+        |ws, args: ViewGotoArgs| ws.goto_view(args.offset),
+    )?;
+
     Ok(())
+}
+
+fn view_mode_from_arg(mode: ViewModeArg) -> ViewerMode {
+    match mode {
+        ViewModeArg::Text => ViewerMode::Text,
+        ViewModeArg::Hex => ViewerMode::Hex,
+        ViewModeArg::Image => ViewerMode::Image,
+        ViewModeArg::Auto => ViewerMode::Auto,
+    }
 }
 
 // ------------------------------------------ turning panes into file lists ---

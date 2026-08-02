@@ -12,10 +12,10 @@
 
 ## 2. Workspace commands + keymap
 
-- [ ] 2.1 Register `view.open|close|set_mode` (+ `view.goto` if needed) in
+- [x] 2.1 Register `view.open|close|set_mode` (+ `view.goto` if needed) in
       catalog/args; workspace handlers; query view window API / helm-api shapes
-- [ ] 2.2 Bind `F3` → `view.open` in default keymap; update snapshots
-- [ ] 2.3 Integration tests: open/close/mode switch; window paging
+- [x] 2.2 Bind `F3` → `view.open` in default keymap; update snapshots
+- [x] 2.3 Integration tests: open/close/mode switch; window paging
 
 ## 3. helm-cli product loop
 

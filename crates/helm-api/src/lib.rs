@@ -926,6 +926,8 @@ pub enum ApiErrorKind {
     NoFindSession,
     /// `find.jump` named a hit index outside the current results.
     FindHitOutOfRange,
+    /// A viewer command or query ran with no active viewer session.
+    NoViewerSession,
 }
 
 /// A serde- and schema-derived error every core failure converts into

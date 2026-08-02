@@ -13,9 +13,7 @@ mod text;
 
 pub use hex::{HexRow, HexWindow};
 pub use image::{ImageFormat, ImageInfo};
-pub use session::{
-    DetectedEncoding, ResolvedMode, ViewerMode, ViewerOpenOptions, ViewerSession,
-};
+pub use session::{DetectedEncoding, ResolvedMode, ViewerMode, ViewerOpenOptions, ViewerSession};
 pub use syntax::{SyntaxKind, SyntaxSpan};
 pub use text::{TextLine, TextWindow};
 
@@ -106,7 +104,8 @@ mod tests {
             .file_with_content("/bom.txt", bytes)
             .build();
         let mut session =
-            ViewerSession::open(Arc::new(vfs), vp("/bom.txt"), opts(ViewerMode::Text)).expect("open");
+            ViewerSession::open(Arc::new(vfs), vp("/bom.txt"), opts(ViewerMode::Text))
+                .expect("open");
         let window = session.query_text_window(0, 10).expect("window");
         assert_eq!(window.lines[0].text, "line1");
         assert_eq!(session.encoding(), Some(DetectedEncoding::Utf8));
@@ -119,7 +118,8 @@ mod tests {
             .file_with_content("/bin.txt", b"ok\xff\nmore\n".as_slice())
             .build();
         let mut session =
-            ViewerSession::open(Arc::new(vfs), vp("/bin.txt"), opts(ViewerMode::Text)).expect("open");
+            ViewerSession::open(Arc::new(vfs), vp("/bin.txt"), opts(ViewerMode::Text))
+                .expect("open");
         let window = session.query_text_window(0, 10).expect("window");
         assert!(!window.lines.is_empty());
         assert_eq!(session.encoding(), Some(DetectedEncoding::Utf8Lossy));
@@ -232,7 +232,8 @@ mod tests {
             .file_with_content("/data.bin", b"Hello, Helm!\n".as_slice())
             .build();
         let mut session =
-            ViewerSession::open(Arc::new(vfs), vp("/data.bin"), opts(ViewerMode::Hex)).expect("open");
+            ViewerSession::open(Arc::new(vfs), vp("/data.bin"), opts(ViewerMode::Hex))
+                .expect("open");
         assert_eq!(session.mode(), ResolvedMode::Hex);
         let window = session.query_hex_window(0, 2).expect("hex");
         assert!(!window.rows.is_empty());
@@ -348,8 +349,8 @@ mod tests {
             .dir("/")
             .file_with_content("/pic.png", png)
             .build();
-        let session =
-            ViewerSession::open(Arc::new(vfs), vp("/pic.png"), opts(ViewerMode::Auto)).expect("open");
+        let session = ViewerSession::open(Arc::new(vfs), vp("/pic.png"), opts(ViewerMode::Auto))
+            .expect("open");
         assert_eq!(session.mode(), ResolvedMode::Image);
     }
 
@@ -362,7 +363,8 @@ mod tests {
             .file_with_content("/main.rs", "fn main() {\n    let x = 1;\n}\n")
             .build();
         let mut session =
-            ViewerSession::open(Arc::new(vfs), vp("/main.rs"), opts(ViewerMode::Text)).expect("open");
+            ViewerSession::open(Arc::new(vfs), vp("/main.rs"), opts(ViewerMode::Text))
+                .expect("open");
         let window = session.query_text_window(0, 10).expect("window");
         assert!(!window.lines.is_empty());
         assert!(
@@ -370,10 +372,7 @@ mod tests {
             "`.rs` window should include best-effort spans"
         );
         assert!(
-            window
-                .spans
-                .iter()
-                .any(|s| s.kind == SyntaxKind::Keyword),
+            window.spans.iter().any(|s| s.kind == SyntaxKind::Keyword),
             "expected at least one keyword span, got {:?}",
             window.spans
         );
@@ -417,7 +416,7 @@ mod tests {
         let mut ihdr = Vec::new();
         ihdr.extend_from_slice(&2u32.to_be_bytes()); // width
         ihdr.extend_from_slice(&3u32.to_be_bytes()); // height
-        ihdr.extend_from_slice(&[8, 2, 0, 0, 0]); // bit depth, truecolor, … 
+        ihdr.extend_from_slice(&[8, 2, 0, 0, 0]); // bit depth, truecolor, …
         png.extend(chunk(b"IHDR", &ihdr));
         png.extend(chunk(b"IEND", &[]));
         png

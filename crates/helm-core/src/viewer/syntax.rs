@@ -69,9 +69,32 @@ fn keywords_for_ext(ext: &str) -> &'static [&'static str] {
             "False", "None", "and", "or", "not", "in", "is", "async", "await",
         ],
         "js" | "ts" => &[
-            "function", "const", "let", "var", "return", "class", "if", "else", "for", "while",
-            "switch", "case", "break", "continue", "import", "export", "from", "async", "await",
-            "new", "typeof", "instanceof", "true", "false", "null", "undefined",
+            "function",
+            "const",
+            "let",
+            "var",
+            "return",
+            "class",
+            "if",
+            "else",
+            "for",
+            "while",
+            "switch",
+            "case",
+            "break",
+            "continue",
+            "import",
+            "export",
+            "from",
+            "async",
+            "await",
+            "new",
+            "typeof",
+            "instanceof",
+            "true",
+            "false",
+            "null",
+            "undefined",
         ],
         "json" => &["true", "false", "null"],
         "toml" => &["true", "false"],
@@ -94,10 +117,7 @@ fn scan_line_comments(text: &str, marker: &str, out: &mut Vec<SyntaxSpan>) {
             // fall through
         }
         if text[i..].starts_with(marker) {
-            let end = text[i..]
-                .find('\n')
-                .map(|p| i + p)
-                .unwrap_or(text.len());
+            let end = text[i..].find('\n').map(|p| i + p).unwrap_or(text.len());
             out.push(SyntaxSpan {
                 start: i,
                 end,

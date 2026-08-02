@@ -36,6 +36,8 @@
 //!   [`Workspace::run_auto_reconnect`].
 //! - [`find`] — active [`crate::FindSession`] (`find.start` / `cancel` /
 //!   `jump` / `feed_to_listbox`).
+//! - [`view`] — active [`crate::ViewerSession`] (`view.open` / `close` /
+//!   `set_mode` / `goto` + window queries).
 //!
 //! # What this module deliberately does not implement
 //! - `panel.drive_menu` / `nav.history_list` — both surface a menu. Drive
@@ -56,6 +58,7 @@ mod navigation;
 mod pane;
 mod selection;
 mod tab;
+mod view;
 
 pub mod commands;
 
@@ -80,6 +83,7 @@ use crate::error::{CoreError, Result};
 use crate::find::FindSession;
 use crate::locations::Location;
 use crate::session::ListingSession;
+use crate::viewer::ViewerSession;
 
 /// Resolve `path` through `mounts` and open a fresh, watch-driven session on
 /// it.
@@ -194,6 +198,10 @@ pub struct Workspace {
     find_session: Option<FindSession>,
     /// Cursor index into find results for `find.jump` when index is omitted.
     find_cursor: usize,
+    /// Active internal viewer session (`view.*`), if any.
+    viewer_session: Option<ViewerSession>,
+    /// Window offset for `view.goto` / scripting queries (line or hex row).
+    viewer_offset: u64,
 }
 
 impl std::fmt::Debug for Workspace {
@@ -306,6 +314,8 @@ impl Workspace {
             connection_store: None,
             find_session: None,
             find_cursor: 0,
+            viewer_session: None,
+            viewer_offset: 0,
         })
     }
 

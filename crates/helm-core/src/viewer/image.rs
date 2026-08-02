@@ -189,10 +189,8 @@ fn gif_dims(bytes: &[u8]) -> Option<(u32, u32)> {
 fn webp_dims(bytes: &[u8]) -> Option<(u32, u32)> {
     // VP8X extended: bytes 24..27 width-1 (24-bit LE), 27..30 height-1.
     if bytes.len() >= 30 && &bytes[12..16] == b"VP8X" {
-        let w = 1
-            + u32::from_le_bytes([bytes[24], bytes[25], bytes[26], 0]);
-        let h = 1
-            + u32::from_le_bytes([bytes[27], bytes[28], bytes[29], 0]);
+        let w = 1 + u32::from_le_bytes([bytes[24], bytes[25], bytes[26], 0]);
+        let h = 1 + u32::from_le_bytes([bytes[27], bytes[28], bytes[29], 0]);
         return Some((w, h));
     }
     // VP8 lossy bitstream: sync code then 14-bit width/height.

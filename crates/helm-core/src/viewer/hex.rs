@@ -25,11 +25,7 @@ pub struct HexWindow {
 }
 
 /// `offset` is a **row** index; `len` is the number of rows to return.
-pub(super) fn query_window(
-    session: &ViewerSession,
-    offset: u64,
-    len: u32,
-) -> Result<HexWindow> {
+pub(super) fn query_window(session: &ViewerSession, offset: u64, len: u32) -> Result<HexWindow> {
     if len == 0 || session.file_size() == 0 {
         return Ok(HexWindow { rows: Vec::new() });
     }

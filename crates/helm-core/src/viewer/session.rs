@@ -211,11 +211,7 @@ impl ViewerSession {
     }
 
     /// Skip `bytes` from the start of `handle` using only `chunk_size` buffers.
-    pub(super) fn skip_bytes(
-        &self,
-        handle: &mut helm_vfs::ReadHandle,
-        bytes: u64,
-    ) -> Result<()> {
+    pub(super) fn skip_bytes(&self, handle: &mut helm_vfs::ReadHandle, bytes: u64) -> Result<()> {
         let mut remaining = bytes;
         let mut buf = vec![0u8; self.chunk_size];
         while remaining > 0 {

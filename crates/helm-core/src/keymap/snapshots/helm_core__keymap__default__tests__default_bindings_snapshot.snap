@@ -46,6 +46,7 @@ tab.close -> Ctrl+W
 tab.new -> Ctrl+T
 tab.next -> Ctrl+Tab
 tab.prev -> Ctrl+Shift+Tab
+view.open -> F3
 view.sort -> Ctrl+F3 {"key":"Name"}
 view.sort -> Ctrl+F4 {"key":"Ext"}
 view.sort -> Ctrl+F5 {"key":"Mtime"}

@@ -212,6 +212,9 @@ command = "select.all"
 
 # ------------------------------------------------------------- file ops ---
 #
+# `F3` opens the internal viewer (`view.open`). Distinct from `Ctrl+F3`
+# (`view.sort` by name) above.
+#
 # `F8` and `Delete` bind to `file.trash` (recoverable). To a Total Commander
 # user they mean *delete to the recycle bin* — recoverable, reflexive, pressed
 # without looking. Permanent delete is `Shift+Delete` → `file.delete_permanent`
@@ -221,6 +224,10 @@ command = "select.all"
 # the chord grammar names that key `Delete`. The short form is rejected as an
 # unrecognised key name, so a binding using it would fail to load rather than
 # fail loudly.
+
+[[binding]]
+chord = "F3"
+command = "view.open"
 
 [[binding]]
 chord = "F5"

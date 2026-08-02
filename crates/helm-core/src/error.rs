@@ -194,6 +194,10 @@ pub enum CoreError {
         /// How many hits the active find session currently has.
         total: u64,
     },
+    /// `view.close` / `view.set_mode` / `view.goto` / viewer queries with no
+    /// active [`crate::ViewerSession`] on the workspace.
+    #[error("no viewer session is active")]
+    NoViewerSession,
 }
 
 /// Result alias for core fallible paths.
@@ -360,6 +364,11 @@ fn classify(err: &CoreError) -> (helm_api::ApiErrorKind, Option<String>, Option<
             Kind::FindHitOutOfRange,
             Some(index.to_string()),
             Some("choose an index within the current find results"),
+        ),
+        CoreError::NoViewerSession => (
+            Kind::NoViewerSession,
+            None,
+            Some("open a file with view.open first"),
         ),
     }
 }

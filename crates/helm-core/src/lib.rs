@@ -22,7 +22,8 @@ pub use command::{
     ConnectionsDeleteArgs, ConnectionsSaveArgs, CursorToArgs, FindJumpArgs, FindStartArgs,
     HotlistTargetArgs, JobIdArgs, LocationsConnectArgs, LocationsDisconnectArgs,
     LocationsDiscoverArgs, LocationsListArgs, LocationsOpenArgs, NoArgs, PageArgs, PaneArgs,
-    PaneSide, PatternArgs, Registry, SortArgs,
+    PaneSide, PatternArgs, Registry, SortArgs, ViewGotoArgs, ViewModeArg, ViewOpenArgs,
+    ViewSetModeArgs,
 };
 pub use connections::{
     default_path as connections_default_path, ConnectionKind, ConnectionStore, SavedConnection,
@@ -30,10 +31,6 @@ pub use connections::{
 pub use dispatch::{handle_command, handle_query, to_api_event};
 pub use error::{CoreError, Result};
 pub use find::{FindHit, FindOptions, FindQuery, FindSession};
-pub use viewer::{
-    DetectedEncoding, HexRow, HexWindow, ImageFormat, ImageInfo, ResolvedMode, SyntaxKind,
-    SyntaxSpan, TextLine, TextWindow, ViewerMode, ViewerOpenOptions, ViewerSession,
-};
 pub use keymap::{
     default_keymap, default_keymap_with_terminal, load_keymap, terminal_keymap, Binding, Chord,
     Key, Keymap, Modifiers, Resolution, Resolver,
@@ -45,6 +42,10 @@ pub use locations::{
     sftp_mount_root, DiscoveredKind, DiscoveredLocationCandidate, Location, LocationKind,
 };
 pub use session::{DirectorySizeHandle, ListingSession, ListingUpdated};
+pub use viewer::{
+    DetectedEncoding, HexRow, HexWindow, ImageFormat, ImageInfo, ResolvedMode, SyntaxKind,
+    SyntaxSpan, TextLine, TextWindow, ViewerMode, ViewerOpenOptions, ViewerSession,
+};
 pub use workspace::{
     commands::build_registry, AutoReconnectOptions, AutoReconnectReport, DiscoverServicesResult,
     EventBus, EventSubscription, History, Hotlist, HotlistEntry, PaneColumn, Tab, TabId,

@@ -8,7 +8,9 @@ use super::syntax::SyntaxSpan;
 /// Cap on bytes retained for a single displayed line (ultra-long / no-newline
 /// files still use bounded buffers; the rest of the line is not materialised).
 fn max_line_bytes(session: &ViewerSession) -> u64 {
-    (session.chunk_size() as u64).saturating_mul(4).max(256 * 1024)
+    (session.chunk_size() as u64)
+        .saturating_mul(4)
+        .max(256 * 1024)
 }
 
 /// One decoded text line in a window.
