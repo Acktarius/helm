@@ -28,8 +28,10 @@
 
 ## 4. Docs, ADR, MVP-PLAN
 
-- [ ] 4.1 Document view CLI + F3 in `docs/running-helm.md`; update
+- [x] 4.1 Document view CLI + F3 in `docs/running-helm.md`; update
       `docs/MVP-PLAN.md` Phase 6 slice 6b notes
-- [ ] 4.2 Draft ADR (streaming ViewerSession; no full-file load; re-open/skip;
+- [x] 4.2 Draft ADR (streaming ViewerSession; no full-file load; re-open/skip;
       VFS-generic) + index / AGENT-INDEX row
-- [ ] 4.3 Docs checked against implementation; e2e confirmation at verify
+- [x] 4.3 Docs checked against implementation; e2e confirmation at verify
+      (CLI flags / F3 / command ids verified against `helm-cli view --help`,
+      keymap resolve, catalog; product-loop e2e deferred to verify phase)

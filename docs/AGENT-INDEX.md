@@ -40,6 +40,7 @@ Paths are relative to the repo root unless noted.
 | Benchmark calibration | [benchmarks.md](benchmarks.md) | Reference hardware, measured numbers, how to measure honestly, why the CI multiplier exists |
 | Using / testing the core | [core-guide.md](core-guide.md) | Driving the listing engine, sort/filter/watch semantics, `helm-cli` commands, `FakeVfs` / scripted watches / test clock / hostile + stress fixtures |
 | Find files (Alt+F7) | [running-helm.md](running-helm.md) § Find files · [adr/0041-find-session-virtual-listing.md](adr/0041-find-session-virtual-listing.md) | Recursive name/content find; `FindSession` results window; `helm-cli find` |
+| Internal viewer (F3) | [running-helm.md](running-helm.md) § Internal viewer · [adr/0042-streaming-internal-viewer.md](adr/0042-streaming-internal-viewer.md) | Streaming text/hex/image-meta `ViewerSession`; `helm-cli view`; no full-file load |
 | Testing & reliability | [ARCHITECTURE.md](ARCHITECTURE.md) §8 · [openspec/specs/fake-vfs-harness](../openspec/specs/fake-vfs-harness) · [openspec/specs/ci-reliability](../openspec/specs/ci-reliability) | Harness, gates, regression contract |
 | Cargo workspace | [monorepo.md](monorepo.md) · [openspec/specs/cargo-workspace](../openspec/specs/cargo-workspace) | Members, dependency rule |
 | CLI (`helm-cli`) | [openspec/specs/helm-cli-ls](../openspec/specs/helm-cli-ls) · `apps/helm-cli/` | Headless product loop |

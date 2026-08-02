@@ -89,6 +89,7 @@ These open a directory, do one thing, print, and exit.
 | `helm-cli discover` | Browse LAN DNS-SD for SMB/SFTP (`--discovery-fixture`, optional `--drives-fixture`, `--timeout-ms`) |
 | `helm-cli connections` | Saved remotes: `list` / `save` / `delete` / `connect` (`--store`, passwords stay in keychain) |
 | `helm-cli find [--root PATH] [--name PATTERN] [--content NEEDLE]` | Recursive name (+ optional UTF-8 content) find; prints a bounded hit window |
+| `helm-cli view <PATH> [--mode text\|hex\|image\|auto] [--offset N] [--len N]` | Internal viewer window (alias `viewer`); text lines, hex rows, or image meta |
 | `helm-cli keymap resolve '<CHORD>'` | Print the command a key chord is bound to |
 | `helm-cli commands list [--query <q>]` | List every command with its bindings |
 | `helm-cli bench [--check]` | Run the performance budget suite |
@@ -284,6 +285,7 @@ one-shot command cannot express.
 | `query path <pane>` | Print `path: <vpath>` for the pane's active tab |
 | `query locations` | Print each Location as `location: id=… kind=… label=… root=…` (via `Workspace::list_locations`) |
 | `query find` | Print the active find-session hit window (full VPath per line); errors if no session |
+| `query view` | Print the active viewer window (text / hex / image meta); uses `view.goto` offset (default 0), length 50; errors if no session |
 
 `<pane>` is `left` or `right`.
 
@@ -523,6 +525,56 @@ listed for `find.jump`. Product loop:
 Status: **shipped** (FindSession + commands + Alt+F7 + `helm-cli find` +
 fixture e2e). UI chrome deferred post-MVP.
 
+### Internal viewer (Phase 6 slice 6b — CLI/core)
+
+Streaming **text / hex / image-meta** viewer over any readable VFS path
+(`ViewerSession`, ADR-0042). Reads use bounded `ReadHandle::read` chunks with
+a sparse byte-offset index; window queries re-open and skip — never
+`read_to_end` on the product path. Default mode is **`auto`** (image magic →
+image; high NUL density → hex; else text). Encoding is BOM-aware UTF-8 or
+lossy UTF-8 (reported). Image mode reports format + dimensions (PNG/JPEG
+minimum); small files may include preview bytes, larger files stay
+metadata-only. Best-effort syntax spans on common text extensions are
+window-local only.
+
+Default keymap: **`F3` → `view.open`** (distinct from `Ctrl+F3` →
+`view.sort`). Command ids `view.open` / `view.close` / `view.set_mode` /
+`view.goto` are palette-ready. `view.open` with omitted path opens the
+active-pane cursor file; omitted mode → auto. Ctrl+Q quick-view pane chrome
+and desktop/TUI viewer UI remain deferred post-MVP.
+
+**CLI one-shot** (opens a workspace, runs `view.open`, prints a bounded
+window; `--offset` / `--len` as on `ls`):
+
+```bash
+helm-cli view /path/to/notes.txt --mode text --len 20
+helm-cli view /path/to/bin.dat --mode hex --offset 0 --len 4
+helm-cli view /path/to/pic.png --mode image          # → format=png width=… height=…
+helm-cli viewer /path/to/notes.txt --mode auto       # alias
+helm-cli keymap resolve 'F3'                         # → view.open
+```
+
+**Workspace session** (`query view` uses the offset last set by
+`view.goto`, default 0; window length 50):
+
+```bash
+exec view.open {"path":"/abs/or/vpath/notes.txt","mode":"text"}
+# optional: {"mode":"hex"} / {"mode":"image"} / {} for cursor + auto
+query view
+exec view.goto {"offset":10}
+query view
+exec view.set_mode {"mode":"hex"}
+query view
+exec view.close
+```
+
+Product loop: `openspec/changes/phase-6-viewer/scripts/e2e-viewer.sh`
+(`forge e2e run`). Large-file memory bound is proven in core FakeVfs tests;
+the CLI e2e asserts a bounded first window on a moderately large real file.
+
+Status: **shipped** (ViewerSession + commands + F3 + `helm-cli view` +
+fixture e2e). UI chrome / Ctrl+Q deferred post-MVP.
+
 ### SFTP remotes (Phase 5 Tier 2 browse + transfer + reconnect + credentials)
 
 In-app SFTP connections are **Locations** with `kind=remote` (mount roots under
@@ -706,7 +758,7 @@ printf 'exec file.copy\n' | ./target/release/helm-cli workspace --root /tmp/helm
 
 ## 4. Every command available today
 
-55 commands. `helm-cli commands list` prints this live; the bindings come from the shipped
+59 commands. `helm-cli commands list` prints this live; the bindings come from the shipped
 Total Commander keymap and are snapshot-guarded in CI (ADR-0009).
 
 | Command | Binding(s) | Notes |
@@ -749,6 +801,10 @@ Total Commander keymap and are snapshot-guarded in CI (ADR-0009).
 | `find.cancel` | — | Cancel the active find session |
 | `find.jump` | — | `{"index":N}?` — open hit parent in active pane and place cursor |
 | `find.feed_to_listbox` | — | Select same-directory hits in the active pane (MVP) |
+| `view.open` | `F3` | `{"path":"…"?,"mode":"text\|hex\|image\|auto"?}` — open viewer (cursor file if path omitted); results via `query view` |
+| `view.close` | — | Drop the active viewer session |
+| `view.set_mode` | — | `{"mode":"text\|hex\|image\|auto"}` — switch mode on the open session |
+| `view.goto` | — | `{"offset":N}` — scripting window offset (text line or hex row index) |
 | `connections.list` / `.save` / `.delete` / `.connect` | — | Saved SFTP remotes (ADR-0040); see § Saved connections |
 
 **Three commands deliberately fail closed** (`panel.drive_menu`, `nav.history_list`,
@@ -925,7 +981,9 @@ cargo run --release -p helm-tui -- /some/directory   # defaults to the working d
 
 ### What does not
 
-- Command palette, hotlist, history UI, internal viewer — deferred to post-MVP TUI v1
+- Command palette, hotlist, history UI, internal viewer chrome — deferred to
+  post-MVP TUI v1 (viewer engine + `helm-cli view` / F3 are shipped at
+  CLI/core; see § Internal viewer)
 - No progress strip or job panel yet (conflicts surface via the banner only)
 
 Browse-only when the queue journal cannot open: navigation stays up, status reports writes
