@@ -10,9 +10,9 @@
 
 ## 3. helm-cli product loop
 
-- [ ] 3.1 helm-cli workspace support for `exec view.quick_toggle` + `query quick-view`; CLI/integration tests
-- [ ] 3.2 Add `scripts/e2e-quick-view.sh` (toggle on → preview → cursor move → new preview → toggle off → listing still queryable)
-- [ ] 3.3 Wire `spine.json` + `e2e.json`; product-loop acceptance green `forge e2e run`
+- [x] 3.1 helm-cli workspace support for `exec view.quick_toggle` + `query quick-view`; CLI/integration tests
+- [x] 3.2 Add `scripts/e2e-quick-view.sh` (toggle on → preview → cursor move → new preview → toggle off → listing still queryable)
+- [x] 3.3 Wire `spine.json` + `e2e.json`; product-loop acceptance green `forge e2e run`
 
 ## 4. Docs / MVP-PLAN
 

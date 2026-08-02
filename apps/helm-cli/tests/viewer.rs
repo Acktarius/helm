@@ -254,3 +254,72 @@ fn workspace_quick_toggle_and_query_quick_view_surfaces_text() {
         "query quick-view must print quick-view session content, got:\n{stdout}"
     );
 }
+
+/// Product-loop: live cursor sync while QV is on, then restore listings after
+/// toggle off. Fixture contents differ so a stuck-on-A or always-B failure
+/// cannot pass; listing names come from the fixture, not a brief claim.
+#[test]
+fn workspace_quick_view_live_sync_then_restore_listings() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let marker_a = "qv-live-sync-file-A-body";
+    let marker_b = "qv-live-sync-file-B-body";
+    fs::write(
+        dir.path().join("a.txt"),
+        format!("{marker_a}\n").as_bytes(),
+    )
+    .expect("a.txt");
+    fs::write(
+        dir.path().join("b.txt"),
+        format!("{marker_b}\n").as_bytes(),
+    )
+    .expect("b.txt");
+    // Name-ascending view order → index 0 = a.txt, cursor.down → b.txt.
+
+    let script = "exec cursor.to {\"index\":0}\n\
+                  exec view.quick_toggle\n\
+                  query quick-view\n\
+                  exec cursor.down\n\
+                  query quick-view\n\
+                  exec view.quick_toggle\n\
+                  query window left\n\
+                  query window right\n";
+    let output = run_workspace(dir.path(), script);
+    assert!(
+        output.status.success(),
+        "expected success, stderr:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+
+    let pos_a = stdout
+        .find(marker_a)
+        .expect("first query quick-view must show file A content");
+    let pos_b = stdout
+        .find(marker_b)
+        .expect("query quick-view after cursor.down must show file B content");
+    assert!(
+        pos_a < pos_b,
+        "A preview must appear before B (toggle on → down → sync), got:\n{stdout}"
+    );
+    assert_eq!(
+        stdout.matches(marker_a).count(),
+        1,
+        "file A must appear exactly once (first QV query only), got:\n{stdout}"
+    );
+    assert_eq!(
+        stdout.matches(marker_b).count(),
+        1,
+        "file B must appear exactly once (second QV query only), got:\n{stdout}"
+    );
+
+    // After toggle off, both pane listings remain queryable (overlay restore).
+    let after_toggle_off = &stdout[pos_b + marker_b.len()..];
+    for name in ["a.txt", "b.txt"] {
+        let left_and_right = after_toggle_off.matches(name).count();
+        assert_eq!(
+            left_and_right, 2,
+            "after QV off, both panes must still list `{name}` \
+             (left + right window queries), remainder:\n{after_toggle_off}"
+        );
+    }
+}

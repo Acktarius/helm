@@ -4,7 +4,7 @@
   "steps": [
     {
       "name": "core-quick-view-unit",
-      "cmd": "cargo test -p helm-core -- quick -- --nocapture 2>&1 | tee /tmp/e2e-qv-core.txt; rg -q 'test result: ok' /tmp/e2e-qv-core.txt && ! rg -q 'FAILED' /tmp/e2e-qv-core.txt && echo QV_CORE_OK",
+      "cmd": "cargo test -p helm-core -- quick_view -- --nocapture 2>&1 | tee /tmp/e2e-qv-core.txt; rg -q 'test result: ok' /tmp/e2e-qv-core.txt && ! rg -q 'FAILED' /tmp/e2e-qv-core.txt && echo QV_CORE_OK",
       "expect": "QV_CORE_OK",
       "timeoutMs": 300000
     },
