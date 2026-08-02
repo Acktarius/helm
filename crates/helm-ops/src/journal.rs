@@ -201,6 +201,9 @@ enum RequestRecord {
         from: PathRecord,
         to: PathRecord,
     },
+    MultiRename {
+        pairs: Vec<(PathRecord, PathRecord)>,
+    },
     Mkdir {
         path: PathRecord,
     },
@@ -241,6 +244,12 @@ impl RequestRecord {
             JobRequest::Rename { from, to } => Self::Rename {
                 from: PathRecord::of(from),
                 to: PathRecord::of(to),
+            },
+            JobRequest::MultiRename { pairs } => Self::MultiRename {
+                pairs: pairs
+                    .iter()
+                    .map(|(from, to)| (PathRecord::of(from), PathRecord::of(to)))
+                    .collect(),
             },
             JobRequest::Mkdir { path } => Self::Mkdir {
                 path: PathRecord::of(path),
@@ -286,6 +295,12 @@ impl RequestRecord {
                 from: from.to_vpath(),
                 to: to.to_vpath(),
             },
+            Self::MultiRename { pairs } => JobRequest::MultiRename {
+                pairs: pairs
+                    .iter()
+                    .map(|(from, to)| (from.to_vpath(), to.to_vpath()))
+                    .collect(),
+            },
             Self::Mkdir { path } => JobRequest::Mkdir {
                 path: path.to_vpath(),
             },
@@ -319,6 +334,9 @@ impl RequestRecord {
             } => all(sources) && destination.exact,
             Self::Delete { targets, .. } | Self::Trash { targets } => all(targets),
             Self::Rename { from, to } => from.exact && to.exact,
+            Self::MultiRename { pairs } => {
+                pairs.iter().all(|(from, to)| from.exact && to.exact)
+            }
             Self::Mkdir { path } | Self::CreateFile { path } => path.exact,
         }
     }

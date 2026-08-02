@@ -5,9 +5,9 @@
 
 ## 2. Engine MultiRename job
 
-- [ ] 2.1 Add `JobRequest::MultiRename { pairs }` + journal/API verb; plan expands to MoveEntry; unit/integration tests on FakeVfs
-- [ ] 2.2 Temp-name planning for participant occupancy (swap/chain); FakeVfs tests
-- [ ] 2.3 Runner executes MultiRename items via VFS rename; cancel/fail-closed matches existing MoveEntry semantics; tests
+- [x] 2.1 Add `JobRequest::MultiRename { pairs }` + journal/API verb; plan expands to MoveEntry; unit/integration tests on FakeVfs
+- [x] 2.2 Temp-name planning for participant occupancy (swap/chain); FakeVfs tests
+- [x] 2.3 Runner executes MultiRename items via VFS rename; cancel/fail-closed matches existing MoveEntry semantics; tests
 
 ## 3. Commands + undo slot + keymap
 

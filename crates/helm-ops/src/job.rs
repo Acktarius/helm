@@ -47,6 +47,13 @@ pub enum JobRequest {
     Trash { targets: Vec<VPath> },
     /// Rename one entry in place, to a full destination path.
     Rename { from: VPath, to: VPath },
+    /// Rename many entries as one job: ordered `(from, to)` pairs.
+    ///
+    /// Planning expands each pair to [`ItemAction::MoveEntry`] items. When a
+    /// destination is still occupied by a participant source, the plan parks
+    /// sources under unique sibling temps (`.helm-mr-<i>`) then moves to
+    /// finals — still one job.
+    MultiRename { pairs: Vec<(VPath, VPath)> },
     /// Create one directory. Not recursive: the parent must exist, matching
     /// [`helm_vfs::VfsProvider::mkdir`].
     Mkdir { path: VPath },
@@ -78,6 +85,7 @@ impl JobRequest {
             Self::Delete { .. } => "delete",
             Self::Trash { .. } => "trash",
             Self::Rename { .. } => "rename",
+            Self::MultiRename { .. } => "multi-rename",
             Self::Mkdir { .. } => "mkdir",
             Self::CreateFile { .. } => "create-file",
             Self::Pack { .. } => "pack",
@@ -491,6 +499,9 @@ mod tests {
                 from: vp("/a"),
                 to: vp("/b"),
             },
+            JobRequest::MultiRename {
+                pairs: vec![(vp("/a"), vp("/b"))],
+            },
             JobRequest::Mkdir { path: vp("/a") },
             JobRequest::CreateFile { path: vp("/a") },
             JobRequest::Trash {
@@ -509,6 +520,7 @@ mod tests {
                 "move",
                 "delete",
                 "rename",
+                "multi-rename",
                 "mkdir",
                 "create-file",
                 "trash",

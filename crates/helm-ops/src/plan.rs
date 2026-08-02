@@ -22,7 +22,9 @@
 //! else entirely on the disk. It also makes symlink cycles a non-issue rather
 //! than a depth limit.
 
-use helm_vfs::{FileType, ListOptions, VPath, VfsProvider};
+use std::collections::HashSet;
+
+use helm_vfs::{FileType, ListOptions, VPath, VfsName, VfsProvider};
 
 use crate::error::{OpsError, Result};
 use crate::job::{Collision, JobRequest, JobSpec, Plan, PlanItem, ScanError};
@@ -87,6 +89,14 @@ pub fn scan(provider: &dyn VfsProvider, spec: &JobSpec) -> Result<Plan> {
                 error,
             }),
         },
+        JobRequest::MultiRename { pairs } => {
+            if pairs.is_empty() {
+                return Err(OpsError::InvalidRequest {
+                    message: "a job needs at least one source".to_owned(),
+                });
+            }
+            scan_multi_rename(provider, pairs, &mut items, &mut errors);
+        }
         JobRequest::Mkdir { path } => {
             let mut item = PlanItem::create_dir(path.clone());
             if let Some(collision) = look_for_collision(provider, path) {
@@ -220,6 +230,94 @@ fn look_for_collision(provider: &dyn VfsProvider, path: &VPath) -> Option<Collis
         existing: meta.file_type,
         size: meta.size,
     })
+}
+
+/// Multi-rename planning.
+///
+/// When any destination is still occupied by a participant source (`to` is
+/// among the `from` set and `from ≠ to`), use a classic two-phase scheme:
+///
+/// 1. Park every non-noop source at a unique sibling temp `.helm-mr-<i>`
+///    (same parent as `from`, index = pair index in the request).
+/// 2. Move each temp to its final destination.
+///
+/// Otherwise emit one [`ItemAction::MoveEntry`] per pair. Participant
+/// destinations are not flagged as collisions (they will be vacated); other
+/// occupants fail closed via collision recording / runner policy.
+fn scan_multi_rename(
+    provider: &dyn VfsProvider,
+    pairs: &[(VPath, VPath)],
+    items: &mut Vec<PlanItem>,
+    errors: &mut Vec<ScanError>,
+) {
+    let participants: HashSet<&VPath> = pairs.iter().map(|(from, _)| from).collect();
+
+    let mut workable: Vec<(usize, VPath, VPath, u64)> = Vec::new();
+    for (index, (from, to)) in pairs.iter().enumerate() {
+        if from == to {
+            continue;
+        }
+        match provider.metadata(from) {
+            Ok(meta) => workable.push((index, from.clone(), to.clone(), meta.size)),
+            Err(error) => errors.push(ScanError {
+                path: from.clone(),
+                error,
+            }),
+        }
+    }
+
+    let needs_temps = workable
+        .iter()
+        .any(|(_, from, to, _)| participants.contains(to) && from != to);
+
+    if needs_temps {
+        let mut parked: Vec<(VPath, VPath, u64)> = Vec::new();
+        for (index, from, to, size) in &workable {
+            let Some(temp) = sibling_temp(from, *index) else {
+                errors.push(ScanError {
+                    path: from.clone(),
+                    error: helm_vfs::VfsError::InvalidInput {
+                        message: "a provider root cannot be multi-renamed".to_owned(),
+                    },
+                });
+                continue;
+            };
+            let mut item = PlanItem::move_entry(from.clone(), temp.clone(), *size);
+            if let Some(collision) = look_for_collision(provider, &temp) {
+                item = item.with_collision(collision);
+            }
+            items.push(item);
+            parked.push((temp, to.clone(), *size));
+        }
+        for (temp, to, size) in parked {
+            let mut item = PlanItem::move_entry(temp, to.clone(), size);
+            if !participants.contains(&to) {
+                if let Some(collision) = look_for_collision(provider, &to) {
+                    item = item.with_collision(collision);
+                }
+            }
+            items.push(item);
+        }
+    } else {
+        for (_, from, to, size) in workable {
+            let mut item = PlanItem::move_entry(from, to.clone(), size);
+            if let Some(collision) = look_for_collision(provider, &to) {
+                item = item.with_collision(collision);
+            }
+            items.push(item);
+        }
+    }
+}
+
+/// `.helm-mr-<index>` under the same parent as `from`.
+fn sibling_temp(from: &VPath, index: usize) -> Option<VPath> {
+    let segments = from.segments();
+    if segments.is_empty() {
+        return None;
+    }
+    let mut temp = VPath::from_segments(segments[..segments.len() - 1].to_vec());
+    temp.push(VfsName::from(format!(".helm-mr-{index}")));
+    Some(temp)
 }
 
 fn scan_copy(

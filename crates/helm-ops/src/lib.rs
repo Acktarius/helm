@@ -2,7 +2,8 @@
 //!
 //! # What this crate is
 //!
-//! Copy, move, delete, rename, mkdir, create-file, trash and pack, executed against a
+//! Copy, move, delete, rename, multi-rename, mkdir, create-file, trash and pack,
+//! executed against a
 //! [`helm_vfs::VfsProvider`] (and the platform trash port for recoverable
 //! delete) and reported as jobs a caller can pause, cancel and inspect.
 //! `ARCHITECTURE.md` §3 makes that a budget rather than a preference — "the

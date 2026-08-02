@@ -774,6 +774,9 @@ fn every_request_kind_survives_a_reopen_as_itself() {
             from: vp("/dst/a.txt"),
             to: vp("/dst/renamed.txt"),
         },
+        JobRequest::MultiRename {
+            pairs: vec![(vp("/dst/renamed.txt"), vp("/dst/renamed-again.txt"))],
+        },
         JobRequest::Mkdir {
             path: vp("/dst/made"),
         },
