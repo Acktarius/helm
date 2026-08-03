@@ -1,0 +1,42 @@
+{
+  "change": "phase-2b-ii-session-restore",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "session-store (session.toml)",
+      "library": "helm-core session module",
+      "runtimeOwner": "helm-cli workspace --session-store / desktop ShellState open",
+      "writes": "data_dir()/session.toml (injectable path)",
+      "reads": "session.toml on open",
+      "uiConsumer": "desktop shell + Query::Session",
+      "evidence": "cargo test -p helm-core session; openspec/changes/phase-2b-ii-session-restore/scripts/e2e-session-restore.sh → SESSION_RESTORE_OK"
+    },
+    {
+      "capability": "workspace restore + capture/flush",
+      "library": "helm-core Workspace open/capture/debounce/flush",
+      "runtimeOwner": "Workspace open with store; Command::SessionFlush; close path",
+      "writes": "session.toml via SessionStore",
+      "reads": "SessionSnapshot",
+      "uiConsumer": "N/A (domain state)",
+      "evidence": "helm-core workspace session unit tests; e2e reopen asserts"
+    },
+    {
+      "capability": "Query::Session / Command::SessionFlush",
+      "library": "helm-api + helm-core dispatch",
+      "runtimeOwner": "helm-cli workspace query/exec",
+      "writes": "flush → session.toml",
+      "reads": "live workspace snapshot",
+      "uiConsumer": "N/A (CLI/assert; desktop flush only)",
+      "evidence": "API snapshot guard; CLI tests; e2e.json"
+    },
+    {
+      "capability": "desktop session attach + shutdown flush",
+      "library": "apps/helm-desktop ShellState",
+      "runtimeOwner": "helm-desktop process open/shutdown",
+      "writes": "session.toml on flush",
+      "reads": "session.toml on open",
+      "uiConsumer": "desktop user (restored panes)",
+      "evidence": "desktop unit/wiring tests; product loop primary via CLI"
+    }
+  ]
+}

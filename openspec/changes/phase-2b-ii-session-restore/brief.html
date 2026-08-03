@@ -1,0 +1,88 @@
+<!-- forge-brief-specs-hash:81e059caad121a59 -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>phase-2b-ii-session-restore — operator brief</title>
+  <style>
+    body { font-family: system-ui, sans-serif; line-height: 1.5; max-width: 48rem; margin: 2rem auto; padding: 0 1rem; color: #111; }
+    h1 { font-size: 1.5rem; }
+    h2 { font-size: 1.15rem; margin-top: 1.75rem; }
+    ul { padding-left: 1.25rem; }
+    code { font-size: 0.9em; background: #f4f4f4; padding: 0.1em 0.35em; border-radius: 3px; }
+    .muted { color: #555; }
+  </style>
+  <script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+  <script>mermaid.initialize({ startOnLoad: true });</script>
+</head>
+<body>
+  <h1>phase-2b-ii-session-restore</h1>
+  <p class="muted">Operator brief — panes, tabs, cursor, selection, and history survive restart</p>
+
+  <h2>TL;DR</h2>
+  <p>
+    After this change, closing Helm and opening it again brings back your
+    dual-pane layout: tabs, which side is active, cursor, selection, and
+    directory history. State lives in core as a small <code>session.toml</code>
+    file — same idea as settings and saved connections — and is proven
+    headless via the CLI before Playwright.
+  </p>
+
+  <h2>What you'll get</h2>
+  <ul>
+    <li>Restart restores left/right tabs, active side, cursor, selection, and history.</li>
+    <li>A deleted or unmounted folder falls back to a safe local root for that tab only — the app still opens.</li>
+    <li>A corrupt session file does not brick startup; you get defaults plus a clear notice.</li>
+    <li>CLI can drive the same store for automated proof (<code>--session-store</code>).</li>
+  </ul>
+
+  <h2>How it works</h2>
+  <p>
+    Core captures a snapshot whenever you navigate, change tabs, move the
+    cursor, or change selection. Writes are debounced while you work and
+    flushed immediately on clean close. On open, core rebuilds the workspace
+    from that file and reattaches cursor/selection by file name after the
+    listing lands (IDs from the last run are not reused).
+  </p>
+  <pre class="mermaid">
+flowchart LR
+  Use[Navigate / tabs / select] --> Dirty[Mark dirty]
+  Dirty --> Debounce[Debounced write]
+  Close[Clean close] --> Flush[Immediate flush]
+  Debounce --> File[session.toml]
+  Flush --> File
+  Open[Next open] --> Restore[Rebuild workspace]
+  File --> Restore
+  Restore --> UI[Panes as you left them]
+  </pre>
+
+  <h2>What changes for you</h2>
+  <ul>
+    <li>Desktop: last session comes back on launch; no new chord to learn.</li>
+    <li>CLI: <code>helm-cli workspace --session-store PATH</code> for tests and scripting.</li>
+    <li>New query/flush API for asserts — not a user-facing “save session” button.</li>
+  </ul>
+
+  <h2>Risks and open questions</h2>
+  <ul>
+    <li>Hard kill within the debounce window can lose the last few edits (clean close is safe).</li>
+    <li>Two files with the same name in one folder make cursor restore ambiguous — first match wins.</li>
+    <li>Remote paths that need reconnect fall back to the safe root for now; auto-reconnect-on-restore is deferred.</li>
+  </ul>
+
+  <h2>Out of scope</h2>
+  <ul>
+    <li>Playwright CI smoke (next 2B-ii slice).</li>
+    <li>Sort/filter restore, drive/locations menu, multi-window sync.</li>
+  </ul>
+
+  <h2>Work overview</h2>
+  <ul>
+    <li>Session store module (2 tasks)</li>
+    <li>Workspace restore &amp; capture (3 tasks)</li>
+    <li>API + CLI wiring (3 tasks)</li>
+    <li>Desktop + product loop + docs (3 tasks)</li>
+  </ul>
+</body>
+</html>

@@ -14,6 +14,7 @@ mod multi_rename;
 mod name_filter;
 mod selection;
 mod session;
+mod session_store;
 mod settings;
 mod viewer;
 mod workspace;
@@ -47,6 +48,10 @@ pub use multi_rename::{
     preview as multi_rename_preview, CaseTransform, MultiRenameRules, PreviewRow, PreviewStatus,
 };
 pub use session::{DirectorySizeHandle, ListingSession, ListingUpdated};
+pub use session_store::{
+    default_path as session_default_path, PaneSession, Session, SessionError, SessionStore,
+    TabSession, DEFAULT_TAB_PATH, SCHEMA_VERSION as SESSION_SCHEMA_VERSION,
+};
 pub use settings::{
     default_path as settings_default_path, Settings, SettingsError, SettingsStore, ThemeChoice,
     UiSettings, SCHEMA_VERSION,

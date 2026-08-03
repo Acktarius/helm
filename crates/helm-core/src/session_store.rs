@@ -1,0 +1,676 @@
+//! Workspace session store (versioned TOML under the platform data dir).
+//!
+//! Persists dual-pane layout across restarts: active side, per-pane tabs,
+//! cursor/selection basenames, and directory history. The schema lives
+//! here, next to the loader. A missing file is NOT an error — it yields
+//! [`Session::default`]. Malformed TOML, an unknown `version`, or a field
+//! of the wrong type fails fast naming the offending key; fields that are
+//! absent take their defaults, so a future v2 can add fields without a
+//! migration. A file with no `version` key parses as the current schema
+//! version — deliberate: missing fields take defaults, and `version` is
+//! just another field.
+//!
+//! # Schema (v1)
+//! ```toml
+//! version = 1
+//! active_side = "left"       # left | right
+//!
+//! [left]
+//! active_tab = 0
+//!
+//! [[left.tabs]]
+//! path = "/"                 # VPath string form (root displays as "/")
+//! # cursor_name = "readme.md"  # optional basename
+//! selected_names = []
+//! history_back = []
+//! history_forward = []
+//!
+//! [right]
+//! active_tab = 0
+//!
+//! [[right.tabs]]
+//! path = "/"
+//! selected_names = []
+//! history_back = []
+//! history_forward = []
+//! ```
+//!
+//! Default path: [`default_path`] (`data_dir()/session.toml` — the same
+//! root `settings.toml` / `connections.toml` use). Tests and callers may
+//! inject any path via [`SessionStore::at`]. Saves are atomic: temp file +
+//! rename, so a crash mid-save leaves the old complete file or the new
+//! one, never a partial.
+//!
+//! Cursor and selection are stored as **basenames**, not `EntryId`s —
+//! entry ids do not survive re-enumeration. Sort and filter are not part
+//! of v1.
+
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+use crate::command::PaneSide;
+
+/// Schema version this build reads and writes.
+pub const SCHEMA_VERSION: u32 = 1;
+
+/// Default tab path when a session file is missing or a tab path field is
+/// absent — VPath root display form (`"/"`), not the empty string (which
+/// [`helm_vfs::VPath::parse`] rejects).
+pub const DEFAULT_TAB_PATH: &str = "/";
+
+/// Errors from the session store — fallible paths never panic.
+#[derive(Debug, Error, Clone, PartialEq, Eq)]
+pub enum SessionError {
+    /// The file isn't valid TOML for the session schema, or a field has
+    /// the wrong type — the parse detail names the offending key.
+    #[error("session file `{path}` could not be parsed: {reason}")]
+    Syntax {
+        /// The file that failed to parse.
+        path: String,
+        /// Human-readable parse detail (names the offending key/line).
+        reason: String,
+    },
+    /// The file declares a schema version this build doesn't understand.
+    #[error("session file declares unsupported version {found} (this build supports version {supported})")]
+    UnsupportedVersion {
+        /// The version read from the file.
+        found: u64,
+        /// The version this build supports ([`SCHEMA_VERSION`]).
+        supported: u32,
+    },
+    /// `active_side` names a value outside the schema's set.
+    #[error("invalid active_side `{side}` (expected left | right)")]
+    UnknownActiveSide {
+        /// The unrecognized side string from the file.
+        side: String,
+    },
+    /// Reading or writing the session file (or resolving its default path)
+    /// failed for an I/O reason other than "file missing" on load.
+    #[error("session store I/O error at `{path}`: {reason}")]
+    Io {
+        /// The path that failed.
+        path: String,
+        /// Human-readable I/O detail.
+        reason: String,
+    },
+}
+
+/// One persisted tab within a pane.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TabSession {
+    /// Directory path in VPath string form.
+    pub path: String,
+    /// Cursor basename within the listing, if any.
+    pub cursor_name: Option<String>,
+    /// Selected entry basenames.
+    pub selected_names: Vec<String>,
+    /// Paths behind the current directory in history (oldest → newest).
+    pub history_back: Vec<String>,
+    /// Paths ahead of the current directory in history (nearest → farthest).
+    pub history_forward: Vec<String>,
+}
+
+impl Default for TabSession {
+    fn default() -> Self {
+        Self {
+            path: DEFAULT_TAB_PATH.to_owned(),
+            cursor_name: None,
+            selected_names: Vec::new(),
+            history_back: Vec::new(),
+            history_forward: Vec::new(),
+        }
+    }
+}
+
+/// One pane's ordered tabs and active-tab index.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PaneSession {
+    /// Index into [`Self::tabs`] for the active tab.
+    pub active_tab: usize,
+    /// Ordered tab strip (at least one tab in a well-formed default).
+    pub tabs: Vec<TabSession>,
+}
+
+impl Default for PaneSession {
+    fn default() -> Self {
+        Self {
+            active_tab: 0,
+            tabs: vec![TabSession::default()],
+        }
+    }
+}
+
+/// Typed workspace session snapshot (schema v1). `version` is a schema
+/// constant ([`SCHEMA_VERSION`]), not runtime state: saving always writes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Session {
+    /// Which pane holds keyboard focus.
+    pub active_side: PaneSide,
+    /// Left pane tabs / active index.
+    pub left: PaneSession,
+    /// Right pane tabs / active index.
+    pub right: PaneSession,
+}
+
+impl Default for Session {
+    fn default() -> Self {
+        Self {
+            active_side: PaneSide::Left,
+            left: PaneSession::default(),
+            right: PaneSession::default(),
+        }
+    }
+}
+
+/// Durable TOML store for [`Session`].
+#[derive(Debug, Clone)]
+pub struct SessionStore {
+    path: PathBuf,
+}
+
+/// Default on-disk path: `<data_dir>/session.toml`.
+pub fn default_path() -> Result<PathBuf, SessionError> {
+    let dir = helm_platform::paths::data_dir().map_err(|e| SessionError::Io {
+        path: "<platform data dir>".to_owned(),
+        reason: e.to_string(),
+    })?;
+    Ok(dir.join("session.toml"))
+}
+
+impl SessionStore {
+    /// Store backed by an injectable path (tests, custom locations).
+    pub fn at(path: impl Into<PathBuf>) -> Self {
+        Self { path: path.into() }
+    }
+
+    /// Store at [`default_path`].
+    pub fn open_default() -> Result<Self, SessionError> {
+        Ok(Self::at(default_path()?))
+    }
+
+    /// Path this store reads and writes.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Load session. A missing file yields [`Session::default`]; a
+    /// malformed or wrong-version file fails fast.
+    pub fn load(&self) -> Result<Session, SessionError> {
+        let raw = match std::fs::read_to_string(&self.path) {
+            Ok(raw) => raw,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(Session::default());
+            }
+            Err(e) => {
+                return Err(SessionError::Io {
+                    path: self.path.display().to_string(),
+                    reason: e.to_string(),
+                });
+            }
+        };
+        parse_session_toml(&self.path, &raw)
+    }
+
+    /// Persist session atomically: write a temp file next to the target,
+    /// then rename it over. A crash mid-save leaves the old complete file
+    /// or the new one, never a partial.
+    pub fn save(&self, session: &Session) -> Result<(), SessionError> {
+        if let Some(parent) = self.path.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent).map_err(|e| SessionError::Io {
+                    path: parent.display().to_string(),
+                    reason: e.to_string(),
+                })?;
+            }
+        }
+
+        let doc = RawSessionDocOut {
+            version: SCHEMA_VERSION,
+            active_side: active_side_str(session.active_side),
+            left: pane_out(&session.left),
+            right: pane_out(&session.right),
+        };
+        let body = toml::to_string_pretty(&doc).map_err(|e| SessionError::Syntax {
+            path: self.path.display().to_string(),
+            reason: e.to_string(),
+        })?;
+
+        let tmp = self.temp_path();
+        std::fs::write(&tmp, body).map_err(|e| SessionError::Io {
+            path: tmp.display().to_string(),
+            reason: e.to_string(),
+        })?;
+        std::fs::rename(&tmp, &self.path).map_err(|e| SessionError::Io {
+            path: self.path.display().to_string(),
+            reason: e.to_string(),
+        })
+    }
+
+    /// Temp sibling the atomic save writes before renaming over the target.
+    fn temp_path(&self) -> PathBuf {
+        let mut name = self
+            .path
+            .file_name()
+            .map(|n| n.to_os_string())
+            .unwrap_or_default();
+        name.push(".tmp");
+        self.path.with_file_name(name)
+    }
+}
+
+fn active_side_str(side: PaneSide) -> &'static str {
+    match side {
+        PaneSide::Left => "left",
+        PaneSide::Right => "right",
+    }
+}
+
+fn parse_active_side(raw: &str) -> Result<PaneSide, SessionError> {
+    match raw {
+        "left" => Ok(PaneSide::Left),
+        "right" => Ok(PaneSide::Right),
+        other => Err(SessionError::UnknownActiveSide {
+            side: other.to_owned(),
+        }),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct RawSessionDoc {
+    #[serde(default = "default_version")]
+    version: u64,
+    #[serde(default)]
+    active_side: Option<String>,
+    #[serde(default)]
+    left: RawPaneSession,
+    #[serde(default)]
+    right: RawPaneSession,
+}
+
+fn default_version() -> u64 {
+    u64::from(SCHEMA_VERSION)
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct RawPaneSession {
+    #[serde(default)]
+    active_tab: Option<u64>,
+    #[serde(default)]
+    tabs: Option<Vec<RawTabSession>>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct RawTabSession {
+    #[serde(default)]
+    path: Option<String>,
+    #[serde(default)]
+    cursor_name: Option<String>,
+    #[serde(default)]
+    selected_names: Option<Vec<String>>,
+    #[serde(default)]
+    history_back: Option<Vec<String>>,
+    #[serde(default)]
+    history_forward: Option<Vec<String>>,
+}
+
+/// Serialization writes every field — the file is meant to be hand-edited,
+/// so defaults are spelled out, never omitted (except optional `cursor_name`
+/// when absent).
+#[derive(Debug, Serialize)]
+struct RawSessionDocOut<'a> {
+    version: u32,
+    active_side: &'a str,
+    left: RawPaneSessionOut<'a>,
+    right: RawPaneSessionOut<'a>,
+}
+
+#[derive(Debug, Serialize)]
+struct RawPaneSessionOut<'a> {
+    active_tab: u64,
+    tabs: Vec<RawTabSessionOut<'a>>,
+}
+
+#[derive(Debug, Serialize)]
+struct RawTabSessionOut<'a> {
+    path: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cursor_name: Option<&'a str>,
+    selected_names: &'a [String],
+    history_back: &'a [String],
+    history_forward: &'a [String],
+}
+
+fn pane_out<'a>(pane: &'a PaneSession) -> RawPaneSessionOut<'a> {
+    RawPaneSessionOut {
+        active_tab: pane.active_tab as u64,
+        tabs: pane.tabs.iter().map(tab_out).collect(),
+    }
+}
+
+fn tab_out<'a>(tab: &'a TabSession) -> RawTabSessionOut<'a> {
+    RawTabSessionOut {
+        path: &tab.path,
+        cursor_name: tab.cursor_name.as_deref(),
+        selected_names: &tab.selected_names,
+        history_back: &tab.history_back,
+        history_forward: &tab.history_forward,
+    }
+}
+
+fn parse_session_toml(path: &Path, source: &str) -> Result<Session, SessionError> {
+    let doc: RawSessionDoc = toml::from_str(source).map_err(|e| SessionError::Syntax {
+        path: path.display().to_string(),
+        reason: e.to_string(),
+    })?;
+
+    if doc.version != u64::from(SCHEMA_VERSION) {
+        return Err(SessionError::UnsupportedVersion {
+            found: doc.version,
+            supported: SCHEMA_VERSION,
+        });
+    }
+
+    let active_side = match doc.active_side {
+        Some(raw) => parse_active_side(&raw)?,
+        None => PaneSide::Left,
+    };
+
+    Ok(Session {
+        active_side,
+        left: parse_pane(doc.left),
+        right: parse_pane(doc.right),
+    })
+}
+
+fn parse_pane(raw: RawPaneSession) -> PaneSession {
+    let tabs = match raw.tabs {
+        Some(tabs) if !tabs.is_empty() => tabs.into_iter().map(parse_tab).collect(),
+        _ => vec![TabSession::default()],
+    };
+    let active_tab = raw.active_tab.unwrap_or(0) as usize;
+    let active_tab = if active_tab >= tabs.len() {
+        0
+    } else {
+        active_tab
+    };
+    PaneSession { active_tab, tabs }
+}
+
+fn parse_tab(raw: RawTabSession) -> TabSession {
+    TabSession {
+        path: raw
+            .path
+            .filter(|p| !p.is_empty())
+            .unwrap_or_else(|| DEFAULT_TAB_PATH.to_owned()),
+        cursor_name: raw.cursor_name.filter(|n| !n.is_empty()),
+        selected_names: raw.selected_names.unwrap_or_default(),
+        history_back: raw.history_back.unwrap_or_default(),
+        history_forward: raw.history_forward.unwrap_or_default(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_file_loads_defaults() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = SessionStore::at(dir.path().join("session.toml"));
+        let session = store.load().expect("missing file yields defaults");
+        assert_eq!(session, Session::default());
+        assert_eq!(session.active_side, PaneSide::Left);
+        assert_eq!(session.left.tabs.len(), 1);
+        assert_eq!(session.right.tabs.len(), 1);
+        assert_eq!(session.left.active_tab, 0);
+        assert_eq!(session.right.active_tab, 0);
+        assert_eq!(session.left.tabs[0].path, DEFAULT_TAB_PATH);
+        assert_eq!(session.right.tabs[0].path, DEFAULT_TAB_PATH);
+        assert!(session.left.tabs[0].cursor_name.is_none());
+        assert!(session.left.tabs[0].selected_names.is_empty());
+        assert!(session.left.tabs[0].history_back.is_empty());
+        assert!(session.left.tabs[0].history_forward.is_empty());
+    }
+
+    fn store_with(body: &str) -> (tempfile::TempDir, SessionStore) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("session.toml");
+        std::fs::write(&path, body).expect("write fixture");
+        (dir, SessionStore::at(path))
+    }
+
+    /// Non-trivial fixture used by round-trip and first-flush assertions.
+    /// Expected values are taken from this fixture only.
+    fn non_trivial_session() -> Session {
+        Session {
+            active_side: PaneSide::Right,
+            left: PaneSession {
+                active_tab: 1,
+                tabs: vec![
+                    TabSession {
+                        path: "/projects".to_owned(),
+                        cursor_name: Some("readme.md".to_owned()),
+                        selected_names: vec!["a.rs".to_owned(), "b.rs".to_owned()],
+                        history_back: vec!["/".to_owned(), "/home".to_owned()],
+                        history_forward: vec!["/projects/src".to_owned()],
+                    },
+                    TabSession {
+                        path: "/tmp".to_owned(),
+                        cursor_name: None,
+                        selected_names: vec![],
+                        history_back: vec![],
+                        history_forward: vec![],
+                    },
+                ],
+            },
+            right: PaneSession {
+                active_tab: 0,
+                tabs: vec![TabSession {
+                    path: "/data".to_owned(),
+                    cursor_name: Some("notes.txt".to_owned()),
+                    selected_names: vec!["notes.txt".to_owned()],
+                    history_back: vec!["/".to_owned()],
+                    history_forward: vec![],
+                }],
+            },
+        }
+    }
+
+    #[test]
+    fn round_trip_save_and_load_preserves_non_trivial_snapshot() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = SessionStore::at(dir.path().join("session.toml"));
+        let session = non_trivial_session();
+        store.save(&session).expect("save");
+        let loaded = store.load().expect("load");
+        assert_eq!(loaded, session);
+        assert_eq!(loaded.active_side, PaneSide::Right);
+        assert_eq!(loaded.left.tabs.len(), session.left.tabs.len());
+        assert_eq!(loaded.right.tabs.len(), session.right.tabs.len());
+        assert_eq!(loaded.left.active_tab, session.left.active_tab);
+        assert_eq!(loaded.left.tabs[0].path, session.left.tabs[0].path);
+        assert_eq!(
+            loaded.left.tabs[0].cursor_name,
+            session.left.tabs[0].cursor_name
+        );
+        assert_eq!(
+            loaded.left.tabs[0].selected_names,
+            session.left.tabs[0].selected_names
+        );
+        assert_eq!(
+            loaded.left.tabs[0].history_back,
+            session.left.tabs[0].history_back
+        );
+        assert_eq!(
+            loaded.left.tabs[0].history_forward,
+            session.left.tabs[0].history_forward
+        );
+        assert_eq!(loaded.right.tabs[0].path, session.right.tabs[0].path);
+    }
+
+    #[test]
+    fn malformed_toml_fails_naming_file_and_problem() {
+        let (_dir, store) = store_with("this is not [ valid toml");
+        let err = store.load().expect_err("malformed TOML must fail loud");
+        match err {
+            SessionError::Syntax { path, reason } => {
+                assert!(
+                    path.ends_with("session.toml"),
+                    "error must name the file, got `{path}`"
+                );
+                assert!(
+                    !reason.is_empty(),
+                    "error must carry the parse problem, got `{reason}`"
+                );
+            }
+            other => panic!("expected SessionError::Syntax, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn unknown_version_fails_stating_supported_version() {
+        let (_dir, store) = store_with(
+            "version = 99\nactive_side = \"left\"\n[left]\nactive_tab = 0\n[[left.tabs]]\npath = \"/\"\n[right]\nactive_tab = 0\n[[right.tabs]]\npath = \"/\"\n",
+        );
+        let err = store.load().expect_err("unknown version must fail");
+        match err {
+            SessionError::UnsupportedVersion { found, supported } => {
+                assert_eq!(found, 99);
+                assert_eq!(supported, SCHEMA_VERSION);
+            }
+            other => panic!("expected SessionError::UnsupportedVersion, got {other:?}"),
+        }
+        assert!(
+            err.to_string().contains(&SCHEMA_VERSION.to_string()),
+            "message must state the supported version, got: {err}"
+        );
+    }
+
+    #[test]
+    fn wrong_field_type_fails_naming_the_key() {
+        let (_dir, store) = store_with("version = 1\nactive_side = 42\n");
+        let err = store.load().expect_err("wrong field type must fail");
+        assert!(
+            matches!(err, SessionError::Syntax { .. }),
+            "expected SessionError::Syntax, got {err:?}"
+        );
+        assert!(
+            err.to_string().contains("active_side"),
+            "error must name the offending key, got: {err}"
+        );
+    }
+
+    #[test]
+    fn unknown_active_side_fails_naming_value() {
+        let (_dir, store) = store_with("version = 1\nactive_side = \"middle\"\n");
+        let err = store.load().expect_err("unknown active_side must fail");
+        match &err {
+            SessionError::UnknownActiveSide { side } => assert_eq!(side, "middle"),
+            other => panic!("expected SessionError::UnknownActiveSide, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn missing_fields_take_defaults() {
+        let (_dir, store) = store_with("version = 1\nactive_side = \"right\"\n");
+        let session = store.load().expect("missing fields are not an error");
+        assert_eq!(session.active_side, PaneSide::Right);
+        assert_eq!(session.left, PaneSession::default());
+        assert_eq!(session.right, PaneSession::default());
+    }
+
+    #[test]
+    fn first_save_creates_file_with_version_and_fields() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("nested").join("session.toml");
+        let store = SessionStore::at(&path);
+        let session = non_trivial_session();
+        store.save(&session).expect("save");
+
+        let on_disk = std::fs::read_to_string(&path).expect("read saved file");
+        assert!(
+            on_disk.contains("version = 1"),
+            "saved file must carry the schema version, got:\n{on_disk}"
+        );
+        assert!(
+            on_disk.contains("active_side = \"right\""),
+            "got:\n{on_disk}"
+        );
+        assert!(
+            on_disk.contains(&session.left.tabs[0].path),
+            "left tab path from fixture must appear, got:\n{on_disk}"
+        );
+        assert!(
+            on_disk.contains(&session.right.tabs[0].path),
+            "right tab path from fixture must appear, got:\n{on_disk}"
+        );
+    }
+
+    #[test]
+    fn save_is_atomic_no_temp_file_left_behind() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = SessionStore::at(dir.path().join("session.toml"));
+        store.save(&Session::default()).expect("save");
+
+        let leftovers: Vec<_> = std::fs::read_dir(dir.path())
+            .expect("read dir")
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name() != "session.toml")
+            .collect();
+        assert!(
+            leftovers.is_empty(),
+            "a completed save must leave no temp files, got: {leftovers:?}"
+        );
+        assert_eq!(
+            store.load().expect("saved file parses fully"),
+            Session::default()
+        );
+    }
+
+    #[test]
+    fn stale_temp_file_from_interrupted_save_does_not_break_load_or_save() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("session.toml");
+        let store = SessionStore::at(&path);
+        let first = non_trivial_session();
+        store.save(&first).expect("initial save");
+        // Simulate a crash mid-save: a truncated temp file left behind.
+        std::fs::write(dir.path().join("session.toml.tmp"), "version = [")
+            .expect("write stale tmp");
+
+        assert_eq!(
+            store.load().expect("load ignores stale temp file"),
+            first,
+            "the last complete file survives an interrupted save"
+        );
+        store
+            .save(&Session::default())
+            .expect("save over stale tmp");
+        assert_eq!(store.load().expect("load"), Session::default());
+    }
+
+    #[test]
+    fn default_path_ends_with_session_toml() {
+        let path = default_path().expect("data_dir resolves on CI/dev hosts");
+        assert_eq!(
+            path.file_name().and_then(|s| s.to_str()),
+            Some("session.toml")
+        );
+    }
+
+    /// Prove the unknown-version guard fires: a fixture with version 99
+    /// must not silently load as defaults.
+    #[test]
+    fn unknown_version_guard_rejects_rather_than_defaulting() {
+        let (_dir, store) = store_with("version = 99\n");
+        assert!(
+            matches!(
+                store.load(),
+                Err(SessionError::UnsupportedVersion { found: 99, .. })
+            ),
+            "unsupported version must not fall through to Session::default"
+        );
+    }
+}
