@@ -198,7 +198,10 @@ fn local_to_sftp_mid_copy_disconnect_settles_with_matching_bytes() {
         "fixture disconnect_clients must have run at mid-transfer (bytes_done={mid_at})"
     );
 
-    let state = waiter.join().expect("wait thread").expect("terminal or park");
+    let state = waiter
+        .join()
+        .expect("wait thread")
+        .expect("terminal or park");
     assert_eq!(
         state,
         JobState::Completed,

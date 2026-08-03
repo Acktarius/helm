@@ -249,10 +249,12 @@ fn attached_engine_sees_workspace_dynamic_mounts() {
     std::fs::write(archive_root.path().join("inner.txt"), b"x").expect("archive member");
 
     let state = open_with_queue(fixture.path(), queue.path());
-    assert!(state.writes_available(), "engine must attach for this guard");
+    assert!(
+        state.writes_available(),
+        "engine must attach for this guard"
+    );
 
-    let mount_at =
-        VPath::from_os_path(&fixture.path().join("backup.zip")).expect("mount vpath");
+    let mount_at = VPath::from_os_path(&fixture.path().join("backup.zip")).expect("mount vpath");
     let local: Arc<dyn VfsProvider + Send + Sync> =
         Arc::new(LocalProvider::new(archive_root.path().to_path_buf()));
     let mut member = mount_at.clone();

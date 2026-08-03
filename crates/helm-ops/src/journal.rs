@@ -334,9 +334,7 @@ impl RequestRecord {
             } => all(sources) && destination.exact,
             Self::Delete { targets, .. } | Self::Trash { targets } => all(targets),
             Self::Rename { from, to } => from.exact && to.exact,
-            Self::MultiRename { pairs } => {
-                pairs.iter().all(|(from, to)| from.exact && to.exact)
-            }
+            Self::MultiRename { pairs } => pairs.iter().all(|(from, to)| from.exact && to.exact),
             Self::Mkdir { path } | Self::CreateFile { path } => path.exact,
         }
     }

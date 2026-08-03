@@ -103,11 +103,12 @@ pub struct OsKeychain;
 
 impl CredentialStore for OsKeychain {
     fn get(&self, service: &str, account: &str) -> Result<String> {
-        let entry = keyring::Entry::new(service, account).map_err(|err| CredentialError::Backend {
-            service: service.to_owned(),
-            account: account.to_owned(),
-            reason: err.to_string(),
-        })?;
+        let entry =
+            keyring::Entry::new(service, account).map_err(|err| CredentialError::Backend {
+                service: service.to_owned(),
+                account: account.to_owned(),
+                reason: err.to_string(),
+            })?;
         match entry.get_password() {
             Ok(secret) => Ok(secret),
             Err(keyring::Error::NoEntry) => Err(CredentialError::NotFound {
@@ -123,11 +124,12 @@ impl CredentialStore for OsKeychain {
     }
 
     fn set(&self, service: &str, account: &str, secret: &str) -> Result<()> {
-        let entry = keyring::Entry::new(service, account).map_err(|err| CredentialError::Backend {
-            service: service.to_owned(),
-            account: account.to_owned(),
-            reason: err.to_string(),
-        })?;
+        let entry =
+            keyring::Entry::new(service, account).map_err(|err| CredentialError::Backend {
+                service: service.to_owned(),
+                account: account.to_owned(),
+                reason: err.to_string(),
+            })?;
         entry
             .set_password(secret)
             .map_err(|err| CredentialError::Backend {
@@ -138,11 +140,12 @@ impl CredentialStore for OsKeychain {
     }
 
     fn delete(&self, service: &str, account: &str) -> Result<()> {
-        let entry = keyring::Entry::new(service, account).map_err(|err| CredentialError::Backend {
-            service: service.to_owned(),
-            account: account.to_owned(),
-            reason: err.to_string(),
-        })?;
+        let entry =
+            keyring::Entry::new(service, account).map_err(|err| CredentialError::Backend {
+                service: service.to_owned(),
+                account: account.to_owned(),
+                reason: err.to_string(),
+            })?;
         match entry.delete_credential() {
             Ok(()) => Ok(()),
             Err(keyring::Error::NoEntry) => Err(CredentialError::NotFound {
@@ -219,13 +222,8 @@ mod tests {
     fn fake_set_get_delete_round_trip() {
         let store = FakeCredentialStore::new();
         let account = sftp_account("u", "h", 2222);
-        store
-            .set(SFTP_SERVICE, &account, "s3cret")
-            .expect("set");
-        assert_eq!(
-            store.get(SFTP_SERVICE, &account).expect("get"),
-            "s3cret"
-        );
+        store.set(SFTP_SERVICE, &account, "s3cret").expect("set");
+        assert_eq!(store.get(SFTP_SERVICE, &account).expect("get"), "s3cret");
         store.delete(SFTP_SERVICE, &account).expect("delete");
         let err = store.get(SFTP_SERVICE, &account).expect_err("missing");
         assert!(matches!(err, CredentialError::NotFound { .. }));

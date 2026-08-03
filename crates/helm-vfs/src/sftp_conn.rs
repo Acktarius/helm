@@ -331,8 +331,7 @@ impl russh::client::Handler for HostKeyHandler {
                     match learn {
                         Ok(()) => Ok(true),
                         Err(_) => {
-                            let mut guard =
-                                self.refusal.lock().unwrap_or_else(|e| e.into_inner());
+                            let mut guard = self.refusal.lock().unwrap_or_else(|e| e.into_inner());
                             *guard = Some(HostKeyRefusal::Untrusted { fingerprint });
                             Ok(false)
                         }
@@ -373,10 +372,7 @@ async fn connect_sftp(opts: SftpConnectOptions) -> Result<SftpSessionState> {
     let mut ssh = russh::client::connect(config, (opts.host.as_str(), opts.port), handler)
         .await
         .map_err(|err| {
-            let taken = refusal
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .take();
+            let taken = refusal.lock().unwrap_or_else(|e| e.into_inner()).take();
             map_ssh_connect_err(err, &host, port, taken)
         })?;
 

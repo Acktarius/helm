@@ -6,8 +6,8 @@
 
 ## 2. F28 — rustfmt
 
-- [ ] 2.1 Run `cargo fmt` at repo root so the eight unformatted files match rustfmt
-- [ ] 2.2 Confirm `cargo fmt --check` exits 0
+- [x] 2.1 Run `cargo fmt` at repo root so the eight unformatted files match rustfmt
+- [x] 2.2 Confirm `cargo fmt --check` exits 0
 
 ## 3. Close findings
 

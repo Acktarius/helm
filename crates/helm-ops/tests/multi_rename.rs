@@ -69,9 +69,7 @@ fn sources_and_targets(plan: &Plan) -> Vec<(String, String)> {
         .iter()
         .map(|item| {
             (
-                item.source()
-                    .expect("MoveEntry has a source")
-                    .display(),
+                item.source().expect("MoveEntry has a source").display(),
                 item.target().display(),
             )
         })
@@ -120,7 +118,10 @@ fn multi_rename_plans_one_move_entry_per_non_conflicting_pair() {
     );
 
     assert_eq!(plan.item_count(), 2);
-    assert!(plan.items().iter().all(|i| i.action() == ItemAction::MoveEntry));
+    assert!(plan
+        .items()
+        .iter()
+        .all(|i| i.action() == ItemAction::MoveEntry));
     assert_eq!(
         sources_and_targets(&plan),
         vec![
@@ -197,7 +198,10 @@ fn multi_rename_swap_plans_temps_then_finals() {
 
     // Classic two-phase: park both, then move temps to finals.
     assert_eq!(plan.item_count(), 4);
-    assert!(plan.items().iter().all(|i| i.action() == ItemAction::MoveEntry));
+    assert!(plan
+        .items()
+        .iter()
+        .all(|i| i.action() == ItemAction::MoveEntry));
     let steps = sources_and_targets(&plan);
     assert_eq!(
         steps,
@@ -378,12 +382,7 @@ fn multi_rename_cancel_mid_job_keeps_completed_items() {
 
     let engine = Engine::new(Arc::clone(&vfs) as Arc<_>, |_| {});
     let pairs: Vec<_> = (0..6)
-        .map(|n| {
-            (
-                vp(&format!("/dir/f{n}.txt")),
-                vp(&format!("/dir/r{n}.txt")),
-            )
-        })
+        .map(|n| (vp(&format!("/dir/f{n}.txt")), vp(&format!("/dir/r{n}.txt"))))
         .collect();
     let id = engine
         .submit(JobSpec::new(

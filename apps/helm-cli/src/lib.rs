@@ -2114,8 +2114,8 @@ pub fn run_edit(path: &Path) -> Result<(), CliError> {
 /// `TerminalLauncher` / `HELM_TERMINAL` stack as the F9 keymap. Success means
 /// the terminal process was started (does not wait for exit).
 pub fn run_terminal(path: &Path) -> Result<(), CliError> {
-    let meta = std::fs::metadata(path)
-        .map_err(|e| CliError::Path(format!("{}: {e}", path.display())))?;
+    let meta =
+        std::fs::metadata(path).map_err(|e| CliError::Path(format!("{}: {e}", path.display())))?;
     if !meta.is_dir() {
         return Err(CliError::Msg(format!(
             "{}: not a directory (open a local directory as the terminal cwd)",
