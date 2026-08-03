@@ -58,19 +58,20 @@ fn unknown_command_id_exits_non_zero_naming_the_id() {
     );
 }
 
-/// `palette.open` is registered metadata with no handler attached
+/// `panel.drive_menu` is registered metadata with no handler attached
 /// (`CoreError::CommandNotWired`) — it must fail closed, not report success.
+/// (`palette.open` / `nav.history_list` are successful UI entry-point no-ops.)
 #[test]
 fn unwired_command_fails_closed_rather_than_reporting_success() {
     let dir = sample_dir();
-    let output = run_workspace_script(dir.path(), "exec palette.open\n");
+    let output = run_workspace_script(dir.path(), "exec panel.drive_menu {\"pane\":\"left\"}\n");
     assert!(
         !output.status.success(),
         "an unwired (registered-but-not-attached) command must not exit 0"
     );
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        stderr.contains("palette.open"),
+        stderr.contains("panel.drive_menu"),
         "stderr must name the unwired command, got:\n{stderr}"
     );
 }
