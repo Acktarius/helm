@@ -54,3 +54,8 @@ from the GUI. Session restore and Playwright stay later slices.
 - `apps/helm-cli` — query path if exposed on workspace CLI
 - Tests: core registry/dispatch, frontend overlay units, desktop autorun e2e
 - Closes F23 reachability for theme cycle via palette (binding still optional)
+
+## Decision record
+
+- ADR-0051 — UI entry-point commands succeed as no-ops; shell opens chrome
+- ADR-0052 — Tab history via dedicated `Query::TabHistory`

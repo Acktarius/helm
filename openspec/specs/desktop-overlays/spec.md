@@ -1,0 +1,70 @@
+# desktop-overlays Specification
+
+## Purpose
+
+Desktop discoverability chrome: command palette, hotlist picker, and history
+list overlays over core queries/commands (no second source of truth).
+## Requirements
+### Requirement: Command palette overlay
+
+The desktop shell SHALL provide a command palette overlay opened when
+`palette.open` executes successfully. The overlay MUST list commands from
+`Query::Commands` (including current bindings), support fuzzy filtering by
+title/id, execute the selected command through the normal execute path, and
+dismiss on Escape or explicit cancel without executing. Workspace chords
+MUST NOT reach the workspace while the palette owns focus.
+
+#### Scenario: Ctrl+P opens the palette
+
+- **WHEN** the user completes the chord bound to `palette.open`
+- **THEN** the palette overlay is visible and focused
+
+#### Scenario: Selecting a command executes it
+
+- **WHEN** the user confirms a command in the palette
+- **THEN** that command is executed through the shell's normal execute path
+  and the palette dismisses
+
+#### Scenario: Escape dismisses without executing
+
+- **WHEN** the palette is open and the user presses Escape
+- **THEN** the palette closes and no palette-initiated execute runs
+
+### Requirement: Hotlist picker overlay
+
+The desktop shell SHALL provide a hotlist overlay that lists entries from
+`Query::Hotlist`, allows navigating to a chosen entry via `hotlist.go`, and
+offers adding the active tab's path via `hotlist.add`. When `hotlist.go`
+requires a name argument (including after `Ctrl+D`), the shell MUST open this
+picker instead of the generic name prompt. Workspace chords MUST NOT reach
+the workspace while the hotlist overlay owns focus.
+
+#### Scenario: Ctrl+D opens the hotlist picker
+
+- **WHEN** the user completes the chord bound to `hotlist.go` without a name
+- **THEN** the hotlist overlay is visible (not the generic name prompt)
+
+#### Scenario: Add current then go
+
+- **WHEN** the user adds the current directory from the hotlist overlay and
+  then selects that entry
+- **THEN** the active tab navigates to that path via `hotlist.go`
+
+### Requirement: History list overlay
+
+The desktop shell SHALL provide a history overlay opened when
+`nav.history_list` executes successfully. The overlay MUST show the active
+tab's back and forward directory stacks from the history query, let the user
+navigate to a chosen path, and dismiss on Escape. Workspace chords MUST NOT
+reach the workspace while the history overlay owns focus.
+
+#### Scenario: Alt+Down opens history
+
+- **WHEN** the user completes the chord bound to `nav.history_list`
+- **THEN** the history overlay is visible with the active tab's stacks
+
+#### Scenario: Picking a history entry navigates
+
+- **WHEN** the user confirms a path in the history overlay
+- **THEN** the active tab navigates to that path and the overlay dismisses
+

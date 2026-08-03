@@ -54,3 +54,5 @@ Canonical index of ADRs for this project. See [decisions.md](../decisions.md) fo
 | 0048 | One `UpdateSettings` command with optional fields | Accepted | 2026-08-02 |
 | 0049 | Theme is a `data-theme` attribute applied before first render | Accepted | 2026-08-02 |
 | 0050 | Motion lives on chrome and never on rows, enforced by a gate | Accepted | 2026-08-02 |
+| 0051 | UI entry-point commands succeed as no-ops; shell opens chrome | Accepted | 2026-08-03 |
+| 0052 | Tab history via dedicated `Query::TabHistory` | Accepted | 2026-08-03 |

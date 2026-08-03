@@ -91,13 +91,13 @@ After a successfully executed command, the desktop shell SHALL refresh listing w
 
 ### Requirement: Cursor/selection refresh classification lives outside the key module
 
-The desktop shell's post-execute classifier that decides whether a command is
-cursor- or selection-only (so the shell can refresh the active panel window
-without a full Workspace snapshot reload) SHALL live outside the key-forwarding
-module. The key-forwarding module MUST remain free of command-id namespace
-string literals used as keymap or command-binding data. Classifying an
-already-executed command id by namespace prefix for refresh policy is shell
-orchestration, not key-to-command mapping.
+The desktop shell's post-execute classifier SHALL live outside the
+key-forwarding module when it decides whether a command is cursor- or
+selection-only (so the shell can refresh the active panel window without a
+full Workspace snapshot reload). The key-forwarding module MUST remain free
+of command-id namespace string literals used as keymap or command-binding
+data. Classifying an already-executed command id by namespace prefix for
+refresh policy is shell orchestration, not key-to-command mapping.
 
 #### Scenario: Classifier is not under the keys module
 
@@ -156,3 +156,19 @@ a settings command changes the theme.
 - **THEN** the `data-theme` attribute updates and the new theme renders
   without a restart
 
+### Requirement: Shell opens overlays for UI entry-point commands
+
+The desktop shell SHALL open the corresponding overlay after a successful
+execute of `palette.open` or `nav.history_list`. After a name-needed outcome
+for `hotlist.go`, the shell SHALL open the hotlist picker rather than the
+generic name prompt.
+
+#### Scenario: Successful palette.open opens palette UI
+
+- **WHEN** `palette.open` executes successfully in the desktop shell
+- **THEN** the command palette overlay is shown
+
+#### Scenario: hotlist.go name-needed opens hotlist picker
+
+- **WHEN** the shell would otherwise prompt for a name for `hotlist.go`
+- **THEN** it shows the hotlist overlay instead of the generic name prompt
