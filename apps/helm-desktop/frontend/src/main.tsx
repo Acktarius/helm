@@ -30,7 +30,7 @@ import {
 } from "./intro/registry";
 import { NamePrompt } from "./keys/NamePrompt";
 import { confirmedNameArgs } from "./keys/namePrompt";
-import { isCursorOrSelectionOnly } from "./keys/refreshClass";
+import { isCursorOrSelectionOnly } from "./refreshClass";
 import { ChordResolver } from "./keys/resolver";
 import { FilePanel } from "./panel/FilePanel";
 import { ConflictCard } from "./queue/ConflictCard";

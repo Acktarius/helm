@@ -1,0 +1,5 @@
+{
+  "change": "mvp-ci-hygiene",
+  "notApplicable": "Spine notApplicable — CI hygiene (file move + rustfmt); no product loop to drive",
+  "steps": []
+}

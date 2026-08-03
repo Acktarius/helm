@@ -75,3 +75,21 @@ currently indistinguishable from a failed one.
 - **Deferred (not scope)**: reopening the intro (needs command palette),
   theme picker UI and keymap overlay files (config-UI change), soak,
   packaging, docs, budget hardening.
+
+## Decision record
+
+This change is recorded as four ADRs:
+
+- ADR-0047 (docs/adr/0047-settings-store-in-core.md) — settings live in
+  helm-core as a versioned TOML store
+- ADR-0048 (docs/adr/0048-update-settings-optional-fields.md) — one
+  `UpdateSettings` command with optional fields
+- ADR-0049 (docs/adr/0049-theme-data-attribute-before-first-render.md) — theme
+  is a `data-theme` attribute applied before first render
+- ADR-0050 (docs/adr/0050-motion-budget-chrome-never-rows.md) — motion lives on
+  chrome and never on rows, enforced by a gate
+
+Deliberately not recorded as ADRs: the Night Helm palette values (a design
+pick, not a boundary), the empty-state CSS pattern and the native `<dialog>`
+intro (both narrow conventions inside one app, already specified in
+`openspec/specs/desktop-shell/` and `first-run-intro/`).

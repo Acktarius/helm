@@ -50,3 +50,7 @@ Canonical index of ADRs for this project. See [decisions.md](../decisions.md) fo
 | 0044 | F4 opens external editor via platform port; local OS paths only | Accepted | 2026-08-02 |
 | 0045 | Multi-rename is one Engine job; undo is one reverse job | Accepted | 2026-08-02 |
 | 0046 | Open-terminal uses a platform TerminalLauncher port | Accepted | 2026-08-02 |
+| 0047 | Settings live in helm-core as a versioned TOML store | Accepted | 2026-08-02 |
+| 0048 | One `UpdateSettings` command with optional fields | Accepted | 2026-08-02 |
+| 0049 | Theme is a `data-theme` attribute applied before first render | Accepted | 2026-08-02 |
+| 0050 | Motion lives on chrome and never on rows, enforced by a gate | Accepted | 2026-08-02 |

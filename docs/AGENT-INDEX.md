@@ -18,6 +18,7 @@ Paths are relative to the repo root unless noted.
 | Decision process (ADRs) | [decisions.md](decisions.md) | Writing, superseding, or linking decisions; after an `openspec archive` |
 | ADR index | [adr/README.md](adr/README.md) | Which ADRs exist and their status |
 | MVP implementation plan | [MVP-PLAN.md](MVP-PLAN.md) | Phase scope, exit criteria, what’s in/out of MVP |
+| V2 plan (GUI excellence) | [V2-PLAN.md](V2-PLAN.md) | Post-MVP release: scope, slices V2-a…d, decision record D1–D13, R9 hardware gate |
 
 ## Architecture decisions (ADRs)
 

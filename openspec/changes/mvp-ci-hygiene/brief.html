@@ -1,0 +1,71 @@
+<!-- forge-brief-specs-hash:c71cf57e5e0597eb -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>mvp-ci-hygiene — operator brief</title>
+  <style>
+    body { font-family: system-ui, sans-serif; line-height: 1.5; max-width: 48rem; margin: 2rem auto; padding: 0 1rem; color: #111; }
+    h1 { font-size: 1.5rem; }
+    h2 { font-size: 1.15rem; margin-top: 1.75rem; }
+    ul { padding-left: 1.25rem; }
+    code { font-size: 0.9em; background: #f4f4f4; padding: 0.1em 0.35em; border-radius: 3px; }
+    .muted { color: #555; }
+  </style>
+</head>
+<body>
+  <h1>mvp-ci-hygiene</h1>
+  <p class="muted">Operator brief — CI honesty before the rest of MVP close-out</p>
+
+  <h2>TL;DR</h2>
+  <p>
+    Two CI gates that should already be green are red: frontend unit tests and
+    Rust format check. This change fixes both with no product-behavior change —
+    so later MVP slices run against honest CI.
+  </p>
+
+  <h2>What you'll get</h2>
+  <ul>
+    <li><code>npm test</code> in the desktop frontend passes again (including the key-layer purity guard).</li>
+    <li><code>cargo fmt --check</code> passes at the repo root.</li>
+    <li>Forge findings F26 and F28 closed with that evidence.</li>
+  </ul>
+
+  <h2>How it works</h2>
+  <p>
+    A small helper decides whether an already-run command was only cursor/selection
+    motion (so the shell can skip a full workspace reload). It lived next to the
+    key-handling code and mentioned command name prefixes, which tripped a guard
+    that forbids the key layer from inventing command IDs. We move that helper next
+    to the shell entrypoint where it belongs. Separately, we run the Rust formatter
+    on eight files that already drifted from the project style.
+  </p>
+
+  <h2>What changes for you</h2>
+  <ul>
+    <li>Nothing in day-to-day Helm use — same refresh behavior, same commands.</li>
+    <li>CI Format and Frontend tests steps should stop failing for these known reasons.</li>
+  </ul>
+
+  <h2>Risks and open questions</h2>
+  <ul>
+    <li>Other CI failures may still exist; this slice deliberately does not hunt them.</li>
+    <li>Longer-term, core could advertise “cursor-only” commands; deferred.</li>
+  </ul>
+
+  <h2>Out of scope</h2>
+  <ul>
+    <li>Command palette, hotlist, history, session restore, Playwright.</li>
+    <li>Config UI / theme keybinding.</li>
+    <li>Packaging, soak, docs, real NAS verification.</li>
+  </ul>
+
+  <h2>Work overview</h2>
+  <ul>
+    <li>Move refresh classifier out of keys (3 tasks)</li>
+    <li>Rustfmt the drifted files (2 tasks)</li>
+    <li>Resolve findings F26/F28 (1 task)</li>
+  </ul>
+</body>
+</html>

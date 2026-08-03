@@ -1,0 +1,5 @@
+{
+  "change": "mvp-ci-hygiene",
+  "notApplicable": "CI hygiene only: relocate frontend refresh classifier + cargo fmt; no new product capability or runtime owner",
+  "rows": []
+}
