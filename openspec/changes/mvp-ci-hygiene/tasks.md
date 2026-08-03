@@ -11,4 +11,4 @@
 
 ## 3. Close findings
 
-- [ ] 3.1 Resolve Forge findings F26 and F28 with green `npm test` + `cargo fmt --check` evidence
+- [x] 3.1 Resolve Forge findings F26 and F28 with green `npm test` + `cargo fmt --check` evidence
