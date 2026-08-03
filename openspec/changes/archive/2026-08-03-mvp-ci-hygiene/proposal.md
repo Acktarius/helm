@@ -39,3 +39,5 @@ _(none)_
 - Formatting-only touch of the eight Rust files listed in finding F28
 - No `helm-api` / core / CLI contract changes
 - Forge findings F26 and F28 resolved after green evidence
+
+No ADR — non-architectural change
