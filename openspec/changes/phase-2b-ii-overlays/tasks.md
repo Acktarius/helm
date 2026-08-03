@@ -6,9 +6,9 @@
 
 ## 2. Tab history query (API)
 
-- [ ] 2.1 Add bounded `Query::TabHistory` (or equivalent) returning back/forward `VPathRepr` lists; `NoWorkspace` when closed
-- [ ] 2.2 Snapshot-guard + regenerate desktop frontend types
-- [ ] 2.3 Expose via `helm-cli workspace` query path; unit/CLI tests for stacks after navigations
+- [x] 2.1 Add bounded `Query::TabHistory` (or equivalent) returning back/forward `VPathRepr` lists; `NoWorkspace` when closed
+- [x] 2.2 Snapshot-guard + regenerate desktop frontend types
+- [x] 2.3 Expose via `helm-cli workspace` query path; unit/CLI tests for stacks after navigations
 
 ## 3. Desktop overlay chrome
 

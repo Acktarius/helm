@@ -2595,6 +2595,10 @@ enum Directive {
     /// `query quick-view`: print the quick-view preview window, or fail when
     /// quick view is off / has no file preview session.
     QueryQuickView,
+    /// `query tab-history`: print the active tab's back/forward stacks via
+    /// [`Query::TabHistory`] — one `back: <path>` / `forward: <path>` line
+    /// per entry, or `back: (none)` / `forward: (none)` when empty.
+    QueryTabHistory,
 }
 
 fn parse_pane(text: &str) -> Result<PaneSide, CliError> {
@@ -2682,6 +2686,14 @@ fn parse_directive(line: &str) -> Result<Directive, CliError> {
                     }
                     Ok(Directive::QueryQuickView)
                 }
+                "tab-history" => {
+                    if !it.next().unwrap_or("").trim().is_empty() {
+                        return Err(CliError::Msg(
+                            "query tab-history takes no pane (got trailing tokens)".into(),
+                        ));
+                    }
+                    Ok(Directive::QueryTabHistory)
+                }
                 "window" | "selection" | "cursor" | "path" | "listing-status" => {
                     let pane = parse_pane(it.next().unwrap_or("").trim())?;
                     Ok(match sub {
@@ -2694,7 +2706,7 @@ fn parse_directive(line: &str) -> Result<Directive, CliError> {
                     })
                 }
                 other => Err(CliError::Msg(format!(
-                    "unknown query `{other}` (expected `window`, `selection`, `cursor`, `path`, `listing-status`, `locations`, `find`, `view`, or `quick-view`)"
+                    "unknown query `{other}` (expected `window`, `selection`, `cursor`, `path`, `listing-status`, `locations`, `find`, `view`, `quick-view`, or `tab-history`)"
                 ))),
             }
         }
@@ -2886,6 +2898,34 @@ fn path_for_pane(
     Ok(tab.path.as_str().to_owned())
 }
 
+/// Active-tab back/forward stacks through [`Query::TabHistory`].
+fn format_tab_history(ws: &Workspace, ctx: &DispatchContext) -> Result<String, CliError> {
+    let result = handle_query(Some(ws), &ctx.registry, &ctx.keymap, Query::TabHistory)
+        .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
+    let history = match result {
+        QueryResult::TabHistory(history) => history,
+        other => unreachable!(
+            "Query::TabHistory always answers with QueryResult::TabHistory, got {other:?}"
+        ),
+    };
+    let mut out = String::new();
+    if history.back.is_empty() {
+        out.push_str("back: (none)\n");
+    } else {
+        for path in &history.back {
+            out.push_str(&format!("back: {}\n", path.as_str()));
+        }
+    }
+    if history.forward.is_empty() {
+        out.push_str("forward: (none)\n");
+    } else {
+        for path in &history.forward {
+            out.push_str(&format!("forward: {}\n", path.as_str()));
+        }
+    }
+    Ok(out)
+}
+
 fn format_location_kind(kind: helm_core::LocationKind) -> &'static str {
     match kind {
         helm_core::LocationKind::System => "system",
@@ -2943,6 +2983,9 @@ fn print_location(loc: &helm_core::Location) {
 ///   (uses the offset last set by `exec view.goto`, default 0; window length 50)
 /// - `query quick-view` — same shapes from the quick-view preview session
 ///   (offset 0; window length 50); errors when quick view has no preview
+/// - `query tab-history` — active tab back/forward stacks via
+///   [`Query::TabHistory`] (`back: <path>` / `forward: <path>` per entry, or
+///   `(none)` when empty)
 ///
 /// Optional `drives_fixture` injects a JSON drive probe (see
 /// [`load_drives_fixture`]) so locations list/open can be proven without a
@@ -3150,6 +3193,9 @@ pub fn run_workspace(
             Directive::QueryQuickView => {
                 let out = format_quick_view(&mut ws, 0, 50)?;
                 print!("{out}");
+            }
+            Directive::QueryTabHistory => {
+                print!("{}", format_tab_history(&ws, &ctx)?);
             }
         }
     }

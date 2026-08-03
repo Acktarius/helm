@@ -334,6 +334,14 @@ pub enum Query {
     /// result — the same "invocable, but its effect is unobservable"
     /// defect class, just unnoticed until then.
     Hotlist,
+    /// The active tab of the active pane's directory history as bounded
+    /// back/forward path lists — see [`TabHistory`]. Paths only, never
+    /// directory listings (ADR-0002).
+    ///
+    /// Requires a live workspace — `helm_core::dispatch::handle_query`
+    /// answers this (and `ListWindow`/`Workspace`/`Hotlist`) with
+    /// `ApiErrorKind::NoWorkspace` when dispatched with none.
+    TabHistory,
     /// Resolve a chord SEQUENCE (1 or more chord strings, in
     /// [`helm_core::keymap::Chord`]'s grammar, e.g. `"Ctrl+PgUp"`) against
     /// the active keymap, modeling all three outcomes a real resolver
@@ -384,6 +392,8 @@ pub enum QueryResult {
     Commands(Vec<CommandInfo>),
     /// Answers [`Query::Hotlist`].
     Hotlist(Vec<HotlistEntry>),
+    /// Answers [`Query::TabHistory`].
+    TabHistory(TabHistory),
     /// Answers [`Query::ResolveChord`].
     ChordResolution(ChordResolution),
     /// Answers [`Query::Jobs`].
@@ -647,6 +657,18 @@ pub struct CommandInfo {
 pub struct HotlistEntry {
     pub name: String,
     pub path: VPathRepr,
+}
+
+/// Bounded back/forward directory history for the active tab of the active
+/// pane — answers [`Query::TabHistory`].
+///
+/// Both stacks are oldest-first: `back.last()` / `forward.last()` are what
+/// `nav.history_back` / `nav.history_forward` would open next. Paths only —
+/// never directory listings (ADR-0002).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TabHistory {
+    pub back: Vec<VPathRepr>,
+    pub forward: Vec<VPathRepr>,
 }
 
 // ------------------------------------------------------------------ jobs ---
@@ -975,9 +997,9 @@ pub enum ApiErrorKind {
     CredentialMissing,
     /// `cursor.to` named a row index outside the active view.
     CursorIndexOutOfRange,
-    /// A workspace-scoped query (`Query::ListWindow`/`Workspace`/`Hotlist`)
-    /// was dispatched with no live workspace — `Query::Commands`/
-    /// `ResolveChord` need none, but the rest do.
+    /// A workspace-scoped query (`Query::ListWindow`/`Workspace`/`Hotlist`/
+    /// `TabHistory`) was dispatched with no live workspace —
+    /// `Query::Commands`/`ResolveChord` need none, but the rest do.
     NoWorkspace,
     /// A job command or query arrived at a core with no operation engine.
     NoEngine,
@@ -1073,6 +1095,7 @@ pub struct PublicApiSurface {
     pub query_result_workspace: QueryResult,
     pub query_result_commands: QueryResult,
     pub query_result_hotlist: QueryResult,
+    pub query_result_tab_history: QueryResult,
     pub query_result_chord_resolution: QueryResult,
     pub query_result_jobs: QueryResult,
     pub query_result_job: QueryResult,
@@ -1395,6 +1418,10 @@ mod tests {
             serde_json::to_value(Query::Hotlist).expect("serialize"),
             json!("Hotlist")
         );
+        assert_eq!(
+            serde_json::to_value(Query::TabHistory).expect("serialize"),
+            json!("TabHistory")
+        );
     }
 
     /// `Query::Commands` carries an optional fuzzy `query` — omitted (or
@@ -1462,6 +1489,24 @@ mod tests {
         let round_tripped: QueryResult =
             serde_json::from_value(value).expect("QueryResult::Hotlist deserializes");
         assert_eq!(round_tripped, QueryResult::Hotlist(entries));
+    }
+
+    #[test]
+    fn tab_history_result_round_trips_back_and_forward_stacks() {
+        let history = TabHistory {
+            back: vec![VPathRepr::from("/a"), VPathRepr::from("/b")],
+            forward: vec![VPathRepr::from("/c")],
+        };
+        let result = QueryResult::TabHistory(history.clone());
+        let value = serde_json::to_value(&result).expect("QueryResult::TabHistory serializes");
+        assert_eq!(
+            value.pointer("/TabHistory/back"),
+            Some(&json!(["/a", "/b"]))
+        );
+        assert_eq!(value.pointer("/TabHistory/forward"), Some(&json!(["/c"])));
+        let round_tripped: QueryResult =
+            serde_json::from_value(value).expect("QueryResult::TabHistory deserializes");
+        assert_eq!(round_tripped, QueryResult::TabHistory(history));
     }
 
     /// `args_schema` is what lets a generic palette discover what shape of
@@ -1680,6 +1725,10 @@ mod tests {
                 name: "projects".into(),
                 path: VPathRepr::from("/home/me/projects"),
             }]),
+            query_result_tab_history: QueryResult::TabHistory(TabHistory {
+                back: vec![VPathRepr::from("/a"), VPathRepr::from("/b")],
+                forward: vec![VPathRepr::from("/c")],
+            }),
             query_result_chord_resolution: QueryResult::ChordResolution(ChordResolution::Command {
                 id: "nav.parent".into(),
                 args: Value::Null,

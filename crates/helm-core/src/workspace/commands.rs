@@ -276,9 +276,8 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
         ws.history_forward()
     })?;
     // UI entry-point: frontend opens the history overlay after Ok.
-    registry.attach_handler::<NoArgs, _>(CommandId::new("nav.history_list"), |_ws, NoArgs| {
-        Ok(())
-    })?;
+    registry
+        .attach_handler::<NoArgs, _>(CommandId::new("nav.history_list"), |_ws, NoArgs| Ok(()))?;
 
     registry.attach_handler::<NoArgs, _>(CommandId::new("hotlist.add"), |ws, NoArgs| {
         ws.hotlist_add()

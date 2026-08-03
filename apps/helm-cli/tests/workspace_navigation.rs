@@ -157,6 +157,44 @@ fn history_back_returns_to_the_previous_directorys_exact_contents() {
     );
 }
 
+/// `query tab-history` answers through `Query::TabHistory`: after entering
+/// a subdirectory, the back stack holds the root path this fixture opened
+/// at (captured via `query path` before the enter, so the expected value
+/// comes from the same session's own path — not a hard-coded OS string).
+#[test]
+fn tab_history_query_reports_back_stack_after_enter() {
+    let dir = sample_dir();
+    let root_path_out = run_workspace_script(dir.path(), "query path left\n");
+    assert!(
+        root_path_out.status.success(),
+        "stderr:\n{}",
+        String::from_utf8_lossy(&root_path_out.stderr)
+    );
+    let root_line = String::from_utf8_lossy(&root_path_out.stdout);
+    let root_path = root_line
+        .trim()
+        .strip_prefix("path: ")
+        .unwrap_or_else(|| panic!("expected `path: …` line, got: {root_line:?}"));
+
+    let output = run_workspace_script(
+        dir.path(),
+        "exec cursor.first\nexec nav.enter\nquery tab-history\n",
+    );
+    assert!(
+        output.status.success(),
+        "stderr:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let lines: Vec<&str> = stdout.lines().collect();
+    let expected_back = format!("back: {root_path}");
+    assert_eq!(
+        lines,
+        vec![expected_back.as_str(), "forward: (none)"],
+        "after entering `sub`, back must hold the root path and forward must be empty"
+    );
+}
+
 /// `cursor.to` at a valid index really moves the cursor (the positive
 /// counterpart to the out-of-range rejection test in
 /// `tests/workspace_dispatch_errors.rs`) — asserted via `query cursor`.

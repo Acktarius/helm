@@ -1,6 +1,6 @@
 ---
 source: crates/helm-api/src/lib.rs
-assertion_line: 2127
+assertion_line: 2179
 expression: rendered
 ---
 {
@@ -24,6 +24,7 @@ expression: rendered
     "query_result_job_queued",
     "query_result_jobs",
     "query_result_settings",
+    "query_result_tab_history",
     "query_result_window",
     "query_result_workspace",
     "row",
@@ -73,6 +74,9 @@ expression: rendered
       "$ref": "#/definitions/QueryResult"
     },
     "query_result_settings": {
+      "$ref": "#/definitions/QueryResult"
+    },
+    "query_result_tab_history": {
       "$ref": "#/definitions/QueryResult"
     },
     "query_result_window": {
@@ -243,7 +247,7 @@ expression: rendered
           ]
         },
         {
-          "description": "A workspace-scoped query (`Query::ListWindow`/`Workspace`/`Hotlist`) was dispatched with no live workspace — `Query::Commands`/ `ResolveChord` need none, but the rest do.",
+          "description": "A workspace-scoped query (`Query::ListWindow`/`Workspace`/`Hotlist`/ `TabHistory`) was dispatched with no live workspace — `Query::Commands`/`ResolveChord` need none, but the rest do.",
           "type": "string",
           "enum": [
             "NoWorkspace"
@@ -1495,6 +1499,13 @@ expression: rendered
           ]
         },
         {
+          "description": "The active tab of the active pane's directory history as bounded back/forward path lists — see [`TabHistory`]. Paths only, never directory listings (ADR-0002).\n\nRequires a live workspace — `helm_core::dispatch::handle_query` answers this (and `ListWindow`/`Workspace`/`Hotlist`) with `ApiErrorKind::NoWorkspace` when dispatched with none.",
+          "type": "string",
+          "enum": [
+            "TabHistory"
+          ]
+        },
+        {
           "description": "Resolve a chord SEQUENCE (1 or more chord strings, in [`helm_core::keymap::Chord`]'s grammar, e.g. `\"Ctrl+PgUp\"`) against the active keymap, modeling all three outcomes a real resolver distinguishes — see [`ChordResolution`]. `sequence` holds every chord fed so far in one multi-key attempt (`[\"Ctrl+K\"]`, then `[\"Ctrl+K\", \"Ctrl+S\"]`, …) — resolving the whole sequence fresh each call keeps this a stateless, transport-friendly request/response pair rather than requiring core to hold per-caller resolver state between calls; a caller wanting the incremental, one-chord-at-a-time feel a real `Resolver` provides just re-sends the growing sequence and clears it on `Command`/`Unbound` (a resolved or dead end) the same way a local `Resolver::feed` loop would.\n\nAnswerable with no live workspace, like `Commands` — chord resolution depends only on the active keymap.",
           "type": "object",
           "required": [
@@ -1649,6 +1660,19 @@ expression: rendered
               "items": {
                 "$ref": "#/definitions/HotlistEntry"
               }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Answers [`Query::TabHistory`].",
+          "type": "object",
+          "required": [
+            "TabHistory"
+          ],
+          "properties": {
+            "TabHistory": {
+              "$ref": "#/definitions/TabHistory"
             }
           },
           "additionalProperties": false
@@ -1836,6 +1860,28 @@ expression: rendered
           ]
         }
       ]
+    },
+    "TabHistory": {
+      "description": "Bounded back/forward directory history for the active tab of the active pane — answers [`Query::TabHistory`].\n\nBoth stacks are oldest-first: `back.last()` / `forward.last()` are what `nav.history_back` / `nav.history_forward` would open next. Paths only — never directory listings (ADR-0002).",
+      "type": "object",
+      "required": [
+        "back",
+        "forward"
+      ],
+      "properties": {
+        "back": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "forward": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
     },
     "TabSnapshot": {
       "description": "One tab's summary within [`PaneSnapshot`] — answers part of [`Query::Workspace`].",

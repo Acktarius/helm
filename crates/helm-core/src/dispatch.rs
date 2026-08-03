@@ -42,7 +42,7 @@
 //! `handle_query` with `None` rather than being forced to fabricate a real,
 //! directory-watching `Workspace` it would never otherwise need — see
 //! [`handle_query_core`]'s `Query::ListWindow`/`Workspace`/`Hotlist`/
-//! `Jobs`/`Job`/`JobErrors` arms, which reject `None` with
+//! `TabHistory`/`Jobs`/`Job`/`JobErrors` arms, which reject `None` with
 //! [`CoreError::NoWorkspace`]. The three job queries are on that list because
 //! the queue they read hangs off the workspace ([`Workspace::engine`]): with
 //! no workspace there is no engine to ask, and answering an empty queue would
@@ -62,7 +62,7 @@ use helm_api::{
     ApiError, Category as ApiCategory, ChordResolution as ApiChordResolution, Command, CommandInfo,
     Event, HotlistEntry, JobConflict, JobError, JobErrorWindow, JobInfo, JobProgress,
     JobSubmission, PaneSide, PaneSnapshot, Query, QueryResult, SortDirection as ApiSortDirection,
-    SortKey as ApiSortKey, TabSnapshot, VPathRepr, WorkspaceSnapshot,
+    SortKey as ApiSortKey, TabHistory, TabSnapshot, VPathRepr, WorkspaceSnapshot,
 };
 use helm_vfs::{FileType, VPath};
 
@@ -342,8 +342,8 @@ pub(crate) fn from_ops(err: helm_ops::OpsError) -> CoreError {
 ///   respectively (ADR-0002), built by [`workspace_snapshot`]/
 ///   [`hotlist_snapshot`]. `Commands` is bounded by registry size, built by
 ///   [`commands_snapshot`] (now with an optional fuzzy `query`).
-/// - `ListWindow`/`Workspace`/`Hotlist` require `workspace` to be `Some`;
-///   `Commands`/`ResolveChord` accept `None` — see the module docs'
+/// - `ListWindow`/`Workspace`/`Hotlist`/`TabHistory` require `workspace` to be
+///   `Some`; `Commands`/`ResolveChord` accept `None` — see the module docs'
 ///   "Workspace-optional queries" section.
 pub fn handle_query(
     workspace: Option<&Workspace>,
@@ -407,6 +407,10 @@ fn handle_query_core(
         Query::Hotlist => {
             let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
             Ok(QueryResult::Hotlist(hotlist_snapshot(workspace)))
+        }
+        Query::TabHistory => {
+            let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
+            Ok(QueryResult::TabHistory(tab_history_snapshot(workspace)))
         }
         Query::ResolveChord { sequence } => Ok(QueryResult::ChordResolution(
             resolve_chord_sequence(keymap, &sequence)?,
@@ -601,6 +605,25 @@ fn hotlist_snapshot(workspace: &Workspace) -> Vec<HotlistEntry> {
             path: entry.path.display().into(),
         })
         .collect()
+}
+
+/// Build the [`TabHistory`] answer for `Query::TabHistory` — the active
+/// tab of the active pane's back/forward stacks as `VPathRepr` lists
+/// (ADR-0002: paths only, never listings).
+fn tab_history_snapshot(workspace: &Workspace) -> TabHistory {
+    let history = workspace.column(workspace.active_side()).active().history();
+    TabHistory {
+        back: history
+            .back()
+            .iter()
+            .map(|p| VPathRepr::from(p.display()))
+            .collect(),
+        forward: history
+            .forward()
+            .iter()
+            .map(|p| VPathRepr::from(p.display()))
+            .collect(),
+    }
 }
 
 /// Map a wire [`JobSubmission`] onto the engine's [`helm_ops::JobRequest`].
@@ -1269,6 +1292,81 @@ mod dispatch_tests {
         assert_eq!(entries[0].path.as_str(), "/a/b");
     }
 
+    /// frontend-api "Tab history stacks are queryable": after navigations
+    /// that fill the back stack, `Query::TabHistory` returns those paths in
+    /// order (oldest first). Paths come from the navigations this fixture
+    /// performed (`/a` → `/b` → `/c`), not from reading `History` directly.
+    #[test]
+    fn query_tab_history_reports_back_stack_after_navigations() {
+        let vfs = FakeVfs::builder().dir("/a").dir("/b").dir("/c").build();
+        let mut ws = workspace(vfs, "/a", "/a");
+        let registry = build_registry().expect("registry must build");
+        let keymap = test_keymap();
+
+        handle_command(&mut ws, &registry, Command::Navigate { path: "/b".into() })
+            .expect("Navigate to /b must succeed");
+        handle_command(&mut ws, &registry, Command::Navigate { path: "/c".into() })
+            .expect("Navigate to /c must succeed");
+
+        let result = handle_query(Some(&ws), &registry, &keymap, Query::TabHistory)
+            .expect("query must succeed");
+        let history = match result {
+            QueryResult::TabHistory(history) => history,
+            other => panic!("expected QueryResult::TabHistory, got {other:?}"),
+        };
+        let back: Vec<&str> = history.back.iter().map(|p| p.as_str()).collect();
+        let forward: Vec<&str> = history.forward.iter().map(|p| p.as_str()).collect();
+        assert_eq!(
+            back,
+            vec!["/a", "/b"],
+            "navigating /a → /b → /c must leave /a then /b on the back stack"
+        );
+        assert!(
+            forward.is_empty(),
+            "ordinary navigations must leave the forward stack empty, got {forward:?}"
+        );
+    }
+
+    /// Going back after a navigation must populate forward and shrink back —
+    /// the history-overlay's other half of the stacks.
+    #[test]
+    fn query_tab_history_reports_forward_stack_after_history_back() {
+        let vfs = FakeVfs::builder().dir("/a").dir("/b").build();
+        let mut ws = workspace(vfs, "/a", "/a");
+        let registry = build_registry().expect("registry must build");
+        let keymap = test_keymap();
+
+        handle_command(&mut ws, &registry, Command::Navigate { path: "/b".into() })
+            .expect("Navigate to /b must succeed");
+        handle_command(
+            &mut ws,
+            &registry,
+            Command::Execute {
+                id: "nav.history_back".into(),
+                args: serde_json::Value::Null,
+            },
+        )
+        .expect("Execute(nav.history_back) must succeed");
+
+        let result = handle_query(Some(&ws), &registry, &keymap, Query::TabHistory)
+            .expect("query must succeed");
+        let history = match result {
+            QueryResult::TabHistory(history) => history,
+            other => panic!("expected QueryResult::TabHistory, got {other:?}"),
+        };
+        let back: Vec<&str> = history.back.iter().map(|p| p.as_str()).collect();
+        let forward: Vec<&str> = history.forward.iter().map(|p| p.as_str()).collect();
+        assert!(
+            back.is_empty(),
+            "after history_back from /b to /a the back stack must be empty, got {back:?}"
+        );
+        assert_eq!(
+            forward,
+            vec!["/b"],
+            "history_back must leave the abandoned path on the forward stack"
+        );
+    }
+
     /// Task 8's "workspace-optional" follow-up: `Query::Commands` needs no
     /// live workspace at all — dispatched here with `workspace: None`, not
     /// `Some(&ws)`, since registry metadata has nothing to do with any open
@@ -1498,8 +1596,8 @@ mod dispatch_tests {
 
     /// Workspace-scoped queries must still be REFUSED with `None` — the
     /// other half of the workspace-optional split: `ListWindow`/`Workspace`/
-    /// `Hotlist` are meaningless without one, so `handle_query` must not
-    /// quietly answer with empty/default data.
+    /// `Hotlist`/`TabHistory` are meaningless without one, so `handle_query`
+    /// must not quietly answer with empty/default data.
     ///
     /// The three job queries joined that list in task 9.12: the queue they
     /// read hangs off the workspace, so with none there is no engine to ask —
@@ -1517,6 +1615,10 @@ mod dispatch_tests {
 
         let err = handle_query(None, &registry, &keymap, Query::Hotlist)
             .expect_err("Query::Hotlist must require a live workspace");
+        assert_eq!(err.kind, ApiErrorKind::NoWorkspace);
+
+        let err = handle_query(None, &registry, &keymap, Query::TabHistory)
+            .expect_err("Query::TabHistory must require a live workspace");
         assert_eq!(err.kind, ApiErrorKind::NoWorkspace);
 
         let err = handle_query(None, &registry, &keymap, list_window(TabId::new(0), 0, 10))
