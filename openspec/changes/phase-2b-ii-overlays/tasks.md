@@ -21,6 +21,6 @@
 
 ## 4. Product loop / autorun
 
-- [ ] 4.1 Add overlays autorun scenario (palette open→execute with domain side effect; optionally hotlist add→go)
-- [ ] 4.2 Author `e2e.json` steps + green `forge e2e run`; update `spine.json` rows with evidence paths
-- [ ] 4.3 Update `docs/running-helm.md` for palette/hotlist/history desktop behavior (retire “Not wired” for those)
+- [x] 4.1 Add overlays autorun scenario (palette open→execute with domain side effect; optionally hotlist add→go)
+- [x] 4.2 Author `e2e.json` steps + green `forge e2e run`; update `spine.json` rows with evidence paths
+- [x] 4.3 Update `docs/running-helm.md` for palette/hotlist/history desktop behavior (retire “Not wired” for those)

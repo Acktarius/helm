@@ -9,7 +9,7 @@
       "writes": "none (noop)",
       "reads": "N/A",
       "uiConsumer": "desktop overlays open on successful execute id",
-      "evidence": "cargo test registry noop; e2e.json overlays autorun"
+      "evidence": "cargo test -p helm-desktop autorun_mode_parses; openspec/changes/phase-2b-ii-overlays/scripts/e2e-overlays.sh → OVERLAYS_UI_OK"
     },
     {
       "capability": "Tab history query",
@@ -18,7 +18,7 @@
       "writes": "none",
       "reads": "per-tab History stacks",
       "uiConsumer": "HistoryOverlay",
-      "evidence": "API snapshot + CLI/unit history query; e2e history pick if covered"
+      "evidence": "API snapshot + CLI/unit history query; query tab-history in running-helm.md"
     },
     {
       "capability": "Desktop overlays (palette / hotlist / history)",
@@ -27,7 +27,7 @@
       "writes": "UI-only; domain writes via existing commands",
       "reads": "Query::Commands / Hotlist / TabHistory",
       "uiConsumer": "desktop user",
-      "evidence": "frontend unit tests; HELM_UI_AUTORUN overlays; e2e.json"
+      "evidence": "frontend unit tests; HELM_UI_AUTORUN=overlays; e2e.json expect OVERLAYS_UI_OK"
     }
   ]
 }

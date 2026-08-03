@@ -292,6 +292,7 @@ one-shot command cannot express.
 | `query find` | Print the active find-session hit window (full VPath per line); errors if no session |
 | `query view` | Print the active viewer window (text / hex / image meta); uses `view.goto` offset (default 0), length 50; errors if no session |
 | `query quick-view` | Print the quick-view preview window (same shapes as `query view`); errors if quick view is off or has no file preview |
+| `query tab-history` | Print the active tab's back/forward stacks (`back: <path>` / `forward: <path>` per entry, or empty) |
 
 `<pane>` is `left` or `right`.
 
@@ -847,14 +848,18 @@ printf 'exec select.pattern {"pattern":"*.txt"}\nquery selection left\nexec view
 #   selection: alpha.txt beta.txt      <- same files, view reordered
 ```
 
-Errors are actionable and exit non-zero — an unknown command names the id, and a command that
-exists but has no implementation **fails closed** rather than pretending to succeed:
+Errors are actionable and exit non-zero — an unknown command names the id, and a
+command that exists but has no implementation **fails closed** rather than pretending
+to succeed:
 
 ```bash
 printf 'exec no.such.command\n' | ./target/release/helm-cli workspace --root /tmp/helm-demo; echo "exit=$?"
-printf 'exec palette.open\n'    | ./target/release/helm-cli workspace --root /tmp/helm-demo; echo "exit=$?"
+printf 'exec panel.drive_menu\n' | ./target/release/helm-cli workspace --root /tmp/helm-demo; echo "exit=$?"
 ```
 
+`palette.open` and `nav.history_list` are **UI entry-point no-ops**: they succeed
+with no path/hotlist/history mutation so a frontend can open chrome. Headless
+`helm-cli` prints success and moves on; the desktop opens the matching overlay.
 ### Entering an archive
 
 `nav.enter` / `Ctrl+PgDn` also opens allowlisted archives (`.zip`, `.tar`, `.tar.gz`,
@@ -960,7 +965,7 @@ Total Commander keymap and are snapshot-guarded in CI (ADR-0009).
 | `nav.open_in_other_pane` | `Ctrl+Left` `Ctrl+Right` | Takes `{"pane":"left"\|"right"}` |
 | `nav.quick_filter` | `Ctrl+F` | Takes `{"pattern":"…"}` |
 | `nav.history_back` / `_forward` | `Alt+Left` / `Alt+Right` | Per-tab history |
-| `nav.history_list` | `Alt+Down` | **Not wired** — needs a frontend menu |
+| `nav.history_list` | `Alt+Down` | UI entry-point no-op; desktop opens the tab-history overlay (`Query::TabHistory` / `query tab-history`) |
 | `view.sort` | `Ctrl+F3`–`Ctrl+F6` | `{"key":"Name\|Ext\|Size\|Mtime","direction":"Asc\|Desc"}` |
 | `cursor.up` / `.down` | `Up` / `Down` | One row, in view order |
 | `cursor.first` / `.last` | `Home` / `End` | |
@@ -984,8 +989,8 @@ Total Commander keymap and are snapshot-guarded in CI (ADR-0009).
 | `file.multi_rename.undo` | — | Reverse the last successful apply (one queued job) |
 | `file.trash` | `F8` / `Delete` | Move chosen paths to the OS trash (recoverable) |
 | `file.delete_permanent` | `Shift+Delete` | Recursive and unrecoverable, which is why the id says so |
-| `hotlist.add` / `hotlist.go` | — / `Ctrl+D` | In-memory only; not persisted yet |
-| `palette.open` | `Ctrl+P` | **Not wired** — needs a frontend overlay |
+| `hotlist.add` / `hotlist.go` | — / `Ctrl+D` | In-memory only; not persisted yet. Desktop: `Ctrl+D` opens the hotlist picker (add current / go by name) |
+| `palette.open` | `Ctrl+P` | UI entry-point no-op; desktop opens the command palette (`Query::Commands`, fuzzy filter, execute on confirm) |
 | `find.start` | `Alt+F7` | `{"name":"…","content":"…"?,"root":"…"?}` — recursive find; results via `query find` |
 | `find.cancel` | — | Cancel the active find session |
 | `find.jump` | — | `{"index":N}?` — open hit parent in active pane and place cursor |
@@ -997,12 +1002,12 @@ Total Commander keymap and are snapshot-guarded in CI (ADR-0009).
 | `view.quick_toggle` | `Ctrl+Q` | Toggle quick-view overlay (inactive-pane preview of active cursor); results via `query quick-view` |
 | `connections.list` / `.save` / `.delete` / `.connect` | — | Saved SFTP remotes (ADR-0040); see § Saved connections |
 
-**Three commands deliberately fail closed** (`panel.drive_menu`, `nav.history_list`,
-`palette.open`). Each surfaces a menu or overlay that only a frontend can draw, so there is no
-core-side action to perform. They are registered so a frontend can *discover* them; inventing
-handlers that returned success would be worse than leaving them honest. For drive selection,
-use **`locations.list` + `locations.open`** (Phase 5 Tier 1) instead of waiting on
-`panel.drive_menu`.
+**One command deliberately fails closed** (`panel.drive_menu`). It surfaces a
+frontend drive menu that is not shipped yet; the product path is
+**`locations.list` + `locations.open`** (Phase 5 Tier 1). `palette.open` and
+`nav.history_list` used to fail closed the same way; they are now successful
+UI entry-point no-ops so the desktop can open overlays (and `helm-cli` can
+prove dispatch without a window).
 
 **The `file.*` commands are registered, bound and wired** (trash in Phase 3C; create in Phase 3D;
 pack in Phase 4), and they do not all read the same thing. `file.copy` and `file.move` act on
@@ -1093,9 +1098,10 @@ Resume / Resolve in the job panel (or `helm-cli queue recover --resume`).
 
 ### What does not
 
-- Command palette, directory hotlist, per-pane history UI and finished light/dark themes are
-  deferred to a 2B-ii. The design-token layer is in place so those are additions rather than a
-  retrofit. There is no in-Helm trash pane — recoverability is the OS trash / recycle bin.
+- Finished light/dark theme polish beyond the live `ui.theme_cycle` path, and an
+  in-Helm trash pane — recoverability is the OS trash / recycle bin. Command
+  palette (`Ctrl+P`), hotlist picker (`Ctrl+D`), and per-pane history UI
+  (`Alt+Down`) are wired on desktop; see the command table above.
 
 ### Building without Node
 
@@ -1116,6 +1122,9 @@ HELM_QUEUE_DIR=$PWD/target/e2e-3b/queue HELM_UI_AUTORUN=queue \
 # Second open against the same queue dir — abandoned / parked work idle:
 HELM_QUEUE_DIR=$PWD/target/e2e-3b/queue HELM_UI_AUTORUN=queue-restart \
   ./target/release/helm-desktop target/e2e-3b/src
+
+# Phase 2B-ii overlays smoke (palette.open → hotlist.add → Query::Hotlist)
+HELM_UI_AUTORUN=overlays ./target/release/helm-desktop /some/directory
 ```
 
 `HELM_UI_AUTORUN=1` opens the window, times 60 windowed queries with the main thread idle, scrolls
@@ -1126,6 +1135,10 @@ open.
 
 `HELM_UI_AUTORUN=queue` / `queue-restart` drive the attached engine through the same command path
 as the bridge and print `QUEUE_UI_OK` / `SHOW_AND_WAIT_OK` when the domain side effects hold.
+
+`HELM_UI_AUTORUN=overlays` opens the command palette via `palette.open`, executes `hotlist.add`
+as a palette pick, and prints `OVERLAYS_UI_OK` only when a fresh `Query::Hotlist` shows growth
+(dialog-open alone is not enough).
 
 Measured so far (release build, VMware guest, software renderer): windowed query roundtrip **p50
 1 ms / p95 1–2 ms** against R2's 5 ms budget. Frame times from this host are not evidence.

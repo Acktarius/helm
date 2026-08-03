@@ -33,7 +33,8 @@ import { isCursorOrSelectionOnly } from "./refreshClass";
 import { ChordResolver } from "./keys/resolver";
 import { HistoryOverlay } from "./overlays/HistoryOverlay";
 import { HotlistOverlay } from "./overlays/HotlistOverlay";
-import { requiresHotlistPicker } from "./overlays/hotlist";
+import { loadHotlist, requiresHotlistPicker } from "./overlays/hotlist";
+import { executePaletteCommand } from "./overlays/palette";
 import { PaletteOverlay } from "./overlays/PaletteOverlay";
 import { shellOverlayForCommand } from "./overlays/routing";
 import { shouldSuppressChords } from "./overlays/suppress";
@@ -43,6 +44,7 @@ import { JobPanel } from "./queue/JobPanel";
 import { ProgressStrip } from "./queue/ProgressStrip";
 import { createQueueStore } from "./queue/store";
 import { applyTheme } from "./theme";
+import { overlaysAutorunRequested, reportOverlaysResult } from "./overlays-autorun";
 import { reportThemeCycleResult, themeCycleAutorunRequested } from "./theme-cycle-autorun";
 import type {
   PaneSnapshot,
@@ -355,6 +357,69 @@ function App(props: AppProps) {
     await reportThemeCycleResult(before, after);
   }
 
+  /**
+   * `HELM_UI_AUTORUN=overlays`: open the command palette through the real
+   * `palette.open` execute + shell routing path, then confirm `hotlist.add`
+   * the same way `PaletteOverlay` would (`executePaletteCommand`), and
+   * require a fresh `Query::Hotlist` to show growth. Dialog-open alone must
+   * not print `OVERLAYS_UI_OK`.
+   */
+  async function runOverlaysAutorun(): Promise<void> {
+    const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+    const deadline = performance.now() + 30_000;
+
+    try {
+      await execute("palette.open");
+    } catch (err) {
+      console.error("overlays autorun: execute(\"palette.open\") failed", err);
+      await reportOverlaysResult(0, 0);
+      return;
+    }
+    // Same post-execute routing a chord / palette confirm uses for this id.
+    handleExecutedCommand("palette.open");
+
+    while (!paletteOpen() && performance.now() < deadline) {
+      await sleep(50);
+    }
+    if (!paletteOpen()) {
+      console.error("overlays autorun: palette never opened after palette.open");
+      await reportOverlaysResult(0, 0);
+      return;
+    }
+
+    let beforeCount = 0;
+    try {
+      beforeCount = (await loadHotlist()).length;
+    } catch (err) {
+      console.error("overlays autorun: could not query Hotlist before add", err);
+      await reportOverlaysResult(0, 0);
+      return;
+    }
+
+    try {
+      // Same execute path PaletteOverlay.confirmAt uses for a normal pick.
+      await executePaletteCommand("hotlist.add");
+    } catch (err) {
+      console.error("overlays autorun: palette pick hotlist.add failed", err);
+      await reportOverlaysResult(beforeCount, beforeCount);
+      return;
+    }
+    // Mirror PaletteOverlay onConfirm: close the dialog signal, then route.
+    setPaletteOpen(false);
+    handleExecutedCommand("hotlist.add");
+
+    let afterCount = beforeCount;
+    try {
+      afterCount = (await loadHotlist()).length;
+    } catch (err) {
+      console.error("overlays autorun: could not re-query Hotlist after add", err);
+      await reportOverlaysResult(beforeCount, beforeCount);
+      return;
+    }
+
+    await reportOverlaysResult(beforeCount, afterCount);
+  }
+
   async function submitNamedCommand(commandId: string, rawName: string) {
     const args = confirmedNameArgs(rawName);
     if (args == null) {
@@ -499,6 +564,13 @@ function App(props: AppProps) {
     void themeCycleAutorunRequested().then((wanted) => {
       if (!wanted) return;
       void runThemeCycleAutorun();
+    });
+
+    // Phase 2B-ii: HELM_UI_AUTORUN=overlays opens the palette via
+    // palette.open, picks hotlist.add, and requires Query::Hotlist growth.
+    void overlaysAutorunRequested().then((wanted) => {
+      if (!wanted) return;
+      void runOverlaysAutorun();
     });
 
     // An acceptance run drives this same window: same assets, same code path,

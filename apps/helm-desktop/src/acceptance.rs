@@ -66,6 +66,13 @@ pub(crate) const INTRO_UI_OK: &str = "INTRO_UI_OK";
 /// that, not a hardcoded target value, is the thing asserted.
 pub(crate) const THEME_CYCLE_UI_OK: &str = "THEME_CYCLE_UI_OK";
 
+/// Machine-readable success token for `HELM_UI_AUTORUN=overlays`
+/// (phase-2b-ii-overlays): the scripted path opened the command palette
+/// via `palette.open`, executed a palette pick with a domain side effect
+/// (`hotlist.add`), and a fresh `Query::Hotlist` showed a new entry —
+/// not merely that the dialog opened. See `report_overlays_result`.
+pub(crate) const OVERLAYS_UI_OK: &str = "OVERLAYS_UI_OK";
+
 /// Set to `1` on a host whose graphics can be trusted to time a frame — bare
 /// metal with real acceleration. Absent means "measure and report, do not
 /// enforce".
@@ -96,6 +103,11 @@ pub(crate) enum AutorunMode {
     /// from `Intro`: this is the one autorun mode that proves a *live*
     /// settings change reaches the DOM.
     ThemeCycle,
+    /// Phase 2B-ii overlays smoke (`HELM_UI_AUTORUN=overlays`): open the
+    /// command palette through `palette.open`, execute a pick that mutates
+    /// domain state (`hotlist.add`), and require a fresh `Query::Hotlist`
+    /// to show the new entry before printing [`OVERLAYS_UI_OK`].
+    Overlays,
 }
 
 /// How long the shell waits for the frontend's report before giving up.
@@ -173,6 +185,7 @@ pub(crate) fn autorun_mode() -> AutorunMode {
         Ok(value) if value == "queue-restart" => AutorunMode::QueueRestart,
         Ok(value) if value == "intro" => AutorunMode::Intro,
         Ok(value) if value == "theme-cycle" => AutorunMode::ThemeCycle,
+        Ok(value) if value == "overlays" => AutorunMode::Overlays,
         _ => AutorunMode::Off,
     }
 }
@@ -425,6 +438,41 @@ pub(crate) fn report_theme_cycle_result(ok: bool, before: Option<String>, after:
     std::process::exit(i32::from(!ok));
 }
 
+/// Is this an overlays product-loop autorun (`HELM_UI_AUTORUN=overlays`)?
+///
+/// Separate from the other `*_autorun_requested` queries for the same
+/// reason those are separate from each other: each contract is "run
+/// exactly this scenario".
+#[tauri::command]
+pub(crate) fn overlays_autorun_requested() -> bool {
+    matches!(autorun_mode(), AutorunMode::Overlays)
+}
+
+/// Receive what the frontend's overlays autorun observed — hotlist entry
+/// counts immediately before and after the palette pick of `hotlist.add` —
+/// print the machine-readable token, and exit.
+///
+/// `ok` is decided by the frontend (`overlaysAutorunSucceeded`): a palette
+/// that only opened, or an execute that never landed, leaves
+/// `before_count == after_count` and is refused here. Opening the dialog
+/// alone must never print [`OVERLAYS_UI_OK`].
+#[tauri::command]
+pub(crate) fn report_overlays_result(ok: bool, before_count: u64, after_count: u64) {
+    if ok {
+        println!("{OVERLAYS_UI_OK} before={before_count} after={after_count}");
+    } else {
+        eprintln!(
+            "helm-desktop overlays autorun: hotlist did not grow after palette open → \
+             hotlist.add (before={before_count}, after={after_count}) — the palette may never \
+             have opened, execute(\"hotlist.add\") may have failed, or Query::Hotlist never \
+             reflected the add"
+        );
+    }
+    use std::io::Write;
+    let _ = std::io::stdout().flush();
+    std::process::exit(i32::from(!ok));
+}
+
 /// Receive the frontend's measurements, judge them, print, and exit.
 ///
 /// Exits the process directly rather than returning: this *is* the run, and
@@ -531,6 +579,9 @@ mod tests {
 
         std::env::set_var(AUTORUN_VAR, "theme-cycle");
         assert_eq!(autorun_mode(), AutorunMode::ThemeCycle);
+
+        std::env::set_var(AUTORUN_VAR, "overlays");
+        assert_eq!(autorun_mode(), AutorunMode::Overlays);
 
         std::env::set_var(AUTORUN_VAR, "nope");
         assert_eq!(autorun_mode(), AutorunMode::Off);

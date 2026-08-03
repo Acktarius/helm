@@ -103,6 +103,12 @@ pub fn run(root: Option<PathBuf>) -> Result<(), ShellError> {
                     // `report_theme_cycle_result` in `acceptance.rs`.
                     acceptance::spawn_watchdog();
                 }
+                acceptance::AutorunMode::Overlays => {
+                    // Same shape as Intro / ThemeCycle: palette open state
+                    // and the Hotlist re-query live in the frontend — see
+                    // `overlays_autorun_requested` / `report_overlays_result`.
+                    acceptance::spawn_watchdog();
+                }
                 acceptance::AutorunMode::Off => {}
             }
             Ok(())
@@ -116,7 +122,9 @@ pub fn run(root: Option<PathBuf>) -> Result<(), ShellError> {
             acceptance::intro_autorun_requested,
             acceptance::report_intro_result,
             acceptance::theme_cycle_autorun_requested,
-            acceptance::report_theme_cycle_result
+            acceptance::report_theme_cycle_result,
+            acceptance::overlays_autorun_requested,
+            acceptance::report_overlays_result
         ])
         .run(tauri::generate_context!())
         .map_err(|err| ShellError::Startup(err.to_string()))
