@@ -1,0 +1,708 @@
+//! Workspace session restore, capture, dirty tracking, and debounce flush.
+//!
+//! Builds on [`crate::SessionStore`]: open rebuilds panes/tabs from a
+//! snapshot (per-tab fallback to a safe local root), capture records v1
+//! fields from live state, and an attached store is written on explicit
+//! flush / close with a ~400 ms debounce while dirty.
+
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::Duration;
+
+use helm_vfs::{MountTable, MountedProvider, VPath};
+
+use crate::clock::{Clock, SystemClock};
+use crate::command::PaneSide;
+use crate::error::Result;
+use crate::session_store::{PaneSession, Session, SessionError, SessionStore, TabSession};
+
+use super::pane::PaneColumn;
+use super::tab::{Tab, TabId};
+use super::{open_session, Workspace};
+
+/// Debounce window before a dirty session is written (~400 ms per design).
+pub const SESSION_DEBOUNCE: Duration = Duration::from_millis(400);
+
+/// Shared writer state so a debounce thread can save without `&mut Workspace`.
+pub(super) struct SessionWriter {
+    store: SessionStore,
+    pending: Mutex<Option<Session>>,
+    generation: AtomicU64,
+    dirty: AtomicBool,
+    write: Mutex<()>,
+}
+
+impl SessionWriter {
+    fn new(store: SessionStore) -> Self {
+        Self {
+            store,
+            pending: Mutex::new(None),
+            generation: AtomicU64::new(0),
+            dirty: AtomicBool::new(false),
+            write: Mutex::new(()),
+        }
+    }
+
+    fn save_now(&self, session: &Session) -> std::result::Result<(), SessionError> {
+        let _guard = self
+            .write
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // Cancel any in-flight debounce so it cannot overwrite this write
+        // with a stale pending snapshot.
+        self.generation.fetch_add(1, Ordering::SeqCst);
+        self.store.save(session)?;
+        if let Ok(mut pending) = self.pending.lock() {
+            *pending = None;
+        }
+        self.dirty.store(false, Ordering::SeqCst);
+        Ok(())
+    }
+
+    fn schedule_debounced(self: &Arc<Self>, session: Session) {
+        if let Ok(mut pending) = self.pending.lock() {
+            *pending = Some(session);
+        }
+        self.dirty.store(true, Ordering::SeqCst);
+        let gen = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
+        let writer = Arc::clone(self);
+        thread::spawn(move || {
+            thread::sleep(SESSION_DEBOUNCE);
+            let _guard = writer
+                .write
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if writer.generation.load(Ordering::SeqCst) != gen {
+                return;
+            }
+            let session = match writer.pending.lock() {
+                Ok(mut pending) => pending.take(),
+                Err(poisoned) => poisoned.into_inner().take(),
+            };
+            if let Some(session) = session {
+                if writer.store.save(&session).is_ok() {
+                    writer.dirty.store(false, Ordering::SeqCst);
+                }
+            }
+        });
+    }
+}
+
+impl Workspace {
+    /// Inject the session store (`Query::Session` / `Command::SessionFlush`
+    /// will use this later) — same injection pattern as
+    /// [`Self::set_settings_store`].
+    pub fn set_session_store(&mut self, store: SessionStore) {
+        self.session_writer = Some(Arc::new(SessionWriter::new(store)));
+        self.session_dirty = false;
+    }
+
+    /// The workspace's session store, if one was injected.
+    pub fn session_store(&self) -> Option<&SessionStore> {
+        self.session_writer.as_ref().map(|w| &w.store)
+    }
+
+    /// Reason the session file failed to load at open, if any. Missing file
+    /// is not an error; corrupt / unsupported version soft-fails to defaults
+    /// and records the reason here (settings soft-fail pattern).
+    pub fn session_load_error(&self) -> Option<&str> {
+        self.session_load_error.as_deref()
+    }
+
+    /// Open a workspace from `store`, falling back per-tab to `safe_root`
+    /// when a snapshot path cannot be opened. A corrupt store yields
+    /// defaults plus [`Self::session_load_error`]; open itself still
+    /// succeeds when `safe_root` opens.
+    ///
+    /// # Errors
+    /// Whatever opening `safe_root` (or a reachable snapshot path when no
+    /// fallback is needed for the first tab of a column) returns.
+    pub fn open_from_session(
+        mounts: MountTable,
+        store: SessionStore,
+        safe_root: VPath,
+    ) -> Result<Self> {
+        Self::open_from_session_with_clock(mounts, store, safe_root, Arc::new(SystemClock))
+    }
+
+    /// Like [`Self::open_from_session`], with an explicit [`Clock`].
+    pub fn open_from_session_with_clock(
+        mounts: MountTable,
+        store: SessionStore,
+        safe_root: VPath,
+        clock: Arc<dyn Clock>,
+    ) -> Result<Self> {
+        let (snapshot, load_error) = match store.load() {
+            Ok(session) => (session, None),
+            Err(err) => (Session::default(), Some(err.to_string())),
+        };
+
+        let mounts = MountedProvider::new(mounts);
+        let bus = super::events::EventBus::new();
+        let mut next_tab_id = 0u64;
+
+        let mut open_restored_tab = |side: PaneSide, tab_session: &TabSession| -> Result<Tab> {
+            let preferred = parse_tab_path(&tab_session.path).unwrap_or_else(|| safe_root.clone());
+            let (path, session) = match open_session(&mounts, &preferred, &clock) {
+                Ok(session) => (preferred, session),
+                Err(_) => {
+                    let session = open_session(&mounts, &safe_root, &clock)?;
+                    (safe_root.clone(), session)
+                }
+            };
+            let id = TabId::new(next_tab_id);
+            next_tab_id += 1;
+            bus.spawn_pump(side, id, session.events());
+            let mut tab = Tab::new(id, path, session);
+            tab.seed_history(
+                parse_history_stack(&tab_session.history_back),
+                parse_history_stack(&tab_session.history_forward),
+            );
+            tab.set_pending_rebind(
+                tab_session.cursor_name.clone(),
+                tab_session.selected_names.clone(),
+            );
+            Ok(tab)
+        };
+
+        let left_tabs = open_pane_tabs(PaneSide::Left, &snapshot.left, &mut open_restored_tab)?;
+        let right_tabs = open_pane_tabs(PaneSide::Right, &snapshot.right, &mut open_restored_tab)?;
+
+        let left = PaneColumn::from_tabs(PaneSide::Left, left_tabs, snapshot.left.active_tab);
+        let right = PaneColumn::from_tabs(PaneSide::Right, right_tabs, snapshot.right.active_tab);
+
+        let mut ws = Self {
+            left,
+            right,
+            active_side: snapshot.active_side,
+            hotlist: super::hotlist::Hotlist::new(),
+            mounts,
+            bus,
+            engine: None,
+            next_tab_id,
+            size_jobs: std::collections::HashMap::new(),
+            clock,
+            drives: helm_platform::drives::DriveCache::native(),
+            remote_locations: std::collections::HashMap::new(),
+            credentials: Arc::new(helm_platform::credentials::OsKeychain),
+            discovery: Arc::new(helm_platform::discovery::MdnsDiscoveryProbe::new()),
+            connection_store: None,
+            settings_store: None,
+            session_writer: Some(Arc::new(SessionWriter::new(store))),
+            session_dirty: false,
+            session_load_error: load_error,
+            find_session: None,
+            find_cursor: 0,
+            viewer_session: None,
+            viewer_offset: 0,
+            quick_view_enabled: false,
+            quick_view_session: None,
+            editor_launcher: super::edit::default_editor_launcher(),
+            terminal_launcher: super::terminal::default_terminal_launcher(),
+            multi_rename_preview: None,
+            multi_rename_undo: None,
+        };
+        ws.apply_pending_session_rebinds();
+        Ok(ws)
+    }
+
+    /// Capture the current workspace as a v1 [`Session`] snapshot (paths as
+    /// VPath display strings; cursor/selection as basenames). Applies any
+    /// pending basename rebinds for tabs whose listings are already complete.
+    pub fn session_snapshot(&mut self) -> Session {
+        self.apply_pending_session_rebinds();
+        self.capture_session()
+    }
+
+    /// Write the current session to the attached store immediately.
+    ///
+    /// # Errors
+    /// [`SessionError`] from the store save, or a typed refusal when no
+    /// store is attached (mirrors settings: callers that flush without a
+    /// store get a clear error rather than a silent Ok).
+    pub fn flush_session(&mut self) -> std::result::Result<(), SessionError> {
+        let writer = self
+            .session_writer
+            .as_ref()
+            .ok_or_else(|| SessionError::Io {
+                path: "<session store>".to_owned(),
+                reason: "no session store configured".to_owned(),
+            })?;
+        let writer = Arc::clone(writer);
+        self.apply_pending_session_rebinds();
+        let snapshot = self.capture_session();
+        writer.save_now(&snapshot)?;
+        self.session_dirty = false;
+        Ok(())
+    }
+
+    /// Apply pending cursor/selection basename rebinds for every tab whose
+    /// listing has completed. Safe to call repeatedly; incomplete tabs are
+    /// left pending.
+    pub fn apply_pending_session_rebinds(&mut self) {
+        for side in [PaneSide::Left, PaneSide::Right] {
+            let count = self.column(side).tabs().len();
+            for index in 0..count {
+                if let Some(tab) = self.column_mut(side).tab_mut(index) {
+                    tab.try_rebind_pending();
+                }
+            }
+        }
+    }
+
+    /// Mark the session dirty and schedule a debounced write when a store is
+    /// attached. No-op without a store.
+    pub(super) fn mark_session_dirty(&mut self) {
+        let Some(writer) = self.session_writer.as_ref().map(Arc::clone) else {
+            return;
+        };
+        self.apply_pending_session_rebinds();
+        let snapshot = self.capture_session();
+        self.session_dirty = true;
+        writer.schedule_debounced(snapshot);
+    }
+
+    fn capture_session(&self) -> Session {
+        Session {
+            active_side: self.active_side,
+            left: capture_pane(self.column(PaneSide::Left)),
+            right: capture_pane(self.column(PaneSide::Right)),
+        }
+    }
+
+    fn flush_session_on_drop(&mut self) {
+        let dirty = self.session_dirty
+            || self
+                .session_writer
+                .as_ref()
+                .is_some_and(|w| w.dirty.load(Ordering::SeqCst));
+        if !dirty {
+            return;
+        }
+        let _ = self.flush_session();
+    }
+}
+
+impl Drop for Workspace {
+    fn drop(&mut self) {
+        self.flush_session_on_drop();
+    }
+}
+
+fn open_pane_tabs<F>(side: PaneSide, pane: &PaneSession, open_tab: &mut F) -> Result<Vec<Tab>>
+where
+    F: FnMut(PaneSide, &TabSession) -> Result<Tab>,
+{
+    let default_tab = TabSession::default();
+    let tabs = if pane.tabs.is_empty() {
+        std::slice::from_ref(&default_tab)
+    } else {
+        pane.tabs.as_slice()
+    };
+    let mut out = Vec::with_capacity(tabs.len());
+    for tab_session in tabs {
+        out.push(open_tab(side, tab_session)?);
+    }
+    Ok(out)
+}
+
+fn parse_tab_path(raw: &str) -> Option<VPath> {
+    if raw.is_empty() {
+        return None;
+    }
+    VPath::parse(raw).ok()
+}
+
+fn parse_history_stack(paths: &[String]) -> Vec<VPath> {
+    paths.iter().filter_map(|p| VPath::parse(p).ok()).collect()
+}
+
+fn capture_pane(column: &PaneColumn) -> PaneSession {
+    PaneSession {
+        active_tab: column.active_index(),
+        tabs: column.tabs().iter().map(capture_tab).collect(),
+    }
+}
+
+fn capture_tab(tab: &Tab) -> TabSession {
+    let cursor_name = tab
+        .cursor()
+        .and_then(|id| tab.session().entry(id))
+        .map(|row| row.name);
+    let mut selected_names: Vec<String> = tab
+        .selection()
+        .iter()
+        .filter_map(|id| tab.session().entry(*id).map(|row| row.name))
+        .collect();
+    selected_names.sort();
+    TabSession {
+        path: tab.path().display(),
+        cursor_name,
+        selected_names,
+        history_back: tab.history().back().iter().map(VPath::display).collect(),
+        history_forward: tab.history().forward().iter().map(VPath::display).collect(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::command::PaneSide;
+    use crate::session::ListingSession;
+    use helm_testkit::FakeVfs;
+    use std::time::{Duration, Instant};
+
+    fn vp(s: &str) -> VPath {
+        VPath::parse(s).expect("valid test path")
+    }
+
+    fn mounts(vfs: FakeVfs) -> MountTable {
+        let mut table = MountTable::new();
+        table.mount(VPath::from_segments(Vec::new()), Arc::new(vfs));
+        table
+    }
+
+    fn wait_complete(session: &ListingSession) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !session.is_complete() && Instant::now() < deadline {
+            std::thread::yield_now();
+        }
+        assert!(session.is_complete(), "enumeration never completed");
+    }
+
+    fn wait_workspace(ws: &Workspace) {
+        for side in [PaneSide::Left, PaneSide::Right] {
+            for tab in ws.column(side).tabs() {
+                wait_complete(tab.session());
+            }
+        }
+    }
+
+    /// Fixture paths used by restore-structure assertions — expected values
+    /// come from this builder only.
+    fn restore_structure_fixture() -> (FakeVfs, Session) {
+        let vfs = FakeVfs::builder()
+            .dir("/")
+            .dir("/a")
+            .dir("/b")
+            .dir("/c")
+            .dir("/safe")
+            .build();
+        let session = Session {
+            active_side: PaneSide::Right,
+            left: PaneSession {
+                active_tab: 1,
+                tabs: vec![
+                    TabSession {
+                        path: "/a".to_owned(),
+                        ..TabSession::default()
+                    },
+                    TabSession {
+                        path: "/b".to_owned(),
+                        history_back: vec!["/".to_owned()],
+                        history_forward: vec!["/b/nested".to_owned()],
+                        ..TabSession::default()
+                    },
+                ],
+            },
+            right: PaneSession {
+                active_tab: 0,
+                tabs: vec![TabSession {
+                    path: "/c".to_owned(),
+                    ..TabSession::default()
+                }],
+            },
+        };
+        (vfs, session)
+    }
+
+    fn store_with_session(session: &Session) -> (tempfile::TempDir, SessionStore) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = SessionStore::at(dir.path().join("session.toml"));
+        store.save(session).expect("save fixture");
+        (dir, store)
+    }
+
+    #[test]
+    fn restore_rebuilds_tabs_active_indices_and_active_side() {
+        let (vfs, fixture) = restore_structure_fixture();
+        let (_dir, store) = store_with_session(&fixture);
+        let safe = fixture.left.tabs[0].path.clone();
+
+        let mut ws =
+            Workspace::open_from_session(mounts(vfs), store, vp(&safe)).expect("restore must open");
+        wait_workspace(&ws);
+        ws.apply_pending_session_rebinds();
+
+        assert_eq!(ws.active_side(), fixture.active_side);
+        assert_eq!(
+            ws.column(PaneSide::Left).tabs().len(),
+            fixture.left.tabs.len()
+        );
+        assert_eq!(
+            ws.column(PaneSide::Left).active_index(),
+            fixture.left.active_tab
+        );
+        assert_eq!(
+            ws.column(PaneSide::Left).tabs()[0].path().display(),
+            fixture.left.tabs[0].path
+        );
+        assert_eq!(
+            ws.column(PaneSide::Left).tabs()[1].path().display(),
+            fixture.left.tabs[1].path
+        );
+        assert_eq!(
+            ws.column(PaneSide::Right).tabs().len(),
+            fixture.right.tabs.len()
+        );
+        assert_eq!(
+            ws.column(PaneSide::Right).active().path().display(),
+            fixture.right.tabs[0].path
+        );
+        assert_eq!(
+            ws.column(PaneSide::Left).tabs()[1]
+                .history()
+                .back()
+                .iter()
+                .map(VPath::display)
+                .collect::<Vec<_>>(),
+            fixture.left.tabs[1].history_back
+        );
+        assert_eq!(
+            ws.column(PaneSide::Left).tabs()[1]
+                .history()
+                .forward()
+                .iter()
+                .map(VPath::display)
+                .collect::<Vec<_>>(),
+            fixture.left.tabs[1].history_forward
+        );
+    }
+
+    #[test]
+    fn unreachable_tab_falls_back_to_safe_root_sibling_unaffected() {
+        let safe_root = "/safe";
+        let good_path = "/good";
+        let bad_path = "/missing";
+        let vfs = FakeVfs::builder()
+            .dir("/")
+            .dir(safe_root)
+            .dir(good_path)
+            .file(&format!("{good_path}/keep.txt"), 1)
+            .build();
+        let fixture = Session {
+            active_side: PaneSide::Left,
+            left: PaneSession {
+                active_tab: 0,
+                tabs: vec![
+                    TabSession {
+                        path: bad_path.to_owned(),
+                        ..TabSession::default()
+                    },
+                    TabSession {
+                        path: good_path.to_owned(),
+                        ..TabSession::default()
+                    },
+                ],
+            },
+            right: PaneSession::default(),
+        };
+        let (_dir, store) = store_with_session(&fixture);
+
+        let ws = Workspace::open_from_session(mounts(vfs), store, vp(safe_root))
+            .expect("restore must open with per-tab fallback");
+        wait_workspace(&ws);
+
+        assert_eq!(
+            ws.column(PaneSide::Left).tabs()[0].path().display(),
+            safe_root,
+            "unreachable tab must open at the caller-provided safe root"
+        );
+        assert_eq!(
+            ws.column(PaneSide::Left).tabs()[1].path().display(),
+            good_path,
+            "reachable sibling must keep its snapshot path"
+        );
+    }
+
+    #[test]
+    fn cursor_and_selection_rebind_by_basename_after_listing_settles() {
+        let dir = "/proj";
+        let cursor_name = "target.rs";
+        let selected_a = "a.txt";
+        let selected_b = "b.txt";
+        let missing = "gone.txt";
+        let vfs = FakeVfs::builder()
+            .dir("/")
+            .dir(dir)
+            .file(&format!("{dir}/{selected_a}"), 1)
+            .file(&format!("{dir}/{selected_b}"), 2)
+            .file(&format!("{dir}/{cursor_name}"), 3)
+            .file(&format!("{dir}/other.md"), 4)
+            .build();
+        let fixture = Session {
+            active_side: PaneSide::Left,
+            left: PaneSession {
+                active_tab: 0,
+                tabs: vec![TabSession {
+                    path: dir.to_owned(),
+                    cursor_name: Some(cursor_name.to_owned()),
+                    selected_names: vec![
+                        selected_a.to_owned(),
+                        selected_b.to_owned(),
+                        missing.to_owned(),
+                    ],
+                    ..TabSession::default()
+                }],
+            },
+            right: PaneSession {
+                active_tab: 0,
+                tabs: vec![TabSession {
+                    path: dir.to_owned(),
+                    ..TabSession::default()
+                }],
+            },
+        };
+        let (_dir, store) = store_with_session(&fixture);
+
+        let mut ws = Workspace::open_from_session(mounts(vfs), store, vp(dir)).expect("restore");
+        wait_workspace(&ws);
+        ws.apply_pending_session_rebinds();
+
+        let tab = ws.column(PaneSide::Left).active();
+        let cursor = tab
+            .cursor()
+            .expect("cursor must rebind to present basename");
+        let cursor_row = tab
+            .session()
+            .entry(cursor)
+            .expect("rebound cursor must resolve");
+        assert_eq!(cursor_row.name, cursor_name);
+
+        let selected: Vec<String> = tab
+            .selection()
+            .iter()
+            .filter_map(|id| tab.session().entry(*id).map(|r| r.name))
+            .collect();
+        assert!(
+            selected.contains(&selected_a.to_owned()),
+            "fixture selection {selected_a} must rebind, got {selected:?}"
+        );
+        assert!(
+            selected.contains(&selected_b.to_owned()),
+            "fixture selection {selected_b} must rebind, got {selected:?}"
+        );
+        assert!(
+            !selected.iter().any(|n| n == missing),
+            "missing basename {missing} must be dropped, got {selected:?}"
+        );
+        assert_eq!(
+            selected.len(),
+            2,
+            "only present fixture names should remain selected"
+        );
+    }
+
+    #[test]
+    fn flush_session_writes_current_paths_and_tabs_to_disk() {
+        let vfs = FakeVfs::builder()
+            .dir("/")
+            .dir("/start")
+            .dir("/nav")
+            .dir("/extra")
+            .build();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("session.toml");
+        let store = SessionStore::at(&path);
+
+        let mut ws = Workspace::new(mounts(vfs), vp("/start"), vp("/start")).expect("open");
+        wait_workspace(&ws);
+        ws.set_session_store(store);
+        ws.navigate(PaneSide::Left, vp("/nav"))
+            .expect("navigate left");
+        wait_complete(ws.column(PaneSide::Left).active().session());
+        ws.new_tab(PaneSide::Left).expect("open tab");
+        // New tab duplicates active path (/nav); move it to /extra so the
+        // flushed structure is discriminating (two distinct left paths).
+        ws.navigate(PaneSide::Left, vp("/extra"))
+            .expect("navigate new tab");
+        wait_complete(ws.column(PaneSide::Left).active().session());
+        ws.set_active_side(PaneSide::Right);
+
+        ws.flush_session().expect("flush must write");
+
+        let loaded = SessionStore::at(&path).load().expect("reload");
+        assert_eq!(loaded.active_side, PaneSide::Right);
+        assert_eq!(loaded.left.tabs.len(), 2);
+        assert_eq!(loaded.left.tabs[0].path, "/nav");
+        assert_eq!(loaded.left.tabs[1].path, "/extra");
+        assert_eq!(loaded.left.active_tab, 1);
+        assert_eq!(loaded.right.tabs[0].path, "/start");
+    }
+
+    #[test]
+    fn drop_flushes_dirty_session_without_waiting_for_debounce() {
+        let vfs = FakeVfs::builder().dir("/").dir("/a").dir("/b").build();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("session.toml");
+        // Pre-seed so a no-op Drop cannot look like success against a missing file.
+        let store = SessionStore::at(&path);
+        store
+            .save(&Session {
+                active_side: PaneSide::Left,
+                left: PaneSession {
+                    active_tab: 0,
+                    tabs: vec![TabSession {
+                        path: "/a".to_owned(),
+                        ..TabSession::default()
+                    }],
+                },
+                right: PaneSession {
+                    active_tab: 0,
+                    tabs: vec![TabSession {
+                        path: "/a".to_owned(),
+                        ..TabSession::default()
+                    }],
+                },
+            })
+            .expect("seed");
+
+        {
+            let mut ws = Workspace::new(mounts(vfs), vp("/a"), vp("/a")).expect("open");
+            wait_workspace(&ws);
+            ws.set_session_store(SessionStore::at(&path));
+            ws.navigate(PaneSide::Left, vp("/b")).expect("dirty nav");
+            wait_complete(ws.column(PaneSide::Left).active().session());
+            // Drop immediately — must not wait for SESSION_DEBOUNCE.
+        }
+
+        let loaded = SessionStore::at(&path).load().expect("reload after drop");
+        assert_eq!(
+            loaded.left.tabs[0].path, "/b",
+            "Drop must flush dirty navigation before debounce elapses"
+        );
+    }
+
+    #[test]
+    fn corrupt_store_opens_defaults_and_surfaces_load_error() {
+        let vfs = FakeVfs::builder().dir("/").dir("/safe").build();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("session.toml");
+        std::fs::write(&path, "this is not [ valid toml").expect("write corrupt");
+        let store = SessionStore::at(&path);
+
+        let ws = Workspace::open_from_session(mounts(vfs), store, vp("/safe"))
+            .expect("corrupt store must not abort open");
+        assert_eq!(ws.active_side(), PaneSide::Left);
+        assert_eq!(ws.column(PaneSide::Left).tabs().len(), 1);
+        assert_eq!(ws.column(PaneSide::Left).active().path().display(), "/");
+        let err = ws
+            .session_load_error()
+            .expect("corrupt load must surface a reason");
+        assert!(
+            err.contains("session.toml") || err.contains("parse"),
+            "load error should name the problem, got: {err}"
+        );
+    }
+}

@@ -103,6 +103,7 @@ impl Workspace {
             }
         }
         self.sync_quick_view();
+        self.mark_session_dirty();
     }
 
     /// Shared engine for the four relative movements

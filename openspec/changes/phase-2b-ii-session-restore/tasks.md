@@ -5,9 +5,9 @@
 
 ## 2. Workspace restore & capture
 
-- [ ] 2.1 Open/restore path: rebuild panes/tabs/active side from snapshot; unreachable tab → safe local root; seed history; rebind cursor/selection by basename after listing settles
-- [ ] 2.2 Dirty tracking + ~400 ms debounce writer + immediate flush on close / explicit flush; inject store like settings
-- [ ] 2.3 Unit tests: restore structure, per-tab fallback, name rebind, flush writes disk, close flushes dirty state
+- [x] 2.1 Open/restore path: rebuild panes/tabs/active side from snapshot; unreachable tab → safe local root; seed history; rebind cursor/selection by basename after listing settles
+- [x] 2.2 Dirty tracking + ~400 ms debounce writer + immediate flush on close / explicit flush; inject store like settings
+- [x] 2.3 Unit tests: restore structure, per-tab fallback, name rebind, flush writes disk, close flushes dirty state
 
 ## 3. API + CLI wiring
 

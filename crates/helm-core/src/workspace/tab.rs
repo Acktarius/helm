@@ -13,6 +13,14 @@ use crate::session::ListingSession;
 
 use super::history::{History, HistoryMode};
 
+/// Resolve the first view entry whose basename equals `name`.
+fn find_id_by_basename(session: &ListingSession, name: &str) -> Option<EntryId> {
+    session
+        .view_ids()
+        .into_iter()
+        .find(|id| session.entry(*id).is_some_and(|row| row.name == name))
+}
+
 /// Stable identity for one [`Tab`] within its pane column, independent of
 /// its position in the column's tab strip.
 ///
@@ -50,6 +58,13 @@ pub struct Tab {
     /// Cached [`ListingSession::enumeration_epoch`] as of the last time this
     /// tab reconciled against it — see [`Self::sync_enumeration_epoch`].
     enumeration_epoch: u64,
+    /// Cursor basename to rebind once the listing is complete (session
+    /// restore). Cleared after a successful [`Self::try_rebind_pending`].
+    pending_cursor_name: Option<String>,
+    /// Selection basenames to rebind once the listing is complete. `None`
+    /// means no pending restore; `Some` (even empty) means restore ran and
+    /// should replace the selection when the listing settles.
+    pending_selected_names: Option<Vec<String>>,
 }
 
 impl Tab {
@@ -65,6 +80,47 @@ impl Tab {
             selection: HashSet::new(),
             history: History::new(),
             enumeration_epoch,
+            pending_cursor_name: None,
+            pending_selected_names: None,
+        }
+    }
+
+    /// Seed directory history from a restored session snapshot.
+    pub(super) fn seed_history(&mut self, back: Vec<VPath>, forward: Vec<VPath>) {
+        self.history = History::from_stacks(back, forward);
+    }
+
+    /// Queue cursor/selection basename rebind for after listing settles.
+    pub(super) fn set_pending_rebind(
+        &mut self,
+        cursor_name: Option<String>,
+        selected_names: Vec<String>,
+    ) {
+        self.pending_cursor_name = cursor_name;
+        self.pending_selected_names = Some(selected_names);
+    }
+
+    /// If the listing is complete and a restore rebind is pending, resolve
+    /// basenames to [`EntryId`]s. Missing names yield an absent cursor /
+    /// dropped selection entries. First matching name wins on duplicates.
+    pub(super) fn try_rebind_pending(&mut self) {
+        if self.pending_cursor_name.is_none() && self.pending_selected_names.is_none() {
+            return;
+        }
+        if !self.session.is_complete() {
+            return;
+        }
+        if let Some(name) = self.pending_cursor_name.take() {
+            self.cursor = find_id_by_basename(&self.session, &name);
+        }
+        if let Some(names) = self.pending_selected_names.take() {
+            let mut selection = HashSet::new();
+            for name in names {
+                if let Some(id) = find_id_by_basename(&self.session, &name) {
+                    selection.insert(id);
+                }
+            }
+            self.selection = selection;
         }
     }
 
@@ -199,6 +255,8 @@ impl Tab {
         self.session = new_session;
         self.cursor = None;
         self.selection.clear();
+        self.pending_cursor_name = None;
+        self.pending_selected_names = None;
     }
 
     /// If the session's [`ListingSession::enumeration_epoch`] has moved past

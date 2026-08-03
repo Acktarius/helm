@@ -167,6 +167,7 @@ impl Workspace {
         // Navigation clears the tab cursor; refresh (or clear) the quick-view
         // overlay so a prior file preview cannot outlive the cwd change.
         self.sync_quick_view();
+        self.mark_session_dirty();
         Ok(())
     }
 

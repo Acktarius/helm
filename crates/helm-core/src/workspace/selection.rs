@@ -101,6 +101,7 @@ impl Workspace {
             return Ok(());
         };
         sel::toggle(tab.selection_mut(), id);
+        self.mark_session_dirty();
         self.cursor_down()
     }
 
@@ -112,6 +113,7 @@ impl Workspace {
         let tab = self.active_tab_mut();
         let ids = tab.session().matching_view_ids(pattern);
         sel::select(tab.selection_mut(), ids);
+        self.mark_session_dirty();
         Ok(())
     }
 
@@ -121,6 +123,7 @@ impl Workspace {
         let tab = self.active_tab_mut();
         let ids = tab.session().matching_view_ids(pattern);
         sel::deselect(tab.selection_mut(), ids);
+        self.mark_session_dirty();
         Ok(())
     }
 
@@ -131,6 +134,7 @@ impl Workspace {
         let tab = self.active_tab_mut();
         let ids = tab.session().view_ids();
         sel::invert(tab.selection_mut(), &ids);
+        self.mark_session_dirty();
         Ok(())
     }
 
@@ -142,6 +146,7 @@ impl Workspace {
         let tab = self.active_tab_mut();
         let ids = tab.session().view_ids();
         sel::select(tab.selection_mut(), ids);
+        self.mark_session_dirty();
         Ok(())
     }
 
@@ -170,15 +175,20 @@ impl Workspace {
             };
             sel::toggle(tab.selection_mut(), id);
 
-            let Some(row) = tab.session().entry(id) else {
-                return Ok(());
+            let target = match tab.session().entry(id) {
+                Some(row) if row.is_dir => {
+                    let mut target = tab.path().clone();
+                    target.push(VfsName::from(row.name.as_str()));
+                    Some(target)
+                }
+                _ => None,
             };
-            if !row.is_dir {
-                return Ok(());
-            }
-            let mut target = tab.path().clone();
-            target.push(VfsName::from(row.name.as_str()));
             (id, target)
+        };
+        self.mark_session_dirty();
+
+        let Some(target) = target else {
+            return Ok(());
         };
 
         let (provider, relative) = self.mounts.resolve(&target)?;

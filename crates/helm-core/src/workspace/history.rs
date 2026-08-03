@@ -47,6 +47,12 @@ impl History {
         Self::default()
     }
 
+    /// Seed both stacks from a restored session snapshot (oldest-first,
+    /// matching [`Self::back`] / [`Self::forward`] storage).
+    pub(super) fn from_stacks(back: Vec<VPath>, forward: Vec<VPath>) -> Self {
+        Self { back, forward }
+    }
+
     /// The back stack, oldest first — `back.last()` is what `nav.history_back`
     /// would navigate to next.
     pub fn back(&self) -> &[VPath] {

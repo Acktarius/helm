@@ -33,6 +33,14 @@ impl PaneColumn {
         }
     }
 
+    /// Build a column from an already-opened, non-empty tab strip (session
+    /// restore). `active` is clamped to `0` when out of range.
+    pub(super) fn from_tabs(side: PaneSide, tabs: Vec<Tab>, active: usize) -> Self {
+        debug_assert!(!tabs.is_empty(), "PaneColumn invariant: tabs never empty");
+        let active = if active >= tabs.len() { 0 } else { active };
+        Self { side, tabs, active }
+    }
+
     /// Which side of the workspace this column is.
     pub fn side(&self) -> PaneSide {
         self.side

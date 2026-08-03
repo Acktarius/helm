@@ -23,6 +23,7 @@ impl Workspace {
         let id = self.alloc_tab_id();
         self.bus.spawn_pump(side, id, session.events());
         self.column_mut(side).push_tab(Tab::new(id, path, session));
+        self.mark_session_dirty();
         Ok(())
     }
 
@@ -34,7 +35,9 @@ impl Workspace {
     /// [`super::pane::PaneColumn::close_tab`] for the full contract
     /// (including index-range checking and active-index adjustment).
     pub fn close_tab(&mut self, side: PaneSide, index: usize) -> Result<()> {
-        self.column_mut(side).close_tab(index)
+        self.column_mut(side).close_tab(index)?;
+        self.mark_session_dirty();
+        Ok(())
     }
 
     /// `tab.close` as the registry handler actually invokes it: the active
@@ -47,7 +50,9 @@ impl Workspace {
 
     /// Switch `side`'s active tab to `index`.
     pub fn set_active_tab(&mut self, side: PaneSide, index: usize) -> Result<()> {
-        self.column_mut(side).set_active(index)
+        self.column_mut(side).set_active(index)?;
+        self.mark_session_dirty();
+        Ok(())
     }
 
     /// `tab.next`: activate the tab after the current one in `side`'s
@@ -55,19 +60,27 @@ impl Workspace {
     /// Commander's `Ctrl+Tab` behavior. A no-op (stays on the same, only
     /// tab) when the column has just one tab.
     pub fn next_tab(&mut self, side: PaneSide) -> Result<()> {
-        let column = self.column_mut(side);
-        let len = column.tabs().len();
-        let next = (column.active_index() + 1) % len;
-        column.set_active(next)
+        let next = {
+            let column = self.column_mut(side);
+            let len = column.tabs().len();
+            (column.active_index() + 1) % len
+        };
+        self.column_mut(side).set_active(next)?;
+        self.mark_session_dirty();
+        Ok(())
     }
 
     /// `tab.prev`: the mirror of [`Self::next_tab`] — wraps from the first
     /// tab back to the last (`Ctrl+Shift+Tab`).
     pub fn prev_tab(&mut self, side: PaneSide) -> Result<()> {
-        let column = self.column_mut(side);
-        let len = column.tabs().len();
-        let prev = (column.active_index() + len - 1) % len;
-        column.set_active(prev)
+        let prev = {
+            let column = self.column_mut(side);
+            let len = column.tabs().len();
+            (column.active_index() + len - 1) % len
+        };
+        self.column_mut(side).set_active(prev)?;
+        self.mark_session_dirty();
+        Ok(())
     }
 }
 

@@ -44,6 +44,8 @@
 //!   injectable [`helm_platform::terminal::TerminalLauncher`].
 //! - [`quick_view`] — quick-view overlay (`view.quick_toggle` + sync /
 //!   window queries), independent of the F3 [`view`] session.
+//! - [`session_persist`] — open/restore from [`crate::SessionStore`],
+//!   capture, dirty tracking, debounce flush, and Drop flush.
 //!
 //! # What this module deliberately does not implement
 //! - `panel.drive_menu` — chord placeholder. Drive selection's product
@@ -69,6 +71,7 @@ mod navigation;
 mod pane;
 mod quick_view;
 mod selection;
+mod session_persist;
 mod tab;
 mod terminal;
 mod view;
@@ -211,6 +214,16 @@ pub struct Workspace {
     /// `Command::UpdateSettings`). `None` means no persistence — both
     /// refuse with a typed error, mirroring [`Self::connection_store`].
     settings_store: Option<crate::SettingsStore>,
+    /// Optional session TOML writer (`Query::Session` /
+    /// `Command::SessionFlush`). `None` means no persistence — flush
+    /// refuses with a typed error, mirroring [`Self::settings_store`].
+    session_writer: Option<std::sync::Arc<session_persist::SessionWriter>>,
+    /// True when live state may be ahead of the last successful session
+    /// write (debounce pending or unsaved mutation).
+    session_dirty: bool,
+    /// Soft-fail reason when the session store could not be loaded at open
+    /// (corrupt / unsupported version). Missing file is not an error.
+    session_load_error: Option<String>,
     /// Active recursive find session (`find.*`), if any.
     find_session: Option<FindSession>,
     /// Cursor index into find results for `find.jump` when index is omitted.
@@ -350,6 +363,9 @@ impl Workspace {
             discovery: Arc::new(helm_platform::discovery::MdnsDiscoveryProbe::new()),
             connection_store: None,
             settings_store: None,
+            session_writer: None,
+            session_dirty: false,
+            session_load_error: None,
             find_session: None,
             find_cursor: 0,
             viewer_session: None,
@@ -426,12 +442,16 @@ impl Workspace {
 
     /// Set the active side directly.
     pub fn set_active_side(&mut self, side: PaneSide) {
-        self.active_side = side;
+        if self.active_side != side {
+            self.active_side = side;
+            self.mark_session_dirty();
+        }
     }
 
     /// Flip the active side (`panel.switch`).
     pub fn toggle_active_side(&mut self) {
         self.active_side = self.active_side.other();
+        self.mark_session_dirty();
     }
 
     /// Borrow one side's pane column.
