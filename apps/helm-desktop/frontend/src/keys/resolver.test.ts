@@ -219,3 +219,26 @@ describe("name-requiring file commands", () => {
     expect(executeMock).toHaveBeenCalledWith("file.delete_permanent", {});
   });
 });
+
+describe("hotlist.go name-needed", () => {
+  it("returns needsHotlist without executing when the chord resolves to hotlist.go", async () => {
+    resolves({ Command: { id: "hotlist.go", args: {} } });
+    const resolver = new ChordResolver();
+
+    const outcome = await resolver.feed(press("d", { ctrlKey: true }));
+
+    expect(outcome).toEqual({ kind: "needsHotlist" });
+    expect(executeMock).not.toHaveBeenCalled();
+    expect(resolver.sequence).toEqual([]);
+  });
+
+  it("does not return needsName for hotlist.go (picker, not generic prompt)", async () => {
+    resolves({ Command: { id: "hotlist.go", args: {} } });
+    const resolver = new ChordResolver();
+
+    const outcome = await resolver.feed(press("d", { ctrlKey: true }));
+
+    expect(outcome.kind).not.toBe("needsName");
+    expect(outcome.kind).toBe("needsHotlist");
+  });
+});

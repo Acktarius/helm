@@ -12,12 +12,12 @@
 
 ## 3. Desktop overlay chrome
 
-- [ ] 3.1 Shared dialog helper / conventions (showModal, Esc, focus restore, chord-suppress flag)
-- [ ] 3.2 Implement `PaletteOverlay` over `Query::Commands` with fuzzy filter and execute-on-confirm
-- [ ] 3.3 Implement `HotlistOverlay` over `Query::Hotlist` with Add current (`hotlist.add`) and go (`hotlist.go`)
-- [ ] 3.4 Implement `HistoryOverlay` over tab history query with navigate-on-confirm
-- [ ] 3.5 Wire `main.tsx`: open palette/history on successful execute ids; route `hotlist.go` needsName to hotlist picker; suppress chords while any overlay open
-- [ ] 3.6 Frontend unit tests for each overlay (open/filter/pick/dismiss)
+- [x] 3.1 Shared dialog helper / conventions (showModal, Esc, focus restore, chord-suppress flag)
+- [x] 3.2 Implement `PaletteOverlay` over `Query::Commands` with fuzzy filter and execute-on-confirm
+- [x] 3.3 Implement `HotlistOverlay` over `Query::Hotlist` with Add current (`hotlist.add`) and go (`hotlist.go`)
+- [x] 3.4 Implement `HistoryOverlay` over tab history query with navigate-on-confirm
+- [x] 3.5 Wire `main.tsx`: open palette/history on successful execute ids; route `hotlist.go` needsName to hotlist picker; suppress chords while any overlay open
+- [x] 3.6 Frontend unit tests for each overlay (open/filter/pick/dismiss)
 
 ## 4. Product loop / autorun
 

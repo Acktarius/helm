@@ -19,6 +19,12 @@ describe("name prompt gate", () => {
     expect(requiresNamePrompt("file.delete_permanent")).toBe(false);
   });
 
+  it("does not route hotlist.go through the generic name prompt", () => {
+    // hotlist.go opens HotlistOverlay via ChordResolver's needsHotlist —
+    // NamePrompt must never claim it.
+    expect(requiresNamePrompt("hotlist.go")).toBe(false);
+  });
+
   it("titles mkdir / create / rename distinctly", () => {
     expect(namePromptTitle("file.mkdir")).toBe("New folder");
     expect(namePromptTitle("file.create")).toBe("New file");

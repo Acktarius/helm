@@ -1,0 +1,180 @@
+/**
+ * Directory history overlay — back/forward stacks from `Query::TabHistory`.
+ * Confirm dispatches `Command::Navigate` then closes via native `.close()`.
+ *
+ * Same D8 / IntroOverlay dismiss path as the other shell overlays: Esc,
+ * Cancel, and successful Go call `.close()`; parent reacts to `onClose`.
+ */
+import { createMemo, createResource, createSignal, For, onMount, Show } from "solid-js";
+
+import { closeShellDialog } from "./dialog";
+import {
+  flattenHistoryRows,
+  loadTabHistory,
+  navigateToHistoryPath,
+  type HistoryRow,
+} from "./history";
+
+export interface HistoryOverlayProps {
+  /** After a successful navigate — parent closes + refetches workspace. */
+  onConfirm: () => void;
+  onCancel: () => void;
+}
+
+export function HistoryOverlay(props: HistoryOverlayProps) {
+  const [history] = createResource(loadTabHistory);
+  const [selected, setSelected] = createSignal(0);
+  const [busy, setBusy] = createSignal(false);
+  const [error, setError] = createSignal<string | null>(null);
+  let dialogRef: HTMLDialogElement | undefined;
+  /** Set before `.close()` so the single `onClose` path can tell confirm from cancel. */
+  let confirmed = false;
+
+  const rows = createMemo(() => {
+    const h = history();
+    return h ? flattenHistoryRows(h) : [];
+  });
+
+  onMount(() => {
+    dialogRef?.showModal();
+  });
+
+  function clamp(index: number): number {
+    const count = rows().length;
+    if (count <= 0) return 0;
+    if (index < 0) return 0;
+    if (index >= count) return count - 1;
+    return index;
+  }
+
+  function highlight(): number {
+    return clamp(selected());
+  }
+
+  function requestClose() {
+    closeShellDialog(dialogRef);
+  }
+
+  async function pick(path: string) {
+    setBusy(true);
+    setError(null);
+    try {
+      await navigateToHistoryPath(path);
+      confirmed = true;
+      requestClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+      setBusy(false);
+    }
+  }
+
+  function confirmSelected() {
+    const list = rows();
+    if (list.length === 0) return;
+    const row = list[highlight()];
+    if (!row) return;
+    void pick(row.path);
+  }
+
+  function onDialogClose() {
+    if (confirmed) {
+      confirmed = false;
+      props.onConfirm();
+    } else {
+      props.onCancel();
+    }
+  }
+
+  function onKeyDown(event: KeyboardEvent) {
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      setSelected(clamp(highlight() + 1));
+      return;
+    }
+    if (event.key === "ArrowUp") {
+      event.preventDefault();
+      setSelected(clamp(highlight() - 1));
+      return;
+    }
+    if (event.key === "Enter") {
+      event.preventDefault();
+      event.stopPropagation();
+      confirmSelected();
+    }
+  }
+
+  function sectionLabel(section: HistoryRow["section"]): string {
+    return section === "back" ? "Back" : "Forward";
+  }
+
+  return (
+    <dialog
+      ref={dialogRef}
+      class="shell-overlay"
+      aria-label="Directory history"
+      onClose={onDialogClose}
+      onKeyDown={onKeyDown}
+    >
+      <header class="shell-overlay__header">
+        <h2 class="shell-overlay__title">History</h2>
+        <p class="shell-overlay__hint">Back and forward stacks for the active tab.</p>
+      </header>
+      <div class="shell-overlay__body">
+        <Show when={history.error} fallback={
+          <Show when={history()} fallback={<p class="shell-overlay__loading">Loading…</p>}>
+            {(_h) => (
+              <Show
+                when={rows().length > 0}
+                fallback={<p class="shell-overlay__loading">No history yet.</p>}
+              >
+                <ul class="shell-overlay__list" role="listbox">
+                  <For each={rows()}>
+                    {(row, index) => (
+                      <li
+                        class="shell-overlay__row"
+                        classList={{ "shell-overlay__row--active": index() === highlight() }}
+                        role="option"
+                        aria-selected={index() === highlight()}
+                        onClick={() => {
+                          setSelected(index());
+                          void pick(row.path);
+                        }}
+                      >
+                        <span class="shell-overlay__row-main">
+                          <span class="shell-overlay__row-section">{sectionLabel(row.section)}</span>
+                          <span class="shell-overlay__row-title">{row.path}</span>
+                        </span>
+                      </li>
+                    )}
+                  </For>
+                </ul>
+              </Show>
+            )}
+          </Show>
+        }>
+          {(err) => (
+            <p class="shell-overlay__error">
+              {err() instanceof Error ? err().message : String(err())}
+            </p>
+          )}
+        </Show>
+        <Show when={error()}>
+          {(text) => <p class="shell-overlay__error">{text()}</p>}
+        </Show>
+      </div>
+      <div class="shell-overlay__actions">
+        <button type="button" class="shell-overlay__btn" onClick={() => requestClose()}>
+          Cancel
+        </button>
+        <button
+          type="button"
+          class="shell-overlay__btn shell-overlay__btn--primary"
+          disabled={busy() || rows().length === 0}
+          onClick={() => confirmSelected()}
+        >
+          Go
+        </button>
+      </div>
+    </dialog>
+  );
+}

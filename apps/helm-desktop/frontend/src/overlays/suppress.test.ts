@@ -1,0 +1,43 @@
+import { describe, expect, it } from "vitest";
+
+import { shouldSuppressChords, type OverlayChordState } from "./suppress";
+
+function closed(): OverlayChordState {
+  return {
+    introOpen: false,
+    namePromptOpen: false,
+    paletteOpen: false,
+    hotlistOpen: false,
+    historyOpen: false,
+  };
+}
+
+describe("shouldSuppressChords", () => {
+  it("lets chords through when nothing owns focus", () => {
+    expect(shouldSuppressChords(closed())).toBe(false);
+  });
+
+  it.each([
+    ["intro", { introOpen: true }],
+    ["name prompt", { namePromptOpen: true }],
+    ["palette", { paletteOpen: true }],
+    ["hotlist", { hotlistOpen: true }],
+    ["history", { historyOpen: true }],
+  ] as const)("suppresses chords while the %s owns focus", (_label, patch) => {
+    expect(shouldSuppressChords({ ...closed(), ...patch })).toBe(true);
+  });
+
+  /**
+   * Discriminating fixture: only one flag is true at a time in the cases
+   * above; this one proves any single open overlay is enough — a regression
+   * that ORs only intro+name-prompt would still pass those rows.
+   */
+  it("suppresses when only the palette is open among overlays", () => {
+    const state = closed();
+    state.paletteOpen = true;
+    expect(shouldSuppressChords(state)).toBe(true);
+    expect(state.introOpen || state.namePromptOpen || state.hotlistOpen || state.historyOpen).toBe(
+      false,
+    );
+  });
+});

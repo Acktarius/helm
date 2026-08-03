@@ -9,6 +9,7 @@
  */
 import { execute, query } from "../api";
 import type { ChordResolution, QueryResult } from "../generated/api";
+import { requiresHotlistPicker } from "../overlays/hotlist";
 import { chordFromEvent, type KeyEventLike } from "./chord";
 import { requiresNamePrompt } from "./namePrompt";
 
@@ -19,6 +20,8 @@ export type FeedOutcome =
   | { kind: "executed"; id: string }
   /** mkdir / rename — collect a name in the UI before Execute. */
   | { kind: "needsName"; id: string }
+  /** hotlist.go without a name — open the hotlist picker, not NamePrompt. */
+  | { kind: "needsHotlist" }
   | { kind: "unbound"; sequence: readonly string[] }
   | { kind: "failed"; message: string };
 
@@ -80,6 +83,11 @@ export class ChordResolver {
 
     this.#sequence = [];
     const { id, args } = resolution.Command;
+    // Ctrl+D resolves to hotlist.go with no name — open the picker, never
+    // Execute with a missing argument (and never the generic NamePrompt).
+    if (requiresHotlistPicker(id)) {
+      return { kind: "needsHotlist" };
+    }
     // Chord bindings for mkdir/rename omit the name; the shell prompts first.
     if (requiresNamePrompt(id)) {
       return { kind: "needsName", id };

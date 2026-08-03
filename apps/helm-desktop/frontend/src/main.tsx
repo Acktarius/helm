@@ -26,12 +26,17 @@ import { IntroOverlay } from "./intro/IntroOverlay";
 import {
   introAutorunSucceeded,
   shouldShowIntro,
-  shouldSuppressChordsForIntro,
 } from "./intro/registry";
 import { NamePrompt } from "./keys/NamePrompt";
 import { confirmedNameArgs } from "./keys/namePrompt";
 import { isCursorOrSelectionOnly } from "./refreshClass";
 import { ChordResolver } from "./keys/resolver";
+import { HistoryOverlay } from "./overlays/HistoryOverlay";
+import { HotlistOverlay } from "./overlays/HotlistOverlay";
+import { requiresHotlistPicker } from "./overlays/hotlist";
+import { PaletteOverlay } from "./overlays/PaletteOverlay";
+import { shellOverlayForCommand } from "./overlays/routing";
+import { shouldSuppressChords } from "./overlays/suppress";
 import { FilePanel } from "./panel/FilePanel";
 import { ConflictCard } from "./queue/ConflictCard";
 import { JobPanel } from "./queue/JobPanel";
@@ -215,6 +220,12 @@ function App(props: AppProps) {
   // First-run intro visibility. Closed by `IntroOverlay`'s own dismissal
   // path (`onDismissed`), never written here directly.
   const [introOpen, setIntroOpen] = createSignal(props.initialShowIntro);
+  // Discoverability overlays (palette / hotlist / history) — mutually
+  // exclusive with each other and with the name prompt / intro for chord
+  // feeding (`shouldSuppressChords`).
+  const [paletteOpen, setPaletteOpen] = createSignal(false);
+  const [hotlistOpen, setHotlistOpen] = createSignal(false);
+  const [historyOpen, setHistoryOpen] = createSignal(false);
   // The dialog's own `close()`, handed up by `IntroOverlay.exposeClose` once
   // it mounts — task 8.3's autorun calls this exact function so it drives
   // the same dismissal path the button does, rather than writing the
@@ -359,18 +370,63 @@ function App(props: AppProps) {
     }
   }
 
-  async function onKeyDown(event: KeyboardEvent) {
-    // While the name prompt owns focus, do not feed chords (Esc/Enter belong
-    // to the modal — cancel must never dispatch a file command).
-    if (namePromptId() != null) {
-      return;
+  /** Open palette / history / hotlist for UI entry-point and needsHotlist ids. */
+  function openShellOverlayFor(id: string) {
+    const target = shellOverlayForCommand(id);
+    if (target === "palette") setPaletteOpen(true);
+    else if (target === "history") setHistoryOpen(true);
+    else if (target === "hotlist") setHotlistOpen(true);
+  }
+
+  /**
+   * Shared post-execute shell effects for chord resolve and palette confirm:
+   * refresh classification, theme re-apply, and overlay routing.
+   */
+  function handleExecutedCommand(id: string) {
+    setMessage(null);
+    // Cursor / selection only change marks inside an unchanged directory —
+    // re-query the active tab window instead of remounting both panes via
+    // a full Workspace reload (that was the Up/Down flicker).
+    if (isCursorOrSelectionOnly(id)) {
+      // `workspace()` throws while the resource sits in a terminal error
+      // state (Solid's Suspense-oriented contract) — checked first so an
+      // uncaught throw here would not surface as an unhandled rejection.
+      if (workspace.error == null) {
+        const ws = workspace();
+        if (ws) {
+          const pane = ws.active_side === "left" ? ws.left : ws.right;
+          setStale(pane.active_tab, (n) => n + 1);
+        }
+      }
+    } else {
+      // Path, tabs, file ops, pane switch: snapshot must catch up.
+      void refetch();
     }
-    // Same precedent, for the intro: while it owns focus, no chord may reach
-    // the workspace. This has to come before `resolver.feed` below — feeding
-    // the resolver mutates its pending-chord state even when the outcome is
-    // then discarded, and a half-consumed prefix chord would survive the
-    // intro and change what the user's next keypress does.
-    if (shouldSuppressChordsForIntro(introOpen())) {
+    // theme_cycle wrote the next theme to the settings store (core owns
+    // the cycle order) — the shell only knows to re-read and re-apply.
+    if (id === "ui.theme_cycle") {
+      void loadAndApplyTheme();
+    }
+    // UI entry-point no-ops + hotlist.go: shell opens the corresponding overlay.
+    openShellOverlayFor(id);
+  }
+
+  async function onKeyDown(event: KeyboardEvent) {
+    // While any modal chrome owns focus, do not feed chords (Esc/Enter belong
+    // to the dialog — cancel must never dispatch a workspace command). This
+    // has to come before `resolver.feed` below — feeding the resolver mutates
+    // its pending-chord state even when the outcome is then discarded, and a
+    // half-consumed prefix chord would survive the dialog and change what the
+    // user's next keypress does.
+    if (
+      shouldSuppressChords({
+        introOpen: introOpen(),
+        namePromptOpen: namePromptId() != null,
+        paletteOpen: paletteOpen(),
+        hotlistOpen: hotlistOpen(),
+        historyOpen: historyOpen(),
+      })
+    ) {
       return;
     }
 
@@ -388,36 +444,15 @@ function App(props: AppProps) {
     setPending(outcome.kind === "pending" ? outcome.sequence : []);
     switch (outcome.kind) {
       case "executed":
-        setMessage(null);
-        // Cursor / selection only change marks inside an unchanged directory —
-        // re-query the active tab window instead of remounting both panes via
-        // a full Workspace reload (that was the Up/Down flicker).
-        if (isCursorOrSelectionOnly(outcome.id)) {
-          // `workspace()` throws while the resource sits in a terminal error
-          // state (Solid's Suspense-oriented contract, same as the `.error`
-          // gate above) — checked first because this handler runs as
-          // `void onKeyDown(event)`, so an uncaught throw here would surface
-          // as an unhandled promise rejection, not an ErrorBoundary catch.
-          if (workspace.error == null) {
-            const ws = workspace();
-            if (ws) {
-              const pane = ws.active_side === "left" ? ws.left : ws.right;
-              setStale(pane.active_tab, (n) => n + 1);
-            }
-          }
-        } else {
-          // Path, tabs, file ops, pane switch: snapshot must catch up.
-          void refetch();
-        }
-        // theme_cycle wrote the next theme to the settings store (core owns
-        // the cycle order) — the shell only knows to re-read and re-apply.
-        if (outcome.id === "ui.theme_cycle") {
-          void loadAndApplyTheme();
-        }
+        handleExecutedCommand(outcome.id);
         break;
       case "needsName":
         setMessage(null);
         setNamePromptId(outcome.id);
+        break;
+      case "needsHotlist":
+        setMessage(null);
+        openShellOverlayFor("hotlist.go");
         break;
       case "failed":
         setMessage(outcome.message);
@@ -598,6 +633,44 @@ function App(props: AppProps) {
             onCancel={() => setNamePromptId(null)}
           />
         )}
+      </Show>
+      <Show when={paletteOpen()}>
+        <PaletteOverlay
+          onConfirm={(id) => {
+            // Dialog already closed via `.close()`; clear the open signal, then
+            // run the same post-execute routing chords use (including overlay
+            // re-open for palette.open / history / hotlist.go).
+            setPaletteOpen(false);
+            if (requiresHotlistPicker(id)) {
+              // Overlay skipped Execute — open the picker (needsHotlist path).
+              setMessage(null);
+              openShellOverlayFor(id);
+              return;
+            }
+            handleExecutedCommand(id);
+          }}
+          onCancel={() => setPaletteOpen(false)}
+        />
+      </Show>
+      <Show when={hotlistOpen()}>
+        <HotlistOverlay
+          onConfirm={() => {
+            setHotlistOpen(false);
+            setMessage(null);
+            void refetch();
+          }}
+          onCancel={() => setHotlistOpen(false)}
+        />
+      </Show>
+      <Show when={historyOpen()}>
+        <HistoryOverlay
+          onConfirm={() => {
+            setHistoryOpen(false);
+            setMessage(null);
+            void refetch();
+          }}
+          onCancel={() => setHistoryOpen(false)}
+        />
       </Show>
       <JobPanel
         open={queue.panelOpen()}
