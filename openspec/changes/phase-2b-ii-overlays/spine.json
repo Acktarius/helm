@@ -1,0 +1,33 @@
+{
+  "change": "phase-2b-ii-overlays",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "UI entry-point noops (palette.open / nav.history_list)",
+      "library": "helm-core workspace command registry handlers",
+      "runtimeOwner": "Execute(palette.open|nav.history_list) via helm-cli workspace / desktop bridge",
+      "writes": "none (noop)",
+      "reads": "N/A",
+      "uiConsumer": "desktop overlays open on successful execute id",
+      "evidence": "cargo test registry noop; e2e.json overlays autorun"
+    },
+    {
+      "capability": "Tab history query",
+      "library": "helm-api Query::TabHistory + helm-core snapshot builder",
+      "runtimeOwner": "Query dispatch / helm-cli workspace query",
+      "writes": "none",
+      "reads": "per-tab History stacks",
+      "uiConsumer": "HistoryOverlay",
+      "evidence": "API snapshot + CLI/unit history query; e2e history pick if covered"
+    },
+    {
+      "capability": "Desktop overlays (palette / hotlist / history)",
+      "library": "apps/helm-desktop/frontend overlay components + main.tsx",
+      "runtimeOwner": "helm-desktop webview key → execute → overlay",
+      "writes": "UI-only; domain writes via existing commands",
+      "reads": "Query::Commands / Hotlist / TabHistory",
+      "uiConsumer": "desktop user",
+      "evidence": "frontend unit tests; HELM_UI_AUTORUN overlays; e2e.json"
+    }
+  ]
+}

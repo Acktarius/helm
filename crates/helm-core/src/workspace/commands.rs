@@ -13,9 +13,10 @@
 //! `cursor.up`, `cursor.down`, `cursor.first`, `cursor.last`,
 //! `cursor.page_up`, `cursor.page_down`, `cursor.to`, `tab.new`,
 //! `tab.close`, `tab.next`, `tab.prev`, `nav.history_back`,
-//! `nav.history_forward`, `hotlist.add`, `hotlist.go`, `select.toggle`,
-//! `select.toggle_size`, `select.pattern`, `select.pattern_deselect`,
-//! `select.invert`, `select.all` — 30 ids.
+//! `nav.history_forward`, `nav.history_list`, `hotlist.add`, `hotlist.go`,
+//! `select.toggle`, `select.toggle_size`, `select.pattern`,
+//! `select.pattern_deselect`, `select.invert`, `select.all`,
+//! `palette.open` — 32 ids (including UI entry-point no-ops).
 //!
 //! Phase 3A-ii added the file operations, wired by [`attach_file_handlers`]
 //! rather than in the block below because each one turns pane state into a
@@ -45,13 +46,16 @@
 //!   renders the menu). Leaving `panel.drive_menu` unwired is intentional
 //!   until a UI shell forwards that chord; it must not be the only
 //!   documented drive-selection path.
-//! - `nav.history_list` — surfaces a menu, a frontend concern.
-//! - `palette.open` — the command palette itself is a frontend concern.
 //!
-//! 30 + 8 file + 1 queue-control + 5 locations + 4 connections + 4 find +
+//! # UI entry-point no-ops (wired, no workspace mutation)
+//! - `nav.history_list` — surfaces a history menu; core returns `Ok(())`
+//!   so frontends can open the overlay after a successful execute.
+//! - `palette.open` — opens the command palette; same successful no-op
+//!   contract.
+//!
+//! 32 + 8 file + 1 queue-control + 5 locations + 4 connections + 4 find +
 //! 5 view + 1 file.edit + 1 shell.open_terminal + 1 ui.theme_cycle wired +
-//! 3 explicitly deferred (`drive_menu`, `history_list`, `palette.open`)
-//! accounts for the catalog.
+//! 1 explicitly deferred (`drive_menu`) accounts for the catalog.
 //!
 //! # `view.sort`'s direction (Task 5.10 follow-up)
 //! [`crate::SortArgs::direction`] is `Option`-al: an explicit direction is
@@ -271,6 +275,10 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
     registry.attach_handler::<NoArgs, _>(CommandId::new("nav.history_forward"), |ws, NoArgs| {
         ws.history_forward()
     })?;
+    // UI entry-point: frontend opens the history overlay after Ok.
+    registry.attach_handler::<NoArgs, _>(CommandId::new("nav.history_list"), |_ws, NoArgs| {
+        Ok(())
+    })?;
 
     registry.attach_handler::<NoArgs, _>(CommandId::new("hotlist.add"), |ws, NoArgs| {
         ws.hotlist_add()
@@ -446,6 +454,8 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
     registry.attach_handler::<NoArgs, _>(CommandId::new("ui.theme_cycle"), |ws, NoArgs| {
         ws.cycle_theme()
     })?;
+    // UI entry-point: frontend opens the command palette after Ok.
+    registry.attach_handler::<NoArgs, _>(CommandId::new("palette.open"), |_ws, NoArgs| Ok(()))?;
 
     Ok(())
 }
@@ -1008,31 +1018,124 @@ mod tests {
         );
     }
 
-    /// Frontend-only menu/palette ids remain fail-closed. Drive *selection*
-    /// itself is no longer permanently CommandNotWired-only: use
-    /// `locations.list` / `locations.open` (see locations module tests).
     /// `panel.drive_menu` stays unwired as the Alt+F1/F2 chord placeholder
-    /// until a UI shell forwards it onto those commands.
+    /// until a UI shell forwards it onto `locations.list` / `locations.open`.
+    /// (`palette.open` / `nav.history_list` are successful no-ops — see
+    /// their dedicated tests below.)
     #[test]
     fn frontend_menu_placeholders_still_fail_closed_with_command_not_wired() {
         let registry = build_registry().expect("registry must build");
         let vfs = FakeVfs::builder().dir("/a").build();
         let mut ws = workspace(vfs, "/a", "/a");
 
-        for id in ["panel.drive_menu", "nav.history_list", "palette.open"] {
-            let args = if id == "panel.drive_menu" {
-                json!({"pane": "left"})
-            } else {
-                serde_json::Value::Null
-            };
-            let err = registry
-                .dispatch(&mut ws, id, args)
-                .expect_err(&format!("`{id}` must fail closed, not silently succeed"));
-            assert!(
-                matches!(&err, CoreError::CommandNotWired(unwired) if unwired == id),
-                "`{id}` must fail closed with CommandNotWired, got {err:?}"
-            );
-        }
+        let err = registry
+            .dispatch(&mut ws, "panel.drive_menu", json!({"pane": "left"}))
+            .expect_err("`panel.drive_menu` must fail closed, not silently succeed");
+        assert!(
+            matches!(&err, CoreError::CommandNotWired(unwired) if unwired == "panel.drive_menu"),
+            "`panel.drive_menu` must fail closed with CommandNotWired, got {err:?}"
+        );
+    }
+
+    /// `palette.open` is a UI entry-point: dispatch succeeds and must not
+    /// mutate path, tabs, or hotlist (workspace-session overlay contract).
+    #[test]
+    fn dispatching_palette_open_succeeds_without_mutating_path_tabs_or_hotlist() {
+        let registry = build_registry().expect("registry must build");
+        let vfs = FakeVfs::builder().dir("/a").dir("/a/b").build();
+        let mut ws = workspace(vfs, "/a/b", "/a");
+
+        // Discriminating fixture: hotlist entry for /a/b, then navigate to
+        // /a and open a second tab. A buggy handler that re-runs
+        // `hotlist.add` would add a second entry ("a"); one that closes a
+        // tab or navigates would change tab count / path.
+        registry
+            .dispatch(&mut ws, "hotlist.add", serde_json::Value::Null)
+            .expect("seed hotlist at /a/b");
+        registry
+            .dispatch(&mut ws, "nav.parent", serde_json::Value::Null)
+            .expect("move to /a so a second hotlist.add would differ");
+        registry
+            .dispatch(&mut ws, "tab.new", serde_json::Value::Null)
+            .expect("seed second tab");
+
+        let expected_path = ws.column(PaneSide::Left).active().path().clone();
+        let expected_tab_count = ws.column(PaneSide::Left).tabs().len();
+        let expected_hotlist: Vec<_> = ws.hotlist().entries().to_vec();
+        assert_eq!(
+            expected_hotlist.len(),
+            1,
+            "fixture assumption: one seeded hotlist entry"
+        );
+        assert!(
+            expected_tab_count >= 2,
+            "fixture assumption: at least two tabs so a close is visible"
+        );
+
+        registry
+            .dispatch(&mut ws, "palette.open", serde_json::Value::Null)
+            .expect("palette.open must succeed as a no-op");
+
+        assert_eq!(
+            ws.column(PaneSide::Left).active().path(),
+            &expected_path,
+            "palette.open must not change the active path"
+        );
+        assert_eq!(
+            ws.column(PaneSide::Left).tabs().len(),
+            expected_tab_count,
+            "palette.open must not change tab count"
+        );
+        assert_eq!(
+            ws.hotlist().entries(),
+            expected_hotlist.as_slice(),
+            "palette.open must not mutate the hotlist"
+        );
+    }
+
+    /// `nav.history_list` is a UI entry-point: dispatch succeeds and must
+    /// not mutate history stacks or the current path.
+    #[test]
+    fn dispatching_nav_history_list_succeeds_without_mutating_history_or_path() {
+        let registry = build_registry().expect("registry must build");
+        let vfs = FakeVfs::builder().dir("/a").dir("/a/b").build();
+        let mut ws = workspace(vfs, "/a/b", "/a");
+
+        // Discriminating fixture: push a back entry so empty-vs-non-empty
+        // history mutation is detectable.
+        registry
+            .dispatch(&mut ws, "nav.parent", serde_json::Value::Null)
+            .expect("seed history via parent navigation");
+
+        let expected_path = ws.column(PaneSide::Left).active().path().clone();
+        let expected_back: Vec<_> = ws.column(PaneSide::Left).active().history().back().to_vec();
+        let expected_forward: Vec<_> = ws
+            .column(PaneSide::Left)
+            .active()
+            .history()
+            .forward()
+            .to_vec();
+
+        registry
+            .dispatch(&mut ws, "nav.history_list", serde_json::Value::Null)
+            .expect("nav.history_list must succeed as a no-op");
+
+        let tab = ws.column(PaneSide::Left).active();
+        assert_eq!(
+            tab.path(),
+            &expected_path,
+            "nav.history_list must not change the active path"
+        );
+        assert_eq!(
+            tab.history().back(),
+            expected_back.as_slice(),
+            "nav.history_list must not mutate the back stack"
+        );
+        assert_eq!(
+            tab.history().forward(),
+            expected_forward.as_slice(),
+            "nav.history_list must not mutate the forward stack"
+        );
     }
 
     /// Drive selection product path must be wired — the Phase 5 contract

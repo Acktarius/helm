@@ -1,0 +1,15 @@
+{
+  "change": "phase-2b-ii-overlays",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "build-desktop-release",
+      "cmd": "cargo build -p helm-desktop --release"
+    },
+    {
+      "name": "autorun-overlays-smoke",
+      "cmd": "bash openspec/changes/phase-2b-ii-overlays/scripts/e2e-overlays.sh",
+      "expect": "OVERLAYS_OK"
+    }
+  ]
+}

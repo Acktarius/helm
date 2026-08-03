@@ -46,11 +46,14 @@
 //!   window queries), independent of the F3 [`view`] session.
 //!
 //! # What this module deliberately does not implement
-//! - `panel.drive_menu` / `nav.history_list` — both surface a menu. Drive
-//!   selection's product path is `locations.list` + `locations.open`
-//!   (frontend-rendered); `panel.drive_menu` remains a chord placeholder
-//!   that fails closed until a UI shell wires Alt+F1/F2 to those commands.
-//! - `palette.open` — the command palette itself is a frontend concern.
+//! - `panel.drive_menu` — chord placeholder. Drive selection's product
+//!   path is `locations.list` + `locations.open` (frontend-rendered);
+//!   `panel.drive_menu` remains unwired until a UI shell wires Alt+F1/F2
+//!   to those commands.
+//!
+//! `nav.history_list` and `palette.open` are wired as successful no-ops
+//! in [`commands`] so frontends can open overlays after `Ok` without
+//! mutating pane/tab/hotlist/history state.
 
 mod connections;
 mod cursor;

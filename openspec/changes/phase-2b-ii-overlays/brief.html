@@ -1,0 +1,81 @@
+<!-- forge-brief-specs-hash:2822ec6fdb681cde -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>phase-2b-ii-overlays — operator brief</title>
+  <style>
+    body { font-family: system-ui, sans-serif; line-height: 1.5; max-width: 48rem; margin: 2rem auto; padding: 0 1rem; color: #111; }
+    h1 { font-size: 1.5rem; }
+    h2 { font-size: 1.15rem; margin-top: 1.75rem; }
+    ul { padding-left: 1.25rem; }
+    code { font-size: 0.9em; background: #f4f4f4; padding: 0.1em 0.35em; border-radius: 3px; }
+    .muted { color: #555; }
+  </style>
+  <script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+  <script>mermaid.initialize({ startOnLoad: true });</script>
+</head>
+<body>
+  <h1>phase-2b-ii-overlays</h1>
+  <p class="muted">Operator brief — command palette, hotlist, and history in the desktop UI</p>
+
+  <h2>TL;DR</h2>
+  <p>
+    After this change, Ctrl+P / Ctrl+D / Alt+Down open real overlays in the
+    desktop app. Core already knows the commands and data; we wire the UI and
+    a small history query, and prove it with an autorun smoke.
+  </p>
+
+  <h2>What you'll get</h2>
+  <ul>
+    <li>Command palette with fuzzy search and live keybinding labels.</li>
+    <li>Hotlist picker: add current folder, jump to a named shortcut.</li>
+    <li>History list for the active tab’s back/forward stacks.</li>
+    <li>Unattended smoke that opens an overlay and proves a real side effect.</li>
+  </ul>
+
+  <h2>How it works</h2>
+  <p>
+    Key chords still resolve in core. Two commands that used to fail on purpose
+    (<code>palette.open</code>, <code>nav.history_list</code>) become successful
+    no-ops so the shell can open a dialog. Hotlist reuse the existing
+    add/go commands. History needs a new small query so the UI does not invent paths.
+  </p>
+  <pre class="mermaid">
+flowchart LR
+  Key[Key chord] --> Core[Core resolve + execute]
+  Core -->|palette.open / history_list noop| UI[Desktop dialog]
+  Core -->|hotlist.go needs name| Hot[Hotlist dialog]
+  UI -->|pick| Exec[execute real command]
+  Hot -->|pick / add| Exec
+  </pre>
+
+  <h2>What changes for you</h2>
+  <ul>
+    <li>Ctrl+P, Ctrl+D, Alt+Down work in the GUI the way the keymap already claims.</li>
+    <li>Theme cycle and other unbound commands become reachable via the palette.</li>
+    <li>CLI: history query available; palette/history entry commands succeed with no UI.</li>
+  </ul>
+
+  <h2>Risks and open questions</h2>
+  <ul>
+    <li>Drive menu (Alt+F1/F2) still deferred.</li>
+    <li>Hotlist still in-memory until the session-restore slice.</li>
+    <li>Playwright CI is the following 2B-ii slice, not this one.</li>
+  </ul>
+
+  <h2>Out of scope</h2>
+  <ul>
+    <li>Session restore, Playwright suite, locations/drive menu, V2 chrome.</li>
+  </ul>
+
+  <h2>Work overview</h2>
+  <ul>
+    <li>Core noops (3 tasks)</li>
+    <li>History API query (3 tasks)</li>
+    <li>Desktop overlays + wiring (6 tasks)</li>
+    <li>Autorun, e2e, docs (3 tasks)</li>
+  </ul>
+</body>
+</html>
