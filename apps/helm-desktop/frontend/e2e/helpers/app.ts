@@ -63,6 +63,11 @@ export async function startDesktop(timeoutMs = 45_000): Promise<RunningDesktop> 
 
   const sessionFile = join(fixture.isolation, "session.toml");
   const settingsFile = fixture.settingsFile;
+  // Pinned for the same reason as the settings file: without it the shell
+  // composes its key bindings from the developer's or CI machine's real
+  // ~/.local/share/helm/keymap.toml. The file need not exist — a missing
+  // override file is an empty override document.
+  const keymapFile = join(fixture.isolation, "keymap.toml");
   const queueDir = join(fixture.isolation, "queue");
 
   const env = {
@@ -70,6 +75,7 @@ export async function startDesktop(timeoutMs = 45_000): Promise<RunningDesktop> 
     // Fresh store → both panes open on launch root (see state.rs tests).
     HELM_SESSION_FILE: sessionFile,
     HELM_SETTINGS_FILE: settingsFile,
+    HELM_KEYMAP_FILE: keymapFile,
     HELM_QUEUE_DIR: queueDir,
   };
   // Never inherit autorun acceptance while under Playwright.

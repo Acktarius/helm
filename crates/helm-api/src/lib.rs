@@ -287,11 +287,46 @@ pub enum Command {
     /// leaving the stored settings untouched — a serde-typed field would
     /// fail at the transport with no typed error at all. Accepted values are
     /// exactly [`ThemeChoice`]'s: `system | dark | light | night-helm`.
+    ///
+    /// `preset`, `default_mode`, `sort_key`, and `sort_direction` follow the
+    /// same `String`-not-enum precedent as `theme`, each earning
+    /// [`ApiErrorKind::SettingsInvalidChoice`] on an out-of-set value.
+    /// `editor` (freeform) and the two booleans (`show_hidden`,
+    /// `confirm_permanent_delete`) have no invalid values to refuse.
     UpdateSettings {
         #[serde(default)]
         theme: Option<String>,
         #[serde(default)]
         first_run_seen: Option<bool>,
+        /// `[keymap] preset` — `helm-default | vanilla-tc`. `String`, not
+        /// [`KeymapPreset`], for the same reason as `theme`: an out-of-set
+        /// value must survive deserialization and earn
+        /// [`ApiErrorKind::SettingsInvalidChoice`] instead of failing at
+        /// the transport with no typed error.
+        #[serde(default)]
+        preset: Option<String>,
+        /// `[tools] editor` — freeform (not enumerated); empty means "use
+        /// the environment".
+        #[serde(default)]
+        editor: Option<String>,
+        /// `[viewer] default_mode` — `auto | text | hex`. `String`, not
+        /// [`ViewerDefaultMode`] — see `preset`'s doc comment.
+        #[serde(default)]
+        default_mode: Option<String>,
+        /// `[panel] show_hidden`.
+        #[serde(default)]
+        show_hidden: Option<bool>,
+        /// `[panel] sort_key` — `name | ext | size | mtime`. `String`, not
+        /// [`SortKey`] — see `preset`'s doc comment.
+        #[serde(default)]
+        sort_key: Option<String>,
+        /// `[panel] sort_direction` — `asc | desc`. `String`, not
+        /// [`SortDirection`] — see `preset`'s doc comment.
+        #[serde(default)]
+        sort_direction: Option<String>,
+        /// `[safety] confirm_permanent_delete`.
+        #[serde(default)]
+        confirm_permanent_delete: Option<bool>,
     },
 
     // ---------------------------------------------------------- session ---
@@ -1002,12 +1037,97 @@ pub struct UiSettingsSnapshot {
     pub first_run_seen: bool,
 }
 
+/// Keymap preset selection carried by [`KeymapSettingsSnapshot`].
+///
+/// Wire-level mirror of `helm_core::KeymapPreset` — see [`SortKey`]'s doc
+/// comment for why this is a distinct type rather than a shared one.
+/// Serialized with the settings file's own spelling (`helm-default`,
+/// `vanilla-tc`).
+///
+/// [`Command::UpdateSettings`] deliberately carries `preset` as a plain
+/// `String` instead — see that variant's doc comment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum KeymapPreset {
+    /// Helm's own default bindings.
+    HelmDefault,
+    /// Total-Commander-style bindings.
+    VanillaTc,
+}
+
+/// The `[keymap]` settings section, on the wire — part of [`SettingsSnapshot`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct KeymapSettingsSnapshot {
+    pub preset: KeymapPreset,
+}
+
+/// The `[tools]` settings section, on the wire — part of [`SettingsSnapshot`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ToolsSettingsSnapshot {
+    /// External editor command; empty means "use the environment".
+    pub editor: String,
+}
+
+/// Default file-viewer mode carried by [`ViewerSettingsSnapshot`].
+///
+/// Wire-level mirror of `helm_core::ViewerDefaultMode` — see [`SortKey`]'s
+/// doc comment for why this is a distinct type rather than a shared one.
+/// Deliberately narrower than the viewer's own runtime mode: an `Image`
+/// variant exists there but not here — image is a detection outcome per
+/// file, not a settable default.
+///
+/// [`Command::UpdateSettings`] deliberately carries `default_mode` as a
+/// plain `String` instead — see that variant's doc comment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum ViewerDefaultMode {
+    /// Detect text vs. binary/image per file.
+    Auto,
+    /// Always open as text.
+    Text,
+    /// Always open as hex.
+    Hex,
+}
+
+/// The `[viewer]` settings section, on the wire — part of [`SettingsSnapshot`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ViewerSettingsSnapshot {
+    pub default_mode: ViewerDefaultMode,
+}
+
+/// The `[panel]` settings section, on the wire — part of [`SettingsSnapshot`].
+///
+/// `sort_key`/`sort_direction` reuse [`SortKey`]/[`SortDirection`] (the same
+/// types [`Command::SetSort`] and [`WorkspaceSnapshot`]'s `TabSnapshot` use)
+/// rather than introducing a third wire-level sort pair.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PanelSettingsSnapshot {
+    pub show_hidden: bool,
+    pub sort_key: SortKey,
+    pub sort_direction: SortDirection,
+}
+
+/// The `[safety]` settings section, on the wire — part of [`SettingsSnapshot`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SafetySettingsSnapshot {
+    /// Ask for confirmation before a permanent (non-trash) delete.
+    pub confirm_permanent_delete: bool,
+}
+
 /// The current user settings — answers [`Query::Settings`]. Bounded by the
-/// settings schema size (two fields today), never by anything on disk
-/// (ADR-0002).
+/// settings schema size, never by anything on disk (ADR-0002). Unlike
+/// [`Command::UpdateSettings`], every enumerated field here is typed
+/// ([`ThemeChoice`], [`KeymapPreset`], [`ViewerDefaultMode`], [`SortKey`],
+/// [`SortDirection`]) — a value being read back has already been validated
+/// by the settings store, so there is no invalid-value case to preserve.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SettingsSnapshot {
     pub ui: UiSettingsSnapshot,
+    pub keymap: KeymapSettingsSnapshot,
+    pub tools: ToolsSettingsSnapshot,
+    pub viewer: ViewerSettingsSnapshot,
+    pub panel: PanelSettingsSnapshot,
+    pub safety: SafetySettingsSnapshot,
 }
 
 // --------------------------------------------------------------- session ---
@@ -1148,6 +1268,12 @@ pub enum ApiErrorKind {
     /// `Command::UpdateSettings` (or the settings file) named a theme outside
     /// `system | dark | light | night-helm`.
     SettingsUnknownTheme,
+    /// `Command::UpdateSettings` (or the settings file) named a value
+    /// outside an enumerated field's accepted set — `keymap.preset`,
+    /// `viewer.default_mode`, `panel.sort_key`, `panel.sort_direction`.
+    /// `ui.theme` keeps its own dedicated [`Self::SettingsUnknownTheme`]
+    /// instead (it predates this variant).
+    SettingsInvalidChoice,
     /// Reading or writing the settings file failed, or no settings store is
     /// configured on the workspace.
     SettingsIo,
@@ -1160,6 +1286,9 @@ pub enum ApiErrorKind {
     /// Reading or writing the session file failed, or no session store is
     /// configured on the workspace.
     SessionIo,
+    /// Reading or writing the user keymap overrides file (`keymap.toml`)
+    /// failed, or its default path could not be resolved.
+    KeymapIo,
 }
 
 /// A serde- and schema-derived error every core failure converts into
@@ -1936,6 +2065,23 @@ mod tests {
                     theme: ThemeChoice::NightHelm,
                     first_run_seen: true,
                 },
+                keymap: KeymapSettingsSnapshot {
+                    preset: KeymapPreset::VanillaTc,
+                },
+                tools: ToolsSettingsSnapshot {
+                    editor: "nvim".into(),
+                },
+                viewer: ViewerSettingsSnapshot {
+                    default_mode: ViewerDefaultMode::Hex,
+                },
+                panel: PanelSettingsSnapshot {
+                    show_hidden: true,
+                    sort_key: SortKey::Size,
+                    sort_direction: SortDirection::Desc,
+                },
+                safety: SafetySettingsSnapshot {
+                    confirm_permanent_delete: false,
+                },
             }),
             query_result_session: QueryResult::Session(SessionSnapshot {
                 active_side: PaneSide::Right,
@@ -2298,12 +2444,26 @@ mod tests {
             Command::UpdateSettings {
                 theme: None,
                 first_run_seen: None,
+                preset: None,
+                editor: None,
+                default_mode: None,
+                show_hidden: None,
+                sort_key: None,
+                sort_direction: None,
+                confirm_permanent_delete: None,
             }
         );
 
         let partial = Command::UpdateSettings {
             theme: None,
             first_run_seen: Some(true),
+            preset: None,
+            editor: None,
+            default_mode: None,
+            show_hidden: None,
+            sort_key: None,
+            sort_direction: None,
+            confirm_permanent_delete: None,
         };
         let value = serde_json::to_value(&partial).expect("serialize");
         assert_eq!(
@@ -2312,6 +2472,103 @@ mod tests {
         );
         let round_tripped: Command = serde_json::from_value(value).expect("deserialize");
         assert_eq!(round_tripped, partial);
+    }
+
+    /// Phase-7 task 1.3: the fields task 1.1 added to core's settings schema
+    /// (`[keymap] preset`, `[tools] editor`, `[viewer] default_mode`,
+    /// `[panel] show_hidden`/`sort_key`/`sort_direction`, `[safety]
+    /// confirm_permanent_delete`) land on `Command::UpdateSettings` as
+    /// optional members, per ADR-0048: a new setting is a new `Option`
+    /// field, not a new command variant. Every enumerated field crosses as
+    /// `String` (not a serde-typed enum) — same rationale as `theme` — so
+    /// an out-of-set value survives deserialization and earns a typed
+    /// domain refusal (`ApiErrorKind::SettingsInvalidChoice`) instead of
+    /// failing at the transport with no typed error at all.
+    #[test]
+    fn update_settings_command_new_fields_round_trip_and_are_optional() {
+        let empty: Command = serde_json::from_str(r#"{"UpdateSettings":{}}"#)
+            .expect("UpdateSettings with no fields must deserialize");
+        let Command::UpdateSettings {
+            preset,
+            editor,
+            default_mode,
+            show_hidden,
+            sort_key,
+            sort_direction,
+            confirm_permanent_delete,
+            ..
+        } = empty
+        else {
+            unreachable!("just constructed as UpdateSettings");
+        };
+        assert_eq!(preset, None);
+        assert_eq!(editor, None);
+        assert_eq!(default_mode, None);
+        assert_eq!(show_hidden, None);
+        assert_eq!(sort_key, None);
+        assert_eq!(sort_direction, None);
+        assert_eq!(confirm_permanent_delete, None);
+
+        // Every new field present at once, each a value that differs from
+        // its schema default so a dropped-field bug can't hide behind
+        // "happened to already be that value".
+        let full = Command::UpdateSettings {
+            theme: None,
+            first_run_seen: None,
+            preset: Some("vanilla-tc".into()),
+            editor: Some("nvim".into()),
+            default_mode: Some("hex".into()),
+            show_hidden: Some(true),
+            sort_key: Some("size".into()),
+            sort_direction: Some("desc".into()),
+            confirm_permanent_delete: Some(false),
+        };
+        let value = serde_json::to_value(&full).expect("serialize");
+        assert_eq!(
+            value.pointer("/UpdateSettings/preset"),
+            Some(&json!("vanilla-tc"))
+        );
+        assert_eq!(
+            value.pointer("/UpdateSettings/editor"),
+            Some(&json!("nvim"))
+        );
+        assert_eq!(
+            value.pointer("/UpdateSettings/default_mode"),
+            Some(&json!("hex"))
+        );
+        assert_eq!(
+            value.pointer("/UpdateSettings/show_hidden"),
+            Some(&json!(true))
+        );
+        assert_eq!(
+            value.pointer("/UpdateSettings/sort_key"),
+            Some(&json!("size"))
+        );
+        assert_eq!(
+            value.pointer("/UpdateSettings/sort_direction"),
+            Some(&json!("desc"))
+        );
+        assert_eq!(
+            value.pointer("/UpdateSettings/confirm_permanent_delete"),
+            Some(&json!(false))
+        );
+        let round_tripped: Command = serde_json::from_value(value).expect("deserialize");
+        assert_eq!(round_tripped, full);
+    }
+
+    /// An out-of-set enumerated value (e.g. a bad `sort_key`) must still
+    /// deserialize — it survives transport as a plain string, exactly like
+    /// an unknown `theme` does — so core gets the chance to refuse it with
+    /// a typed domain error rather than the wire rejecting it blind.
+    #[test]
+    fn update_settings_command_accepts_any_string_for_enumerated_fields_at_the_wire() {
+        let value = serde_json::json!({"UpdateSettings": {"sort_key": "not-a-real-key"}});
+        let command: Command =
+            serde_json::from_value(value).expect("an unrecognized enum value must still parse");
+        let Command::UpdateSettings { sort_key, .. } = command else {
+            unreachable!("just constructed as UpdateSettings");
+        };
+        assert_eq!(sort_key.as_deref(), Some("not-a-real-key"));
     }
 
     #[test]
@@ -2332,6 +2589,23 @@ mod tests {
                 theme: ThemeChoice::NightHelm,
                 first_run_seen: true,
             },
+            keymap: KeymapSettingsSnapshot {
+                preset: KeymapPreset::HelmDefault,
+            },
+            tools: ToolsSettingsSnapshot {
+                editor: String::new(),
+            },
+            viewer: ViewerSettingsSnapshot {
+                default_mode: ViewerDefaultMode::Auto,
+            },
+            panel: PanelSettingsSnapshot {
+                show_hidden: false,
+                sort_key: SortKey::Name,
+                sort_direction: SortDirection::Asc,
+            },
+            safety: SafetySettingsSnapshot {
+                confirm_permanent_delete: true,
+            },
         });
         let value = serde_json::to_value(&result).expect("serialize");
         assert_eq!(
@@ -2344,6 +2618,53 @@ mod tests {
         );
         let round_tripped: QueryResult = serde_json::from_value(value).expect("deserialize");
         assert_eq!(round_tripped, result);
+    }
+
+    /// Phase-7 task 1.3: `SettingsSnapshot` mirrors task 1.1's core schema —
+    /// `[keymap]`, `[tools]`, `[viewer]`, `[panel]`, `[safety]` — beside the
+    /// pre-existing `[ui]` section. Unlike `Command::UpdateSettings`, the
+    /// snapshot side is typed (`KeymapPreset`/`ViewerDefaultMode` enums,
+    /// `SortKey`/`SortDirection` reused from the sort-command wire types):
+    /// a value being read back has already been validated by the store, so
+    /// there is no invalid-value case to preserve here.
+    #[test]
+    fn settings_snapshot_new_sections_round_trip() {
+        let snapshot = SettingsSnapshot {
+            ui: UiSettingsSnapshot {
+                theme: ThemeChoice::Dark,
+                first_run_seen: false,
+            },
+            keymap: KeymapSettingsSnapshot {
+                preset: KeymapPreset::VanillaTc,
+            },
+            tools: ToolsSettingsSnapshot {
+                editor: "nvim".into(),
+            },
+            viewer: ViewerSettingsSnapshot {
+                default_mode: ViewerDefaultMode::Hex,
+            },
+            panel: PanelSettingsSnapshot {
+                show_hidden: true,
+                sort_key: SortKey::Size,
+                sort_direction: SortDirection::Desc,
+            },
+            safety: SafetySettingsSnapshot {
+                confirm_permanent_delete: false,
+            },
+        };
+        let value = serde_json::to_value(&snapshot).expect("serialize");
+        assert_eq!(value.pointer("/keymap/preset"), Some(&json!("vanilla-tc")));
+        assert_eq!(value.pointer("/tools/editor"), Some(&json!("nvim")));
+        assert_eq!(value.pointer("/viewer/default_mode"), Some(&json!("hex")));
+        assert_eq!(value.pointer("/panel/show_hidden"), Some(&json!(true)));
+        assert_eq!(value.pointer("/panel/sort_key"), Some(&json!("Size")));
+        assert_eq!(value.pointer("/panel/sort_direction"), Some(&json!("Desc")));
+        assert_eq!(
+            value.pointer("/safety/confirm_permanent_delete"),
+            Some(&json!(false))
+        );
+        let round_tripped: SettingsSnapshot = serde_json::from_value(value).expect("deserialize");
+        assert_eq!(round_tripped, snapshot);
     }
 
     #[test]

@@ -13,8 +13,20 @@
 //! ```toml
 //! version = 1
 //! [ui]
-//! theme = "system"          # system | dark | light | night-helm
+//! theme = "system"            # system | dark | light | night-helm
 //! first_run_seen = false
+//! [keymap]
+//! preset = "helm-default"     # helm-default | vanilla-tc
+//! [tools]
+//! editor = ""                 # empty means "use the environment"
+//! [viewer]
+//! default_mode = "auto"       # auto | text | hex
+//! [panel]
+//! show_hidden = false
+//! sort_key = "name"           # name | ext | size | mtime
+//! sort_direction = "asc"      # asc | desc
+//! [safety]
+//! confirm_permanent_delete = true
 //! ```
 //!
 //! Default path: [`default_path`] (`data_dir()/settings.toml` — the same
@@ -57,6 +69,21 @@ pub enum SettingsError {
     UnknownTheme {
         /// The unrecognized theme string from the file.
         theme: String,
+    },
+    /// An enumerated field outside `ui.theme` (`keymap.preset`,
+    /// `viewer.default_mode`, `panel.sort_key`, `panel.sort_direction`, …)
+    /// names a value outside its set. One general variant carrying the key
+    /// rather than a variant per field — `UnknownTheme` predates this and
+    /// stays as-is (`helm-api` maps it to its own dedicated wire error
+    /// kind).
+    #[error("invalid value `{value}` for key `{key}` (expected {expected})")]
+    InvalidChoice {
+        /// The dotted TOML key that failed (e.g. `"panel.sort_key"`).
+        key: String,
+        /// The unrecognized value from the file.
+        value: String,
+        /// Human-readable description of the accepted set.
+        expected: String,
     },
     /// Reading or writing the settings file (or resolving its default path)
     /// failed for an I/O reason other than "file missing" on load.
@@ -136,12 +163,217 @@ impl Default for UiSettings {
     }
 }
 
+/// Keymap preset selection for `[keymap] preset`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum KeymapPreset {
+    /// Helm's own default bindings.
+    #[default]
+    HelmDefault,
+    /// Total-Commander-style bindings.
+    VanillaTc,
+}
+
+impl KeymapPreset {
+    /// TOML form of this preset.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::HelmDefault => "helm-default",
+            Self::VanillaTc => "vanilla-tc",
+        }
+    }
+
+    /// Parse a preset string. Unknown values are rejected, naming
+    /// `keymap.preset`.
+    pub fn parse(raw: &str) -> Result<Self, SettingsError> {
+        match raw {
+            "helm-default" => Ok(Self::HelmDefault),
+            "vanilla-tc" => Ok(Self::VanillaTc),
+            other => Err(SettingsError::InvalidChoice {
+                key: "keymap.preset".to_owned(),
+                value: other.to_owned(),
+                expected: "helm-default | vanilla-tc".to_owned(),
+            }),
+        }
+    }
+}
+
+/// `[keymap]` section.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct KeymapSettings {
+    /// Which binding preset the keymap loader starts from; default
+    /// `helm-default`.
+    pub preset: KeymapPreset,
+}
+
+/// `[tools]` section.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ToolsSettings {
+    /// External editor command; empty means "use the environment"
+    /// (`$EDITOR`/platform default). Freeform, not enumerated.
+    pub editor: String,
+}
+
+/// Default file-viewer mode for `[viewer] default_mode`.
+///
+/// Deliberately narrower than [`crate::viewer::ViewerMode`]: that type also
+/// has an `Image` variant, but image is a detection outcome per file, not
+/// something a user sensibly defaults every file to — so it is not part of
+/// this settable set.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ViewerDefaultMode {
+    /// Detect text vs. binary/image per file.
+    #[default]
+    Auto,
+    /// Always open as text.
+    Text,
+    /// Always open as hex.
+    Hex,
+}
+
+impl ViewerDefaultMode {
+    /// TOML form of this mode.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Text => "text",
+            Self::Hex => "hex",
+        }
+    }
+
+    /// Parse a default-mode string. Unknown values (including `"image"`,
+    /// deliberately excluded from this set) are rejected, naming
+    /// `viewer.default_mode`.
+    pub fn parse(raw: &str) -> Result<Self, SettingsError> {
+        match raw {
+            "auto" => Ok(Self::Auto),
+            "text" => Ok(Self::Text),
+            "hex" => Ok(Self::Hex),
+            other => Err(SettingsError::InvalidChoice {
+                key: "viewer.default_mode".to_owned(),
+                value: other.to_owned(),
+                expected: "auto | text | hex".to_owned(),
+            }),
+        }
+    }
+}
+
+/// `[viewer]` section.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ViewerSettings {
+    /// Mode a newly opened file starts in; default `auto`.
+    pub default_mode: ViewerDefaultMode,
+}
+
+/// TOML form of a panel sort key. `helm_api::SortKey` has no serde-facing
+/// string form of its own (its wire form is the plain-enum variant name,
+/// `"Name"`/`"Ext"`/…) — the settings file uses lowercase keys, matching
+/// every other enumerated field in this schema.
+pub(crate) fn parse_sort_key(raw: &str) -> Result<helm_api::SortKey, SettingsError> {
+    match raw {
+        "name" => Ok(helm_api::SortKey::Name),
+        "ext" => Ok(helm_api::SortKey::Ext),
+        "size" => Ok(helm_api::SortKey::Size),
+        "mtime" => Ok(helm_api::SortKey::Mtime),
+        other => Err(SettingsError::InvalidChoice {
+            key: "panel.sort_key".to_owned(),
+            value: other.to_owned(),
+            expected: "name | ext | size | mtime".to_owned(),
+        }),
+    }
+}
+
+fn sort_key_as_str(key: helm_api::SortKey) -> &'static str {
+    match key {
+        helm_api::SortKey::Name => "name",
+        helm_api::SortKey::Ext => "ext",
+        helm_api::SortKey::Size => "size",
+        helm_api::SortKey::Mtime => "mtime",
+    }
+}
+
+/// TOML form of a panel sort direction — see [`parse_sort_key`].
+pub(crate) fn parse_sort_direction(raw: &str) -> Result<helm_api::SortDirection, SettingsError> {
+    match raw {
+        "asc" => Ok(helm_api::SortDirection::Asc),
+        "desc" => Ok(helm_api::SortDirection::Desc),
+        other => Err(SettingsError::InvalidChoice {
+            key: "panel.sort_direction".to_owned(),
+            value: other.to_owned(),
+            expected: "asc | desc".to_owned(),
+        }),
+    }
+}
+
+fn sort_direction_as_str(direction: helm_api::SortDirection) -> &'static str {
+    match direction {
+        helm_api::SortDirection::Asc => "asc",
+        helm_api::SortDirection::Desc => "desc",
+    }
+}
+
+/// `[panel]` section.
+///
+/// `sort_key`/`sort_direction` reuse `helm_api`'s wire-level `SortKey`/
+/// `SortDirection` (not `crate::listing`'s engine-internal ones) —
+/// `crate::command::args::SortArgs` already crosses the same command-layer
+/// boundary with the `helm_api` pair, and this schema's fields cross the
+/// same wire boundary in task 1.3, so reusing it avoids introducing a third
+/// parallel sort enum.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PanelSettings {
+    /// Show dotfiles/hidden entries; default `false`.
+    pub show_hidden: bool,
+    /// Active sort key; default matches `crate::listing::ListingTable`'s
+    /// own default (`Name`) so introducing this setting doesn't silently
+    /// change current behavior for a file that predates it.
+    pub sort_key: helm_api::SortKey,
+    /// Active sort direction; default matches `ListingTable`'s own default
+    /// (`Asc`) — see [`Self::sort_key`].
+    pub sort_direction: helm_api::SortDirection,
+}
+
+impl Default for PanelSettings {
+    fn default() -> Self {
+        Self {
+            show_hidden: false,
+            sort_key: helm_api::SortKey::Name,
+            sort_direction: helm_api::SortDirection::Asc,
+        }
+    }
+}
+
+/// `[safety]` section.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SafetySettings {
+    /// Ask for confirmation before a permanent (non-trash) delete; default
+    /// `true` — safety prompts default on, not off.
+    pub confirm_permanent_delete: bool,
+}
+
+impl Default for SafetySettings {
+    fn default() -> Self {
+        Self {
+            confirm_permanent_delete: true,
+        }
+    }
+}
+
 /// Typed user settings (schema v1). `version` is a schema constant
 /// ([`SCHEMA_VERSION`]), not runtime state: saving always writes it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Settings {
     /// `[ui]` section.
     pub ui: UiSettings,
+    /// `[keymap]` section.
+    pub keymap: KeymapSettings,
+    /// `[tools]` section.
+    pub tools: ToolsSettings,
+    /// `[viewer]` section.
+    pub viewer: ViewerSettings,
+    /// `[panel]` section.
+    pub panel: PanelSettings,
+    /// `[safety]` section.
+    pub safety: SafetySettings,
 }
 
 /// Durable TOML store for [`Settings`].
@@ -212,6 +444,23 @@ impl SettingsStore {
                 theme: settings.ui.theme.as_str(),
                 first_run_seen: settings.ui.first_run_seen,
             },
+            keymap: RawKeymapSettingsOut {
+                preset: settings.keymap.preset.as_str(),
+            },
+            tools: RawToolsSettingsOut {
+                editor: &settings.tools.editor,
+            },
+            viewer: RawViewerSettingsOut {
+                default_mode: settings.viewer.default_mode.as_str(),
+            },
+            panel: RawPanelSettingsOut {
+                show_hidden: settings.panel.show_hidden,
+                sort_key: sort_key_as_str(settings.panel.sort_key),
+                sort_direction: sort_direction_as_str(settings.panel.sort_direction),
+            },
+            safety: RawSafetySettingsOut {
+                confirm_permanent_delete: settings.safety.confirm_permanent_delete,
+            },
         };
         let body = toml::to_string_pretty(&doc).map_err(|e| SettingsError::Syntax {
             path: self.path.display().to_string(),
@@ -247,6 +496,16 @@ struct RawSettingsDoc {
     version: u64,
     #[serde(default)]
     ui: RawUiSettings,
+    #[serde(default)]
+    keymap: RawKeymapSettings,
+    #[serde(default)]
+    tools: RawToolsSettings,
+    #[serde(default)]
+    viewer: RawViewerSettings,
+    #[serde(default)]
+    panel: RawPanelSettings,
+    #[serde(default)]
+    safety: RawSafetySettings,
 }
 
 fn default_version() -> u64 {
@@ -261,18 +520,84 @@ struct RawUiSettings {
     first_run_seen: Option<bool>,
 }
 
+#[derive(Debug, Default, Deserialize)]
+struct RawKeymapSettings {
+    #[serde(default)]
+    preset: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct RawToolsSettings {
+    #[serde(default)]
+    editor: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct RawViewerSettings {
+    #[serde(default)]
+    default_mode: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct RawPanelSettings {
+    #[serde(default)]
+    show_hidden: Option<bool>,
+    #[serde(default)]
+    sort_key: Option<String>,
+    #[serde(default)]
+    sort_direction: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct RawSafetySettings {
+    #[serde(default)]
+    confirm_permanent_delete: Option<bool>,
+}
+
 /// Serialization writes every field — the file is meant to be hand-edited,
 /// so defaults are spelled out, never omitted.
 #[derive(Debug, Serialize)]
 struct RawSettingsDocOut<'a> {
     version: u32,
     ui: RawUiSettingsOut<'a>,
+    keymap: RawKeymapSettingsOut<'a>,
+    tools: RawToolsSettingsOut<'a>,
+    viewer: RawViewerSettingsOut<'a>,
+    panel: RawPanelSettingsOut<'a>,
+    safety: RawSafetySettingsOut,
 }
 
 #[derive(Debug, Serialize)]
 struct RawUiSettingsOut<'a> {
     theme: &'a str,
     first_run_seen: bool,
+}
+
+#[derive(Debug, Serialize)]
+struct RawKeymapSettingsOut<'a> {
+    preset: &'a str,
+}
+
+#[derive(Debug, Serialize)]
+struct RawToolsSettingsOut<'a> {
+    editor: &'a str,
+}
+
+#[derive(Debug, Serialize)]
+struct RawViewerSettingsOut<'a> {
+    default_mode: &'a str,
+}
+
+#[derive(Debug, Serialize)]
+struct RawPanelSettingsOut<'a> {
+    show_hidden: bool,
+    sort_key: &'a str,
+    sort_direction: &'a str,
+}
+
+#[derive(Debug, Serialize)]
+struct RawSafetySettingsOut {
+    confirm_permanent_delete: bool,
 }
 
 fn parse_settings_toml(path: &Path, source: &str) -> Result<Settings, SettingsError> {
@@ -293,10 +618,43 @@ fn parse_settings_toml(path: &Path, source: &str) -> Result<Settings, SettingsEr
         None => ThemeChoice::System,
     };
 
+    let preset = match doc.keymap.preset {
+        Some(raw) => KeymapPreset::parse(&raw)?,
+        None => KeymapPreset::default(),
+    };
+
+    let default_mode = match doc.viewer.default_mode {
+        Some(raw) => ViewerDefaultMode::parse(&raw)?,
+        None => ViewerDefaultMode::default(),
+    };
+
+    let sort_key = match doc.panel.sort_key {
+        Some(raw) => parse_sort_key(&raw)?,
+        None => PanelSettings::default().sort_key,
+    };
+
+    let sort_direction = match doc.panel.sort_direction {
+        Some(raw) => parse_sort_direction(&raw)?,
+        None => PanelSettings::default().sort_direction,
+    };
+
     Ok(Settings {
         ui: UiSettings {
             theme,
             first_run_seen: doc.ui.first_run_seen.unwrap_or(false),
+        },
+        keymap: KeymapSettings { preset },
+        tools: ToolsSettings {
+            editor: doc.tools.editor.unwrap_or_default(),
+        },
+        viewer: ViewerSettings { default_mode },
+        panel: PanelSettings {
+            show_hidden: doc.panel.show_hidden.unwrap_or(false),
+            sort_key,
+            sort_direction,
+        },
+        safety: SafetySettings {
+            confirm_permanent_delete: doc.safety.confirm_permanent_delete.unwrap_or(true),
         },
     })
 }
@@ -413,6 +771,7 @@ mod tests {
                 theme: ThemeChoice::NightHelm,
                 first_run_seen: true,
             },
+            ..Settings::default()
         };
         store.save(&settings).expect("save");
         assert_eq!(store.load().expect("load"), settings);
@@ -432,6 +791,7 @@ mod tests {
                     first_run_seen: true,
                     ..UiSettings::default()
                 },
+                ..Settings::default()
             })
             .expect("save");
 
@@ -480,6 +840,7 @@ mod tests {
                     theme: ThemeChoice::Dark,
                     first_run_seen: false,
                 },
+                ..Settings::default()
             })
             .expect("initial save");
         // Simulate a crash mid-save: a truncated temp file left behind.
@@ -516,5 +877,229 @@ mod tests {
             path.file_name().and_then(|s| s.to_str()),
             Some("settings.toml")
         );
+    }
+
+    // ---------------------------------------------------------- phase-7 1.2 ---
+
+    /// A file written before the new sections existed — only `version` and
+    /// `[ui]` — must keep loading, keep its `[ui]` values, and every new
+    /// field must land at its own default (computed here, not quoted from
+    /// the brief).
+    #[test]
+    fn legacy_ui_only_v1_file_loads_with_new_sections_defaulted() {
+        let (_dir, store) =
+            store_with("version = 1\n[ui]\ntheme = \"dark\"\nfirst_run_seen = true\n");
+        let settings = store
+            .load()
+            .expect("pre-existing v1 [ui]-only file must keep loading");
+
+        assert_eq!(settings.ui.theme, ThemeChoice::Dark);
+        assert!(settings.ui.first_run_seen);
+
+        assert_eq!(settings.keymap, KeymapSettings::default());
+        assert_eq!(settings.tools, ToolsSettings::default());
+        assert_eq!(settings.viewer, ViewerSettings::default());
+        assert_eq!(settings.panel, PanelSettings::default());
+        assert_eq!(settings.safety, SafetySettings::default());
+    }
+
+    #[test]
+    fn keymap_section_round_trips() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = SettingsStore::at(dir.path().join("settings.toml"));
+        let settings = Settings {
+            keymap: KeymapSettings {
+                preset: KeymapPreset::VanillaTc,
+            },
+            ..Settings::default()
+        };
+        store.save(&settings).expect("save");
+        let loaded = store.load().expect("load");
+        assert_eq!(loaded.keymap.preset, KeymapPreset::VanillaTc);
+        assert_eq!(loaded, settings);
+    }
+
+    #[test]
+    fn tools_section_round_trips() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = SettingsStore::at(dir.path().join("settings.toml"));
+        let settings = Settings {
+            tools: ToolsSettings {
+                editor: "nvim".to_owned(),
+            },
+            ..Settings::default()
+        };
+        store.save(&settings).expect("save");
+        let loaded = store.load().expect("load");
+        assert_eq!(loaded.tools.editor, "nvim");
+        assert_eq!(loaded, settings);
+    }
+
+    #[test]
+    fn viewer_section_round_trips() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = SettingsStore::at(dir.path().join("settings.toml"));
+        let settings = Settings {
+            viewer: ViewerSettings {
+                default_mode: ViewerDefaultMode::Hex,
+            },
+            ..Settings::default()
+        };
+        store.save(&settings).expect("save");
+        let loaded = store.load().expect("load");
+        assert_eq!(loaded.viewer.default_mode, ViewerDefaultMode::Hex);
+        assert_eq!(loaded, settings);
+    }
+
+    #[test]
+    fn panel_section_round_trips() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = SettingsStore::at(dir.path().join("settings.toml"));
+        // Every field differs from its default so the round trip can't pass
+        // by accident (e.g. sort_key/sort_direction picked to differ from
+        // PanelSettings::default(), not just present).
+        let settings = Settings {
+            panel: PanelSettings {
+                show_hidden: true,
+                sort_key: helm_api::SortKey::Size,
+                sort_direction: helm_api::SortDirection::Desc,
+            },
+            ..Settings::default()
+        };
+        assert_ne!(settings.panel, PanelSettings::default());
+        store.save(&settings).expect("save");
+        let loaded = store.load().expect("load");
+        assert!(loaded.panel.show_hidden);
+        assert_eq!(loaded.panel.sort_key, helm_api::SortKey::Size);
+        assert_eq!(loaded.panel.sort_direction, helm_api::SortDirection::Desc);
+        assert_eq!(loaded, settings);
+    }
+
+    #[test]
+    fn safety_section_round_trips() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = SettingsStore::at(dir.path().join("settings.toml"));
+        let settings = Settings {
+            safety: SafetySettings {
+                confirm_permanent_delete: false,
+            },
+            ..Settings::default()
+        };
+        assert_ne!(settings.safety, SafetySettings::default());
+        store.save(&settings).expect("save");
+        let loaded = store.load().expect("load");
+        assert!(!loaded.safety.confirm_permanent_delete);
+        assert_eq!(loaded, settings);
+    }
+
+    #[test]
+    fn first_save_writes_every_new_section_key() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = SettingsStore::at(dir.path().join("settings.toml"));
+        store.save(&Settings::default()).expect("save");
+        let on_disk = std::fs::read_to_string(store.path()).expect("read saved file");
+        for needle in [
+            "[keymap]",
+            "preset = \"helm-default\"",
+            "[tools]",
+            "editor = \"\"",
+            "[viewer]",
+            "default_mode = \"auto\"",
+            "[panel]",
+            "show_hidden = false",
+            "sort_key = \"name\"",
+            "sort_direction = \"asc\"",
+            "[safety]",
+            "confirm_permanent_delete = true",
+        ] {
+            assert!(
+                on_disk.contains(needle),
+                "expected `{needle}` in saved file, got:\n{on_disk}"
+            );
+        }
+    }
+
+    #[test]
+    fn unknown_keymap_preset_fails_naming_key_and_value() {
+        let (_dir, store) = store_with("version = 1\n[keymap]\npreset = \"emacs\"\n");
+        let err = store.load().expect_err("unknown keymap preset must fail");
+        match &err {
+            SettingsError::InvalidChoice { key, value, .. } => {
+                assert_eq!(key, "keymap.preset");
+                assert_eq!(value, "emacs");
+            }
+            other => panic!("expected SettingsError::InvalidChoice, got {other:?}"),
+        }
+        assert!(
+            err.to_string().contains("keymap.preset"),
+            "error must name the offending key, got: {err}"
+        );
+    }
+
+    #[test]
+    fn unknown_viewer_default_mode_fails_naming_key_and_value() {
+        let (_dir, store) = store_with("version = 1\n[viewer]\ndefault_mode = \"image\"\n");
+        let err = store
+            .load()
+            .expect_err("out-of-set viewer default_mode must fail");
+        match &err {
+            SettingsError::InvalidChoice { key, value, .. } => {
+                assert_eq!(key, "viewer.default_mode");
+                assert_eq!(value, "image");
+            }
+            other => panic!("expected SettingsError::InvalidChoice, got {other:?}"),
+        }
+        assert!(err.to_string().contains("viewer.default_mode"));
+    }
+
+    #[test]
+    fn unknown_panel_sort_key_fails_naming_key_and_value() {
+        let (_dir, store) = store_with("version = 1\n[panel]\nsort_key = \"owner\"\n");
+        let err = store.load().expect_err("out-of-set sort_key must fail");
+        match &err {
+            SettingsError::InvalidChoice { key, value, .. } => {
+                assert_eq!(key, "panel.sort_key");
+                assert_eq!(value, "owner");
+            }
+            other => panic!("expected SettingsError::InvalidChoice, got {other:?}"),
+        }
+        assert!(err.to_string().contains("panel.sort_key"));
+    }
+
+    #[test]
+    fn unknown_panel_sort_direction_fails_naming_key_and_value() {
+        let (_dir, store) = store_with("version = 1\n[panel]\nsort_direction = \"sideways\"\n");
+        let err = store
+            .load()
+            .expect_err("out-of-set sort_direction must fail");
+        match &err {
+            SettingsError::InvalidChoice { key, value, .. } => {
+                assert_eq!(key, "panel.sort_direction");
+                assert_eq!(value, "sideways");
+            }
+            other => panic!("expected SettingsError::InvalidChoice, got {other:?}"),
+        }
+        assert!(err.to_string().contains("panel.sort_direction"));
+    }
+
+    /// The panel's own default ordering (`ListingTable::default`, in
+    /// `crate::listing`) is `(SortKey::Name, SortDirection::Asc)` — the
+    /// settings default must match so introducing the setting does not
+    /// silently change current behavior for a file that predates it.
+    #[test]
+    fn panel_defaults_match_listing_table_default_sort() {
+        let (default_key, default_direction) = crate::listing::ListingTable::empty().sort();
+        let panel_key = match default_key {
+            crate::listing::SortKey::Name => helm_api::SortKey::Name,
+            crate::listing::SortKey::Ext => helm_api::SortKey::Ext,
+            crate::listing::SortKey::Size => helm_api::SortKey::Size,
+            crate::listing::SortKey::Mtime => helm_api::SortKey::Mtime,
+        };
+        let panel_direction = match default_direction {
+            crate::listing::SortDirection::Asc => helm_api::SortDirection::Asc,
+            crate::listing::SortDirection::Desc => helm_api::SortDirection::Desc,
+        };
+        assert_eq!(PanelSettings::default().sort_key, panel_key);
+        assert_eq!(PanelSettings::default().sort_direction, panel_direction);
     }
 }

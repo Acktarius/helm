@@ -1,6 +1,5 @@
 ---
 source: crates/helm-api/src/lib.rs
-assertion_line: 2424
 expression: rendered
 ---
 {
@@ -423,6 +422,13 @@ expression: rendered
           ]
         },
         {
+          "description": "`Command::UpdateSettings` (or the settings file) named a value outside an enumerated field's accepted set — `keymap.preset`, `viewer.default_mode`, `panel.sort_key`, `panel.sort_direction`. `ui.theme` keeps its own dedicated [`Self::SettingsUnknownTheme`] instead (it predates this variant).",
+          "type": "string",
+          "enum": [
+            "SettingsInvalidChoice"
+          ]
+        },
+        {
           "description": "Reading or writing the settings file failed, or no settings store is configured on the workspace.",
           "type": "string",
           "enum": [
@@ -455,6 +461,13 @@ expression: rendered
           "type": "string",
           "enum": [
             "SessionIo"
+          ]
+        },
+        {
+          "description": "Reading or writing the user keymap overrides file (`keymap.toml`) failed, or its default path could not be resolved.",
+          "type": "string",
+          "enum": [
+            "KeymapIo"
           ]
         }
       ]
@@ -785,7 +798,7 @@ expression: rendered
           "additionalProperties": false
         },
         {
-          "description": "Update user settings. Every field is optional: a field present in the command is written, a field absent is left untouched — so a future setting is a new optional field here, not a new snapshot-guarded variant (frontend-api spec, \"typed settings query and update command\").\n\n`theme` is a plain `String`, deliberately NOT [`ThemeChoice`]: an invalid value must survive deserialization so core can refuse it with a typed [`ApiError`] ([`ApiErrorKind::SettingsUnknownTheme`]) while leaving the stored settings untouched — a serde-typed field would fail at the transport with no typed error at all. Accepted values are exactly [`ThemeChoice`]'s: `system | dark | light | night-helm`.",
+          "description": "Update user settings. Every field is optional: a field present in the command is written, a field absent is left untouched — so a future setting is a new optional field here, not a new snapshot-guarded variant (frontend-api spec, \"typed settings query and update command\").\n\n`theme` is a plain `String`, deliberately NOT [`ThemeChoice`]: an invalid value must survive deserialization so core can refuse it with a typed [`ApiError`] ([`ApiErrorKind::SettingsUnknownTheme`]) while leaving the stored settings untouched — a serde-typed field would fail at the transport with no typed error at all. Accepted values are exactly [`ThemeChoice`]'s: `system | dark | light | night-helm`.\n\n`preset`, `default_mode`, `sort_key`, and `sort_direction` follow the same `String`-not-enum precedent as `theme`, each earning [`ApiErrorKind::SettingsInvalidChoice`] on an out-of-set value. `editor` (freeform) and the two booleans (`show_hidden`, `confirm_permanent_delete`) have no invalid values to refuse.",
           "type": "object",
           "required": [
             "UpdateSettings"
@@ -794,10 +807,66 @@ expression: rendered
             "UpdateSettings": {
               "type": "object",
               "properties": {
+                "confirm_permanent_delete": {
+                  "description": "`[safety] confirm_permanent_delete`.",
+                  "default": null,
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "default_mode": {
+                  "description": "`[viewer] default_mode` — `auto | text | hex`. `String`, not [`ViewerDefaultMode`] — see `preset`'s doc comment.",
+                  "default": null,
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "editor": {
+                  "description": "`[tools] editor` — freeform (not enumerated); empty means \"use the environment\".",
+                  "default": null,
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
                 "first_run_seen": {
                   "default": null,
                   "type": [
                     "boolean",
+                    "null"
+                  ]
+                },
+                "preset": {
+                  "description": "`[keymap] preset` — `helm-default | vanilla-tc`. `String`, not [`KeymapPreset`], for the same reason as `theme`: an out-of-set value must survive deserialization and earn [`ApiErrorKind::SettingsInvalidChoice`] instead of failing at the transport with no typed error.",
+                  "default": null,
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "show_hidden": {
+                  "description": "`[panel] show_hidden`.",
+                  "default": null,
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "sort_direction": {
+                  "description": "`[panel] sort_direction` — `asc | desc`. `String`, not [`SortDirection`] — see `preset`'s doc comment.",
+                  "default": null,
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "sort_key": {
+                  "description": "`[panel] sort_key` — `name | ext | size | mtime`. `String`, not [`SortKey`] — see `preset`'s doc comment.",
+                  "default": null,
+                  "type": [
+                    "string",
                     "null"
                   ]
                 },
@@ -1421,6 +1490,37 @@ expression: rendered
         }
       ]
     },
+    "KeymapPreset": {
+      "description": "Keymap preset selection carried by [`KeymapSettingsSnapshot`].\n\nWire-level mirror of `helm_core::KeymapPreset` — see [`SortKey`]'s doc comment for why this is a distinct type rather than a shared one. Serialized with the settings file's own spelling (`helm-default`, `vanilla-tc`).\n\n[`Command::UpdateSettings`] deliberately carries `preset` as a plain `String` instead — see that variant's doc comment.",
+      "oneOf": [
+        {
+          "description": "Helm's own default bindings.",
+          "type": "string",
+          "enum": [
+            "helm-default"
+          ]
+        },
+        {
+          "description": "Total-Commander-style bindings.",
+          "type": "string",
+          "enum": [
+            "vanilla-tc"
+          ]
+        }
+      ]
+    },
+    "KeymapSettingsSnapshot": {
+      "description": "The `[keymap]` settings section, on the wire — part of [`SettingsSnapshot`].",
+      "type": "object",
+      "required": [
+        "preset"
+      ],
+      "properties": {
+        "preset": {
+          "$ref": "#/definitions/KeymapPreset"
+        }
+      }
+    },
     "LocationInfo": {
       "description": "One browsable location root — answers part of [`Query::Locations`].\n\nBounded fields only (id, label, kind, root path); never a directory listing (ADR-0002).",
       "type": "object",
@@ -1521,6 +1621,26 @@ expression: rendered
           "items": {
             "$ref": "#/definitions/TabSnapshot"
           }
+        }
+      }
+    },
+    "PanelSettingsSnapshot": {
+      "description": "The `[panel]` settings section, on the wire — part of [`SettingsSnapshot`].\n\n`sort_key`/`sort_direction` reuse [`SortKey`]/[`SortDirection`] (the same types [`Command::SetSort`] and [`WorkspaceSnapshot`]'s `TabSnapshot` use) rather than introducing a third wire-level sort pair.",
+      "type": "object",
+      "required": [
+        "show_hidden",
+        "sort_direction",
+        "sort_key"
+      ],
+      "properties": {
+        "show_hidden": {
+          "type": "boolean"
+        },
+        "sort_direction": {
+          "$ref": "#/definitions/SortDirection"
+        },
+        "sort_key": {
+          "$ref": "#/definitions/SortKey"
         }
       }
     },
@@ -1958,6 +2078,19 @@ expression: rendered
         }
       }
     },
+    "SafetySettingsSnapshot": {
+      "description": "The `[safety]` settings section, on the wire — part of [`SettingsSnapshot`].",
+      "type": "object",
+      "required": [
+        "confirm_permanent_delete"
+      ],
+      "properties": {
+        "confirm_permanent_delete": {
+          "description": "Ask for confirmation before a permanent (non-trash) delete.",
+          "type": "boolean"
+        }
+      }
+    },
     "SessionPaneSnapshot": {
       "description": "One pane's ordered tabs and active-tab index — part of [`SessionSnapshot`].\n\n`active_tab` is an index into [`Self::tabs`] (the session-store schema), not a live [`TabId`].",
       "type": "object",
@@ -2043,14 +2176,34 @@ expression: rendered
       }
     },
     "SettingsSnapshot": {
-      "description": "The current user settings — answers [`Query::Settings`]. Bounded by the settings schema size (two fields today), never by anything on disk (ADR-0002).",
+      "description": "The current user settings — answers [`Query::Settings`]. Bounded by the settings schema size, never by anything on disk (ADR-0002). Unlike [`Command::UpdateSettings`], every enumerated field here is typed ([`ThemeChoice`], [`KeymapPreset`], [`ViewerDefaultMode`], [`SortKey`], [`SortDirection`]) — a value being read back has already been validated by the settings store, so there is no invalid-value case to preserve.",
       "type": "object",
       "required": [
-        "ui"
+        "keymap",
+        "panel",
+        "safety",
+        "tools",
+        "ui",
+        "viewer"
       ],
       "properties": {
+        "keymap": {
+          "$ref": "#/definitions/KeymapSettingsSnapshot"
+        },
+        "panel": {
+          "$ref": "#/definitions/PanelSettingsSnapshot"
+        },
+        "safety": {
+          "$ref": "#/definitions/SafetySettingsSnapshot"
+        },
+        "tools": {
+          "$ref": "#/definitions/ToolsSettingsSnapshot"
+        },
         "ui": {
           "$ref": "#/definitions/UiSettingsSnapshot"
+        },
+        "viewer": {
+          "$ref": "#/definitions/ViewerSettingsSnapshot"
         }
       }
     },
@@ -2184,6 +2337,19 @@ expression: rendered
         }
       ]
     },
+    "ToolsSettingsSnapshot": {
+      "description": "The `[tools]` settings section, on the wire — part of [`SettingsSnapshot`].",
+      "type": "object",
+      "required": [
+        "editor"
+      ],
+      "properties": {
+        "editor": {
+          "description": "External editor command; empty means \"use the environment\".",
+          "type": "string"
+        }
+      }
+    },
     "UiSettingsSnapshot": {
       "description": "The `[ui]` settings section, on the wire — part of [`SettingsSnapshot`].",
       "type": "object",
@@ -2198,6 +2364,44 @@ expression: rendered
         },
         "theme": {
           "$ref": "#/definitions/ThemeChoice"
+        }
+      }
+    },
+    "ViewerDefaultMode": {
+      "description": "Default file-viewer mode carried by [`ViewerSettingsSnapshot`].\n\nWire-level mirror of `helm_core::ViewerDefaultMode` — see [`SortKey`]'s doc comment for why this is a distinct type rather than a shared one. Deliberately narrower than the viewer's own runtime mode: an `Image` variant exists there but not here — image is a detection outcome per file, not a settable default.\n\n[`Command::UpdateSettings`] deliberately carries `default_mode` as a plain `String` instead — see that variant's doc comment.",
+      "oneOf": [
+        {
+          "description": "Detect text vs. binary/image per file.",
+          "type": "string",
+          "enum": [
+            "auto"
+          ]
+        },
+        {
+          "description": "Always open as text.",
+          "type": "string",
+          "enum": [
+            "text"
+          ]
+        },
+        {
+          "description": "Always open as hex.",
+          "type": "string",
+          "enum": [
+            "hex"
+          ]
+        }
+      ]
+    },
+    "ViewerSettingsSnapshot": {
+      "description": "The `[viewer]` settings section, on the wire — part of [`SettingsSnapshot`].",
+      "type": "object",
+      "required": [
+        "default_mode"
+      ],
+      "properties": {
+        "default_mode": {
+          "$ref": "#/definitions/ViewerDefaultMode"
         }
       }
     },

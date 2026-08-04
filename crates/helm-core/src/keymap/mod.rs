@@ -22,6 +22,16 @@
 //!   loader as any other keymap, plus its snapshot guard.
 //! - [`terminal`] — [`terminal_keymap`] / [`default_keymap_with_terminal`]
 //!   (Phase 3½): terminal-safe alternates layered over the default map.
+//! - [`user`] — [`UserKeymapStore`] and [`UserOverrides`] (Tasks 2.1 +
+//!   2.4): the user's persisted keybinding overrides, including unbind
+//!   masks, in their own `keymap.toml`. [`UserOverrides`] is a distinct
+//!   type from [`Keymap`] so the *composed* map cannot be saved back over
+//!   the user's file.
+//! - [`compose`] — [`compose`](compose::compose) (Task 2.2): the full
+//!   layer stack, default -> preset -> terminal variant -> user overrides.
+//!   Its entry points take a [`KeymapSources`] naming the stores the caller
+//!   already resolved, and answer with a [`ComposedKeymap`] that carries
+//!   any user-config file it had to skip rather than failing the app.
 //!
 //! # Frontends forward keys; they do not map them to behavior
 //! The keymap spec is explicit: chord resolution — modifier/named-key
@@ -38,13 +48,21 @@
 //! algorithm; wiring a real key event source to it is later groups' work.
 
 mod chord;
+mod compose;
 mod default;
 mod loader;
+mod presets;
 mod resolve;
 mod terminal;
+mod user;
 
 pub use chord::{Chord, Key, Modifiers};
+pub use compose::{
+    compose, default_keymap_with_terminal_and_user_overrides, default_keymap_with_user_overrides,
+    ComposedKeymap, KeymapConfigError, KeymapSources,
+};
 pub use default::default_keymap;
 pub use loader::load as load_keymap;
 pub use resolve::{Binding, Keymap, Resolution, Resolver};
 pub use terminal::{default_keymap_with_terminal, terminal_keymap};
+pub use user::{default_path as user_keymap_default_path, UserKeymapStore, UserOverrides};

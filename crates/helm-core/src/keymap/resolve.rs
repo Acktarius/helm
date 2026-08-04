@@ -32,6 +32,14 @@ pub struct Binding {
 #[derive(Debug, Clone, Default)]
 pub struct Keymap {
     bindings: HashMap<Vec<Chord>, Binding>,
+    /// Chord sequences this map explicitly masks: bound to nothing, on
+    /// purpose (Task 2.4's unbind). Populated only from a document's
+    /// `[[unbind]]` entries ([`super::loader::load`]); consulted by
+    /// [`Self::layered`], which removes `base`'s binding for the same
+    /// sequence rather than leaving it merely unaddressed — that
+    /// distinction is what lets an unbind persist across layering and a
+    /// restart instead of reverting to whatever an earlier layer bound.
+    masked: HashSet<Vec<Chord>>,
     /// Every proper prefix of every binding's chord sequence — precomputed
     /// so [`Resolver::feed`] can tell "pending" from "unbound" in O(1)
     /// without rescanning all bindings per key event.
@@ -49,12 +57,23 @@ fn derive_prefixes(bindings: &HashMap<Vec<Chord>, Binding>) -> HashSet<Vec<Chord
 }
 
 impl Keymap {
-    /// Build a [`Keymap`] from already-validated bindings (the loader's
-    /// job, `super::loader::load`, is producing this map; this
-    /// constructor does no validation itself).
-    pub(crate) fn from_bindings(bindings: HashMap<Vec<Chord>, Binding>) -> Self {
+    /// Build a [`Keymap`] from already-validated bindings and masks (the
+    /// loader's job, `super::loader::load`, is producing this map; this
+    /// constructor does no validation itself). `prefixes` is always
+    /// recomputed from `bindings` here — never carried over from a caller
+    /// — so a removed binding can never leave a stale prefix entry behind
+    /// (Problem B: a stale prefix would make [`Resolver::feed`] report
+    /// `Pending` forever for a sequence that can no longer complete).
+    pub(crate) fn from_bindings(
+        bindings: HashMap<Vec<Chord>, Binding>,
+        masked: HashSet<Vec<Chord>>,
+    ) -> Self {
         let prefixes = derive_prefixes(&bindings);
-        Self { bindings, prefixes }
+        Self {
+            bindings,
+            masked,
+            prefixes,
+        }
     }
 
     /// Layer `variant` over `base` (Task 4.4) without mutating either:
@@ -63,12 +82,33 @@ impl Keymap {
     /// is untouched, so it can be layered with a different variant
     /// elsewhere. Ties go to `variant` (keymap spec: "the variant's
     /// binding wins").
+    ///
+    /// Every sequence `variant` [masks](Self::masked) (Task 2.4) is
+    /// removed from `base`'s bindings first, so an unbind wins over
+    /// whatever `base` bound there — and because the result is built
+    /// through [`Self::from_bindings`], its prefix set is recomputed from
+    /// the post-removal bindings, not copied from `base`'s stale one.
+    ///
+    /// # The result carries no masks, and is not an override document
+    /// The returned map's [mask set](Self::masked) is **empty** — correct,
+    /// because every mask has already been applied by removing the binding
+    /// it addressed, so re-layering the result would not re-remove
+    /// anything. The consequence is that a layered map can never round-trip
+    /// back into a `keymap.toml`: writing one out would emit no `[[unbind]]`
+    /// at all, losing every unbind the user made, on top of flattening every
+    /// shipped binding into their file. That is why
+    /// [`UserKeymapStore::save`](super::user::UserKeymapStore::save) takes a
+    /// [`UserOverrides`](super::user::UserOverrides) and not a `Keymap`, and
+    /// why nothing outside `super::user` can build one from a `Keymap`.
     pub fn layered(base: &Keymap, variant: &Keymap) -> Keymap {
         let mut bindings = base.bindings.clone();
+        for chord in &variant.masked {
+            bindings.remove(chord);
+        }
         for (chord, binding) in &variant.bindings {
             bindings.insert(chord.clone(), binding.clone());
         }
-        Keymap::from_bindings(bindings)
+        Keymap::from_bindings(bindings, HashSet::new())
     }
 
     /// Start a fresh chord-resolution session against this map (Task 4.3).
@@ -85,6 +125,15 @@ impl Keymap {
         self.bindings
             .iter()
             .map(|(seq, binding)| (seq.as_slice(), binding))
+    }
+
+    /// Every chord sequence this map masks (Task 2.4), in unspecified
+    /// order: bound to nothing, deliberately — distinct from a sequence
+    /// this map simply never mentions. Exposed so a store
+    /// (`super::user::UserKeymapStore`) can persist a loaded override map's
+    /// masks back out as `[[unbind]]` entries.
+    pub fn masked(&self) -> impl Iterator<Item = &[Chord]> {
+        self.masked.iter().map(Vec::as_slice)
     }
 
     /// Number of distinct chord sequences bound.
@@ -188,7 +237,7 @@ mod tests {
                 .expect("test chord text must parse");
             bindings.insert(seq, binding(command));
         }
-        Keymap::from_bindings(bindings)
+        Keymap::from_bindings(bindings, HashSet::new())
     }
 
     #[test]
@@ -313,6 +362,65 @@ mod tests {
                 args: Value::Null
             },
             "variant's binding must win over base's for the same chord"
+        );
+    }
+
+    fn masked_chord(chord_text: &str) -> Vec<Chord> {
+        super::super::chord::parse_chord_sequence(chord_text).expect("test chord text must parse")
+    }
+
+    /// Task 2.4: a variant that masks a chord removes `base`'s binding for
+    /// it entirely — resolution must be `Unbound` (no command, no error),
+    /// not a revert to the shipped binding.
+    #[test]
+    fn variant_mask_removes_a_base_binding_and_resolves_unbound() {
+        let base = keymap_from(vec![("Ctrl+PgUp", "nav.parent")]);
+        let mut masked = HashSet::new();
+        masked.insert(masked_chord("Ctrl+PgUp"));
+        let variant = Keymap::from_bindings(HashMap::new(), masked);
+
+        let layered = Keymap::layered(&base, &variant);
+        let mut resolver = layered.resolver();
+        assert_eq!(
+            resolver.feed(Chord::from_str("Ctrl+PgUp").expect("parse")),
+            Resolution::Unbound,
+            "a masked chord must resolve to nothing, without error"
+        );
+    }
+
+    /// Task 2.4 / Problem B: masking a binding whose sequence is a prefix
+    /// SOURCE (the first chord of a longer sequence) must recompute the
+    /// prefix set, not just remove the completed entry. A stale prefix
+    /// entry would make the resolver report `Pending` forever for a
+    /// sequence that can no longer complete — the mutation-testing trap
+    /// the brief names explicitly. The shipped default map has no
+    /// multi-key sequence to exercise this against (confirmed against
+    /// `default.toml`), so this builds its own two-key fixture.
+    #[test]
+    fn masking_a_multi_key_binding_recomputes_prefixes_so_its_first_chord_is_unbound_not_pending() {
+        let base = keymap_from(vec![("Ctrl+K, Ctrl+S", "workspace.save_layout")]);
+
+        // Sanity check on the un-masked base: the first key alone must be
+        // Pending — this is what would go stale if masking didn't
+        // recompute the prefix set.
+        let mut sanity_resolver = base.resolver();
+        assert_eq!(
+            sanity_resolver.feed(Chord::from_str("Ctrl+K").expect("parse")),
+            Resolution::Pending,
+            "fixture sanity check: the un-masked two-key binding must make its first chord Pending"
+        );
+
+        let mut masked = HashSet::new();
+        masked.insert(masked_chord("Ctrl+K, Ctrl+S"));
+        let variant = Keymap::from_bindings(HashMap::new(), masked);
+        let layered = Keymap::layered(&base, &variant);
+
+        let mut resolver = layered.resolver();
+        assert_eq!(
+            resolver.feed(Chord::from_str("Ctrl+K").expect("parse")),
+            Resolution::Unbound,
+            "once the two-key binding is masked, its first chord must report Unbound, not a \
+             stale Pending that swallows the next keystroke"
         );
     }
 }

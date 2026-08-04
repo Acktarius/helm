@@ -95,7 +95,7 @@ These open a directory, do one thing, print, and exit.
 | `helm-cli view <PATH> [--mode text\|hex\|image\|auto] [--offset N] [--len N]` | Internal viewer window (alias `viewer`); text lines, hex rows, or image meta |
 | `helm-cli edit <PATH>` | Open a local file in the external editor (`VISUAL` then `EDITOR`; does not wait for exit) |
 | `helm-cli multi-rename <PATH>…` | Apply multi-rename rules to paths sharing a parent (`file.multi_rename.apply`; see § Multi-rename) |
-| `helm-cli keymap resolve '<CHORD>'` | Print the command a key chord is bound to |
+| `helm-cli keymap resolve '<CHORD>' [--settings-store PATH] [--keymap-store PATH]` | Print the command a key chord is bound to, against the full composed map (shipped default → selected preset → `keymap.toml` overrides) |
 | `helm-cli commands list [--query <q>]` | List every command with its bindings |
 | `helm-cli bench [--check]` | Run the performance budget suite |
 

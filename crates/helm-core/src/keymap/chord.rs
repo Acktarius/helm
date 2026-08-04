@@ -258,10 +258,10 @@ pub(crate) fn parse_chord_sequence(s: &str) -> Result<Vec<Chord>> {
 /// Render a chord sequence back to its canonical display form, joined the
 /// same way [`parse_chord_sequence`] splits (`", "`).
 ///
-/// Test-only for now: its callers are the round-trip test below and the
-/// Task 4.6 snapshot renderer (`default.rs`) — nothing in production code
-/// needs a rendered sequence yet.
-#[cfg(test)]
+/// Was test-only (the round-trip test below, and the Task 4.6 snapshot
+/// renderer in `default.rs`) until Task 2.1: `super::user::UserKeymapStore`
+/// now uses it at save time to render a chord sequence back into
+/// `[[binding]]`/`[[unbind]]` TOML.
 pub(crate) fn display_sequence(seq: &[Chord]) -> String {
     seq.iter()
         .map(Chord::to_string)

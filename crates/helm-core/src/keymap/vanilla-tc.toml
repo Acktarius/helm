@@ -1,0 +1,18 @@
+# `vanilla-tc` keymap preset (Task 2.3): restores Helm's two documented
+# deviations from Total Commander (`docs/ARCHITECTURE.md` §7.2) to their TC
+# meanings. Layered over `default.toml` via `compose`'s `preset` parameter —
+# this file is an overlay, not a full replacement map.
+#
+# DELIBERATELY INCOMPLETE: only Ctrl+F is restored today.
+#   - Ctrl+F -> connections.connect  (TC: connect to a saved remote)
+#   - Ctrl+P would restore TC's "copy path to command line", but that needs
+#     `file.copy_path`, which isn't registered until Task 4.1. The loader
+#     validates every binding's command id against the command catalog, so
+#     binding Ctrl+P here now would fail this whole file to load rather than
+#     silently skip it. Task 4.4 adds the Ctrl+P binding once
+#     `file.copy_path` exists — completing this preset, not deferred wiring
+#     left for someone else to notice.
+
+[[binding]]
+chord = "Ctrl+F"
+command = "connections.connect"

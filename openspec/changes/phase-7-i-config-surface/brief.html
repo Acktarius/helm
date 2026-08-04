@@ -1,0 +1,183 @@
+<!-- forge-brief-specs-hash:11e9e2d7b1b26085 -->
+<meta charset="utf-8">
+<title>Helm — making Helm configurable (the part without the screens)</title>
+<style>
+  :root { color-scheme: light; }
+  body {
+    max-width: 48rem; margin: 3rem auto; padding: 0 1.25rem;
+    font: 16px/1.65 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    color: #1a1a1a; background: #fff;
+  }
+  h1 { font-size: 1.6rem; line-height: 1.25; margin: 0 0 .35rem; }
+  h2 { font-size: 1.12rem; margin: 2.4rem 0 .6rem; padding-bottom: .3rem; border-bottom: 1px solid #e3e3e3; }
+  .sub { color: #666; margin: 0 0 2rem; font-size: .95rem; }
+  ul { padding-left: 1.25rem; }
+  li { margin: .4rem 0; }
+  code { background: #f4f4f5; padding: .1rem .35rem; border-radius: 3px; font-size: .88em; }
+  kbd {
+    background: #f4f4f5; border: 1px solid #d4d4d8; border-bottom-width: 2px;
+    border-radius: 4px; padding: .05rem .35rem; font-size: .85em; font-family: inherit;
+  }
+  .callout { background: #fff8e6; border-left: 3px solid #e0a800; padding: .8rem 1rem; margin: 1.2rem 0; }
+  .callout p { margin: .3rem 0; }
+  table { border-collapse: collapse; width: 100%; margin: 1rem 0; font-size: .95rem; }
+  th, td { text-align: left; padding: .45rem .6rem; border-bottom: 1px solid #e8e8e8; vertical-align: top; }
+  th { color: #555; font-weight: 600; }
+  td:last-child { color: #666; }
+  pre.mermaid { margin: 1.4rem 0; text-align: center; }
+</style>
+
+<h1>Making Helm configurable — the part without the screens</h1>
+<p class="sub">Phase 7, slice i &middot; the last substantial piece of MVP before V2 begins</p>
+
+<h2>TL;DR</h2>
+<p>
+  Helm's documentation has claimed since day one that "everything is rebindable." It isn't —
+  there is no way for anyone to change a single keyboard shortcut, and no file where such a
+  change could live. This slice builds that ability, plus a handful of genuine preferences
+  (which editor to use, whether to show hidden files, whether deleting forever should ask
+  first), and makes all of it work from the command line.
+</p>
+<p>
+  The settings <em>screen</em> comes next, as a separate piece of work. This one builds the
+  machinery underneath it, so the screen ends up being a window onto settings that already
+  work rather than the only place they exist.
+</p>
+
+<h2>What you'll get</h2>
+<ul>
+  <li><strong>Keyboard shortcuts you can actually change.</strong> Rebind any key to any
+    command, remove a binding, or put everything back the way it shipped. Your changes
+    survive restarts and live in a file you can read and hand-edit.</li>
+  <li><strong>A "classic Total Commander" switch.</strong> Helm deliberately changed two
+    shortcuts from TC's originals (<kbd>Ctrl+F</kbd> and <kbd>Ctrl+P</kbd>). This adds a
+    preset that puts them back for people who want the originals.</li>
+  <li><strong>Hidden files, on a key.</strong> <kbd>Ctrl+H</kbd> shows and hides them, the
+    same key Total Commander uses, and you can set which way it starts.</li>
+  <li><strong>A safety net on permanent delete.</strong> Today <kbd>Shift+Del</kbd> destroys
+    files silently and instantly. It will ask first.</li>
+  <li><strong>Preferences that actually do something:</strong> which text editor Helm opens,
+    how the file viewer starts up, and how new tabs sort by default.</li>
+  <li><strong>All of it usable without the app.</strong> Every one of the above works from
+    the terminal, which is how it gets tested automatically.</li>
+</ul>
+
+<h2>How it works</h2>
+<p>
+  Helm ships with a keyboard map built into the program. Rather than letting anyone edit
+  that — which would mean losing your changes on every update — your personal changes go in
+  a separate small file that is applied <em>on top</em> of the shipped one. Only what you
+  actually changed is stored, so everything you never touched keeps following Helm's
+  defaults, including when a future version improves them.
+</p>
+<p>
+  The layers stack in a fixed order, and the one nearest you wins:
+</p>
+
+<pre class="mermaid">
+flowchart LR
+  A["Shipped keyboard map<br/><i>built into Helm</i>"] --> B["Preset<br/><i>classic TC, if chosen</i>"]
+  B --> C["Terminal adjustments<br/><i>text-mode Helm only</i>"]
+  C --> D["Your changes<br/><i>keymap.toml</i>"]
+  D --> E(["What a key actually does"])
+  style D fill:#fff4d6,stroke:#e0a800
+  style E fill:#e8f4ea,stroke:#5a9367
+</pre>
+
+<p>
+  Preferences work the same way as the theme setting Helm already has: a small, readable
+  text file that the program and the command line both use. Nothing about the existing file
+  changes, and an existing one keeps working untouched — new preferences simply take sensible
+  values when they aren't mentioned.
+</p>
+
+<h2>What changes for you</h2>
+<table>
+  <tr><th>Thing</th><th>What happens</th></tr>
+  <tr>
+    <td><kbd>Shift+Del</kbd></td>
+    <td><strong>Now asks before deleting forever.</strong> This is the one change to existing
+      behavior. You can turn the prompt off if you'd rather not have it.</td>
+  </tr>
+  <tr>
+    <td><kbd>Ctrl+H</kbd></td>
+    <td>New — shows or hides hidden files.</td>
+  </tr>
+  <tr>
+    <td><code>helm-cli keymap</code></td>
+    <td>New command family: list every shortcut, change one, remove one, reset, or switch
+      preset. The listing is generated from the live keyboard map, so it can never disagree
+      with what the keys really do — that also makes it the keymap reference the docs need.</td>
+  </tr>
+  <tr>
+    <td><code>helm-cli settings</code></td>
+    <td>Gains the new preferences alongside the existing theme setting.</td>
+  </tr>
+  <tr>
+    <td>Scripts that delete</td>
+    <td>Anything scripted that permanently deletes needs <code>--yes</code> added, or it will
+      stop and say why rather than deleting.</td>
+  </tr>
+</table>
+
+<div class="callout">
+  <p><strong>The one thing to keep an eye on.</strong> Making <kbd>Shift+Del</kbd> ask first
+    is a deliberate change to how Helm already behaves. It's the safer default and it can be
+    switched off, but if you have scripts or habits built on the old silent behavior, this is
+    where you'd notice.</p>
+</div>
+
+<h2>Risks and open questions</h2>
+<ul>
+  <li><strong>A hand-edited shortcuts file could be broken.</strong> If it is, Helm says
+    exactly which line is wrong instead of quietly ignoring it — and the reset command works
+    without needing to load the broken file first, so you can never lock yourself out.</li>
+  <li><strong>Adding <kbd>Ctrl+H</kbd> touches a protected list.</strong> Helm's shipped
+    shortcuts are guarded by an automatic check so they can't drift by accident. Adding one
+    means updating that guard deliberately, as its own reviewed step.</li>
+  <li><strong>Two copies of Helm running at once still don't see each other's changes.</strong>
+    This is an existing limitation of the settings file that now also applies to shortcuts.
+    Neither file can be corrupted; the last one to save wins.</li>
+  <li><strong>This slice is large</strong> — it covers both the shortcuts work and the
+    preferences work. The task groups are ordered so the two halves stay separable if it
+    needs to be broken up partway.</li>
+</ul>
+
+<h2>Out of scope</h2>
+<ul>
+  <li><strong>The settings screen itself</strong> — that's the next slice, and it's what makes
+    the theme picker reachable with a mouse. This slice deliberately doesn't touch the
+    desktop app at all.</li>
+  <li><strong>Line wrapping in the file viewer</strong> — it's a drawing decision, so it
+    belongs with the screen work rather than here.</li>
+  <li><strong>A settings screen for text-mode Helm</strong>, and <strong>anything to do with
+    the button bar</strong> — both belong to V2, and the button bar doesn't exist yet.</li>
+  <li><strong>Creating your own colour themes</strong> — the four that ship stay the four
+    that ship.</li>
+</ul>
+
+<h2>Work overview</h2>
+<table>
+  <tr><th>Group</th><th>What it covers</th></tr>
+  <tr><td>1. Preferences file <span style="color:#888">(5 tasks)</span></td>
+      <td>Room in the settings file for the new preferences, and the command line to set them</td></tr>
+  <tr><td>2. Personal shortcuts <span style="color:#888">(4)</span></td>
+      <td>The overrides file, the stacking order, and the classic-TC preset</td></tr>
+  <tr><td>3. Changing a shortcut <span style="color:#888">(5)</span></td>
+      <td>Rebind, remove, reset — and reporting what a new binding displaced</td></tr>
+  <tr><td>4. Two new commands <span style="color:#888">(4)</span></td>
+      <td>Copy-path and show-hidden, plus wiring <kbd>Ctrl+H</kbd></td></tr>
+  <tr><td>5. Hidden files <span style="color:#888">(4)</span></td>
+      <td>Showing and hiding them without breaking the search-as-you-type filter</td></tr>
+  <tr><td>6. Making preferences count <span style="color:#888">(3)</span></td>
+      <td>Editor choice, viewer start-up mode, and default sorting actually taking effect</td></tr>
+  <tr><td>7. Delete confirmation <span style="color:#888">(3)</span></td>
+      <td>The prompt, the way to say yes, and the way to turn it off</td></tr>
+  <tr><td>8. Command line <span style="color:#888">(3)</span></td>
+      <td>The full <code>keymap</code> command family</td></tr>
+  <tr><td>9. Proving it works <span style="color:#888">(5)</span></td>
+      <td>An end-to-end run through the real program, plus docs and decision records</td></tr>
+</table>
+
+<script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+<script>mermaid.initialize({ startOnLoad: true, theme: "neutral" });</script>

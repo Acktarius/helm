@@ -274,8 +274,25 @@ fn handle_command_core(
         Command::UpdateSettings {
             theme,
             first_run_seen,
+            preset,
+            editor,
+            default_mode,
+            show_hidden,
+            sort_key,
+            sort_direction,
+            confirm_permanent_delete,
         } => {
-            workspace.update_settings(theme, first_run_seen)?;
+            workspace.update_settings(
+                theme,
+                first_run_seen,
+                preset,
+                editor,
+                default_mode,
+                show_hidden,
+                sort_key,
+                sort_direction,
+                confirm_permanent_delete,
+            )?;
             Ok(None)
         }
 
@@ -462,11 +479,33 @@ fn handle_query_core(
 
 /// Map core's [`crate::Settings`] onto the wire's
 /// [`helm_api::SettingsSnapshot`] — the answer to `Query::Settings`.
+///
+/// `panel.sort_key`/`sort_direction` need no conversion: task 1.1's
+/// `crate::PanelSettings` already stores `helm_api::SortKey`/
+/// `SortDirection` directly (see that struct's doc comment), the same wire
+/// types the snapshot side carries.
 fn to_api_settings_snapshot(settings: &crate::Settings) -> helm_api::SettingsSnapshot {
     helm_api::SettingsSnapshot {
         ui: helm_api::UiSettingsSnapshot {
             theme: to_api_theme(settings.ui.theme),
             first_run_seen: settings.ui.first_run_seen,
+        },
+        keymap: helm_api::KeymapSettingsSnapshot {
+            preset: to_api_keymap_preset(settings.keymap.preset),
+        },
+        tools: helm_api::ToolsSettingsSnapshot {
+            editor: settings.tools.editor.clone(),
+        },
+        viewer: helm_api::ViewerSettingsSnapshot {
+            default_mode: to_api_viewer_default_mode(settings.viewer.default_mode),
+        },
+        panel: helm_api::PanelSettingsSnapshot {
+            show_hidden: settings.panel.show_hidden,
+            sort_key: settings.panel.sort_key,
+            sort_direction: settings.panel.sort_direction,
+        },
+        safety: helm_api::SafetySettingsSnapshot {
+            confirm_permanent_delete: settings.safety.confirm_permanent_delete,
         },
     }
 }
@@ -514,6 +553,27 @@ fn to_api_theme(theme: crate::ThemeChoice) -> helm_api::ThemeChoice {
         crate::ThemeChoice::Dark => helm_api::ThemeChoice::Dark,
         crate::ThemeChoice::Light => helm_api::ThemeChoice::Light,
         crate::ThemeChoice::NightHelm => helm_api::ThemeChoice::NightHelm,
+    }
+}
+
+/// Map core's [`crate::KeymapPreset`] onto the wire's
+/// [`helm_api::KeymapPreset`] — see [`to_api_theme`] for why the wire
+/// mirrors the engine's enum instead of sharing it.
+fn to_api_keymap_preset(preset: crate::KeymapPreset) -> helm_api::KeymapPreset {
+    match preset {
+        crate::KeymapPreset::HelmDefault => helm_api::KeymapPreset::HelmDefault,
+        crate::KeymapPreset::VanillaTc => helm_api::KeymapPreset::VanillaTc,
+    }
+}
+
+/// Map core's [`crate::ViewerDefaultMode`] onto the wire's
+/// [`helm_api::ViewerDefaultMode`] — see [`to_api_theme`] for why the wire
+/// mirrors the engine's enum instead of sharing it.
+fn to_api_viewer_default_mode(mode: crate::ViewerDefaultMode) -> helm_api::ViewerDefaultMode {
+    match mode {
+        crate::ViewerDefaultMode::Auto => helm_api::ViewerDefaultMode::Auto,
+        crate::ViewerDefaultMode::Text => helm_api::ViewerDefaultMode::Text,
+        crate::ViewerDefaultMode::Hex => helm_api::ViewerDefaultMode::Hex,
     }
 }
 
@@ -2037,6 +2097,23 @@ mod dispatch_tests {
 
     // --------------------------------------------------------- settings ---
 
+    /// `Command::UpdateSettings` naming only `theme`/`first_run_seen`,
+    /// leaving every task-1.3 field `None` — the shape every pre-1.3
+    /// settings test uses.
+    fn update_settings_command(theme: Option<&str>, first_run_seen: Option<bool>) -> Command {
+        Command::UpdateSettings {
+            theme: theme.map(str::to_owned),
+            first_run_seen,
+            preset: None,
+            editor: None,
+            default_mode: None,
+            show_hidden: None,
+            sort_key: None,
+            sort_direction: None,
+            confirm_permanent_delete: None,
+        }
+    }
+
     fn temp_settings_store(body: &str) -> (tempfile::TempDir, crate::SettingsStore) {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("settings.toml");
@@ -2044,14 +2121,61 @@ mod dispatch_tests {
         (dir, crate::SettingsStore::at(path))
     }
 
+    /// Builds a full [`helm_api::SettingsSnapshot`] with every non-`ui`
+    /// section at its schema default — matching what a `settings.toml`
+    /// fixture carrying only `[ui]` loads as (task 1.1's defaults). Existing
+    /// callers that only vary `theme`/`first_run_seen` keep working
+    /// unchanged; [`full_settings_snapshot`] is for tests that vary the new
+    /// sections too.
     fn settings_snapshot(
         theme: helm_api::ThemeChoice,
         first_run_seen: bool,
+    ) -> helm_api::SettingsSnapshot {
+        full_settings_snapshot(
+            theme,
+            first_run_seen,
+            helm_api::KeymapPreset::HelmDefault,
+            "",
+            helm_api::ViewerDefaultMode::Auto,
+            false,
+            helm_api::SortKey::Name,
+            helm_api::SortDirection::Asc,
+            true,
+        )
+    }
+
+    /// Every settings field, explicit — the fixture task 1.3's new-section
+    /// tests build their expected snapshot from, never from a value quoted
+    /// in a brief.
+    #[allow(clippy::too_many_arguments)]
+    fn full_settings_snapshot(
+        theme: helm_api::ThemeChoice,
+        first_run_seen: bool,
+        preset: helm_api::KeymapPreset,
+        editor: &str,
+        default_mode: helm_api::ViewerDefaultMode,
+        show_hidden: bool,
+        sort_key: helm_api::SortKey,
+        sort_direction: helm_api::SortDirection,
+        confirm_permanent_delete: bool,
     ) -> helm_api::SettingsSnapshot {
         helm_api::SettingsSnapshot {
             ui: helm_api::UiSettingsSnapshot {
                 theme,
                 first_run_seen,
+            },
+            keymap: helm_api::KeymapSettingsSnapshot { preset },
+            tools: helm_api::ToolsSettingsSnapshot {
+                editor: editor.to_owned(),
+            },
+            viewer: helm_api::ViewerSettingsSnapshot { default_mode },
+            panel: helm_api::PanelSettingsSnapshot {
+                show_hidden,
+                sort_key,
+                sort_direction,
+            },
+            safety: helm_api::SafetySettingsSnapshot {
+                confirm_permanent_delete,
             },
         }
     }
@@ -2099,10 +2223,7 @@ mod dispatch_tests {
         handle_command(
             &mut ws,
             &registry,
-            Command::UpdateSettings {
-                theme: None,
-                first_run_seen: Some(true),
-            },
+            update_settings_command(None, Some(true)),
         )
         .expect("partial update must succeed");
         let result = handle_query(Some(&mut ws), &registry, &keymap, Query::Settings)
@@ -2117,10 +2238,7 @@ mod dispatch_tests {
         handle_command(
             &mut ws,
             &registry,
-            Command::UpdateSettings {
-                theme: Some("night-helm".into()),
-                first_run_seen: None,
-            },
+            update_settings_command(Some("night-helm"), None),
         )
         .expect("theme-only update must succeed");
         let result = handle_query(Some(&mut ws), &registry, &keymap, Query::Settings)
@@ -2155,10 +2273,7 @@ mod dispatch_tests {
         let err = handle_command(
             &mut ws,
             &registry,
-            Command::UpdateSettings {
-                theme: Some("neon".into()),
-                first_run_seen: Some(false),
-            },
+            update_settings_command(Some("neon"), Some(false)),
         )
         .expect_err("an unknown theme must be refused");
         assert_eq!(err.kind, ApiErrorKind::SettingsUnknownTheme);
@@ -2175,6 +2290,220 @@ mod dispatch_tests {
             QueryResult::Settings(settings_snapshot(helm_api::ThemeChoice::Dark, true)),
             "a refused update must leave the stored settings — all of them — unchanged"
         );
+    }
+
+    /// Task 1.3: every field task 1.1 added to the settings schema must
+    /// genuinely reach the store through `Command::UpdateSettings` and come
+    /// back through `Query::Settings` — not parse and get dropped. Every
+    /// value differs from its schema default AND from the fixture's
+    /// starting value, so a no-op dispatch (or one that silently keeps the
+    /// old value) fails this test rather than passing by coincidence.
+    #[test]
+    fn update_settings_writes_every_new_field_end_to_end() {
+        let vfs = FakeVfs::builder().dir("/a").build();
+        let mut ws = workspace(vfs, "/a", "/a");
+        let registry = build_registry().expect("registry must build");
+        let keymap = test_keymap();
+        let (_dir, store) = temp_settings_store(
+            "version = 1\n\
+             [ui]\ntheme = \"dark\"\nfirst_run_seen = true\n\
+             [keymap]\npreset = \"helm-default\"\n\
+             [tools]\neditor = \"\"\n\
+             [viewer]\ndefault_mode = \"auto\"\n\
+             [panel]\nshow_hidden = false\nsort_key = \"name\"\nsort_direction = \"asc\"\n\
+             [safety]\nconfirm_permanent_delete = true\n",
+        );
+        let path = store.path().to_owned();
+        ws.set_settings_store(store);
+
+        handle_command(
+            &mut ws,
+            &registry,
+            Command::UpdateSettings {
+                theme: None,
+                first_run_seen: None,
+                preset: Some("vanilla-tc".into()),
+                editor: Some("nvim".into()),
+                default_mode: Some("hex".into()),
+                show_hidden: Some(true),
+                sort_key: Some("size".into()),
+                sort_direction: Some("desc".into()),
+                confirm_permanent_delete: Some(false),
+            },
+        )
+        .expect("update naming every new field must succeed");
+
+        let result = handle_query(Some(&mut ws), &registry, &keymap, Query::Settings)
+            .expect("Settings query must succeed");
+        assert_eq!(
+            result,
+            QueryResult::Settings(full_settings_snapshot(
+                // ui untouched: proves the new fields didn't clobber siblings.
+                helm_api::ThemeChoice::Dark,
+                true,
+                helm_api::KeymapPreset::VanillaTc,
+                "nvim",
+                helm_api::ViewerDefaultMode::Hex,
+                true,
+                helm_api::SortKey::Size,
+                helm_api::SortDirection::Desc,
+                false,
+            )),
+            "every new field must reach the store and read back through Query::Settings"
+        );
+
+        // The domain side effect, not just an Ok return: the file on disk
+        // carries the new values.
+        let on_disk = std::fs::read_to_string(&path).expect("read settings file");
+        for needle in [
+            "preset = \"vanilla-tc\"",
+            "editor = \"nvim\"",
+            "default_mode = \"hex\"",
+            "show_hidden = true",
+            "sort_key = \"size\"",
+            "sort_direction = \"desc\"",
+            "confirm_permanent_delete = false",
+        ] {
+            assert!(
+                on_disk.contains(needle),
+                "expected `{needle}` in saved settings file, got:\n{on_disk}"
+            );
+        }
+    }
+
+    /// The all-or-nothing guard (settings-store spec: "no field of that
+    /// update is written") holds across a MIXED command — one valid field
+    /// (`editor`) and one invalid field (`sort_key`) in the same
+    /// `UpdateSettings`. A validate-as-you-go implementation that saved
+    /// after each field would leave `editor` changed even though the whole
+    /// command was refused; this asserts it does not.
+    #[test]
+    fn update_settings_all_or_nothing_holds_across_a_mixed_valid_and_invalid_new_field() {
+        let vfs = FakeVfs::builder().dir("/a").build();
+        let mut ws = workspace(vfs, "/a", "/a");
+        let registry = build_registry().expect("registry must build");
+        let keymap = test_keymap();
+        let (_dir, store) = temp_settings_store(
+            "version = 1\n[tools]\neditor = \"vim\"\n[panel]\nsort_key = \"name\"\n",
+        );
+        ws.set_settings_store(store);
+
+        let err = handle_command(
+            &mut ws,
+            &registry,
+            Command::UpdateSettings {
+                theme: None,
+                first_run_seen: None,
+                preset: None,
+                editor: Some("nvim".into()),
+                default_mode: None,
+                show_hidden: None,
+                sort_key: Some("not-a-real-key".into()),
+                sort_direction: None,
+                confirm_permanent_delete: None,
+            },
+        )
+        .expect_err("an out-of-set sort_key must refuse the whole update");
+        assert_eq!(err.kind, ApiErrorKind::SettingsInvalidChoice);
+        assert_eq!(err.target.as_deref(), Some("panel.sort_key"));
+
+        let result = handle_query(Some(&mut ws), &registry, &keymap, Query::Settings)
+            .expect("Settings query must succeed");
+        let QueryResult::Settings(snapshot) = result else {
+            panic!("expected a settings snapshot");
+        };
+        assert_eq!(
+            snapshot.tools.editor, "vim",
+            "the VALID sibling field (editor) must be left untouched by a refused update"
+        );
+        assert_eq!(snapshot.panel.sort_key, helm_api::SortKey::Name);
+    }
+
+    /// Every new enumerated field (`preset`, `default_mode`, `sort_key`,
+    /// `sort_direction`) refuses an out-of-set value with
+    /// `ApiErrorKind::SettingsInvalidChoice`, naming the dotted key — the
+    /// same wire-level classification `theme` gets via its own dedicated
+    /// `SettingsUnknownTheme`.
+    #[test]
+    fn update_settings_rejects_out_of_set_values_for_every_new_enumerated_field() {
+        for (command, expected_key) in [
+            (
+                Command::UpdateSettings {
+                    theme: None,
+                    first_run_seen: None,
+                    preset: Some("emacs".into()),
+                    editor: None,
+                    default_mode: None,
+                    show_hidden: None,
+                    sort_key: None,
+                    sort_direction: None,
+                    confirm_permanent_delete: None,
+                },
+                "keymap.preset",
+            ),
+            (
+                Command::UpdateSettings {
+                    theme: None,
+                    first_run_seen: None,
+                    preset: None,
+                    editor: None,
+                    default_mode: Some("image".into()),
+                    show_hidden: None,
+                    sort_key: None,
+                    sort_direction: None,
+                    confirm_permanent_delete: None,
+                },
+                "viewer.default_mode",
+            ),
+            (
+                Command::UpdateSettings {
+                    theme: None,
+                    first_run_seen: None,
+                    preset: None,
+                    editor: None,
+                    default_mode: None,
+                    show_hidden: None,
+                    sort_key: Some("owner".into()),
+                    sort_direction: None,
+                    confirm_permanent_delete: None,
+                },
+                "panel.sort_key",
+            ),
+            (
+                Command::UpdateSettings {
+                    theme: None,
+                    first_run_seen: None,
+                    preset: None,
+                    editor: None,
+                    default_mode: None,
+                    show_hidden: None,
+                    sort_key: None,
+                    sort_direction: Some("sideways".into()),
+                    confirm_permanent_delete: None,
+                },
+                "panel.sort_direction",
+            ),
+        ] {
+            let vfs = FakeVfs::builder().dir("/a").build();
+            let mut ws = workspace(vfs, "/a", "/a");
+            let registry = build_registry().expect("registry must build");
+            let keymap = test_keymap();
+            let (_dir, store) = temp_settings_store("version = 1\n");
+            ws.set_settings_store(store);
+
+            let err = handle_command(&mut ws, &registry, command)
+                .expect_err("an out-of-set enumerated value must be refused");
+            assert_eq!(err.kind, ApiErrorKind::SettingsInvalidChoice);
+            assert_eq!(err.target.as_deref(), Some(expected_key));
+
+            let result = handle_query(Some(&mut ws), &registry, &keymap, Query::Settings)
+                .expect("Settings query must succeed");
+            assert_eq!(
+                result,
+                QueryResult::Settings(settings_snapshot(helm_api::ThemeChoice::System, false)),
+                "a refused update must leave every default-loaded field unchanged"
+            );
+        }
     }
 
     /// With no settings store configured on the workspace, both the query
@@ -2194,10 +2523,7 @@ mod dispatch_tests {
         let err = handle_command(
             &mut ws,
             &registry,
-            Command::UpdateSettings {
-                theme: None,
-                first_run_seen: Some(true),
-            },
+            update_settings_command(None, Some(true)),
         )
         .expect_err("UpdateSettings with no store must error");
         assert_eq!(err.kind, ApiErrorKind::SettingsIo);

@@ -594,14 +594,30 @@ impl Workspace {
     /// shared so `ui.theme_cycle` writes through the SAME path rather than
     /// duplicating it: the store refusal ([`CoreError::SettingsIo`] when none
     /// is configured, via [`crate::dispatch::settings_store`]), the load,
-    /// theme validation, and the atomic save are all this one function. The
-    /// update is all-or-nothing — every named field is validated before
-    /// anything is saved, so a refused update leaves the stored settings
-    /// untouched.
+    /// per-field validation, and the atomic save are all this one function.
+    /// The update is all-or-nothing — every named field is parsed/validated
+    /// into the local `settings` copy, and any failure returns before the
+    /// single [`crate::SettingsStore::save`] call at the end, so a refused
+    /// update leaves the stored settings — every section — untouched.
+    ///
+    /// Task 1.3 threads the fields task 1.1 added to the schema: `preset`,
+    /// `default_mode`, `sort_key`, `sort_direction` are validated the same
+    /// way `theme` is (parse a `String`, refuse an out-of-set value with
+    /// [`crate::SettingsError::InvalidChoice`] → [`CoreError::SettingsInvalidChoice`]);
+    /// `editor`, `show_hidden`, `confirm_permanent_delete` have no invalid
+    /// values to refuse.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn update_settings(
         &self,
         theme: Option<String>,
         first_run_seen: Option<bool>,
+        preset: Option<String>,
+        editor: Option<String>,
+        default_mode: Option<String>,
+        show_hidden: Option<bool>,
+        sort_key: Option<String>,
+        sort_direction: Option<String>,
+        confirm_permanent_delete: Option<bool>,
     ) -> Result<()> {
         let store = crate::dispatch::settings_store(self)?;
         let mut settings = store.load().map_err(CoreError::from)?;
@@ -610,6 +626,31 @@ impl Workspace {
         }
         if let Some(first_run_seen) = first_run_seen {
             settings.ui.first_run_seen = first_run_seen;
+        }
+        if let Some(preset) = preset {
+            settings.keymap.preset =
+                crate::KeymapPreset::parse(&preset).map_err(CoreError::from)?;
+        }
+        if let Some(editor) = editor {
+            settings.tools.editor = editor;
+        }
+        if let Some(default_mode) = default_mode {
+            settings.viewer.default_mode =
+                crate::ViewerDefaultMode::parse(&default_mode).map_err(CoreError::from)?;
+        }
+        if let Some(show_hidden) = show_hidden {
+            settings.panel.show_hidden = show_hidden;
+        }
+        if let Some(sort_key) = sort_key {
+            settings.panel.sort_key =
+                crate::settings::parse_sort_key(&sort_key).map_err(CoreError::from)?;
+        }
+        if let Some(sort_direction) = sort_direction {
+            settings.panel.sort_direction =
+                crate::settings::parse_sort_direction(&sort_direction).map_err(CoreError::from)?;
+        }
+        if let Some(confirm_permanent_delete) = confirm_permanent_delete {
+            settings.safety.confirm_permanent_delete = confirm_permanent_delete;
         }
         store.save(&settings).map_err(CoreError::from)
     }
@@ -625,7 +666,17 @@ impl Workspace {
             .map_err(CoreError::from)?
             .ui
             .theme;
-        self.update_settings(Some(current.next().as_str().to_owned()), None)
+        self.update_settings(
+            Some(current.next().as_str().to_owned()),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
     }
 }
 

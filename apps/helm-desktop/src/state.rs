@@ -12,10 +12,14 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use helm_core::{build_registry, default_keymap, EventSubscription, Keymap, Registry, Workspace};
+use helm_core::{
+    build_registry, default_keymap_with_user_overrides, EventSubscription, Keymap, KeymapSources,
+    Registry, Workspace,
+};
 use helm_vfs::{MountTable, VPath};
 
 use crate::error::ShellError;
+use crate::keymap_file::resolve_keymap_store;
 use crate::queue_dir::prepare_queue_dir;
 use crate::session_file::resolve_session_store;
 use crate::settings_file::resolve_settings_store;
@@ -51,6 +55,15 @@ pub struct ShellState {
     /// Soft-fail reason from loading an existing session.toml at open
     /// (corrupt TOML / unsupported version). Missing file is not an error.
     session_load_error: Option<String>,
+    /// Actionable reason a configured keymap layer could not be loaded.
+    ///
+    /// Non-fatal, exactly like the queue, the settings store and the session
+    /// store above: the window opens on the shipped default key bindings and
+    /// this says which file to fix. Making it fatal instead is what the
+    /// group-2 review rejected — the error propagated out of [`Self::open`]
+    /// before `tauri::Builder` was ever constructed, so a typo in one of
+    /// `settings.toml`'s enumerated fields meant no window at all.
+    keymap_error: Option<String>,
 }
 
 struct Inner {
@@ -83,6 +96,14 @@ impl ShellState {
     /// ([`Self::session_load_error`]). Shutdown flush is
     /// [`Drop`](ShellState#impl-Drop) → [`Workspace::flush_session`] when a
     /// store is attached (errors are logged, not swallowed silently).
+    ///
+    /// Finally composes the keymap from **the stores this function already
+    /// resolved** (`HELM_SETTINGS_FILE` / `HELM_KEYMAP_FILE`, else the
+    /// platform data dir), not from the platform default path — otherwise a
+    /// run that overrides those paths, which is every e2e run, would key off
+    /// the real machine's config. A config file that cannot be read is the
+    /// fourth non-fatal failure here: the window opens on the shipped
+    /// default bindings and [`Self::keymap_error`] says which file to fix.
     pub fn open(root: &Path) -> Result<Self, ShellError> {
         let canonical = std::fs::canonicalize(root)
             .map_err(|err| ShellError::Startup(format!("{}: {err}", root.display())))?;
@@ -126,7 +147,12 @@ impl ShellState {
             Err(reason) => (None, Some(reason)),
         };
 
-        let settings_error = match resolve_settings_store() {
+        // Resolved once and kept: the workspace needs the store for
+        // `Query::Settings`/`Command::UpdateSettings`, and the keymap
+        // composition below needs the SAME one.
+        let resolved_settings = resolve_settings_store();
+        let settings_store = resolved_settings.as_ref().ok().cloned();
+        let settings_error = match resolved_settings {
             Ok(store) => {
                 workspace.set_settings_store(store);
                 None
@@ -134,17 +160,49 @@ impl ShellState {
             Err(reason) => Some(reason),
         };
 
+        // Compose from the stores THIS shell resolved — `HELM_SETTINGS_FILE`
+        // / `HELM_KEYMAP_FILE` when set — not from the platform default
+        // path. The e2e harness always overrides both, so composing from the
+        // platform default made every desktop launch read the real machine's
+        // config (group-2 review, REJECT-1).
+        let keymap_store = resolve_keymap_store();
+        let composed = default_keymap_with_user_overrides(KeymapSources {
+            settings: settings_store.as_ref(),
+            user: keymap_store.as_ref().ok(),
+        })
+        .map_err(|err| ShellError::Startup(err.to_string()))?;
+
+        let mut keymap_reasons: Vec<String> = composed
+            .errors
+            .iter()
+            .map(std::string::ToString::to_string)
+            .collect();
+        if let Err(reason) = &keymap_store {
+            keymap_reasons.push(format!("keymap.toml: {reason}"));
+        }
+        let keymap_error = if keymap_reasons.is_empty() {
+            None
+        } else {
+            let joined = keymap_reasons.join("; ");
+            // Surfaced, not swallowed: an accessor the frontend can read AND
+            // a line on stderr, the same way the session flush failure below
+            // is reported.
+            eprintln!("helm-desktop: keymap: {joined}");
+            Some(joined)
+        };
+
         Ok(Self {
             inner: Mutex::new(Inner {
                 workspace,
                 registry: build_registry().map_err(|err| ShellError::Startup(err.to_string()))?,
-                keymap: default_keymap().map_err(|err| ShellError::Startup(err.to_string()))?,
+                keymap: composed.keymap,
             }),
             queue_dir,
             queue_error,
             settings_error,
             session_error,
             session_load_error,
+            keymap_error,
         })
     }
 
@@ -156,6 +214,13 @@ impl ShellState {
     /// Actionable queue-location failure from open, if any.
     pub fn queue_error(&self) -> Option<&str> {
         self.queue_error.as_deref()
+    }
+
+    /// Actionable reason a configured keymap layer was skipped at open, if
+    /// any — the app is running on the shipped default bindings and this
+    /// names the file to fix.
+    pub fn keymap_error(&self) -> Option<&str> {
+        self.keymap_error.as_deref()
     }
 
     /// Actionable settings-resolution failure from open, if any.
@@ -395,6 +460,13 @@ mod tests {
             helm_api::Command::UpdateSettings {
                 theme: Some("dark".to_owned()),
                 first_run_seen: None,
+                preset: None,
+                editor: None,
+                default_mode: None,
+                show_hidden: None,
+                sort_key: None,
+                sort_direction: None,
+                confirm_permanent_delete: None,
             },
         )
         .expect("settings update must succeed");
@@ -418,6 +490,185 @@ mod tests {
             Some(value) => std::env::set_var(SETTINGS_FILE_ENV, value),
             None => std::env::remove_var(SETTINGS_FILE_ENV),
         }
+    }
+
+    /// Open a shell with every store path pinned inside `dir`, so the test
+    /// never reads the developer's or CI machine's real config. Returns the
+    /// two config paths so the caller can seed them first.
+    fn isolated_shell(
+        dir: &Path,
+        settings_body: Option<&str>,
+        keymap_body: Option<&str>,
+    ) -> Result<ShellState, ShellError> {
+        use crate::keymap_file::KEYMAP_FILE_ENV;
+        use crate::session_file::SESSION_FILE_ENV;
+        use crate::settings_file::SETTINGS_FILE_ENV;
+
+        let settings_file = dir.join("settings.toml");
+        let keymap_file = dir.join("keymap.toml");
+        if let Some(body) = settings_body {
+            std::fs::write(&settings_file, body).expect("seed settings.toml");
+        }
+        if let Some(body) = keymap_body {
+            std::fs::write(&keymap_file, body).expect("seed keymap.toml");
+        }
+        std::env::set_var(SETTINGS_FILE_ENV, &settings_file);
+        std::env::set_var(KEYMAP_FILE_ENV, &keymap_file);
+        std::env::set_var(SESSION_FILE_ENV, dir.join("session.toml"));
+
+        let root = dir.join("root");
+        std::fs::create_dir_all(&root).expect("root");
+        std::fs::write(root.join("a.txt"), b"a").expect("seed");
+        ShellState::open(&root)
+    }
+
+    fn resolve_chord(state: &ShellState, chord: &str) -> helm_api::ChordResolution {
+        let result = crate::bridge::ask(
+            state,
+            Query::ResolveChord {
+                sequence: vec![chord.to_owned()],
+            },
+        )
+        .expect("chord resolution never fails");
+        match result {
+            QueryResult::ChordResolution(resolution) => resolution,
+            other => panic!("expected a chord resolution, got {other:?}"),
+        }
+    }
+
+    fn shipped_default_resolution(chord: &str) -> helm_api::ChordResolution {
+        let keymap = helm_core::default_keymap().expect("shipped default must load");
+        let mut resolver = keymap.resolver();
+        let mut last = helm_core::Resolution::Unbound;
+        for part in chord.split(", ") {
+            last = resolver.feed(part.parse().expect("chord parses"));
+        }
+        match last {
+            helm_core::Resolution::Command { id, args } => {
+                helm_api::ChordResolution::Command { id, args }
+            }
+            helm_core::Resolution::Pending => helm_api::ChordResolution::Pending,
+            helm_core::Resolution::Unbound => helm_api::ChordResolution::Unbound,
+        }
+    }
+
+    /// REJECT-1, at the desktop's own production entry point: the shell must
+    /// compose its keymap from the settings store it resolved via
+    /// `HELM_SETTINGS_FILE`, not from the platform default path. The e2e
+    /// harness always sets that variable, so before this every desktop e2e
+    /// run keyed off the real machine's `~/.local/share/helm/settings.toml`.
+    #[test]
+    fn shell_composes_its_keymap_from_the_env_resolved_settings_file() {
+        use crate::settings_file::ENV_LOCK;
+
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let dir = tempfile::tempdir().expect("tempdir");
+        let state = isolated_shell(
+            dir.path(),
+            Some("version = 1\n\n[keymap]\npreset = \"vanilla-tc\"\n"),
+            None,
+        )
+        .expect("shell must open");
+
+        assert!(
+            state.keymap_error().is_none(),
+            "a valid settings.toml must not report a keymap failure, got {:?}",
+            state.keymap_error()
+        );
+
+        // Derived from shipped data, not quoted: `vanilla-tc` exists to
+        // restore Ctrl+F to its Total Commander meaning, so the preset must
+        // move that chord away from what the shipped default map binds it to.
+        let shipped = shipped_default_resolution("Ctrl+F");
+        let actual = resolve_chord(&state, "Ctrl+F");
+        assert_ne!(
+            actual, shipped,
+            "the preset persisted in the HELM_SETTINGS_FILE fixture must change what the shell \
+             resolves Ctrl+F to; reading the platform default path instead is REJECT-1"
+        );
+
+        // And it must be exactly what core composes from that same store.
+        let expected = helm_core::default_keymap_with_user_overrides(KeymapSources {
+            settings: Some(&helm_core::SettingsStore::at(
+                dir.path().join("settings.toml"),
+            )),
+            user: Some(&helm_core::UserKeymapStore::at(
+                dir.path().join("keymap.toml"),
+            )),
+        })
+        .expect("core composes")
+        .keymap;
+        let mut resolver = expected.resolver();
+        let expected = match resolver.feed("Ctrl+F".parse().expect("chord parses")) {
+            helm_core::Resolution::Command { id, args } => {
+                helm_api::ChordResolution::Command { id, args }
+            }
+            helm_core::Resolution::Pending => helm_api::ChordResolution::Pending,
+            helm_core::Resolution::Unbound => helm_api::ChordResolution::Unbound,
+        };
+        assert_eq!(actual, expected);
+    }
+
+    /// REJECT-2: the review's own example — a user hand-edits
+    /// `panel.sort_key` to a value that is not in the set. Before this fix
+    /// that error propagated out of `ShellState::open` before
+    /// `tauri::Builder` existed: no window, no banner, no recovery. The
+    /// shell must open on the shipped default keys and say which file to fix.
+    #[test]
+    fn a_settings_file_a_user_broke_by_hand_still_opens_the_shell_on_default_keys() {
+        use crate::settings_file::ENV_LOCK;
+
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let dir = tempfile::tempdir().expect("tempdir");
+        let state = isolated_shell(
+            dir.path(),
+            Some("version = 1\n\n[panel]\nsort_key = \"owner\"\n"),
+            None,
+        )
+        .expect("a bad settings.toml must not stop the shell from opening");
+
+        let reason = state
+            .keymap_error()
+            .expect("the failure must be surfaced, not swallowed");
+        assert!(
+            reason.contains("settings.toml"),
+            "the reason must name the file to fix, got: {reason}"
+        );
+        assert_eq!(
+            resolve_chord(&state, "Ctrl+F"),
+            shipped_default_resolution("Ctrl+F"),
+            "the shell must fall back to working shipped default keys"
+        );
+    }
+
+    /// REJECT-2 for `keymap.toml`: the keymap-customization spec wants a
+    /// malformed override file to fail LOUDLY — an actionable reason that
+    /// names the offending chord — but loud must not mean unusable.
+    #[test]
+    fn a_malformed_keymap_file_still_opens_the_shell_and_names_the_bad_chord() {
+        use crate::settings_file::ENV_LOCK;
+
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let dir = tempfile::tempdir().expect("tempdir");
+        let state = isolated_shell(
+            dir.path(),
+            None,
+            Some("[[binding]]\nchord = \"Ctrl+Bogus\"\ncommand = \"nav.parent\"\n"),
+        )
+        .expect("a malformed keymap.toml must not stop the shell from opening");
+
+        let reason = state
+            .keymap_error()
+            .expect("the failure must be surfaced, not swallowed");
+        assert!(
+            reason.contains("Ctrl+Bogus") && reason.contains("keymap.toml"),
+            "the reason must name the offending chord and the file, got: {reason}"
+        );
+        assert_eq!(
+            resolve_chord(&state, "Ctrl+F"),
+            shipped_default_resolution("Ctrl+F"),
+            "the shell must fall back to working shipped default keys"
+        );
     }
 
     /// phase-2b-ii-session-restore task 4.1: `HELM_SESSION_FILE` attaches that

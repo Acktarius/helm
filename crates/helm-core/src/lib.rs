@@ -35,8 +35,11 @@ pub use dispatch::{handle_command, handle_query, to_api_event};
 pub use error::{CoreError, Result};
 pub use find::{FindHit, FindOptions, FindQuery, FindSession};
 pub use keymap::{
-    default_keymap, default_keymap_with_terminal, load_keymap, terminal_keymap, Binding, Chord,
-    Key, Keymap, Modifiers, Resolution, Resolver,
+    compose as compose_keymap, default_keymap, default_keymap_with_terminal,
+    default_keymap_with_terminal_and_user_overrides, default_keymap_with_user_overrides,
+    load_keymap, terminal_keymap, user_keymap_default_path, Binding, Chord, ComposedKeymap, Key,
+    Keymap, KeymapConfigError, KeymapSources, Modifiers, Resolution, Resolver, UserKeymapStore,
+    UserOverrides,
 };
 pub use listing::{list_window, EntryFlags, EntryId, ListingTable, RowRef, SortDirection, SortKey};
 pub use listing_deadline::{EnumerationPhase, ListingDeadlinePolicy};
@@ -53,8 +56,9 @@ pub use session_store::{
     TabSession, DEFAULT_TAB_PATH, SCHEMA_VERSION as SESSION_SCHEMA_VERSION,
 };
 pub use settings::{
-    default_path as settings_default_path, Settings, SettingsError, SettingsStore, ThemeChoice,
-    UiSettings, SCHEMA_VERSION,
+    default_path as settings_default_path, KeymapPreset, KeymapSettings, PanelSettings,
+    SafetySettings, Settings, SettingsError, SettingsStore, ThemeChoice, ToolsSettings, UiSettings,
+    ViewerDefaultMode, ViewerSettings, SCHEMA_VERSION,
 };
 pub use viewer::{
     DetectedEncoding, HexRow, HexWindow, ImageFormat, ImageInfo, ResolvedMode, SyntaxKind,

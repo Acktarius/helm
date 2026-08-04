@@ -268,6 +268,21 @@ pub enum CoreError {
         "invalid theme `{0}` for key `ui.theme` (expected system | dark | light | night-helm)"
     )]
     SettingsUnknownTheme(String),
+    /// `Command::UpdateSettings` (or the settings file) named a value
+    /// outside an enumerated field's accepted set — `keymap.preset`,
+    /// `viewer.default_mode`, `panel.sort_key`, `panel.sort_direction`
+    /// (every enumerated field other than `ui.theme`, which keeps its own
+    /// dedicated [`Self::SettingsUnknownTheme`] — that variant predates
+    /// this one). The refused update leaves the stored settings unchanged.
+    #[error("invalid value `{value}` for key `{key}` (expected {expected})")]
+    SettingsInvalidChoice {
+        /// The dotted TOML key that failed (e.g. `"panel.sort_key"`).
+        key: String,
+        /// The unrecognized value that was rejected.
+        value: String,
+        /// Human-readable description of the accepted set.
+        expected: String,
+    },
     /// Reading or writing the settings file (or resolving its default path)
     /// failed — or no settings store is configured on the workspace.
     #[error("settings store I/O error: {0}")]
@@ -293,6 +308,14 @@ pub enum CoreError {
     /// failed — or no session store is configured on the workspace.
     #[error("session store I/O error: {0}")]
     SessionIo(String),
+    /// Reading or writing the user keymap overrides file (`keymap.toml`,
+    /// task 2.1/2.4) — or resolving its default path — failed for an I/O
+    /// reason other than "file missing" on load. Malformed *contents* (an
+    /// unparseable chord, an unregistered command id) surface as
+    /// [`CoreError::KeymapChord`]/[`CoreError::KeymapUnknownCommand`]
+    /// instead, from the same loader every other keymap document uses.
+    #[error("user keymap store I/O error: {0}")]
+    KeymapIo(String),
 }
 
 /// Result alias for core fallible paths.
@@ -342,6 +365,25 @@ impl From<crate::SettingsError> for CoreError {
                 CoreError::SettingsUnsupportedVersion { found, supported }
             }
             crate::SettingsError::UnknownTheme { theme } => CoreError::SettingsUnknownTheme(theme),
+            // Phase-7 task 1.1 added `SettingsError::InvalidChoice` for the
+            // new enumerated fields (`keymap.preset`, `viewer.default_mode`,
+            // `panel.sort_key`/`sort_direction`) and mapped it onto the
+            // `SettingsSyntax` bucket as a deliberate placeholder, leaving
+            // the wire-level classification to this unit (task 1.3). An
+            // out-of-set value is not a syntax error, and `UnknownTheme`
+            // already has its own dedicated kind — `InvalidChoice` gets the
+            // same treatment via `CoreError::SettingsInvalidChoice` /
+            // `ApiErrorKind::SettingsInvalidChoice` rather than staying
+            // bucketed with malformed TOML.
+            crate::SettingsError::InvalidChoice {
+                key,
+                value,
+                expected,
+            } => CoreError::SettingsInvalidChoice {
+                key,
+                value,
+                expected,
+            },
             crate::SettingsError::Io { path, reason } => {
                 CoreError::SettingsIo(format!("`{path}`: {reason}"))
             }
@@ -572,6 +614,11 @@ fn classify(err: &CoreError) -> (helm_api::ApiErrorKind, Option<String>, Option<
             Some(theme.clone()),
             Some("use one of: system, dark, light, night-helm"),
         ),
+        CoreError::SettingsInvalidChoice { key, .. } => (
+            Kind::SettingsInvalidChoice,
+            Some(key.clone()),
+            Some("check the field's accepted values and retry"),
+        ),
         CoreError::SettingsIo(_) => (
             Kind::SettingsIo,
             None,
@@ -596,6 +643,11 @@ fn classify(err: &CoreError) -> (helm_api::ApiErrorKind, Option<String>, Option<
             Kind::SessionIo,
             None,
             Some("check the session file path and permissions, or attach a session store"),
+        ),
+        CoreError::KeymapIo(_) => (
+            Kind::KeymapIo,
+            None,
+            Some("check the keymap.toml path and permissions"),
         ),
     }
 }
@@ -651,6 +703,36 @@ mod tests {
         let api_err: helm_api::ApiError = CoreError::UnknownTab(7).into();
         assert_eq!(api_err.kind, helm_api::ApiErrorKind::UnknownTab);
         assert_eq!(api_err.target.as_deref(), Some("7"));
+    }
+
+    /// Task 1.3's error-mapping decision: an out-of-set enumerated settings
+    /// value (`SettingsError::InvalidChoice`, added by task 1.1) gets its
+    /// OWN `ApiErrorKind::SettingsInvalidChoice` rather than being bucketed
+    /// under `SettingsSyntax` (the task-1.1 placeholder) or collapsed onto
+    /// `SettingsUnknownTheme`. `target` and `reason` must both name the
+    /// offending key, per the settings-store spec's "an out-of-set value
+    /// earns a typed refusal ... naming the offending key" scenario.
+    #[test]
+    fn settings_invalid_choice_converts_to_its_own_api_error_kind_naming_the_key() {
+        let err = CoreError::from(crate::SettingsError::InvalidChoice {
+            key: "panel.sort_key".into(),
+            value: "owner".into(),
+            expected: "name | ext | size | mtime".into(),
+        });
+        let api_err: helm_api::ApiError = err.into();
+        assert_eq!(api_err.kind, helm_api::ApiErrorKind::SettingsInvalidChoice);
+        assert_ne!(
+            api_err.kind,
+            helm_api::ApiErrorKind::SettingsSyntax,
+            "an out-of-set value is not a syntax error"
+        );
+        assert_eq!(api_err.target.as_deref(), Some("panel.sort_key"));
+        assert!(
+            api_err.reason.contains("panel.sort_key") && api_err.reason.contains("owner"),
+            "reason must name both the offending key and value, got: {}",
+            api_err.reason
+        );
+        assert!(api_err.action.is_some());
     }
 
     /// phase-7-ux-polish review follow-up: the rendered message must state
@@ -727,6 +809,11 @@ mod tests {
                 supported: 1,
             },
             CoreError::SettingsUnknownTheme("neon".into()),
+            CoreError::SettingsInvalidChoice {
+                key: "panel.sort_key".into(),
+                value: "owner".into(),
+                expected: "name | ext | size | mtime".into(),
+            },
             CoreError::SettingsIo("denied".into()),
             CoreError::SessionSyntax("bad".into()),
             CoreError::SessionUnsupportedVersion {
@@ -735,6 +822,7 @@ mod tests {
             },
             CoreError::SessionUnknownActiveSide("middle".into()),
             CoreError::SessionIo("no session store configured".into()),
+            CoreError::KeymapIo("denied".into()),
         ];
 
         let kinds: Vec<helm_api::ApiErrorKind> = samples

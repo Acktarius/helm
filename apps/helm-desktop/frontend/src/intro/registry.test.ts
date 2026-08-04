@@ -23,7 +23,14 @@ function cmd(
 }
 
 function settings(first_run_seen: boolean): SettingsSnapshot {
-  return { ui: { first_run_seen, theme: "dark" } };
+  return {
+    ui: { first_run_seen, theme: "dark" },
+    keymap: { preset: "helm-default" },
+    tools: { editor: "" },
+    viewer: { default_mode: "auto" },
+    panel: { show_hidden: false, sort_key: "Name", sort_direction: "Asc" },
+    safety: { confirm_permanent_delete: true },
+  };
 }
 
 describe("shouldShowIntro", () => {

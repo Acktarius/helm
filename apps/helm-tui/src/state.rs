@@ -4,7 +4,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use helm_core::{
-    build_registry, default_keymap_with_terminal, EventSubscription, Keymap, Registry, Workspace,
+    build_registry, default_keymap_with_terminal_and_user_overrides, EventSubscription, Keymap,
+    KeymapSources, Registry, Workspace,
 };
 use helm_vfs::{MountTable, VPath};
 
@@ -16,6 +17,14 @@ pub struct ShellState {
     inner: Mutex<Inner>,
     queue_dir: Option<PathBuf>,
     queue_error: Option<String>,
+    /// Actionable reason a configured keymap layer could not be loaded.
+    ///
+    /// Non-fatal, same as the queue: the TUI still starts, on the shipped
+    /// default bindings. Making it fatal instead — which is what
+    /// propagating the composition error did — meant a typo in one of
+    /// `settings.toml`'s enumerated fields stopped the TUI from starting at
+    /// all, with no way to fix it from inside the app.
+    keymap_error: Option<String>,
 }
 
 struct Inner {
@@ -45,15 +54,36 @@ impl ShellState {
             Err(reason) => (None, Some(reason)),
         };
 
+        // `KeymapSources::default()` — the platform default `settings.toml`
+        // and `keymap.toml` — because unlike `helm-desktop` this shell has
+        // no config-path policy of its own to inject. That is a deliberate
+        // `None` at the call site rather than a hidden default inside the
+        // composition: if the TUI ever grows one, this is the line that
+        // changes.
+        let composed = default_keymap_with_terminal_and_user_overrides(KeymapSources::default())
+            .map_err(|err| ShellError::Startup(err.to_string()))?;
+        let keymap_error = if composed.errors.is_empty() {
+            None
+        } else {
+            let joined = composed
+                .errors
+                .iter()
+                .map(std::string::ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("; ");
+            eprintln!("helm-tui: keymap: {joined}");
+            Some(joined)
+        };
+
         Ok(Self {
             inner: Mutex::new(Inner {
                 workspace,
                 registry: build_registry().map_err(|err| ShellError::Startup(err.to_string()))?,
-                keymap: default_keymap_with_terminal()
-                    .map_err(|err| ShellError::Startup(err.to_string()))?,
+                keymap: composed.keymap,
             }),
             queue_dir,
             queue_error,
+            keymap_error,
         })
     }
 
@@ -63,6 +93,13 @@ impl ShellState {
 
     pub fn queue_error(&self) -> Option<&str> {
         self.queue_error.as_deref()
+    }
+
+    /// Actionable reason a configured keymap layer was skipped at open, if
+    /// any — the shipped default bindings are in force and this names the
+    /// file to fix.
+    pub fn keymap_error(&self) -> Option<&str> {
+        self.keymap_error.as_deref()
     }
 
     pub fn writes_available(&self) -> bool {

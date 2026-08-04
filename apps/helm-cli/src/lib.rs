@@ -69,10 +69,10 @@ use helm_core::list_window;
 #[cfg(feature = "dev-fixtures")]
 use helm_core::ListingSession;
 use helm_core::{
-    build_registry, candidate_from_service, default_keymap, handle_command, handle_query,
-    locations_from_snapshot, to_api_event, AutoReconnectOptions, ConnectionKind, ConnectionStore,
-    DiscoveredKind, HexWindow, ImageFormat, ImageInfo, Keymap, LocationKind, Registry,
-    ResolvedMode, SavedConnection, TextWindow, Workspace,
+    build_registry, candidate_from_service, default_keymap_with_user_overrides, handle_command,
+    handle_query, locations_from_snapshot, to_api_event, AutoReconnectOptions, ConnectionKind,
+    ConnectionStore, DiscoveredKind, HexWindow, ImageFormat, ImageInfo, Keymap, LocationKind,
+    Registry, ResolvedMode, SavedConnection, TextWindow, Workspace,
 };
 use helm_platform::credentials::{
     sftp_account, CredentialStore, FakeCredentialStore, SFTP_SERVICE,
@@ -1001,12 +1001,26 @@ pub enum QueueAction {
 /// `helm-cli keymap` subcommands.
 #[derive(Debug, Subcommand)]
 pub enum KeymapAction {
-    /// Resolve one chord against the shipped default keymap and print the
-    /// resolved command id — `"no binding"` (exit 0, not an error) if the
+    /// Resolve one chord against the full composed keymap — shipped default,
+    /// then the selected preset, then `keymap.toml` overrides — and print the
+    /// resolved command id. `"no binding"` (exit 0, not an error) if the
     /// chord isn't bound to anything.
     Resolve {
         /// A chord string in [`Chord`]'s grammar, e.g. `"Ctrl+PgUp"`.
         chord: String,
+        /// Settings TOML path — where `[keymap] preset` is read from.
+        /// Omitted → platform `data_dir()/settings.toml`.
+        ///
+        /// Resolution composes the same layer stack the desktop and TUI do,
+        /// so the selected preset changes the answer. Without this flag a
+        /// preset written with `settings set --settings-store PATH` could
+        /// not be checked against the file it was written to.
+        #[arg(long, value_name = "PATH")]
+        settings_store: Option<PathBuf>,
+        /// User keymap override TOML path. Omitted → platform
+        /// `data_dir()/keymap.toml` (missing file → no overrides).
+        #[arg(long, value_name = "PATH")]
+        keymap_store: Option<PathBuf>,
     },
 }
 
@@ -1030,11 +1044,20 @@ pub enum CommandsAction {
 pub enum SettingsAction {
     /// Set one settings field.
     Set {
-        /// Field name: exactly `ui.theme` or `ui.first_run_seen`.
+        /// Field name — one of `ui.theme`, `ui.first_run_seen`,
+        /// `keymap.preset`, `tools.editor`, `viewer.default_mode`,
+        /// `panel.show_hidden`, `panel.sort_key`, `panel.sort_direction`,
+        /// `safety.confirm_permanent_delete`.
         field: String,
-        /// New value: `system | dark | light | night-helm` for `ui.theme`
-        /// (validated by core's typed refusal), exactly `true`/`false` for
-        /// `ui.first_run_seen`.
+        /// New value: for the enumerated fields (`ui.theme`,
+        /// `keymap.preset`, `viewer.default_mode`, `panel.sort_key`,
+        /// `panel.sort_direction`) this is passed through unvalidated and
+        /// checked by core's typed refusal (`system | dark | light |
+        /// night-helm`, `helm-default | vanilla-tc`, `auto | text | hex`,
+        /// `name | ext | size | mtime`, `asc | desc` respectively);
+        /// `tools.editor` is freeform; the booleans (`ui.first_run_seen`,
+        /// `panel.show_hidden`, `safety.confirm_permanent_delete`) are
+        /// exactly `true`/`false`.
         value: String,
     },
 }
@@ -1237,9 +1260,14 @@ pub fn run_main() -> Result<(), CliError> {
         Commands::Settings { store, action } => run_settings(store, action),
         Commands::SftpFixture => run_sftp_fixture(),
         Commands::Keymap {
-            action: KeymapAction::Resolve { chord },
+            action:
+                KeymapAction::Resolve {
+                    chord,
+                    settings_store,
+                    keymap_store,
+                },
         } => {
-            let out = run_keymap_resolve(&chord)?;
+            let out = run_keymap_resolve(&chord, settings_store, keymap_store)?;
             print!("{out}");
             Ok(())
         }
@@ -1660,29 +1688,55 @@ struct DispatchContext {
 }
 
 impl DispatchContext {
-    /// A fresh registry ([`build_registry`]) and the shipped default keymap
-    /// ([`default_keymap`]) — cheap, in-memory, no I/O beyond parsing the
-    /// embedded default-keymap TOML.
+    /// A fresh registry ([`build_registry`]) and a keymap composed from the
+    /// PLATFORM DEFAULT `settings.toml`/`keymap.toml`.
+    ///
+    /// For the subcommands that carry no store flags. Anything that has
+    /// resolved a store — from `--settings-store`, `--keymap-store` — must
+    /// use [`Self::with_stores`] and pass it: composing from the platform
+    /// default while the rest of the command reads an overridden file is
+    /// what made a persisted `keymap.preset` silently not apply.
     fn new() -> Result<Self, CliError> {
+        Self::with_stores(None, None)
+    }
+
+    /// A fresh registry plus a keymap composed from the stores the CALLER
+    /// resolved.
+    ///
+    /// A `settings.toml` or `keymap.toml` that cannot be read is reported on
+    /// stderr and the layer is skipped — it does not fail the subcommand.
+    /// Every subcommand reaches the workspace through this constructor, so
+    /// failing here would mean a broken config file takes down the whole
+    /// CLI, including the future `keymap reset` that exists to repair it.
+    fn with_stores(
+        settings: Option<&helm_core::SettingsStore>,
+        user: Option<&helm_core::UserKeymapStore>,
+    ) -> Result<Self, CliError> {
+        let composed =
+            default_keymap_with_user_overrides(helm_core::KeymapSources { settings, user })?;
+        for reason in &composed.errors {
+            eprintln!("helm-cli: keymap: {reason}");
+        }
         Ok(Self {
             registry: build_registry()?,
-            keymap: default_keymap()?,
+            keymap: composed.keymap,
         })
     }
 }
 
 fn open_workspace_pair(os_path: &Path) -> Result<(Workspace, DispatchContext), CliError> {
-    open_workspace_pair_with_drives(os_path, DriveCache::native())
+    open_workspace_pair_with_drives(os_path, DriveCache::native(), None)
 }
 
 fn open_workspace_pair_with_drives(
     os_path: &Path,
     drives: DriveCache,
+    settings: Option<&helm_core::SettingsStore>,
 ) -> Result<(Workspace, DispatchContext), CliError> {
     let vpath = canonicalize_to_vpath(os_path)?;
     let mounts = MountTable::platform_local();
     let ws = Workspace::new_with_drives(mounts, vpath.clone(), vpath, drives)?;
-    let ctx = DispatchContext::new()?;
+    let ctx = DispatchContext::with_stores(settings, None)?;
     Ok((ws, ctx))
 }
 
@@ -1695,9 +1749,10 @@ fn open_workspace_from_session(
     os_path: &Path,
     drives: DriveCache,
     store: helm_core::SessionStore,
+    settings: Option<&helm_core::SettingsStore>,
 ) -> Result<(Workspace, DispatchContext), CliError> {
     if !store.path().is_file() {
-        let (mut ws, ctx) = open_workspace_pair_with_drives(os_path, drives)?;
+        let (mut ws, ctx) = open_workspace_pair_with_drives(os_path, drives, settings)?;
         ws.set_session_store(store);
         return Ok((ws, ctx));
     }
@@ -1705,7 +1760,7 @@ fn open_workspace_from_session(
     let mounts = MountTable::platform_local();
     let ws = Workspace::open_from_session_with_drives(mounts, store, vpath, drives)
         .map_err(CliError::from)?;
-    let ctx = DispatchContext::new()?;
+    let ctx = DispatchContext::with_stores(settings, None)?;
     Ok((ws, ctx))
 }
 
@@ -1719,10 +1774,11 @@ fn open_workspace_from_session(
 fn open_workspace_pair_with_hang_list(
     hang_name: &str,
     drives: DriveCache,
+    settings: Option<&helm_core::SettingsStore>,
 ) -> Result<(Workspace, DispatchContext), CliError> {
     #[cfg(not(feature = "dev-fixtures"))]
     {
-        let _ = (hang_name, drives);
+        let _ = (hang_name, drives, settings);
         return Err(CliError::Msg(
             "--hang-list requires the `dev-fixtures` feature".to_owned(),
         ));
@@ -1762,7 +1818,7 @@ fn open_workspace_pair_with_hang_list(
         mounts.mount(VPath::from_segments(Vec::new()), Arc::new(vfs));
         let root = VPath::parse("/").map_err(|e| CliError::Msg(e.to_string()))?;
         let ws = Workspace::new_with_drives(mounts, root.clone(), root, drives)?;
-        let ctx = DispatchContext::new()?;
+        let ctx = DispatchContext::with_stores(settings, None)?;
         Ok((ws, ctx))
     }
 }
@@ -3205,13 +3261,19 @@ pub fn run_workspace(
         None => DriveCache::native(),
     };
     let session_store = session_store_from_flag(connections.session_store.clone())?;
+    // Resolved BEFORE the workspace opens: `apply_workspace_connections`
+    // attaches this same store below, and the keymap must be composed from
+    // it rather than from the platform default path (group-2 review,
+    // REJECT-1).
+    let settings_store = settings_store_from_flag(connections.settings_store.clone())?;
     let (mut ws, ctx) = match hang_list {
         Some(name) => {
-            let (mut ws, ctx) = open_workspace_pair_with_hang_list(name, drives)?;
+            let (mut ws, ctx) =
+                open_workspace_pair_with_hang_list(name, drives, Some(&settings_store))?;
             ws.set_session_store(session_store);
             (ws, ctx)
         }
-        None => open_workspace_from_session(root, drives, session_store)?,
+        None => open_workspace_from_session(root, drives, session_store, Some(&settings_store))?,
     };
     apply_workspace_connections(&mut ws, sftp, connections)?;
     if let Some(reason) = ws.session_load_error() {
@@ -3450,6 +3512,19 @@ fn settings_store_from_flag(store: Option<PathBuf>) -> Result<helm_core::Setting
     }
 }
 
+/// `--keymap-store PATH`, else the platform `data_dir()/keymap.toml`
+/// (missing file → no overrides). Same shape as the other three store
+/// flags, and the seam `keymap` subcommands need to be drivable headless
+/// against a fixture rather than the developer's own bindings.
+fn user_keymap_store_from_flag(
+    store: Option<PathBuf>,
+) -> Result<helm_core::UserKeymapStore, CliError> {
+    match store {
+        Some(path) => Ok(helm_core::UserKeymapStore::at(path)),
+        None => helm_core::UserKeymapStore::open_default().map_err(CliError::from),
+    }
+}
+
 fn session_store_from_flag(store: Option<PathBuf>) -> Result<helm_core::SessionStore, CliError> {
     match store {
         Some(path) => Ok(helm_core::SessionStore::at(path)),
@@ -3562,44 +3637,89 @@ pub fn run_settings_show(store: Option<PathBuf>) -> Result<String, CliError> {
         }
     };
     Ok(format!(
-        "settings: ui.theme={} ui.first_run_seen={}\n",
+        "settings: ui.theme={} ui.first_run_seen={} keymap.preset={} tools.editor={:?} \
+         viewer.default_mode={} panel.show_hidden={} panel.sort_key={} \
+         panel.sort_direction={} safety.confirm_permanent_delete={}\n",
         theme_choice_str(snapshot.ui.theme),
-        snapshot.ui.first_run_seen
+        snapshot.ui.first_run_seen,
+        keymap_preset_str(snapshot.keymap.preset),
+        snapshot.tools.editor,
+        viewer_default_mode_str(snapshot.viewer.default_mode),
+        snapshot.panel.show_hidden,
+        sort_key_str(snapshot.panel.sort_key),
+        sort_direction_str(snapshot.panel.sort_direction),
+        snapshot.safety.confirm_permanent_delete,
     ))
+}
+
+/// Valid `settings set` field names, in the order `run_settings_show` prints
+/// them — shared by the unknown-field refusal so the two never drift apart.
+const SETTINGS_FIELD_NAMES: &str = "ui.theme, ui.first_run_seen, keymap.preset, tools.editor, \
+     viewer.default_mode, panel.show_hidden, panel.sort_key, panel.sort_direction, \
+     safety.confirm_permanent_delete";
+
+/// Parse a settings boolean value strictly (`true`/`false`), naming `field`
+/// on refusal. Shared by every boolean settings field
+/// (`ui.first_run_seen`, `panel.show_hidden`,
+/// `safety.confirm_permanent_delete`) rather than repeating the same parse
+/// three times.
+fn parse_settings_bool(field: &str, value: &str) -> Result<bool, CliError> {
+    match value {
+        "true" => Ok(true),
+        "false" => Ok(false),
+        other => Err(CliError::Msg(format!(
+            "invalid value `{other}` for {field}: expected `true` or `false`"
+        ))),
+    }
 }
 
 /// Set one settings field via `Command::UpdateSettings`.
 ///
-/// `field` is exactly `ui.theme` or `ui.first_run_seen`; anything else is
-/// refused with the valid field names. The theme value is passed through as
-/// a string so core's typed refusal (`SettingsUnknownTheme`) validates it
-/// and leaves the stored settings untouched; the boolean is parsed strictly
-/// (`true`/`false`).
+/// `field` is one of [`SETTINGS_FIELD_NAMES`]; anything else is refused
+/// naming the valid fields. The enumerated fields (`ui.theme`,
+/// `keymap.preset`, `viewer.default_mode`, `panel.sort_key`,
+/// `panel.sort_direction`) are passed through as plain strings, unvalidated
+/// by the CLI — core's typed refusal (`SettingsUnknownTheme` /
+/// `SettingsInvalidChoice`) is what rejects an out-of-set value and leaves
+/// the stored settings untouched, so the CLI never duplicates the schema's
+/// accepted sets. `tools.editor` is freeform. The three booleans
+/// (`ui.first_run_seen`, `panel.show_hidden`,
+/// `safety.confirm_permanent_delete`) are parsed strictly via
+/// [`parse_settings_bool`].
 pub fn run_settings_set(
     field: &str,
     value: &str,
     store: Option<PathBuf>,
 ) -> Result<String, CliError> {
-    let (theme, first_run_seen) = match field {
-        "ui.theme" => (Some(value.to_owned()), None),
-        "ui.first_run_seen" => {
-            let parsed = match value {
-                "true" => true,
-                "false" => false,
-                other => {
-                    return Err(CliError::Msg(format!(
-                        "invalid value `{other}` for ui.first_run_seen: expected `true` or `false`"
-                    )));
-                }
-            };
-            (None, Some(parsed))
+    let mut theme = None;
+    let mut first_run_seen = None;
+    let mut preset = None;
+    let mut editor = None;
+    let mut default_mode = None;
+    let mut show_hidden = None;
+    let mut sort_key = None;
+    let mut sort_direction = None;
+    let mut confirm_permanent_delete = None;
+
+    match field {
+        "ui.theme" => theme = Some(value.to_owned()),
+        "ui.first_run_seen" => first_run_seen = Some(parse_settings_bool(field, value)?),
+        "keymap.preset" => preset = Some(value.to_owned()),
+        "tools.editor" => editor = Some(value.to_owned()),
+        "viewer.default_mode" => default_mode = Some(value.to_owned()),
+        "panel.show_hidden" => show_hidden = Some(parse_settings_bool(field, value)?),
+        "panel.sort_key" => sort_key = Some(value.to_owned()),
+        "panel.sort_direction" => sort_direction = Some(value.to_owned()),
+        "safety.confirm_permanent_delete" => {
+            confirm_permanent_delete = Some(parse_settings_bool(field, value)?)
         }
         other => {
             return Err(CliError::Msg(format!(
-                "unknown settings field `{other}` (valid fields: ui.theme, ui.first_run_seen)"
+                "unknown settings field `{other}` (valid fields: {SETTINGS_FIELD_NAMES})"
             )));
         }
     };
+
     let (mut ws, ctx, _root) = open_settings_workspace(store)?;
     handle_command(
         &mut ws,
@@ -3607,6 +3727,13 @@ pub fn run_settings_set(
         Command::UpdateSettings {
             theme,
             first_run_seen,
+            preset,
+            editor,
+            default_mode,
+            show_hidden,
+            sort_key,
+            sort_direction,
+            confirm_permanent_delete,
         },
     )
     .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
@@ -3623,8 +3750,10 @@ fn open_settings_workspace(
     // Seed a file so canonicalize succeeds on empty dirs where needed.
     let marker = root.path().join(".helm-cli-root");
     std::fs::write(&marker, b"")?;
-    let (mut ws, ctx) = open_workspace_pair(root.path())?;
-    ws.set_settings_store(settings_store_from_flag(store)?);
+    let settings_store = settings_store_from_flag(store)?;
+    let (mut ws, ctx) =
+        open_workspace_pair_with_drives(root.path(), DriveCache::native(), Some(&settings_store))?;
+    ws.set_settings_store(settings_store);
     Ok((ws, ctx, root))
 }
 
@@ -3636,6 +3765,45 @@ fn theme_choice_str(theme: helm_api::ThemeChoice) -> &'static str {
         helm_api::ThemeChoice::Dark => "dark",
         helm_api::ThemeChoice::Light => "light",
         helm_api::ThemeChoice::NightHelm => "night-helm",
+    }
+}
+
+/// Render a wire [`helm_api::KeymapPreset`] with the settings file's own
+/// spelling — see [`theme_choice_str`].
+fn keymap_preset_str(preset: helm_api::KeymapPreset) -> &'static str {
+    match preset {
+        helm_api::KeymapPreset::HelmDefault => "helm-default",
+        helm_api::KeymapPreset::VanillaTc => "vanilla-tc",
+    }
+}
+
+/// Render a wire [`helm_api::ViewerDefaultMode`] with the settings file's
+/// own spelling — see [`theme_choice_str`].
+fn viewer_default_mode_str(mode: helm_api::ViewerDefaultMode) -> &'static str {
+    match mode {
+        helm_api::ViewerDefaultMode::Auto => "auto",
+        helm_api::ViewerDefaultMode::Text => "text",
+        helm_api::ViewerDefaultMode::Hex => "hex",
+    }
+}
+
+/// Render a wire [`ApiSortKey`] with the settings file's own spelling — see
+/// [`theme_choice_str`].
+fn sort_key_str(key: ApiSortKey) -> &'static str {
+    match key {
+        ApiSortKey::Name => "name",
+        ApiSortKey::Ext => "ext",
+        ApiSortKey::Size => "size",
+        ApiSortKey::Mtime => "mtime",
+    }
+}
+
+/// Render a wire [`ApiSortDirection`] with the settings file's own spelling
+/// — see [`theme_choice_str`].
+fn sort_direction_str(direction: ApiSortDirection) -> &'static str {
+    match direction {
+        ApiSortDirection::Asc => "asc",
+        ApiSortDirection::Desc => "desc",
     }
 }
 
@@ -3755,8 +3923,8 @@ pub fn run_sftp_fixture() -> Result<(), CliError> {
     }
 }
 
-/// Resolve one chord against the shipped default keymap and print the
-/// resolved command id (Task 8.4) — `"no binding"` for an unbound chord
+/// Resolve one chord against the effective keymap and print the resolved
+/// command id (Task 8.4) — `"no binding"` for an unbound chord
 /// (never an error: the keymap spec is explicit that an unbound chord
 /// "returns no command and raises no error") and `"pending"` for a chord
 /// that is a proper prefix of a longer binding (the shipped default map has
@@ -3772,8 +3940,22 @@ pub fn run_sftp_fixture() -> Result<(), CliError> {
 /// directory — sending a length-1 `sequence` (this subcommand only ever
 /// resolves one chord at a time; `Query::ResolveChord` itself accepts a
 /// growing sequence for multi-key prefix chords, see its doc comment).
-pub fn run_keymap_resolve(chord_text: &str) -> Result<String, CliError> {
-    let ctx = DispatchContext::new()?;
+///
+/// "Effective", not "shipped default": the map is the full composed stack —
+/// shipped default, then the preset selected in `settings_store`, then the
+/// overrides in `keymap_store`. Both stores are injectable so this
+/// subcommand can be pointed at the same files another command wrote,
+/// rather than always at the platform data dir. A store that cannot be read
+/// is reported on stderr and its layer skipped; the chord still resolves
+/// against the layers that did load, and this subcommand still exits 0.
+pub fn run_keymap_resolve(
+    chord_text: &str,
+    settings_store: Option<PathBuf>,
+    keymap_store: Option<PathBuf>,
+) -> Result<String, CliError> {
+    let settings = settings_store_from_flag(settings_store)?;
+    let user = user_keymap_store_from_flag(keymap_store)?;
+    let ctx = DispatchContext::with_stores(Some(&settings), Some(&user))?;
     let result = handle_query(
         None,
         &ctx.registry,
@@ -5924,6 +6106,13 @@ mod tests {
             Command::UpdateSettings {
                 theme: Some("dark".to_owned()),
                 first_run_seen: Some(true),
+                preset: None,
+                editor: None,
+                default_mode: None,
+                show_hidden: None,
+                sort_key: None,
+                sort_direction: None,
+                confirm_permanent_delete: None,
             },
         )
         .expect("settings update must succeed");
@@ -5950,6 +6139,92 @@ mod tests {
         }
     }
 
+    /// REJECT-1 on the CLI, the review's own reproduction: writing the
+    /// preset to `--settings-store PATH` and then composing a keymap from
+    /// the platform default file meant the persisted selection silently did
+    /// not apply. Drive both halves through their real entry points.
+    ///
+    /// Everything compared is derived: the "no selection" answer comes from
+    /// resolving the same chord against an untouched store in the same temp
+    /// dir, so the two runs differ in exactly one thing — what was written.
+    #[test]
+    fn a_preset_written_with_settings_store_applies_to_the_next_keymap_resolve() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let settings = dir.path().join("settings.toml");
+        let keymap = dir.path().join("keymap.toml");
+
+        let before = run_keymap_resolve("Ctrl+F", Some(settings.clone()), Some(keymap.clone()))
+            .expect("resolve against an untouched store");
+
+        run_settings_set("keymap.preset", "vanilla-tc", Some(settings.clone()))
+            .expect("the CLI must persist the selection");
+        // Fixture sanity: it really landed in the injected file.
+        let body = std::fs::read_to_string(&settings).expect("settings.toml written");
+        assert!(
+            body.contains("vanilla-tc"),
+            "the selection must be written to the injected store, got: {body}"
+        );
+
+        let after = run_keymap_resolve("Ctrl+F", Some(settings), Some(keymap))
+            .expect("resolve after the selection");
+        assert_ne!(
+            after, before,
+            "the preset persisted through --settings-store must change what the NEXT command \
+             resolves the chord to; composing from the platform default path instead is REJECT-1"
+        );
+    }
+
+    /// REJECT-2 on the CLI: every subcommand reaches the workspace through
+    /// one constructor that composes a keymap, so a `settings.toml` broken
+    /// by hand used to take down `helm-cli` entirely — including whatever
+    /// subcommand the user would need to repair it. It must run, on the
+    /// shipped default bindings.
+    #[test]
+    fn a_broken_settings_file_does_not_stop_a_cli_subcommand_from_running() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let settings = dir.path().join("settings.toml");
+        let keymap = dir.path().join("keymap.toml");
+        std::fs::write(&settings, "version = 1\n\n[panel]\nsort_key = \"owner\"\n")
+            .expect("write a settings.toml a user could hand-edit into");
+
+        let broken = run_keymap_resolve("Ctrl+F", Some(settings), Some(keymap.clone()))
+            .expect("a broken settings.toml must not stop the subcommand");
+
+        let clean_dir = tempfile::tempdir().expect("tempdir");
+        let baseline = run_keymap_resolve(
+            "Ctrl+F",
+            Some(clean_dir.path().join("settings.toml")),
+            Some(keymap),
+        )
+        .expect("baseline");
+        assert_eq!(
+            broken, baseline,
+            "a broken settings.toml must fall back to the shipped default bindings"
+        );
+    }
+
+    /// REJECT-2 for the file a future `keymap reset` exists to repair: a
+    /// `keymap.toml` too malformed to load must not stop the subcommand
+    /// that would fix it.
+    #[test]
+    fn a_broken_keymap_file_does_not_stop_a_cli_subcommand_from_running() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let settings = dir.path().join("settings.toml");
+        let keymap = dir.path().join("keymap.toml");
+        std::fs::write(
+            &keymap,
+            "[[binding]]\nchord = \"Ctrl+Bogus\"\ncommand = \"nav.parent\"\n",
+        )
+        .expect("write a malformed override file");
+
+        let broken = run_keymap_resolve("Ctrl+F", Some(settings.clone()), Some(keymap))
+            .expect("a broken keymap.toml must not stop the subcommand");
+        let baseline =
+            run_keymap_resolve("Ctrl+F", Some(settings), Some(dir.path().join("none.toml")))
+                .expect("baseline");
+        assert_eq!(broken, baseline);
+    }
+
     /// When `--session-store` is omitted, workspace open attaches
     /// `data_dir()/session.toml` (missing file → defaults).
     #[test]
@@ -5961,7 +6236,8 @@ mod tests {
         assert_eq!(store.path(), expected.as_path());
 
         let (ws, _) =
-            open_workspace_from_session(fixture.path(), DriveCache::native(), store).expect("open");
+            open_workspace_from_session(fixture.path(), DriveCache::native(), store, None)
+                .expect("open");
         let attached = ws
             .session_store()
             .expect("default session store must be attached at open");
@@ -5978,7 +6254,8 @@ mod tests {
         let store = session_store_from_flag(Some(custom.clone())).expect("store");
 
         let (ws, _) =
-            open_workspace_from_session(fixture.path(), DriveCache::native(), store).expect("open");
+            open_workspace_from_session(fixture.path(), DriveCache::native(), store, None)
+                .expect("open");
         let attached = ws.session_store().expect("session store attached");
         assert_eq!(attached.path(), custom.as_path());
     }
@@ -6153,7 +6430,7 @@ mod tests {
         // Reopen through the CLI session-open path (`open_from_session`).
         let store = helm_core::SessionStore::at(&session_path);
         let (mut ws, ctx) =
-            open_workspace_from_session(fixture.path(), DriveCache::native(), store)
+            open_workspace_from_session(fixture.path(), DriveCache::native(), store, None)
                 .expect("reopen");
         wait_workspace_ready(&mut ws, &ctx).expect("ready after reopen");
 
@@ -6215,6 +6492,23 @@ mod tests {
             out.contains("ui.first_run_seen=false"),
             "show must print the default flag, got: {out}"
         );
+        // phase-7 task 1.4: every task-1.3 field must show too, at its
+        // schema default (`crates/helm-core/src/settings.rs` defaults),
+        // computed here rather than quoted from the brief.
+        for needle in [
+            "keymap.preset=helm-default",
+            "tools.editor=",
+            "viewer.default_mode=auto",
+            "panel.show_hidden=false",
+            "panel.sort_key=name",
+            "panel.sort_direction=asc",
+            "safety.confirm_permanent_delete=true",
+        ] {
+            assert!(
+                out.contains(needle),
+                "show must print the new fields at their defaults, expected `{needle}` in: {out}"
+            );
+        }
         assert!(
             !settings_path.exists(),
             "a bare show must not create settings.toml"
@@ -6302,10 +6596,24 @@ mod tests {
             msg.contains("ui.language"),
             "the refusal must echo the offending field, got: {msg}"
         );
-        assert!(
-            msg.contains("ui.theme") && msg.contains("ui.first_run_seen"),
-            "the refusal must list the valid fields, got: {msg}"
-        );
+        // phase-7 task 1.4: the valid-fields list must grow with every field
+        // task 1.3 put on the wire, not stay frozen at the original two.
+        for needle in [
+            "ui.theme",
+            "ui.first_run_seen",
+            "keymap.preset",
+            "tools.editor",
+            "viewer.default_mode",
+            "panel.show_hidden",
+            "panel.sort_key",
+            "panel.sort_direction",
+            "safety.confirm_permanent_delete",
+        ] {
+            assert!(
+                msg.contains(needle),
+                "the refusal must list every valid field, expected `{needle}` in: {msg}"
+            );
+        }
         assert!(
             !settings_path.exists(),
             "a refused field must not create settings.toml"
@@ -6334,6 +6642,253 @@ mod tests {
         assert_eq!(
             before, after,
             "a refused theme must leave the stored settings untouched"
+        );
+    }
+
+    // -------------------------------------------------------- phase-7 1.4 ---
+
+    /// Enumerated-field round trip (`keymap.preset`): the CLI passes the raw
+    /// string through unvalidated and core's typed refusal is what would
+    /// reject a bad one — a good value must reach the file on disk and read
+    /// back through `settings show`, not just print a `set:` confirmation.
+    #[test]
+    fn settings_set_keymap_preset_then_show_round_trip() {
+        let store_dir = tempfile::tempdir().expect("store dir");
+        let settings_path = store_dir.path().join("settings.toml");
+
+        let out = run_settings_set("keymap.preset", "vanilla-tc", Some(settings_path.clone()))
+            .expect("set keymap.preset");
+        assert!(
+            out.contains("keymap.preset=vanilla-tc"),
+            "set must echo the applied field, got: {out}"
+        );
+
+        let body = std::fs::read_to_string(&settings_path).expect("settings file written");
+        assert!(
+            body.contains("preset = \"vanilla-tc\""),
+            "settings.toml must carry the updated preset, got: {body}"
+        );
+
+        let shown = run_settings_show(Some(settings_path.clone())).expect("show after set");
+        assert!(
+            shown.contains("keymap.preset=vanilla-tc"),
+            "show after set must read the stored preset back, got: {shown}"
+        );
+    }
+
+    /// `tools.editor` is freeform (not enumerated) — any string is accepted
+    /// and must reach disk and read back.
+    #[test]
+    fn settings_set_tools_editor_persists_freeform_value() {
+        let store_dir = tempfile::tempdir().expect("store dir");
+        let settings_path = store_dir.path().join("settings.toml");
+
+        let out = run_settings_set("tools.editor", "nvim", Some(settings_path.clone()))
+            .expect("set tools.editor");
+        assert!(
+            out.contains("tools.editor=nvim"),
+            "set must echo the applied field, got: {out}"
+        );
+
+        let body = std::fs::read_to_string(&settings_path).expect("settings file written");
+        assert!(
+            body.contains("editor = \"nvim\""),
+            "settings.toml must carry the updated editor, got: {body}"
+        );
+
+        let shown = run_settings_show(Some(settings_path.clone())).expect("show after set");
+        assert!(
+            shown.contains("tools.editor=\"nvim\""),
+            "show after set must read the stored editor back, got: {shown}"
+        );
+    }
+
+    /// `tools.editor` is freeform and editor commands routinely carry flags
+    /// (e.g. `code --wait`) — on the one-line `settings:` output, an
+    /// unquoted value swallows the following `key=value` pair, making the
+    /// line unparseable. The editor value must be quoted so its embedded
+    /// space can never be mistaken for the field separator.
+    #[test]
+    fn settings_show_quotes_editor_value_containing_a_space() {
+        let store_dir = tempfile::tempdir().expect("store dir");
+        let settings_path = store_dir.path().join("settings.toml");
+
+        run_settings_set("tools.editor", "code --wait", Some(settings_path.clone()))
+            .expect("set tools.editor");
+
+        let shown = run_settings_show(Some(settings_path.clone())).expect("show after set");
+        assert!(
+            shown.contains("tools.editor=\"code --wait\""),
+            "an editor value with a space must be quoted, got: {shown}"
+        );
+        // The bug this guards: unquoted, "code --wait viewer.default_mode=auto"
+        // reads as a single token, obliterating the boundary between the two
+        // fields.
+        assert!(
+            !shown.contains("tools.editor=code --wait viewer.default_mode=auto"),
+            "the editor value must not run unquoted into the next field, got: {shown}"
+        );
+    }
+
+    /// Enumerated-field round trip (`viewer.default_mode`).
+    #[test]
+    fn settings_set_viewer_default_mode_then_show_round_trip() {
+        let store_dir = tempfile::tempdir().expect("store dir");
+        let settings_path = store_dir.path().join("settings.toml");
+
+        run_settings_set("viewer.default_mode", "hex", Some(settings_path.clone()))
+            .expect("set viewer.default_mode");
+
+        let body = std::fs::read_to_string(&settings_path).expect("settings file written");
+        assert!(
+            body.contains("default_mode = \"hex\""),
+            "settings.toml must carry the updated mode, got: {body}"
+        );
+
+        let shown = run_settings_show(Some(settings_path.clone())).expect("show after set");
+        assert!(
+            shown.contains("viewer.default_mode=hex"),
+            "show after set must read the stored mode back, got: {shown}"
+        );
+    }
+
+    /// Boolean-field round trip (`panel.show_hidden`) plus its strict
+    /// `true`/`false` parse — a non-boolean value is refused naming the
+    /// field, and the store stays untouched.
+    #[test]
+    fn settings_set_panel_show_hidden_persists_and_refuses_non_boolean() {
+        let store_dir = tempfile::tempdir().expect("store dir");
+        let settings_path = store_dir.path().join("settings.toml");
+
+        run_settings_set("panel.show_hidden", "true", Some(settings_path.clone()))
+            .expect("set panel.show_hidden");
+        let body = std::fs::read_to_string(&settings_path).expect("settings file written");
+        assert!(
+            body.contains("show_hidden = true"),
+            "settings.toml must carry the updated flag, got: {body}"
+        );
+        let shown = run_settings_show(Some(settings_path.clone())).expect("show after set");
+        assert!(
+            shown.contains("panel.show_hidden=true"),
+            "show after set must read the stored flag back, got: {shown}"
+        );
+
+        let err = run_settings_set("panel.show_hidden", "yes", Some(settings_path.clone()))
+            .expect_err("a non-boolean value must be refused");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("panel.show_hidden"),
+            "the refusal must name the field, got: {msg}"
+        );
+        let body_after = std::fs::read_to_string(&settings_path).expect("settings file");
+        assert_eq!(
+            body, body_after,
+            "a refused value must leave the stored settings untouched"
+        );
+    }
+
+    /// `panel.sort_key`/`panel.sort_direction` round trip, each set to a
+    /// value that differs from `PanelSettings::default()` (`name`/`asc`) so
+    /// the assertion can't pass merely because the field happened to already
+    /// be at its default.
+    #[test]
+    fn settings_set_panel_sort_key_and_direction_then_show_round_trip() {
+        let store_dir = tempfile::tempdir().expect("store dir");
+        let settings_path = store_dir.path().join("settings.toml");
+
+        run_settings_set("panel.sort_key", "size", Some(settings_path.clone()))
+            .expect("set panel.sort_key");
+        run_settings_set("panel.sort_direction", "desc", Some(settings_path.clone()))
+            .expect("set panel.sort_direction");
+
+        let body = std::fs::read_to_string(&settings_path).expect("settings file written");
+        assert!(
+            body.contains("sort_key = \"size\""),
+            "settings.toml must carry the updated sort_key, got: {body}"
+        );
+        assert!(
+            body.contains("sort_direction = \"desc\""),
+            "settings.toml must carry the updated sort_direction, got: {body}"
+        );
+
+        let shown = run_settings_show(Some(settings_path.clone())).expect("show after set");
+        assert!(
+            shown.contains("panel.sort_key=size"),
+            "show after set must read the stored sort_key back, got: {shown}"
+        );
+        assert!(
+            shown.contains("panel.sort_direction=desc"),
+            "show after set must read the stored sort_direction back, got: {shown}"
+        );
+    }
+
+    /// Boolean-field round trip (`safety.confirm_permanent_delete`), set to
+    /// `false` — the opposite of its schema default (`true`) — so a no-op
+    /// implementation can't pass by accident.
+    #[test]
+    fn settings_set_confirm_permanent_delete_persists_and_refuses_non_boolean() {
+        let store_dir = tempfile::tempdir().expect("store dir");
+        let settings_path = store_dir.path().join("settings.toml");
+
+        run_settings_set(
+            "safety.confirm_permanent_delete",
+            "false",
+            Some(settings_path.clone()),
+        )
+        .expect("set safety.confirm_permanent_delete");
+        let body = std::fs::read_to_string(&settings_path).expect("settings file written");
+        assert!(
+            body.contains("confirm_permanent_delete = false"),
+            "settings.toml must carry the updated flag, got: {body}"
+        );
+        let shown = run_settings_show(Some(settings_path.clone())).expect("show after set");
+        assert!(
+            shown.contains("safety.confirm_permanent_delete=false"),
+            "show after set must read the stored flag back, got: {shown}"
+        );
+
+        let err = run_settings_set(
+            "safety.confirm_permanent_delete",
+            "nope",
+            Some(settings_path.clone()),
+        )
+        .expect_err("a non-boolean value must be refused");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("safety.confirm_permanent_delete"),
+            "the refusal must name the field, got: {msg}"
+        );
+        let body_after = std::fs::read_to_string(&settings_path).expect("settings file");
+        assert_eq!(
+            body, body_after,
+            "a refused value must leave the stored settings untouched"
+        );
+    }
+
+    /// An invalid value for a new (task-1.3) enumerated field reaches core's
+    /// typed `SettingsInvalidChoice` refusal — proving the CLI does not
+    /// duplicate the schema's enumerated sets itself — and leaves the store
+    /// untouched.
+    #[test]
+    fn settings_set_invalid_keymap_preset_is_refused_and_store_untouched() {
+        let store_dir = tempfile::tempdir().expect("store dir");
+        let settings_path = store_dir.path().join("settings.toml");
+
+        run_settings_set("keymap.preset", "vanilla-tc", Some(settings_path.clone()))
+            .expect("seed vanilla-tc");
+        let before = std::fs::read_to_string(&settings_path).expect("seeded settings");
+
+        let err = run_settings_set("keymap.preset", "emacs", Some(settings_path.clone()))
+            .expect_err("an invalid preset must be refused");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("SettingsInvalidChoice"),
+            "the typed refusal must reach the operator, got: {msg}"
+        );
+        let after = std::fs::read_to_string(&settings_path).expect("settings file");
+        assert_eq!(
+            before, after,
+            "a refused preset must leave the stored settings untouched"
         );
     }
 
