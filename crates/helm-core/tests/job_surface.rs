@@ -183,7 +183,7 @@ impl Wire {
         handle_command(&mut self.ws, &self.registry, cmd)
     }
 
-    fn ask(&self, q: Query) -> Result<QueryResult, ApiError> {
+    fn ask(&mut self, q: Query) -> Result<QueryResult, ApiError> {
         handle_query(Some(&mut self.ws), &self.registry, &self.keymap, q)
     }
 
@@ -201,14 +201,14 @@ impl Wire {
     }
 
     /// One job's state, read through `Query::Job`.
-    fn job(&self, id: JobId) -> JobInfo {
+    fn job(&mut self, id: JobId) -> JobInfo {
         match self.ask(Query::Job { job: id }) {
             Ok(QueryResult::Job(Some(info))) => info,
             other => panic!("Query::Job must find {id}, got {other:?}"),
         }
     }
 
-    fn state(&self, id: JobId) -> JobState {
+    fn state(&mut self, id: JobId) -> JobState {
         self.job(id).state
     }
 }
@@ -1044,7 +1044,7 @@ fn job_errors_are_windowed_with_the_total_reported_separately() {
     until("the failing job to finish", || wire.state(id).is_terminal());
     assert_eq!(wire.job(id).failure_count, 3);
 
-    let window = |offset: u64, len: u32| match wire
+    let mut window = |offset: u64, len: u32| match wire
         .ask(Query::JobErrors {
             job: id,
             offset,

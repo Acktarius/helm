@@ -132,7 +132,7 @@ fn until(what: &str, mut predicate: impl FnMut() -> bool) {
     }
 }
 
-fn state(session: &QueueSession, job: JobId) -> JobState {
+fn state(session: &mut QueueSession, job: JobId) -> JobState {
     session
         .job(job)
         .expect("the job must still be in the queue")
@@ -292,7 +292,7 @@ fn a_parked_job_is_shown_and_resolved_with_and_without_apply_to_all() {
         .expect("the submission must be accepted");
 
     until("the job to park on its first collision", || {
-        state(&session, job) == JobState::AwaitingDecision
+        state(&mut session, job) == JobState::AwaitingDecision
     });
     let shown = session.show(job).expect("show must answer");
     assert!(
@@ -328,7 +328,7 @@ fn a_parked_job_is_shown_and_resolved_with_and_without_apply_to_all() {
         .resolve(job, ConflictDecision::Overwrite, true)
         .expect("resolve --all must be accepted");
     until("the resolved job to finish", || {
-        state(&session, job).is_terminal()
+        state(&mut session, job).is_terminal()
     });
     assert_eq!(read(&dir.path().join("dst/b.txt")), b"mine");
     assert_eq!(read(&dir.path().join("dst/c.txt")), b"mine");
@@ -435,7 +435,7 @@ fn a_queue_written_by_one_invocation_is_listed_by_the_next() {
     .expect("copy");
     // Everything the first invocation held is gone; only the journal survives.
 
-    let session = QueueSession::open(Some(&queue)).expect("the queue must reopen");
+    let mut session = QueueSession::open(Some(&queue)).expect("the queue must reopen");
     let listing = session.list_jobs().expect("list must answer");
     assert_eq!(listing.lines().count(), 1, "got: {listing}");
     assert!(
@@ -443,7 +443,7 @@ fn a_queue_written_by_one_invocation_is_listed_by_the_next() {
         "the job must come back with the state it ended in, got: {listing}"
     );
 
-    let ephemeral = QueueSession::open(None).expect("an ephemeral queue must open");
+    let mut ephemeral = QueueSession::open(None).expect("an ephemeral queue must open");
     assert_eq!(
         ephemeral.list_jobs().expect("list").lines().count(),
         0,
@@ -504,7 +504,7 @@ fn pause_resume_and_cancel_each_reach_the_running_job() {
         .expect("the submission must be accepted");
 
     until("the job to park on b.txt", || {
-        state(&session, job) == JobState::AwaitingDecision
+        state(&mut session, job) == JobState::AwaitingDecision
     });
     assert_eq!(
         read(&dir.path().join("dst/a.txt")),
@@ -517,7 +517,7 @@ fn pause_resume_and_cancel_each_reach_the_running_job() {
         .resolve(job, ConflictDecision::Skip, false)
         .expect("resolve must be accepted");
     until("the paused job to stop at the boundary", || {
-        state(&session, job) == JobState::Paused
+        state(&mut session, job) == JobState::Paused
     });
     assert_eq!(
         read(&dir.path().join("dst/c.txt")),
@@ -536,7 +536,7 @@ fn pause_resume_and_cancel_each_reach_the_running_job() {
 
     session.cancel(job).expect("cancel must be accepted");
     until("the job to settle cancelled", || {
-        state(&session, job) == JobState::Cancelled
+        state(&mut session, job) == JobState::Cancelled
     });
     assert_eq!(
         read(&dir.path().join("dst/c.txt")),
@@ -612,7 +612,7 @@ fn the_queue_subcommands_dispatch_and_cancel_outlives_the_invocation() {
             )
             .expect("submit");
         until("the job to park", || {
-            state(&session, job) == JobState::AwaitingDecision
+            state(&mut session, job) == JobState::AwaitingDecision
         });
         job
     };
@@ -764,14 +764,14 @@ fn recover_reports_an_unfinished_job_without_restarting_it() {
             )
             .expect("the submission must be accepted");
         until("the job to park on its collision", || {
-            state(&session, job) == JobState::AwaitingDecision
+            state(&mut session, job) == JobState::AwaitingDecision
         });
         session.pause(job).expect("pause");
         session
             .resolve(job, ConflictDecision::Skip, false)
             .expect("resolve");
         until("the job to stop paused", || {
-            state(&session, job) == JobState::Paused
+            state(&mut session, job) == JobState::Paused
         });
         job
     };
@@ -787,7 +787,7 @@ fn recover_reports_an_unfinished_job_without_restarting_it() {
         "recover must report the interrupted job, got: {reported}"
     );
     assert_eq!(
-        state(&session, job),
+        state(&mut session, job),
         JobState::Queued,
         "recover must not restart the copy"
     );
@@ -817,7 +817,7 @@ fn recover_reports_an_unfinished_job_without_restarting_it() {
         "the refusal must name what settles it, got: {parked}"
     );
     assert_eq!(
-        state(&session, job),
+        state(&mut session, job),
         JobState::AwaitingDecision,
         "and `--resume` must not have returned before the job it started got \
          somewhere — this state is one only a running worker reaches"
@@ -826,7 +826,7 @@ fn recover_reports_an_unfinished_job_without_restarting_it() {
         .resolve(job, ConflictDecision::Skip, true)
         .expect("resolve");
     until("the resumed job to finish", || {
-        state(&session, job).is_terminal()
+        state(&mut session, job).is_terminal()
     });
     assert_eq!(
         read(&dir.path().join("dst/b.txt")),
@@ -912,18 +912,18 @@ fn recover_resume_waits_for_every_job_it_restarted() {
         };
         let first = submit(&mut session, "a");
         until("the first job to park", || {
-            state(&session, first) == JobState::AwaitingDecision
+            state(&mut session, first) == JobState::AwaitingDecision
         });
         let second = submit(&mut session, "b");
         until("the second job to park too", || {
-            state(&session, second) == JobState::AwaitingDecision
+            state(&mut session, second) == JobState::AwaitingDecision
         });
         (first, second)
     };
 
     let mut session = QueueSession::open(Some(&queue)).expect("the queue must reopen");
     assert_eq!(
-        (state(&session, first), state(&session, second)),
+        (state(&mut session, first), state(&mut session, second)),
         (JobState::Queued, JobState::Queued),
         "both jobs must have come back unfinished, or this test is about one job"
     );
@@ -937,7 +937,7 @@ fn recover_resume_waits_for_every_job_it_restarted() {
     );
     for (which, job) in [("first", first), ("second", second)] {
         assert_eq!(
-            state(&session, job),
+            state(&mut session, job),
             JobState::AwaitingDecision,
             "the {which} resumed job must have been waited for: `--resume` \
              returning while it was still running would leave it to be cancelled \

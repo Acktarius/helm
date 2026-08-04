@@ -67,10 +67,16 @@ fn run_edit(path: &Path, editor: Option<&Path>) -> Output {
 }
 
 fn run_workspace(root: &Path, script: &str, editor: &Path) -> Output {
+    // Path must not exist yet — an empty NamedTempFile would be treated as a
+    // present store and open_from_session would fall back to VFS `/`.
+    let session_dir = tempfile::tempdir().expect("session store dir");
+    let session_path = session_dir.path().join("session.toml");
     let mut child = helm_cli()
         .arg("workspace")
         .arg("--root")
         .arg(root)
+        .arg("--session-store")
+        .arg(&session_path)
         .env_remove("VISUAL")
         .env("EDITOR", editor)
         .stdin(Stdio::piped())

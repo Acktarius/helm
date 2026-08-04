@@ -114,7 +114,7 @@ impl WiringPanel {
         ws.open_location(&id, PaneSide::Right)
             .expect("open remote on right");
 
-        let panel = Self {
+        let mut panel = Self {
             ws,
             registry: build_registry().expect("registry"),
             keymap: default_keymap().expect("keymap"),
@@ -127,7 +127,7 @@ impl WiringPanel {
         panel
     }
 
-    fn ask(&self, query: Query) -> QueryResult {
+    fn ask(&mut self, query: Query) -> QueryResult {
         handle_query(Some(&mut self.ws), &self.registry, &self.keymap, query)
             .expect("query must answer")
     }
@@ -144,7 +144,7 @@ impl WiringPanel {
         .expect("command must dispatch");
     }
 
-    fn tab(&self, pane: PaneSide) -> TabId {
+    fn tab(&mut self, pane: PaneSide) -> TabId {
         match self.ask(Query::Workspace) {
             QueryResult::Workspace(snapshot) => match pane {
                 PaneSide::Left => snapshot.left.active_tab,
@@ -154,7 +154,7 @@ impl WiringPanel {
         }
     }
 
-    fn window(&self, pane: PaneSide) -> WindowResult {
+    fn window(&mut self, pane: PaneSide) -> WindowResult {
         let tab = self.tab(pane);
         match self.ask(Query::ListWindow {
             tab,
@@ -166,7 +166,7 @@ impl WiringPanel {
         }
     }
 
-    fn wait_listed(&self) {
+    fn wait_listed(&mut self) {
         until("both panes listed", || {
             self.window(PaneSide::Left).complete && self.window(PaneSide::Right).complete
         });
@@ -182,14 +182,14 @@ impl WiringPanel {
         self.exec("cursor.to", serde_json::json!({ "index": index }));
     }
 
-    fn jobs(&self) -> Vec<JobInfo> {
+    fn jobs(&mut self) -> Vec<JobInfo> {
         match self.ask(Query::Jobs) {
             QueryResult::Jobs(jobs) => jobs,
             other => panic!("expected Jobs, got {other:?}"),
         }
     }
 
-    fn settle_completed(&self, verb: &str, expected_count: usize) {
+    fn settle_completed(&mut self, verb: &str, expected_count: usize) {
         until("jobs settle", || self.jobs().iter().all(settled));
         let jobs = self.jobs();
         assert_eq!(

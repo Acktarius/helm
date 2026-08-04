@@ -1557,7 +1557,7 @@ mod tests {
     }
 
     fn active_cursor(
-        ws: &helm_core::Workspace,
+        ws: &mut helm_core::Workspace,
         reg: &helm_core::Registry<helm_core::Workspace>,
         km: &helm_core::Keymap,
     ) -> Result<u64, ApiError> {

@@ -97,6 +97,9 @@ const ALLOWED: &[(&str, &str)] = &[
         "lib.rs::open_engine_sees_mounts_registered_on_workspace",
         CALLS,
     ),
+    // Session-restore open path: same MountTable hand-off as
+    // `open_workspace_pair_with_drives`, then `Workspace::open_from_session`.
+    ("lib.rs::open_workspace_from_session", HANDS_ON),
     // Builds the `MountTable` a `Workspace` needs; the workspace, not this
     // function, decides what is ever read. (Native + fixture DriveCache
     // variants share this helper.)

@@ -30,10 +30,16 @@ fn write_drives_fixture(path: &Path, entries: &[(&str, &str, &str)]) {
 }
 
 fn run_workspace_script(root: &Path, drives_fixture: &Path, script: &str) -> Output {
+    // Path must not exist yet — an empty NamedTempFile would be treated as a
+    // present store and open_from_session would fall back to VFS `/`.
+    let session_dir = tempfile::tempdir().expect("session store dir");
+    let session_path = session_dir.path().join("session.toml");
     let mut child = helm_cli()
         .arg("workspace")
         .arg("--root")
         .arg(root)
+        .arg("--session-store")
+        .arg(&session_path)
         .arg("--drives-fixture")
         .arg(drives_fixture)
         .stdin(Stdio::piped())

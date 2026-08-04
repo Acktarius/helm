@@ -32,10 +32,17 @@ fn set(names: &[&str]) -> BTreeSet<String> {
 }
 
 fn run_workspace_script(root: &Path, script: &str) -> Output {
+    // Unique non-existent store path per spawn so a later process on the same
+    // --root does not restore tabs from an earlier flush, and so we take the
+    // missing-file → --root open path (not open_from_session on an empty file).
+    let session_dir = tempfile::tempdir().expect("session store dir");
+    let session_path = session_dir.path().join("session.toml");
     let mut child = helm_cli()
         .arg("workspace")
         .arg("--root")
         .arg(root)
+        .arg("--session-store")
+        .arg(&session_path)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

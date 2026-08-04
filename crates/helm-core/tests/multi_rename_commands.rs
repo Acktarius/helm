@@ -84,7 +84,7 @@ impl Panel {
         let engine = helm_ops::Engine::new(provider, ws.job_event_sink());
         ws.attach_engine(Arc::new(engine));
 
-        let panel = Self {
+        let mut panel = Self {
             ws,
             registry: build_registry().expect("registry must build"),
             keymap: default_keymap().expect("shipped default keymap must load"),
@@ -94,7 +94,7 @@ impl Panel {
         panel
     }
 
-    fn ask(&self, query: Query) -> QueryResult {
+    fn ask(&mut self, query: Query) -> QueryResult {
         handle_query(Some(&mut self.ws), &self.registry, &self.keymap, query)
             .expect("query must answer")
     }
@@ -111,7 +111,7 @@ impl Panel {
         .map(|_| ())
     }
 
-    fn tab(&self, pane: PaneSide) -> TabId {
+    fn tab(&mut self, pane: PaneSide) -> TabId {
         match self.ask(Query::Workspace) {
             QueryResult::Workspace(snapshot) => match pane {
                 PaneSide::Left => snapshot.left.active_tab,
@@ -121,7 +121,7 @@ impl Panel {
         }
     }
 
-    fn window(&self, pane: PaneSide) -> WindowResult {
+    fn window(&mut self, pane: PaneSide) -> WindowResult {
         let tab = self.tab(pane);
         match self.ask(Query::ListWindow {
             tab,
@@ -133,7 +133,7 @@ impl Panel {
         }
     }
 
-    fn wait_listed(&self) {
+    fn wait_listed(&mut self) {
         until("both panes to finish enumerating", || {
             self.window(PaneSide::Left).complete && self.window(PaneSide::Right).complete
         });
@@ -155,21 +155,21 @@ impl Panel {
             .expect("select.pattern must succeed");
     }
 
-    fn jobs(&self) -> Vec<JobInfo> {
+    fn jobs(&mut self) -> Vec<JobInfo> {
         match self.ask(Query::Jobs) {
             QueryResult::Jobs(jobs) => jobs,
             other => panic!("expected QueryResult::Jobs, got {other:?}"),
         }
     }
 
-    fn settle(&self) -> Vec<JobInfo> {
+    fn settle(&mut self) -> Vec<JobInfo> {
         until("every queued job to stop moving on its own", || {
             self.jobs().iter().all(settled)
         });
         self.jobs()
     }
 
-    fn one_completed_job(&self, verb: &str) -> JobInfo {
+    fn one_completed_job(&mut self, verb: &str) -> JobInfo {
         let jobs = self.settle();
         let matching: Vec<_> = jobs.into_iter().filter(|j| j.verb == verb).collect();
         assert_eq!(
