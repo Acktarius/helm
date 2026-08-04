@@ -39,6 +39,7 @@ import { PaletteOverlay } from "./overlays/PaletteOverlay";
 import { shellOverlayForCommand } from "./overlays/routing";
 import { shouldSuppressChords } from "./overlays/suppress";
 import { FilePanel } from "./panel/FilePanel";
+import { paneTestId } from "./panel/paneTestIds";
 import { ConflictCard } from "./queue/ConflictCard";
 import { JobPanel } from "./queue/JobPanel";
 import { ProgressStrip } from "./queue/ProgressStrip";
@@ -165,7 +166,12 @@ function Pane(props: {
   const activeTab = () => props.pane.tabs.find((tab) => tab.tab === props.pane.active_tab);
 
   return (
-    <section class="pane" data-active={String(props.active)} data-side={props.pane.side}>
+    <section
+      class="pane"
+      data-active={String(props.active)}
+      data-side={props.pane.side}
+      data-testid={paneTestId(props.pane.side)}
+    >
       {/* The strip renders even for a single tab: a pane that grows a second
           tab should not change shape under the user. */}
       <nav class="tabstrip" aria-label={`${props.pane.side} pane tabs`}>
@@ -196,7 +202,12 @@ function Pane(props: {
         }
       >
         {(tab) => (
-          <FilePanel tab={tab().tab} total={tab().total} revision={props.revisionOf(tab().tab)} />
+          <FilePanel
+            tab={tab().tab}
+            total={tab().total}
+            revision={props.revisionOf(tab().tab)}
+            side={props.pane.side}
+          />
         )}
       </Show>
     </section>

@@ -6,8 +6,8 @@
 
 ## 2. Presentation hooks
 
-- [ ] 2.1 Add stable `data-testid` (or equivalent) hooks on left pane, right pane, and each pane's row list
-- [ ] 2.2 Confirm hooks are present after a normal listing render (unit or narrow frontend test if cheap; otherwise covered by smoke)
+- [x] 2.1 Add stable `data-testid` (or equivalent) hooks on left pane, right pane, and each pane's row list
+- [x] 2.2 Confirm hooks are present after a normal listing render (unit or narrow frontend test if cheap; otherwise covered by smoke)
 
 ## 3. Playwright smoke suite
 

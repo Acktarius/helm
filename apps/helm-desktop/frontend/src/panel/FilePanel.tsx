@@ -20,8 +20,9 @@ import { createEffect, createSignal, For, on, onMount, Show } from "solid-js";
 
 import { query } from "../api";
 import { recordRoundtrip, registerPanel } from "../instrument";
-import type { QueryResult, Row, WindowResult } from "../generated/api";
+import type { PaneSide, QueryResult, Row, WindowResult } from "../generated/api";
 import { panelState } from "./panelState";
+import { paneRowsTestId } from "./paneTestIds";
 import { needsRefetch, placeRows, scrollTopToRevealCursor, windowFor, type WindowRequest } from "./window";
 
 /** Row height in CSS pixels — must match the `--row-height` token. */
@@ -134,6 +135,8 @@ export interface FilePanelProps {
   total: number;
   /** Bumped by the owner to force a re-read after an invalidation event. */
   revision?: number;
+  /** Owning pane side — drives the stable `data-testid` on the row scroller. */
+  side: PaneSide;
 }
 
 export function FilePanel(props: FilePanelProps) {
@@ -239,6 +242,7 @@ export function FilePanel(props: FilePanelProps) {
           any row has ever landed, not only once there is content to scroll. */}
       <div
         class="panel__scroller"
+        data-testid={paneRowsTestId(props.side)}
         ref={scroller}
         onScroll={() => void fetchWindow()}
         tabindex="0"
