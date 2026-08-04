@@ -88,8 +88,7 @@ and the Playwright smoke suite — finished theming shipped separately, in
 plus a `system` mode that defers to the OS via media query), contrast-checked, with
 `ui.theme_cycle` in the command registry but no default keybinding yet (tracked as
 finding F23; a picker lands with the Config UI bullet below). **Session restore,
-Playwright CI smoke, and Alt+F1/F2 locations/drive menu are shipped** (OpenSpec
-archive for the locations menu may still be in flight). One exit criterion remains open: the scrolling budget is measured but
+Playwright CI smoke, and Alt+F1/F2 locations/drive menu are archived.** One exit criterion remains open: the scrolling budget is measured but
 unenforced until R9 has a host worth believing (see the risk register). The shell is
 a navigator — and after Phase 3B it is also a file manager: the desktop attaches the
 operation queue and shows progress / conflicts instead of refusing writes at the

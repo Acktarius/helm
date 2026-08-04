@@ -55,3 +55,8 @@ _(none — extends existing overlay / locations / API surfaces)_
   fail-closed integration test
 - Docs: MVP-PLAN, ADR-0051 consequences, `docs/running-helm.md`
 - Tests: core dispatch, API snapshot, frontend units, desktop product loop
+
+## Decision record
+
+- ADR-0056 — Locations list via dedicated `Query::Locations`
+- ADR-0051 — amended: `panel.drive_menu` joins UI entry-point no-ops

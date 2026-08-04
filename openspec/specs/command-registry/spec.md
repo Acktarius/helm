@@ -138,10 +138,22 @@ The command registry SHALL contain stable `locations.list` and `locations.open` 
 - **THEN** argument validation returns a typed error and no navigation occurs
 
 ### Requirement: Drive menu is not permanently unwired
-The product path for Alt+F1/F2 SHALL use `locations.list` / `locations.open` (frontend-rendered menu). `panel.drive_menu` MUST NOT remain the only documented drive-menu entry while permanently returning `CommandNotWired` with no locations alternative — either it is wired to the locations workflow or docs/tests treat `locations.*` as the drive-menu contract and stop requiring fail-closed forever for drive selection.
+
+The product path for Alt+F1/F2 SHALL use a frontend-rendered locations menu
+fed by `Query::Locations` (or equivalent list) and `locations.open`.
+`panel.drive_menu` SHALL be wired as a successful UI entry-point no-op so the
+desktop can open that menu after execute; it MUST NOT remain permanently
+`CommandNotWired`.
 
 #### Scenario: Locations open is wired
+
 - **WHEN** `locations.open` is dispatched with a valid id against a workspace
+- **THEN** it does not return `CommandNotWired`
+
+#### Scenario: panel.drive_menu is wired as entry-point
+
+- **WHEN** `panel.drive_menu` is dispatched with a valid pane on a live
+  workspace
 - **THEN** it does not return `CommandNotWired`
 
 ### Requirement: Saved-connection commands are registered
