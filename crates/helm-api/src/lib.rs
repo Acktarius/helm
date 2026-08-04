@@ -340,6 +340,14 @@ pub enum Query {
     /// result — the same "invocable, but its effect is unobservable"
     /// defect class, just unnoticed until then.
     Hotlist,
+    /// The workspace Locations registry (OS drives + connected remotes).
+    /// Bounded by location count (ADR-0002) — see [`LocationInfo`]. Paths
+    /// and metadata only; never directory listings.
+    ///
+    /// Requires a live workspace — `helm_core::dispatch::handle_query`
+    /// answers this (and `ListWindow`/`Workspace`/`Hotlist`) with
+    /// `ApiErrorKind::NoWorkspace` when dispatched with none.
+    Locations,
     /// The active tab of the active pane's directory history as bounded
     /// back/forward path lists — see [`TabHistory`]. Paths only, never
     /// directory listings (ADR-0002).
@@ -408,6 +416,8 @@ pub enum QueryResult {
     Commands(Vec<CommandInfo>),
     /// Answers [`Query::Hotlist`].
     Hotlist(Vec<HotlistEntry>),
+    /// Answers [`Query::Locations`].
+    Locations(Vec<LocationInfo>),
     /// Answers [`Query::TabHistory`].
     TabHistory(TabHistory),
     /// Answers [`Query::ResolveChord`].
@@ -675,6 +685,33 @@ pub struct CommandInfo {
 pub struct HotlistEntry {
     pub name: String,
     pub path: VPathRepr,
+}
+
+/// Coarse classification of a browsable location root — wire mirror of
+/// `helm_core::LocationKind` (kept distinct so the wire crate does not
+/// depend on core; see [`SortKey`]'s doc comment).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum LocationKind {
+    /// OS system volume (`/` on Unix, `%SystemDrive%` on Windows).
+    System,
+    /// Ordinary local mount or drive.
+    Local,
+    /// Network filesystem mount (NFS/CIFS/SMB, mapped/UNC, …).
+    Network,
+    /// In-app remote connection (SFTP, …) mounted on the workspace MountTable.
+    Remote,
+}
+
+/// One browsable location root — answers part of [`Query::Locations`].
+///
+/// Bounded fields only (id, label, kind, root path); never a directory
+/// listing (ADR-0002).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LocationInfo {
+    pub id: String,
+    pub label: String,
+    pub kind: LocationKind,
+    pub root: VPathRepr,
 }
 
 /// Bounded back/forward directory history for the active tab of the active
@@ -1061,7 +1098,7 @@ pub enum ApiErrorKind {
     /// `cursor.to` named a row index outside the active view.
     CursorIndexOutOfRange,
     /// A workspace-scoped query (`Query::ListWindow`/`Workspace`/`Hotlist`/
-    /// `TabHistory`) was dispatched with no live workspace —
+    /// `Locations`/`TabHistory`) was dispatched with no live workspace —
     /// `Query::Commands`/`ResolveChord` need none, but the rest do.
     NoWorkspace,
     /// A job command or query arrived at a core with no operation engine.
@@ -1148,8 +1185,8 @@ pub struct ApiError {
 /// Aggregate of the public API surface for JSON Schema snapshotting (v2).
 ///
 /// One field per [`QueryResult`] variant (`query_result_window`/
-/// `_workspace`/`_commands`/`_hotlist`/`_chord_resolution`), each populated
-/// with THAT variant in the round-trip test below — not one generic
+/// `_workspace`/`_commands`/`_hotlist`/`_locations`/`_chord_resolution`), each
+/// populated with THAT variant in the round-trip test below — not one generic
 /// `query_result` field holding only one variant's value. A single field
 /// would still pull every variant's type definitions into the JSON Schema
 /// (schemars derives a type's schema from its definition, independent of
@@ -1167,6 +1204,7 @@ pub struct PublicApiSurface {
     pub query_result_workspace: QueryResult,
     pub query_result_commands: QueryResult,
     pub query_result_hotlist: QueryResult,
+    pub query_result_locations: QueryResult,
     pub query_result_tab_history: QueryResult,
     pub query_result_chord_resolution: QueryResult,
     pub query_result_jobs: QueryResult,
@@ -1495,6 +1533,10 @@ mod tests {
             serde_json::to_value(Query::TabHistory).expect("serialize"),
             json!("TabHistory")
         );
+        assert_eq!(
+            serde_json::to_value(Query::Locations).expect("serialize"),
+            json!("Locations")
+        );
     }
 
     /// `Query::Commands` carries an optional fuzzy `query` — omitted (or
@@ -1562,6 +1604,40 @@ mod tests {
         let round_tripped: QueryResult =
             serde_json::from_value(value).expect("QueryResult::Hotlist deserializes");
         assert_eq!(round_tripped, QueryResult::Hotlist(entries));
+    }
+
+    /// `QueryResult::Locations` carries a bounded list of [`LocationInfo`]
+    /// (id/label/kind/root) — never directory listings.
+    #[test]
+    fn location_info_round_trips_with_bounded_list() {
+        let entries = vec![
+            LocationInfo {
+                id: "loc:/".into(),
+                label: "/".into(),
+                kind: LocationKind::System,
+                root: VPathRepr::from("/"),
+            },
+            LocationInfo {
+                id: "loc:/mnt/nas".into(),
+                label: "nas".into(),
+                kind: LocationKind::Network,
+                root: VPathRepr::from("/mnt/nas"),
+            },
+        ];
+        let result = QueryResult::Locations(entries.clone());
+        let value = serde_json::to_value(&result).expect("QueryResult::Locations serializes");
+        assert_eq!(value.pointer("/Locations/0/kind"), Some(&json!("System")));
+        assert_eq!(
+            value.pointer("/Locations/1/root"),
+            Some(&json!("/mnt/nas"))
+        );
+        assert!(
+            value.pointer("/Locations/0/rows").is_none(),
+            "locations must not carry listing rows"
+        );
+        let round_tripped: QueryResult =
+            serde_json::from_value(value).expect("QueryResult::Locations deserializes");
+        assert_eq!(round_tripped, QueryResult::Locations(entries));
     }
 
     #[test]
@@ -1797,6 +1873,12 @@ mod tests {
             query_result_hotlist: QueryResult::Hotlist(vec![HotlistEntry {
                 name: "projects".into(),
                 path: VPathRepr::from("/home/me/projects"),
+            }]),
+            query_result_locations: QueryResult::Locations(vec![LocationInfo {
+                id: "loc:/".into(),
+                label: "/".into(),
+                kind: LocationKind::System,
+                root: VPathRepr::from("/"),
             }]),
             query_result_tab_history: QueryResult::TabHistory(TabHistory {
                 back: vec![VPathRepr::from("/a"), VPathRepr::from("/b")],

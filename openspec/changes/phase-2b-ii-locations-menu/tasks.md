@@ -6,9 +6,9 @@
 
 ## 2. Locations query (API)
 
-- [ ] 2.1 Add wire `LocationInfo` + `Query::Locations` / `QueryResult::Locations`; answer from `Workspace::list_locations` (`NoWorkspace` when closed)
-- [ ] 2.2 Snapshot-guard + regenerate desktop frontend types
-- [ ] 2.3 Unit/CLI coverage for the query (fixture drives when needed)
+- [x] 2.1 Add wire `LocationInfo` + `Query::Locations` / `QueryResult::Locations`; answer from `Workspace::list_locations` (`NoWorkspace` when closed)
+- [x] 2.2 Snapshot-guard + regenerate desktop frontend types
+- [x] 2.3 Unit/CLI coverage for the query (fixture drives when needed)
 
 ## 3. Desktop locations overlay
 

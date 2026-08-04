@@ -1,11 +1,12 @@
 ---
 source: crates/helm-api/src/lib.rs
+assertion_line: 2424
 expression: rendered
 ---
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
   "title": "PublicApiSurface",
-  "description": "Aggregate of the public API surface for JSON Schema snapshotting (v2).\n\nOne field per [`QueryResult`] variant (`query_result_window`/ `_workspace`/`_commands`/`_hotlist`/`_chord_resolution`), each populated with THAT variant in the round-trip test below — not one generic `query_result` field holding only one variant's value. A single field would still pull every variant's type definitions into the JSON Schema (schemars derives a type's schema from its definition, independent of which variant any test instance happens to hold), but the 7.7 round-trip test needs a REAL populated value of each variant to actually flow through serialize/deserialize/compare — otherwise a `#[serde(skip)]`ped field buried inside, say, `TabSnapshot` (reachable only via `QueryResult::Workspace`) would never be exercised at all if nothing in this struct ever constructed one (independent-review fix-round finding).",
+  "description": "Aggregate of the public API surface for JSON Schema snapshotting (v2).\n\nOne field per [`QueryResult`] variant (`query_result_window`/ `_workspace`/`_commands`/`_hotlist`/`_locations`/`_chord_resolution`), each populated with THAT variant in the round-trip test below — not one generic `query_result` field holding only one variant's value. A single field would still pull every variant's type definitions into the JSON Schema (schemars derives a type's schema from its definition, independent of which variant any test instance happens to hold), but the 7.7 round-trip test needs a REAL populated value of each variant to actually flow through serialize/deserialize/compare — otherwise a `#[serde(skip)]`ped field buried inside, say, `TabSnapshot` (reachable only via `QueryResult::Workspace`) would never be exercised at all if nothing in this struct ever constructed one (independent-review fix-round finding).",
   "type": "object",
   "required": [
     "command",
@@ -22,6 +23,7 @@ expression: rendered
     "query_result_job_errors",
     "query_result_job_queued",
     "query_result_jobs",
+    "query_result_locations",
     "query_result_session",
     "query_result_settings",
     "query_result_tab_history",
@@ -71,6 +73,9 @@ expression: rendered
       "$ref": "#/definitions/QueryResult"
     },
     "query_result_jobs": {
+      "$ref": "#/definitions/QueryResult"
+    },
+    "query_result_locations": {
       "$ref": "#/definitions/QueryResult"
     },
     "query_result_session": {
@@ -250,7 +255,7 @@ expression: rendered
           ]
         },
         {
-          "description": "A workspace-scoped query (`Query::ListWindow`/`Workspace`/`Hotlist`/ `TabHistory`) was dispatched with no live workspace — `Query::Commands`/`ResolveChord` need none, but the rest do.",
+          "description": "A workspace-scoped query (`Query::ListWindow`/`Workspace`/`Hotlist`/ `Locations`/`TabHistory`) was dispatched with no live workspace — `Query::Commands`/`ResolveChord` need none, but the rest do.",
           "type": "string",
           "enum": [
             "NoWorkspace"
@@ -1416,6 +1421,63 @@ expression: rendered
         }
       ]
     },
+    "LocationInfo": {
+      "description": "One browsable location root — answers part of [`Query::Locations`].\n\nBounded fields only (id, label, kind, root path); never a directory listing (ADR-0002).",
+      "type": "object",
+      "required": [
+        "id",
+        "kind",
+        "label",
+        "root"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/definitions/LocationKind"
+        },
+        "label": {
+          "type": "string"
+        },
+        "root": {
+          "type": "string"
+        }
+      }
+    },
+    "LocationKind": {
+      "description": "Coarse classification of a browsable location root — wire mirror of `helm_core::LocationKind` (kept distinct so the wire crate does not depend on core; see [`SortKey`]'s doc comment).",
+      "oneOf": [
+        {
+          "description": "OS system volume (`/` on Unix, `%SystemDrive%` on Windows).",
+          "type": "string",
+          "enum": [
+            "System"
+          ]
+        },
+        {
+          "description": "Ordinary local mount or drive.",
+          "type": "string",
+          "enum": [
+            "Local"
+          ]
+        },
+        {
+          "description": "Network filesystem mount (NFS/CIFS/SMB, mapped/UNC, …).",
+          "type": "string",
+          "enum": [
+            "Network"
+          ]
+        },
+        {
+          "description": "In-app remote connection (SFTP, …) mounted on the workspace MountTable.",
+          "type": "string",
+          "enum": [
+            "Remote"
+          ]
+        }
+      ]
+    },
     "PaneSide": {
       "description": "Which pane a pane-targeted value refers to.\n\nMoved here from `helm-core` (Phase 2, group 7): it already appeared inside command argument payloads that cross the wire as JSON (e.g. `nav.open_in_other_pane`'s pane argument), so its schema was always part of the public surface even before `helm-api` had a copy of its own. `helm-core` re-exports this one definition (`pub use helm_api::PaneSide`) instead of keeping a second, parallel type with a boundary conversion — see the group-7 report for the reasoning.",
       "oneOf": [
@@ -1534,6 +1596,13 @@ expression: rendered
           "type": "string",
           "enum": [
             "Hotlist"
+          ]
+        },
+        {
+          "description": "The workspace Locations registry (OS drives + connected remotes). Bounded by location count (ADR-0002) — see [`LocationInfo`]. Paths and metadata only; never directory listings.\n\nRequires a live workspace — `helm_core::dispatch::handle_query` answers this (and `ListWindow`/`Workspace`/`Hotlist`) with `ApiErrorKind::NoWorkspace` when dispatched with none.",
+          "type": "string",
+          "enum": [
+            "Locations"
           ]
         },
         {
@@ -1704,6 +1773,22 @@ expression: rendered
               "type": "array",
               "items": {
                 "$ref": "#/definitions/HotlistEntry"
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Answers [`Query::Locations`].",
+          "type": "object",
+          "required": [
+            "Locations"
+          ],
+          "properties": {
+            "Locations": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/LocationInfo"
               }
             }
           },

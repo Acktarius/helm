@@ -2614,7 +2614,7 @@ enum Directive {
     /// `query listing-status <pane>`: print `enumeration_phase:` /
     /// `listing_error:` from the pane's active window (listing deadlines).
     QueryListingStatus { pane: PaneSide },
-    /// `query locations`: print each Location via [`Workspace::list_locations`]
+    /// `query locations`: print each Location via [`Query::Locations`]
     /// (ids/labels/kinds/roots). Does **not** go through `locations.list`'s
     /// command handler, which discards the `Vec`.
     QueryLocations,
@@ -3052,9 +3052,41 @@ fn format_location_kind(kind: helm_core::LocationKind) -> &'static str {
     }
 }
 
-/// Print one Location line for `query locations`. Field values are
-/// space-free by convention in fixtures; roots may still contain spaces and
-/// are therefore last.
+fn format_api_location_kind(kind: helm_api::LocationKind) -> &'static str {
+    match kind {
+        helm_api::LocationKind::System => "system",
+        helm_api::LocationKind::Local => "local",
+        helm_api::LocationKind::Network => "network",
+        helm_api::LocationKind::Remote => "remote",
+    }
+}
+
+/// Locations registry through [`Query::Locations`] — same wire as desktop.
+fn format_locations(ws: &mut Workspace, ctx: &DispatchContext) -> Result<String, CliError> {
+    let result = handle_query(Some(ws), &ctx.registry, &ctx.keymap, Query::Locations)
+        .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
+    let infos = match result {
+        QueryResult::Locations(infos) => infos,
+        other => unreachable!(
+            "Query::Locations always answers with QueryResult::Locations, got {other:?}"
+        ),
+    };
+    let mut out = String::new();
+    for loc in &infos {
+        out.push_str(&format!(
+            "location: id={} kind={} label={} root={}\n",
+            loc.id,
+            format_api_location_kind(loc.kind),
+            loc.label,
+            loc.root.as_str()
+        ));
+    }
+    Ok(out)
+}
+
+/// Print one Location line (e.g. after `connections connect`). Field values
+/// are space-free by convention in fixtures; roots may still contain spaces
+/// and are therefore last.
 fn print_location(loc: &helm_core::Location) {
     println!(
         "location: id={} kind={} label={} root={}",
@@ -3090,8 +3122,8 @@ fn print_location(loc: &helm_core::Location) {
 /// - `query listing-status <pane>` — `enumeration_phase:` / `listing_error:`
 ///   from the pane's active window (Slow / Failed / ListingTimeout, …).
 /// - `query locations` — one `location: id=… kind=… label=… root=…` line per
-///   Location from [`Workspace::list_locations`] (not the discarding
-///   `locations.list` command handler).
+///   Location via [`Query::Locations`] (not the discarding `locations.list`
+///   command handler).
 /// - `query find` — one full VPath per line from the active find session
 ///   (`Workspace::query_find_window`); errors when no session is active.
 ///   After `exec find.start`, the session waits for find completion before
@@ -3292,11 +3324,7 @@ pub fn run_workspace(
                 print!("{}", format_listing_status(&window));
             }
             Directive::QueryLocations => {
-                // Group-2 note: `locations.list`'s command handler discards the
-                // Vec — surface results through the workspace method.
-                for loc in ws.list_locations(false) {
-                    print_location(&loc);
-                }
+                print!("{}", format_locations(&mut ws, &ctx)?);
             }
             Directive::QueryFind => {
                 let window = ws.query_find_window(0, u32::MAX).ok_or_else(|| {

@@ -138,9 +138,9 @@ pub enum CoreError {
     },
     /// `crate::dispatch::handle_query` was given a workspace-scoped query
     /// (`Query::ListWindow`/`Query::Workspace`/`Query::Hotlist`/
-    /// `Query::TabHistory`) with no live `Workspace` — `Query::Commands`/
-    /// `Query::ResolveChord` need none (registry metadata and chord
-    /// resolution depend on neither), so `handle_query` accepts
+    /// `Query::Locations`/`Query::TabHistory`) with no live `Workspace` —
+    /// `Query::Commands`/`Query::ResolveChord` need none (registry metadata
+    /// and chord resolution depend on neither), so `handle_query` accepts
     /// `workspace: None` for those; every other query requires one.
     #[error("this query requires a live workspace, but none was provided")]
     NoWorkspace,

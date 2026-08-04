@@ -42,7 +42,7 @@
 //! `handle_query` with `None` rather than being forced to fabricate a real,
 //! directory-watching `Workspace` it would never otherwise need — see
 //! [`handle_query_core`]'s `Query::ListWindow`/`Workspace`/`Hotlist`/
-//! `TabHistory`/`Jobs`/`Job`/`JobErrors` arms, which reject `None` with
+//! `Locations`/`TabHistory`/`Jobs`/`Job`/`JobErrors` arms, which reject `None` with
 //! [`CoreError::NoWorkspace`]. The three job queries are on that list because
 //! the queue they read hangs off the workspace ([`Workspace::engine`]): with
 //! no workspace there is no engine to ask, and answering an empty queue would
@@ -66,8 +66,9 @@
 use helm_api::{
     ApiError, Category as ApiCategory, ChordResolution as ApiChordResolution, Command, CommandInfo,
     Event, HotlistEntry, JobConflict, JobError, JobErrorWindow, JobInfo, JobProgress,
-    JobSubmission, PaneSide, PaneSnapshot, Query, QueryResult, SortDirection as ApiSortDirection,
-    SortKey as ApiSortKey, TabHistory, TabSnapshot, VPathRepr, WorkspaceSnapshot,
+    JobSubmission, LocationInfo, LocationKind as ApiLocationKind, PaneSide, PaneSnapshot, Query,
+    QueryResult, SortDirection as ApiSortDirection, SortKey as ApiSortKey, TabHistory, TabSnapshot,
+    VPathRepr, WorkspaceSnapshot,
 };
 use helm_vfs::{FileType, VPath};
 
@@ -362,7 +363,7 @@ pub(crate) fn from_ops(err: helm_ops::OpsError) -> CoreError {
 ///   respectively (ADR-0002), built by [`workspace_snapshot`]/
 ///   [`hotlist_snapshot`]. `Commands` is bounded by registry size, built by
 ///   [`commands_snapshot`] (now with an optional fuzzy `query`).
-/// - `ListWindow`/`Workspace`/`Hotlist`/`TabHistory` require `workspace` to be
+/// - `ListWindow`/`Workspace`/`Hotlist`/`Locations`/`TabHistory` require `workspace` to be
 ///   `Some`; `Commands`/`ResolveChord` accept `None` — see the module docs'
 ///   "Workspace-optional queries" section.
 pub fn handle_query(
@@ -427,6 +428,10 @@ fn handle_query_core(
         Query::Hotlist => {
             let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
             Ok(QueryResult::Hotlist(hotlist_snapshot(workspace)))
+        }
+        Query::Locations => {
+            let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
+            Ok(QueryResult::Locations(locations_snapshot(workspace)))
         }
         Query::TabHistory => {
             let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
@@ -671,6 +676,35 @@ fn hotlist_snapshot(workspace: &Workspace) -> Vec<HotlistEntry> {
             path: entry.path.display().into(),
         })
         .collect()
+}
+
+/// Build the [`LocationInfo`] list for `Query::Locations` — bounded by
+/// location count (ADR-0002), answering from [`Workspace::list_locations`]
+/// without refreshing (a caller that needs a fresh probe can `locations.list`
+/// with `refresh: true` first).
+fn locations_snapshot(workspace: &Workspace) -> Vec<LocationInfo> {
+    workspace
+        .list_locations(false)
+        .into_iter()
+        .map(|loc| LocationInfo {
+            id: loc.id,
+            label: loc.label,
+            kind: to_api_location_kind(loc.kind),
+            root: match VPath::from_os_path(&loc.root) {
+                Ok(vp) => VPathRepr::from(vp.display()),
+                Err(_) => VPathRepr::from(loc.root.to_string_lossy().into_owned()),
+            },
+        })
+        .collect()
+}
+
+fn to_api_location_kind(kind: crate::LocationKind) -> ApiLocationKind {
+    match kind {
+        crate::LocationKind::System => ApiLocationKind::System,
+        crate::LocationKind::Local => ApiLocationKind::Local,
+        crate::LocationKind::Network => ApiLocationKind::Network,
+        crate::LocationKind::Remote => ApiLocationKind::Remote,
+    }
 }
 
 /// Build the [`TabHistory`] answer for `Query::TabHistory` — the active
@@ -1358,6 +1392,102 @@ mod dispatch_tests {
         assert_eq!(entries[0].path.as_str(), "/a/b");
     }
 
+    /// frontend-api "Locations are queryable": with an injected drive probe
+    /// that yields at least one system/local root, `Query::Locations` returns
+    /// that location's id, label, kind, and root — derived from the fixture,
+    /// never from a hard-coded brief claim. Paths/metadata only.
+    #[test]
+    fn query_locations_reports_injected_drive_roots() {
+        use helm_platform::drives::{DriveCache, DriveEntry, DriveProbe, DriveSnapshot, VolumeKind};
+        use std::path::PathBuf;
+        use std::sync::Mutex;
+
+        struct FixedProbe {
+            snapshot: Mutex<DriveSnapshot>,
+        }
+        impl DriveProbe for FixedProbe {
+            fn probe(&self) -> DriveSnapshot {
+                self.snapshot.lock().expect("probe lock").clone()
+            }
+        }
+
+        let fixture_entries = vec![
+            DriveEntry {
+                root: PathBuf::from("/"),
+                label: "/".to_owned(),
+                kind: VolumeKind::System,
+            },
+            DriveEntry {
+                root: PathBuf::from("/mnt/data"),
+                label: "data".to_owned(),
+                kind: VolumeKind::Local,
+            },
+        ];
+        let probe = FixedProbe {
+            snapshot: Mutex::new(DriveSnapshot {
+                entries: fixture_entries.clone(),
+                errors: Vec::new(),
+            }),
+        };
+        let vfs = FakeVfs::builder()
+            .dir("/")
+            .dir("/mnt")
+            .dir("/mnt/data")
+            .build();
+        let mut ws = Workspace::new_with_drives(
+            mounts(vfs),
+            vp("/"),
+            vp("/"),
+            DriveCache::new(Box::new(probe)),
+        )
+        .expect("workspace must open");
+        wait_complete(ws.column(PaneSide::Left).active().session());
+        wait_complete(ws.column(PaneSide::Right).active().session());
+
+        let expected = ws.list_locations(false);
+        assert!(
+            !expected.is_empty(),
+            "fixture assumption: injected probe must yield at least one location"
+        );
+
+        let registry = build_registry().expect("registry must build");
+        let keymap = test_keymap();
+        let result = handle_query(Some(&mut ws), &registry, &keymap, Query::Locations)
+            .expect("query must succeed");
+        let infos = match result {
+            QueryResult::Locations(infos) => infos,
+            other => panic!("expected QueryResult::Locations, got {other:?}"),
+        };
+
+        assert_eq!(
+            infos.len(),
+            expected.len(),
+            "wire list length must match Workspace::list_locations"
+        );
+        for (info, loc) in infos.iter().zip(expected.iter()) {
+            assert_eq!(info.id, loc.id);
+            assert_eq!(info.label, loc.label);
+            assert_eq!(info.root.as_str(), loc.root.to_string_lossy().as_ref());
+            let expected_kind = match loc.kind {
+                crate::LocationKind::System => helm_api::LocationKind::System,
+                crate::LocationKind::Local => helm_api::LocationKind::Local,
+                crate::LocationKind::Network => helm_api::LocationKind::Network,
+                crate::LocationKind::Remote => helm_api::LocationKind::Remote,
+            };
+            assert_eq!(info.kind, expected_kind);
+        }
+        // Discriminating fixture: both System and Local must appear, so a
+        // buggy mapper that collapsed every kind to System would fail.
+        assert!(
+            infos.iter().any(|i| i.kind == helm_api::LocationKind::System),
+            "expected a System location from the fixture, got {infos:?}"
+        );
+        assert!(
+            infos.iter().any(|i| i.kind == helm_api::LocationKind::Local),
+            "expected a Local location from the fixture, got {infos:?}"
+        );
+    }
+
     /// frontend-api "Tab history stacks are queryable": after navigations
     /// that fill the back stack, `Query::TabHistory` returns those paths in
     /// order (oldest first). Paths come from the navigations this fixture
@@ -1662,8 +1792,8 @@ mod dispatch_tests {
 
     /// Workspace-scoped queries must still be REFUSED with `None` — the
     /// other half of the workspace-optional split: `ListWindow`/`Workspace`/
-    /// `Hotlist`/`TabHistory` are meaningless without one, so `handle_query`
-    /// must not quietly answer with empty/default data.
+    /// `Hotlist`/`Locations`/`TabHistory` are meaningless without one, so
+    /// `handle_query` must not quietly answer with empty/default data.
     ///
     /// The three job queries joined that list in task 9.12: the queue they
     /// read hangs off the workspace, so with none there is no engine to ask —
@@ -1681,6 +1811,10 @@ mod dispatch_tests {
 
         let err = handle_query(None, &registry, &keymap, Query::Hotlist)
             .expect_err("Query::Hotlist must require a live workspace");
+        assert_eq!(err.kind, ApiErrorKind::NoWorkspace);
+
+        let err = handle_query(None, &registry, &keymap, Query::Locations)
+            .expect_err("Query::Locations must require a live workspace");
         assert_eq!(err.kind, ApiErrorKind::NoWorkspace);
 
         let err = handle_query(None, &registry, &keymap, Query::TabHistory)

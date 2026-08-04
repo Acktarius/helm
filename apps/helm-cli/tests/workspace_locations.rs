@@ -1,7 +1,8 @@
 //! Integration tests for `helm-cli workspace` locations list/open (Phase 5
 //! Tier 1 / tasks 3.1): injectable drive fixtures so CI never needs a real
-//! NAS, `query locations` surfaces ids/labels via `Workspace::list_locations`,
-//! and `locations.open` moves the pane path (asserted via `query path`).
+//! NAS, `query locations` surfaces ids/labels via `Query::Locations` /
+//! `handle_query` (same wire as desktop), and `locations.open` moves the
+//! pane path (asserted via `query path`).
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
 use std::fs;
@@ -77,8 +78,10 @@ fn fixture_tree() -> (tempfile::TempDir, PathBuf, PathBuf, PathBuf) {
     (dir, home, nas, fixture)
 }
 
-/// `query locations` must print injected ids/labels/kinds/roots — not an
-/// empty success from a discarded `locations.list` command result.
+/// `query locations` must print injected ids/labels/kinds/roots through
+/// `Query::Locations` / `handle_query` — not an empty success from a
+/// discarded `locations.list` command result, and not a
+/// `Workspace::list_locations` bypass that skips the wire query.
 #[test]
 fn query_locations_lists_injected_fixture_ids_and_labels() {
     let (_dir, home, nas, fixture) = fixture_tree();
