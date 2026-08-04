@@ -1,0 +1,11 @@
+{
+  "change": "phase-2b-ii-locations-menu",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "autorun-locations-menu-smoke",
+      "cmd": "bash openspec/changes/phase-2b-ii-locations-menu/scripts/e2e-locations-menu.sh",
+      "expect": "LOCATIONS_MENU_UI_OK"
+    }
+  ]
+}

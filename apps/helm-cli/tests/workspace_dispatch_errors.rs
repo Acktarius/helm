@@ -65,21 +65,40 @@ fn unknown_command_id_exits_non_zero_naming_the_id() {
     );
 }
 
-/// `panel.drive_menu` is registered metadata with no handler attached
-/// (`CoreError::CommandNotWired`) — it must fail closed, not report success.
-/// (`palette.open` / `nav.history_list` are successful UI entry-point no-ops.)
+/// `panel.drive_menu` is a UI entry-point no-op: Execute succeeds and the
+/// pane path is unchanged. (`CommandNotWired` fail-closed for registered
+/// but unattached ids is covered by `helm-core`'s registry unit tests —
+/// the Phase-2A catalog currently has no remaining unwired ids.)
 #[test]
-fn unwired_command_fails_closed_rather_than_reporting_success() {
+fn panel_drive_menu_succeeds_without_changing_path() {
     let dir = sample_dir();
-    let output = run_workspace_script(dir.path(), "exec panel.drive_menu {\"pane\":\"left\"}\n");
+    let before = run_workspace_script(dir.path(), "query path left\n");
     assert!(
-        !output.status.success(),
-        "an unwired (registered-but-not-attached) command must not exit 0"
+        before.status.success(),
+        "stderr:\n{}",
+        String::from_utf8_lossy(&before.stderr)
     );
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let expected_path = String::from_utf8_lossy(&before.stdout);
+    let expected_path = expected_path.trim();
     assert!(
-        stderr.contains("panel.drive_menu"),
-        "stderr must name the unwired command, got:\n{stderr}"
+        expected_path.starts_with("path: "),
+        "fixture assumption: query path left prints `path: …`, got:\n{expected_path}"
+    );
+
+    let output = run_workspace_script(
+        dir.path(),
+        "exec panel.drive_menu {\"pane\":\"left\"}\nquery path left\n",
+    );
+    assert!(
+        output.status.success(),
+        "panel.drive_menu must succeed as a no-op; stderr:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(
+        stdout.trim(),
+        expected_path,
+        "panel.drive_menu must not change the left pane path"
     );
 }
 

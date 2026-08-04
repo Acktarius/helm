@@ -394,9 +394,8 @@ pub fn phase2a_commands() -> Vec<CommandMeta> {
         ),
         // --- Locations (Phase 5 Tier 1) ---------------------------------
         // Product path for Alt+F1/F2 drive selection: list mounts, then open
-        // one into a pane. Frontends render the menu; `panel.drive_menu`
-        // remains the keymap chord id and stays unwired until a shell maps
-        // it onto these commands.
+        // one into a pane. Frontends render the menu; `panel.drive_menu` is
+        // the keymap chord id (UI entry-point no-op) that opens that menu.
         CommandMeta::new::<LocationsListArgs>(
             CommandId::new("locations.list"),
             "List Locations",

@@ -2,11 +2,12 @@
 //!
 //! `locations.list` / `locations.open` are the product path for Alt+F1/F2
 //! drive selection (frontends render the menu from the list).
-//! `locations.connect` / `locations.disconnect` mount and unmount remote
-//! providers (SFTP). `locations.discover` browses LAN DNS-SD via an injected
+//! `panel.drive_menu` is the chord UI entry-point no-op that opens that
+//! menu; see `commands` module docs. `locations.connect` /
+//! `locations.disconnect` mount and unmount remote providers (SFTP).
+//! `locations.discover` browses LAN DNS-SD via an injected
 //! [`helm_platform::discovery::DiscoveryProbe`] and returns connect/mount
-//! *candidates* without registering Locations. See `commands` module docs
-//! for how that relates to `panel.drive_menu`.
+//! *candidates* without registering Locations.
 
 use std::sync::Arc;
 use std::time::Duration;

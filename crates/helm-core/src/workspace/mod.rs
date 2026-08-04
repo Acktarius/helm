@@ -47,15 +47,12 @@
 //! - [`session_persist`] — open/restore from [`crate::SessionStore`],
 //!   capture, dirty tracking, debounce flush, and Drop flush.
 //!
-//! # What this module deliberately does not implement
-//! - `panel.drive_menu` — chord placeholder. Drive selection's product
-//!   path is `locations.list` + `locations.open` (frontend-rendered);
-//!   `panel.drive_menu` remains unwired until a UI shell wires Alt+F1/F2
-//!   to those commands.
-//!
-//! `nav.history_list` and `palette.open` are wired as successful no-ops
-//! in [`commands`] so frontends can open overlays after `Ok` without
-//! mutating pane/tab/hotlist/history state.
+//! `nav.history_list`, `palette.open`, and `panel.drive_menu` are wired as
+//! successful no-ops in [`commands`] so frontends can open overlays after
+//! `Ok` without mutating pane/tab/hotlist/history/locations state.
+//! Drive selection's product path remains `locations.list` +
+//! `locations.open` (frontend-rendered from the list, or later
+//! `Query::Locations`).
 
 mod connections;
 mod cursor;

@@ -16,7 +16,8 @@
 //! `nav.history_forward`, `nav.history_list`, `hotlist.add`, `hotlist.go`,
 //! `select.toggle`, `select.toggle_size`, `select.pattern`,
 //! `select.pattern_deselect`, `select.invert`, `select.all`,
-//! `palette.open` — 32 ids (including UI entry-point no-ops).
+//! `palette.open`, `panel.drive_menu` — 33 ids (including UI entry-point
+//! no-ops).
 //!
 //! Phase 3A-ii added the file operations, wired by [`attach_file_handlers`]
 //! rather than in the block below because each one turns pane state into a
@@ -40,22 +41,19 @@
 //! [`Workspace::update_settings`], the same path `Command::UpdateSettings`
 //! dispatches to).
 //!
-//! # Deliberately left unwired (fail closed)
-//! - `panel.drive_menu` — Alt+F1/F2 chord placeholder. Drive selection's
-//!   product contract is `locations.list` + `locations.open` (frontend
-//!   renders the menu). Leaving `panel.drive_menu` unwired is intentional
-//!   until a UI shell forwards that chord; it must not be the only
-//!   documented drive-selection path.
-//!
 //! # UI entry-point no-ops (wired, no workspace mutation)
 //! - `nav.history_list` — surfaces a history menu; core returns `Ok(())`
 //!   so frontends can open the overlay after a successful execute.
 //! - `palette.open` — opens the command palette; same successful no-op
 //!   contract.
+//! - `panel.drive_menu` — Alt+F1/F2 chord; accepts [`PaneArgs`] and
+//!   ignores the pane for mutation. Frontends open the locations overlay
+//!   after `Ok`; drive selection's product path remains
+//!   `locations.list` / `locations.open` (or later `Query::Locations`).
 //!
-//! 32 + 8 file + 1 queue-control + 5 locations + 4 connections + 4 find +
-//! 5 view + 1 file.edit + 1 shell.open_terminal + 1 ui.theme_cycle wired +
-//! 1 explicitly deferred (`drive_menu`) accounts for the catalog.
+//! 33 + 8 file + 1 queue-control + 5 locations + 4 connections + 4 find +
+//! 5 view + 1 file.edit + 1 shell.open_terminal + 1 ui.theme_cycle wired
+//! accounts for the catalog.
 //!
 //! # `view.sort`'s direction (Task 5.10 follow-up)
 //! [`crate::SortArgs::direction`] is `Option`-al: an explicit direction is
@@ -455,6 +453,12 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
     })?;
     // UI entry-point: frontend opens the command palette after Ok.
     registry.attach_handler::<NoArgs, _>(CommandId::new("palette.open"), |_ws, NoArgs| Ok(()))?;
+    // UI entry-point: frontend opens the locations overlay after Ok.
+    // PaneArgs names the target pane for the shell; core ignores it here.
+    registry.attach_handler::<PaneArgs, _>(
+        CommandId::new("panel.drive_menu"),
+        |_ws, _args: PaneArgs| Ok(()),
+    )?;
 
     Ok(())
 }
@@ -1017,22 +1021,66 @@ mod tests {
         );
     }
 
-    /// `panel.drive_menu` stays unwired as the Alt+F1/F2 chord placeholder
-    /// until a UI shell forwards it onto `locations.list` / `locations.open`.
-    /// (`palette.open` / `nav.history_list` are successful no-ops — see
-    /// their dedicated tests below.)
+    /// `panel.drive_menu` is a UI entry-point: dispatch with `PaneArgs`
+    /// succeeds and must not mutate pane paths, tabs, or locations
+    /// (workspace-session overlay contract). `CommandNotWired` fail-closed
+    /// remains covered by `command::registry`'s unit test — the catalog
+    /// currently has no remaining registered-but-unattached ids.
     #[test]
-    fn frontend_menu_placeholders_still_fail_closed_with_command_not_wired() {
+    fn dispatching_panel_drive_menu_succeeds_without_mutating_paths_tabs_or_locations() {
         let registry = build_registry().expect("registry must build");
-        let vfs = FakeVfs::builder().dir("/a").build();
-        let mut ws = workspace(vfs, "/a", "/a");
+        let vfs = FakeVfs::builder().dir("/a").dir("/a/b").dir("/c").build();
+        let mut ws = workspace(vfs, "/a/b", "/c");
 
-        let err = registry
-            .dispatch(&mut ws, "panel.drive_menu", json!({"pane": "left"}))
-            .expect_err("`panel.drive_menu` must fail closed, not silently succeed");
+        // Discriminating fixture: left is nested, right differs, and a
+        // second left tab exists so a buggy navigate/close/open would
+        // change path or tab count.
+        registry
+            .dispatch(&mut ws, "tab.new", serde_json::Value::Null)
+            .expect("seed second left tab");
+
+        let expected_left = ws.column(PaneSide::Left).active().path().clone();
+        let expected_right = ws.column(PaneSide::Right).active().path().clone();
+        let expected_left_tabs = ws.column(PaneSide::Left).tabs().len();
+        let expected_right_tabs = ws.column(PaneSide::Right).tabs().len();
+        let expected_locations = ws.list_locations(false);
         assert!(
-            matches!(&err, CoreError::CommandNotWired(unwired) if unwired == "panel.drive_menu"),
-            "`panel.drive_menu` must fail closed with CommandNotWired, got {err:?}"
+            expected_left_tabs >= 2,
+            "fixture assumption: at least two left tabs so a close is visible"
+        );
+        assert_ne!(
+            expected_left, expected_right,
+            "fixture assumption: panes differ so a cross-pane open is visible"
+        );
+
+        registry
+            .dispatch(&mut ws, "panel.drive_menu", json!({"pane": "left"}))
+            .expect("panel.drive_menu must succeed as a no-op");
+
+        assert_eq!(
+            ws.column(PaneSide::Left).active().path(),
+            &expected_left,
+            "panel.drive_menu must not change the left path"
+        );
+        assert_eq!(
+            ws.column(PaneSide::Right).active().path(),
+            &expected_right,
+            "panel.drive_menu must not change the right path"
+        );
+        assert_eq!(
+            ws.column(PaneSide::Left).tabs().len(),
+            expected_left_tabs,
+            "panel.drive_menu must not change left tab count"
+        );
+        assert_eq!(
+            ws.column(PaneSide::Right).tabs().len(),
+            expected_right_tabs,
+            "panel.drive_menu must not change right tab count"
+        );
+        assert_eq!(
+            ws.list_locations(false),
+            expected_locations,
+            "panel.drive_menu must not mutate the locations registry"
         );
     }
 

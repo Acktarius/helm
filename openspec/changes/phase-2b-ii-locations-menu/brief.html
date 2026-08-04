@@ -1,0 +1,83 @@
+<!-- forge-brief-specs-hash:64a522648e322efb -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>phase-2b-ii-locations-menu — operator brief</title>
+  <style>
+    body { font-family: system-ui, sans-serif; line-height: 1.5; max-width: 48rem; margin: 2rem auto; padding: 0 1rem; color: #111; }
+    h1 { font-size: 1.5rem; }
+    h2 { font-size: 1.15rem; margin-top: 1.75rem; }
+    ul { padding-left: 1.25rem; }
+    code { font-size: 0.9em; background: #f4f4f4; padding: 0.1em 0.35em; border-radius: 3px; }
+    .muted { color: #555; }
+  </style>
+  <script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+  <script>mermaid.initialize({ startOnLoad: true });</script>
+</head>
+<body>
+  <h1>phase-2b-ii-locations-menu</h1>
+  <p class="muted">Operator brief — Alt+F1/F2 locations (drive) menu in the desktop UI</p>
+
+  <h2>TL;DR</h2>
+  <p>
+    After this change, Alt+F1 and Alt+F2 open a locations list for the left or
+    right pane and picking an entry navigates that pane. Core already lists and
+    opens locations; we wire the chord as a UI entry-point and add the desktop
+    overlay, proved with an autorun smoke.
+  </p>
+
+  <h2>What you'll get</h2>
+  <ul>
+    <li>Alt+F1 → locations menu for the left pane; Alt+F2 → right pane.</li>
+    <li>List of system, local, network, and connected remote locations.</li>
+    <li>Confirm navigates the target pane to that location’s root.</li>
+    <li>Unattended smoke that opens the menu, picks a location, and checks the pane path.</li>
+  </ul>
+
+  <h2>How it works</h2>
+  <p>
+    The keymap already binds Alt+F1/F2 to <code>panel.drive_menu</code> with a
+    pane argument. That command becomes a successful no-op (like the palette),
+    so the desktop can open a dialog afterward. The dialog reads locations via
+    a small new query and opens one with the existing <code>locations.open</code>
+    command.
+  </p>
+  <pre class="mermaid">
+flowchart LR
+  Key["Alt+F1 / Alt+F2"] --> Core["Core resolve + execute panel.drive_menu"]
+  Core -->|noop success| UI[Locations dialog]
+  UI -->|Query Locations| List[Location list]
+  UI -->|pick| Open["locations.open + pane"]
+  Open --> Pane[Pane navigates]
+  </pre>
+
+  <h2>What changes for you</h2>
+  <ul>
+    <li>Alt+F1/F2 work in the GUI the way the keymap already claims.</li>
+    <li>CLI: <code>exec panel.drive_menu</code> succeeds with no UI (entry-point no-op).</li>
+    <li>Desktop can query the locations list over the same API the overlay uses.</li>
+  </ul>
+
+  <h2>Risks and open questions</h2>
+  <ul>
+    <li>Saved connections and discovery are not in this menu yet (deferred).</li>
+    <li>API gains a new query variant — regenerates frontend types in the same change.</li>
+  </ul>
+
+  <h2>Out of scope</h2>
+  <ul>
+    <li>Connection-manager chrome, discovery candidates in the menu, TUI locations UI.</li>
+  </ul>
+
+  <h2>Work overview</h2>
+  <ul>
+    <li>Core no-op for <code>panel.drive_menu</code> (3 tasks)</li>
+    <li>Locations API query (3 tasks)</li>
+    <li>Desktop overlay + wiring (4 tasks)</li>
+    <li>Docs (1 task)</li>
+    <li>Autorun / e2e product loop (2 tasks)</li>
+  </ul>
+</body>
+</html>

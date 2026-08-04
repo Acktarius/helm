@@ -1,0 +1,33 @@
+{
+  "change": "phase-2b-ii-locations-menu",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "UI entry-point noop (panel.drive_menu)",
+      "library": "helm-core workspace command registry handlers",
+      "runtimeOwner": "Execute(panel.drive_menu) via helm-cli workspace / desktop bridge",
+      "writes": "none (noop)",
+      "reads": "N/A",
+      "uiConsumer": "desktop LocationsOverlay opens on successful execute id",
+      "evidence": "cargo test -p helm-core panel.drive_menu noop; openspec/changes/phase-2b-ii-locations-menu/scripts/e2e-locations-menu.sh → LOCATIONS_MENU_UI_OK"
+    },
+    {
+      "capability": "Locations query",
+      "library": "helm-api Query::Locations + helm-core list_locations",
+      "runtimeOwner": "Query dispatch / helm-cli workspace / desktop overlay",
+      "writes": "none",
+      "reads": "Locations registry / drive cache",
+      "uiConsumer": "LocationsOverlay",
+      "evidence": "API snapshot + unit/CLI locations query; e2e locations menu"
+    },
+    {
+      "capability": "Desktop locations overlay (Alt+F1/F2)",
+      "library": "apps/helm-desktop/frontend LocationsOverlay + main.tsx routing",
+      "runtimeOwner": "helm-desktop webview key → execute panel.drive_menu → overlay → locations.open",
+      "writes": "pane path via locations.open",
+      "reads": "Query::Locations",
+      "uiConsumer": "desktop user",
+      "evidence": "frontend unit tests; HELM_UI_AUTORUN=locations-menu; e2e.json expect LOCATIONS_MENU_UI_OK"
+    }
+  ]
+}
