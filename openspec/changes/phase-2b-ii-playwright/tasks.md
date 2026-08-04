@@ -22,5 +22,5 @@
 
 ## 5. Product loop acceptance
 
-- [ ] 5.1 Author `spine.json` + `e2e.json` (and script if needed) for build → xvfb smoke → assert exit zero
-- [ ] 5.2 Run `forge e2e run` green — the change's product-loop gate
+- [x] 5.1 Author `spine.json` + `e2e.json` (and script if needed) for build → xvfb smoke → assert exit zero
+- [x] 5.2 Run `forge e2e run` green — the change's product-loop gate
