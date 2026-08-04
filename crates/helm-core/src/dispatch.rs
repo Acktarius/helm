@@ -33,7 +33,7 @@
 //! [`to_core_sort_key`]/[`to_core_sort_direction`] and their inverses.
 //!
 //! # Workspace-optional queries (group-8 follow-up)
-//! [`handle_query`] takes `workspace: Option<&Workspace>`, not a bare
+//! [`handle_query`] takes `workspace: Option<&mut Workspace>`, not a bare
 //! `&Workspace` — `Query::Commands` and `Query::ResolveChord` depend on
 //! neither a live workspace nor any open directory (registry metadata and
 //! keymap resolution are both workspace-independent data), so a consumer
@@ -49,6 +49,11 @@
 //! be indistinguishable from a real one holding nothing. [`handle_command`]
 //! has no such split: every `Command` variant genuinely acts on a live
 //! workspace, so it keeps its plain `&mut Workspace` parameter.
+//!
+//! `Query::Session` needs `&mut` so it can apply pending cursor/selection
+//! basename rebinds once listings have settled (same work
+//! [`Workspace::session_snapshot`] / flush perform). Other query arms only
+//! reborrow shared (`&Workspace`) access.
 //!
 //! `handle_query` also takes `keymap: &Keymap` (a third, always-required
 //! context parameter alongside `registry`) purely for `Query::ResolveChord`
@@ -272,6 +277,11 @@ fn handle_command_core(
             workspace.update_settings(theme, first_run_seen)?;
             Ok(None)
         }
+
+        Command::SessionFlush => {
+            workspace.flush_session().map_err(CoreError::from)?;
+            Ok(None)
+        }
     }
 }
 
@@ -288,6 +298,16 @@ pub(crate) fn settings_store(workspace: &Workspace) -> Result<&crate::SettingsSt
     workspace
         .settings_store()
         .ok_or_else(|| CoreError::SettingsIo("no settings store configured".into()))
+}
+
+/// The session store a session command or query is answered from.
+///
+/// [`CoreError::SessionIo`] when the workspace holds none — the same "no
+/// store configured" refusal the settings store surfaces.
+pub(crate) fn session_store(workspace: &Workspace) -> Result<&crate::SessionStore> {
+    workspace
+        .session_store()
+        .ok_or_else(|| CoreError::SessionIo("no session store configured".into()))
 }
 
 /// The queue a job command or query is answered from.
@@ -346,7 +366,7 @@ pub(crate) fn from_ops(err: helm_ops::OpsError) -> CoreError {
 ///   `Some`; `Commands`/`ResolveChord` accept `None` — see the module docs'
 ///   "Workspace-optional queries" section.
 pub fn handle_query(
-    workspace: Option<&Workspace>,
+    workspace: Option<&mut Workspace>,
     registry: &Registry<Workspace>,
     keymap: &Keymap,
     q: Query,
@@ -356,7 +376,7 @@ pub fn handle_query(
 
 /// The [`CoreError`]-returning implementation [`handle_query`] wraps.
 fn handle_query_core(
-    workspace: Option<&Workspace>,
+    workspace: Option<&mut Workspace>,
     registry: &Registry<Workspace>,
     keymap: &Keymap,
     q: Query,
@@ -420,6 +440,18 @@ fn handle_query_core(
             let settings = settings_store(workspace)?.load().map_err(CoreError::from)?;
             Ok(QueryResult::Settings(to_api_settings_snapshot(&settings)))
         }
+        Query::Session => {
+            let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
+            // Refuse without a store even though the answer is in-memory —
+            // frontend-api spec: both Session query and flush fail when no
+            // session store is configured.
+            let _ = session_store(workspace)?;
+            // Apply settled basename rebinds before snapshotting so wire
+            // consumers see rebound cursor/selection without a side channel.
+            Ok(QueryResult::Session(to_api_session_snapshot(
+                &workspace.session_snapshot(),
+            )))
+        }
     }
 }
 
@@ -431,6 +463,40 @@ fn to_api_settings_snapshot(settings: &crate::Settings) -> helm_api::SettingsSna
             theme: to_api_theme(settings.ui.theme),
             first_run_seen: settings.ui.first_run_seen,
         },
+    }
+}
+
+/// Map core's [`crate::Session`] onto the wire's [`helm_api::SessionSnapshot`].
+fn to_api_session_snapshot(session: &crate::Session) -> helm_api::SessionSnapshot {
+    helm_api::SessionSnapshot {
+        active_side: session.active_side,
+        left: to_api_session_pane(&session.left),
+        right: to_api_session_pane(&session.right),
+    }
+}
+
+fn to_api_session_pane(pane: &crate::PaneSession) -> helm_api::SessionPaneSnapshot {
+    helm_api::SessionPaneSnapshot {
+        active_tab: pane.active_tab as u64,
+        tabs: pane.tabs.iter().map(to_api_session_tab).collect(),
+    }
+}
+
+fn to_api_session_tab(tab: &crate::TabSession) -> helm_api::SessionTabSnapshot {
+    helm_api::SessionTabSnapshot {
+        path: VPathRepr::from(tab.path.as_str()),
+        cursor_name: tab.cursor_name.clone(),
+        selected_names: tab.selected_names.clone(),
+        history_back: tab
+            .history_back
+            .iter()
+            .map(|p| VPathRepr::from(p.as_str()))
+            .collect(),
+        history_forward: tab
+            .history_forward
+            .iter()
+            .map(|p| VPathRepr::from(p.as_str()))
+            .collect(),
     }
 }
 
@@ -859,7 +925,7 @@ mod dispatch_tests {
         let tab_id = ws.column(PaneSide::Left).active().id();
 
         let default_window = expect_window(
-            handle_query(Some(&ws), &registry, &keymap, list_window(tab_id, 0, 10))
+            handle_query(Some(&mut ws), &registry, &keymap, list_window(tab_id, 0, 10))
                 .expect("query must succeed"),
         );
         let default_names: Vec<&str> = default_window
@@ -884,7 +950,7 @@ mod dispatch_tests {
         .expect("SetSort dispatch should succeed");
 
         let window = expect_window(
-            handle_query(Some(&ws), &registry, &keymap, list_window(tab_id, 0, 10))
+            handle_query(Some(&mut ws), &registry, &keymap, list_window(tab_id, 0, 10))
                 .expect("query must succeed"),
         );
         let names: Vec<&str> = window.rows.iter().map(|r| r.name.as_str()).collect();
@@ -918,7 +984,7 @@ mod dispatch_tests {
         .expect("SetFilter dispatch should succeed");
 
         let window = expect_window(
-            handle_query(Some(&ws), &registry, &keymap, list_window(tab_id, 0, 10))
+            handle_query(Some(&mut ws), &registry, &keymap, list_window(tab_id, 0, 10))
                 .expect("query must succeed"),
         );
         assert_eq!(
@@ -941,7 +1007,7 @@ mod dispatch_tests {
         )
         .expect("empty SetFilter should clear, not error");
         let cleared = expect_window(
-            handle_query(Some(&ws), &registry, &keymap, list_window(tab_id, 0, 10))
+            handle_query(Some(&mut ws), &registry, &keymap, list_window(tab_id, 0, 10))
                 .expect("query must succeed"),
         );
         assert_eq!(cleared.total, 2);
@@ -976,7 +1042,7 @@ mod dispatch_tests {
         wait_complete(ws.column(PaneSide::Left).active().session());
         let tab_id = ws.column(PaneSide::Left).active().id();
         let window = expect_window(
-            handle_query(Some(&ws), &registry, &keymap, list_window(tab_id, 0, 10))
+            handle_query(Some(&mut ws), &registry, &keymap, list_window(tab_id, 0, 10))
                 .expect("query must succeed"),
         );
         assert_eq!(
@@ -1080,7 +1146,7 @@ mod dispatch_tests {
             .dir("/right")
             .file("/right/only-in-right.txt", 1)
             .build();
-        let ws = workspace(vfs, "/left", "/right");
+        let mut ws = workspace(vfs, "/left", "/right");
         let registry = build_registry().expect("registry must build");
         let keymap = test_keymap();
         assert_eq!(ws.active_side(), PaneSide::Left);
@@ -1090,7 +1156,7 @@ mod dispatch_tests {
         assert_ne!(left_tab, right_tab);
 
         let left_window = expect_window(
-            handle_query(Some(&ws), &registry, &keymap, list_window(left_tab, 0, 10))
+            handle_query(Some(&mut ws), &registry, &keymap, list_window(left_tab, 0, 10))
                 .expect("left query must succeed"),
         );
         assert_eq!(
@@ -1103,7 +1169,7 @@ mod dispatch_tests {
         );
 
         let right_window = expect_window(
-            handle_query(Some(&ws), &registry, &keymap, list_window(right_tab, 0, 10))
+            handle_query(Some(&mut ws), &registry, &keymap, list_window(right_tab, 0, 10))
                 .expect("right query must succeed — even though it is NOT the active side"),
         );
         assert_eq!(
@@ -1120,12 +1186,12 @@ mod dispatch_tests {
     #[test]
     fn list_window_for_an_unknown_tab_is_a_typed_error() {
         let vfs = FakeVfs::builder().dir("/a").build();
-        let ws = workspace(vfs, "/a", "/a");
+        let mut ws = workspace(vfs, "/a", "/a");
         let registry = build_registry().expect("registry must build");
         let keymap = test_keymap();
 
         let bogus = TabId::new(999_999);
-        let err = handle_query(Some(&ws), &registry, &keymap, list_window(bogus, 0, 10))
+        let err = handle_query(Some(&mut ws), &registry, &keymap, list_window(bogus, 0, 10))
             .expect_err("an unknown TabId must be rejected, not silently answered");
         assert_eq!(err.kind, ApiErrorKind::UnknownTab);
         assert_eq!(err.target.as_deref(), Some("999999"));
@@ -1162,7 +1228,7 @@ mod dispatch_tests {
         }
 
         let window = expect_window(
-            handle_query(Some(&ws), &registry, &keymap, list_window(tab_id, 0, 10))
+            handle_query(Some(&mut ws), &registry, &keymap, list_window(tab_id, 0, 10))
                 .expect("query must succeed"),
         );
         assert_eq!(window.cursor_index, Some(1));
@@ -1209,7 +1275,7 @@ mod dispatch_tests {
         .expect("SetFilter dispatch should succeed");
 
         let window = expect_window(
-            handle_query(Some(&ws), &registry, &keymap, list_window(tab_id, 0, 10))
+            handle_query(Some(&mut ws), &registry, &keymap, list_window(tab_id, 0, 10))
                 .expect("query must succeed"),
         );
         assert_eq!(
@@ -1238,7 +1304,7 @@ mod dispatch_tests {
         )
         .expect("SetFilter dispatch should succeed");
 
-        let result = handle_query(Some(&ws), &registry, &keymap, Query::Workspace)
+        let result = handle_query(Some(&mut ws), &registry, &keymap, Query::Workspace)
             .expect("query must succeed");
         let snapshot = match result {
             QueryResult::Workspace(snapshot) => snapshot,
@@ -1277,7 +1343,7 @@ mod dispatch_tests {
         )
         .expect("Execute(hotlist.add) should succeed");
 
-        let result = handle_query(Some(&ws), &registry, &keymap, Query::Hotlist)
+        let result = handle_query(Some(&mut ws), &registry, &keymap, Query::Hotlist)
             .expect("query must succeed");
         let entries = match result {
             QueryResult::Hotlist(entries) => entries,
@@ -1308,7 +1374,7 @@ mod dispatch_tests {
         handle_command(&mut ws, &registry, Command::Navigate { path: "/c".into() })
             .expect("Navigate to /c must succeed");
 
-        let result = handle_query(Some(&ws), &registry, &keymap, Query::TabHistory)
+        let result = handle_query(Some(&mut ws), &registry, &keymap, Query::TabHistory)
             .expect("query must succeed");
         let history = match result {
             QueryResult::TabHistory(history) => history,
@@ -1348,7 +1414,7 @@ mod dispatch_tests {
         )
         .expect("Execute(nav.history_back) must succeed");
 
-        let result = handle_query(Some(&ws), &registry, &keymap, Query::TabHistory)
+        let result = handle_query(Some(&mut ws), &registry, &keymap, Query::TabHistory)
             .expect("query must succeed");
         let history = match result {
             QueryResult::TabHistory(history) => history,
@@ -1821,7 +1887,7 @@ mod dispatch_tests {
         // cannot carry at all (generation/total only), so this could not
         // have been satisfied by anything leaking from a missed event.
         let window = expect_window(
-            handle_query(Some(&ws), &registry, &keymap, list_window(tab_id, 0, 10))
+            handle_query(Some(&mut ws), &registry, &keymap, list_window(tab_id, 0, 10))
                 .expect("query must succeed"),
         );
         assert_eq!(
@@ -1870,7 +1936,7 @@ mod dispatch_tests {
             temp_settings_store("version = 1\n[ui]\ntheme = \"dark\"\nfirst_run_seen = true\n");
         ws.set_settings_store(store);
 
-        let result = handle_query(Some(&ws), &registry, &keymap, Query::Settings)
+        let result = handle_query(Some(&mut ws), &registry, &keymap, Query::Settings)
             .expect("Settings query must succeed");
         assert_eq!(
             result,
@@ -1905,7 +1971,7 @@ mod dispatch_tests {
             },
         )
         .expect("partial update must succeed");
-        let result = handle_query(Some(&ws), &registry, &keymap, Query::Settings)
+        let result = handle_query(Some(&mut ws), &registry, &keymap, Query::Settings)
             .expect("Settings query must succeed");
         assert_eq!(
             result,
@@ -1923,7 +1989,7 @@ mod dispatch_tests {
             },
         )
         .expect("theme-only update must succeed");
-        let result = handle_query(Some(&ws), &registry, &keymap, Query::Settings)
+        let result = handle_query(Some(&mut ws), &registry, &keymap, Query::Settings)
             .expect("Settings query must succeed");
         assert_eq!(
             result,
@@ -1968,7 +2034,7 @@ mod dispatch_tests {
             "an invalid theme has an actionable next step (the valid values)"
         );
 
-        let result = handle_query(Some(&ws), &registry, &keymap, Query::Settings)
+        let result = handle_query(Some(&mut ws), &registry, &keymap, Query::Settings)
             .expect("Settings query must succeed");
         assert_eq!(
             result,
@@ -1987,7 +2053,7 @@ mod dispatch_tests {
         let registry = build_registry().expect("registry must build");
         let keymap = test_keymap();
 
-        let err = handle_query(Some(&ws), &registry, &keymap, Query::Settings)
+        let err = handle_query(Some(&mut ws), &registry, &keymap, Query::Settings)
             .expect_err("Settings query with no store must error");
         assert_eq!(err.kind, ApiErrorKind::SettingsIo);
 
@@ -2040,7 +2106,7 @@ mod dispatch_tests {
 
             // `Query::Settings` reads the store file back, so this asserts
             // the persisted value, not in-memory state.
-            let result = handle_query(Some(&ws), &registry, &keymap, Query::Settings)
+            let result = handle_query(Some(&mut ws), &registry, &keymap, Query::Settings)
                 .expect("Settings query must succeed");
             assert_eq!(
                 result,
@@ -2075,12 +2141,12 @@ mod dispatch_tests {
     #[test]
     fn theme_cycle_is_listed_in_commands_query_with_no_bindings() {
         let vfs = FakeVfs::builder().dir("/a").build();
-        let ws = workspace(vfs, "/a", "/a");
+        let mut ws = workspace(vfs, "/a", "/a");
         let registry = build_registry().expect("registry must build");
         let keymap = test_keymap();
 
         let result = handle_query(
-            Some(&ws),
+            Some(&mut ws),
             &registry,
             &keymap,
             Query::Commands { query: None },
@@ -2098,5 +2164,318 @@ mod dispatch_tests {
             "ui.theme_cycle ships without a default binding, got {:?}",
             info.bindings
         );
+    }
+
+    fn temp_session_store() -> (tempfile::TempDir, crate::SessionStore) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("session.toml");
+        (dir, crate::SessionStore::at(path))
+    }
+
+    /// frontend-api spec: `Query::Session` reports live pane/tab structure
+    /// (two left tabs, active side right) — values come from the fixture.
+    #[test]
+    fn session_query_returns_live_structure() {
+        let vfs = FakeVfs::builder().dir("/a").dir("/b").dir("/c").build();
+        let mut ws = workspace(vfs, "/a", "/c");
+        let registry = build_registry().expect("registry must build");
+        let keymap = test_keymap();
+        let (_dir, store) = temp_session_store();
+        ws.set_session_store(store);
+
+        // Second left tab at /b — fixture for "two left tabs".
+        handle_command(
+            &mut ws,
+            &registry,
+            Command::Execute {
+                id: "tab.new".into(),
+                args: serde_json::Value::Null,
+            },
+        )
+        .expect("tab.new");
+        handle_command(&mut ws, &registry, Command::Navigate { path: "/b".into() })
+            .expect("navigate new tab to /b");
+        wait_complete(ws.column(PaneSide::Left).active().session());
+
+        handle_command(
+            &mut ws,
+            &registry,
+            Command::Execute {
+                id: "panel.switch".into(),
+                args: serde_json::Value::Null,
+            },
+        )
+        .expect("panel.switch to right");
+
+        let left_tab_count = ws.column(PaneSide::Left).tabs().len();
+        assert_eq!(left_tab_count, 2, "fixture must have two left tabs");
+        assert_eq!(ws.active_side(), PaneSide::Right);
+
+        let result = handle_query(Some(&mut ws), &registry, &keymap, Query::Session)
+            .expect("Session query must succeed with a store");
+        let QueryResult::Session(snapshot) = result else {
+            panic!("expected QueryResult::Session, got {result:?}");
+        };
+        assert_eq!(snapshot.active_side, PaneSide::Right);
+        assert_eq!(snapshot.left.tabs.len(), left_tab_count);
+        assert_eq!(snapshot.right.tabs.len(), 1);
+        let left_paths: Vec<&str> = snapshot.left.tabs.iter().map(|t| t.path.as_str()).collect();
+        assert_eq!(left_paths, vec!["/a", "/b"]);
+        assert_eq!(snapshot.right.tabs[0].path.as_str(), "/c");
+    }
+
+    /// After `open_from_session`, listings often settle *after* the one-shot
+    /// rebind at open. `Query::Session` must apply pending basename rebinds
+    /// itself — wire consumers must not need a CLI-only side channel.
+    #[test]
+    fn session_query_applies_settled_basename_rebinds() {
+        let dir = "/proj";
+        let cursor_name = "target.rs";
+        let selected_a = "a.txt";
+        let selected_b = "b.txt";
+        let vfs = FakeVfs::builder()
+            .dir("/")
+            .dir(dir)
+            .file(&format!("{dir}/{selected_a}"), 1)
+            .file(&format!("{dir}/{selected_b}"), 2)
+            .file(&format!("{dir}/{cursor_name}"), 3)
+            .file(&format!("{dir}/other.md"), 4)
+            .build();
+        let fixture = crate::Session {
+            active_side: PaneSide::Left,
+            left: crate::PaneSession {
+                active_tab: 0,
+                tabs: vec![crate::TabSession {
+                    path: dir.to_owned(),
+                    cursor_name: Some(cursor_name.to_owned()),
+                    selected_names: vec![selected_a.to_owned(), selected_b.to_owned()],
+                    ..crate::TabSession::default()
+                }],
+            },
+            right: crate::PaneSession {
+                active_tab: 0,
+                tabs: vec![crate::TabSession {
+                    path: dir.to_owned(),
+                    ..crate::TabSession::default()
+                }],
+            },
+        };
+        let (dir_guard, store) = temp_session_store();
+        store.save(&fixture).expect("seed session.toml");
+        let store_path = store.path().to_owned();
+        drop(store);
+
+        let mut ws = Workspace::open_from_session(
+            mounts(vfs),
+            crate::SessionStore::at(&store_path),
+            vp(dir),
+        )
+        .expect("restore");
+        wait_complete(ws.column(PaneSide::Left).active().session());
+        wait_complete(ws.column(PaneSide::Right).active().session());
+        // Deliberately do NOT call apply_pending_session_rebinds — the query
+        // path must apply settled rebinds on its own.
+        let registry = build_registry().expect("registry must build");
+        let keymap = test_keymap();
+
+        let result = handle_query(Some(&mut ws), &registry, &keymap, Query::Session)
+            .expect("Session query must succeed");
+        let QueryResult::Session(snapshot) = result else {
+            panic!("expected QueryResult::Session, got {result:?}");
+        };
+        let tab = &snapshot.left.tabs[0];
+        assert_eq!(
+            tab.cursor_name.as_deref(),
+            Some(cursor_name),
+            "Query::Session must report rebound cursor after listing settles"
+        );
+        assert_eq!(
+            tab.selected_names,
+            vec![selected_a.to_owned(), selected_b.to_owned()],
+            "Query::Session must report rebound selection after listing settles"
+        );
+        drop(dir_guard);
+    }
+
+    /// frontend-api spec: `SessionFlush` without an attached store is a typed
+    /// refusal, never a false success.
+    #[test]
+    fn session_flush_without_store_is_refused() {
+        let vfs = FakeVfs::builder().dir("/a").build();
+        let mut ws = workspace(vfs, "/a", "/a");
+        let registry = build_registry().expect("registry must build");
+
+        assert!(ws.session_store().is_none());
+        let err = handle_command(&mut ws, &registry, Command::SessionFlush)
+            .expect_err("SessionFlush with no store must error");
+        assert_eq!(err.kind, ApiErrorKind::SessionIo);
+        assert!(
+            err.reason.contains("no session store"),
+            "refusal must name the missing store, got: {}",
+            err.reason
+        );
+    }
+
+    /// Both Session query and flush refuse when no store is configured.
+    #[test]
+    fn session_query_without_store_is_refused() {
+        let vfs = FakeVfs::builder().dir("/a").build();
+        let mut ws = workspace(vfs, "/a", "/a");
+        let registry = build_registry().expect("registry must build");
+        let keymap = test_keymap();
+
+        let err = handle_query(Some(&mut ws), &registry, &keymap, Query::Session)
+            .expect_err("Session query with no store must error");
+        assert_eq!(err.kind, ApiErrorKind::SessionIo);
+    }
+
+    #[test]
+    fn session_query_without_workspace_is_refused() {
+        let registry = build_registry().expect("registry must build");
+        let keymap = test_keymap();
+        let err = handle_query(None, &registry, &keymap, Query::Session)
+            .expect_err("Session query with no workspace must error");
+        assert_eq!(err.kind, ApiErrorKind::NoWorkspace);
+    }
+
+    /// Flush writes the live session; a subsequent open_from_session sees
+    /// paths, active side, cursor, selection, and history.
+    #[test]
+    fn session_flush_then_reopen_round_trips_structure() {
+        let vfs = FakeVfs::builder()
+            .dir("/a")
+            .dir("/b")
+            .file("/b/target.rs", 1)
+            .file("/b/pick.txt", 2)
+            .dir("/safe")
+            .build();
+        let mut ws = workspace(vfs, "/a", "/a");
+        let registry = build_registry().expect("registry must build");
+        let keymap = test_keymap();
+        let (dir, store) = temp_session_store();
+        let store_path = store.path().to_owned();
+        ws.set_session_store(store);
+
+        handle_command(
+            &mut ws,
+            &registry,
+            Command::Execute {
+                id: "tab.new".into(),
+                args: serde_json::Value::Null,
+            },
+        )
+        .expect("tab.new");
+        handle_command(&mut ws, &registry, Command::Navigate { path: "/b".into() })
+            .expect("navigate");
+        wait_complete(ws.column(PaneSide::Left).active().session());
+
+        handle_command(
+            &mut ws,
+            &registry,
+            Command::Execute {
+                id: "select.pattern".into(),
+                args: serde_json::json!({ "pattern": "*.txt" }),
+            },
+        )
+        .expect("select.pattern");
+        handle_command(
+            &mut ws,
+            &registry,
+            Command::Execute {
+                id: "cursor.to".into(),
+                args: serde_json::json!({ "index": 0 }),
+            },
+        )
+        .expect("cursor.to");
+
+        handle_command(
+            &mut ws,
+            &registry,
+            Command::Execute {
+                id: "panel.switch".into(),
+                args: serde_json::Value::Null,
+            },
+        )
+        .expect("panel.switch");
+
+        let before = match handle_query(Some(&mut ws), &registry, &keymap, Query::Session)
+            .expect("query before flush")
+        {
+            QueryResult::Session(s) => s,
+            other => panic!("expected Session, got {other:?}"),
+        };
+        let before_b = before
+            .left
+            .tabs
+            .iter()
+            .find(|t| t.path.as_str() == "/b")
+            .expect("/b tab before flush");
+        assert!(
+            before_b.cursor_name.is_some(),
+            "fixture must set cursor before flush"
+        );
+        assert!(
+            !before_b.selected_names.is_empty(),
+            "fixture must set selection before flush"
+        );
+        assert!(
+            !before_b.history_back.is_empty(),
+            "navigate to /b must leave history_back"
+        );
+
+        handle_command(&mut ws, &registry, Command::SessionFlush).expect("flush");
+        drop(ws);
+
+        // Rebuild the same FakeVfs tree for reopen (FakeVfs is not Clone).
+        let vfs = FakeVfs::builder()
+            .dir("/a")
+            .dir("/b")
+            .file("/b/target.rs", 1)
+            .file("/b/pick.txt", 2)
+            .dir("/safe")
+            .build();
+        let mut reopened = Workspace::open_from_session(
+            mounts(vfs),
+            crate::SessionStore::at(&store_path),
+            vp("/safe"),
+        )
+        .expect("reopen");
+        wait_complete(reopened.column(PaneSide::Left).active().session());
+        wait_complete(reopened.column(PaneSide::Right).active().session());
+
+        let after = match handle_query(Some(&mut reopened), &registry, &keymap, Query::Session)
+            .expect("query after reopen")
+        {
+            QueryResult::Session(s) => s,
+            other => panic!("expected Session, got {other:?}"),
+        };
+        assert_eq!(after.active_side, before.active_side);
+        assert_eq!(after.left.tabs.len(), before.left.tabs.len());
+        assert_eq!(
+            after
+                .left
+                .tabs
+                .iter()
+                .map(|t| t.path.as_str())
+                .collect::<Vec<_>>(),
+            before
+                .left
+                .tabs
+                .iter()
+                .map(|t| t.path.as_str())
+                .collect::<Vec<_>>()
+        );
+        let after_b = after
+            .left
+            .tabs
+            .iter()
+            .find(|t| t.path.as_str() == "/b")
+            .expect("/b tab after reopen");
+        assert_eq!(after_b.cursor_name, before_b.cursor_name);
+        assert_eq!(after_b.selected_names, before_b.selected_names);
+        assert_eq!(after_b.history_back, before_b.history_back);
+        assert_eq!(after_b.history_forward, before_b.history_forward);
+        // Keep the tempdir alive until after reopen.
+        drop(dir);
     }
 }

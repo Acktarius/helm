@@ -126,12 +126,46 @@ impl Workspace {
         Self::open_from_session_with_clock(mounts, store, safe_root, Arc::new(SystemClock))
     }
 
+    /// Like [`Self::open_from_session`], with an injectable [`DriveCache`].
+    pub fn open_from_session_with_drives(
+        mounts: MountTable,
+        store: SessionStore,
+        safe_root: VPath,
+        drives: helm_platform::drives::DriveCache,
+    ) -> Result<Self> {
+        Self::open_from_session_with_clock_and_drives(
+            mounts,
+            store,
+            safe_root,
+            Arc::new(SystemClock),
+            drives,
+        )
+    }
+
     /// Like [`Self::open_from_session`], with an explicit [`Clock`].
     pub fn open_from_session_with_clock(
         mounts: MountTable,
         store: SessionStore,
         safe_root: VPath,
         clock: Arc<dyn Clock>,
+    ) -> Result<Self> {
+        Self::open_from_session_with_clock_and_drives(
+            mounts,
+            store,
+            safe_root,
+            clock,
+            helm_platform::drives::DriveCache::native(),
+        )
+    }
+
+    /// Like [`Self::open_from_session_with_clock`], with an injectable
+    /// [`DriveCache`] (CLI `--drives-fixture` / tests).
+    pub fn open_from_session_with_clock_and_drives(
+        mounts: MountTable,
+        store: SessionStore,
+        safe_root: VPath,
+        clock: Arc<dyn Clock>,
+        drives: helm_platform::drives::DriveCache,
     ) -> Result<Self> {
         let (snapshot, load_error) = match store.load() {
             Ok(session) => (session, None),
@@ -183,7 +217,7 @@ impl Workspace {
             next_tab_id,
             size_jobs: std::collections::HashMap::new(),
             clock,
-            drives: helm_platform::drives::DriveCache::native(),
+            drives,
             remote_locations: std::collections::HashMap::new(),
             credentials: Arc::new(helm_platform::credentials::OsKeychain),
             discovery: Arc::new(helm_platform::discovery::MdnsDiscoveryProbe::new()),
@@ -210,6 +244,10 @@ impl Workspace {
     /// Capture the current workspace as a v1 [`Session`] snapshot (paths as
     /// VPath display strings; cursor/selection as basenames). Applies any
     /// pending basename rebinds for tabs whose listings are already complete.
+    ///
+    /// Also the answer path for [`helm_api::Query::Session`] (via
+    /// `handle_query`), so wire consumers see rebound cursor/selection after
+    /// listings settle without a separate rebind helper.
     pub fn session_snapshot(&mut self) -> Session {
         self.apply_pending_session_rebinds();
         self.capture_session()

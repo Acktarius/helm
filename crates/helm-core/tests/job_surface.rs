@@ -184,7 +184,7 @@ impl Wire {
     }
 
     fn ask(&self, q: Query) -> Result<QueryResult, ApiError> {
-        handle_query(Some(&self.ws), &self.registry, &self.keymap, q)
+        handle_query(Some(&mut self.ws), &self.registry, &self.keymap, q)
     }
 
     /// Submit `submission` under `conflict` and answer with the id the wire

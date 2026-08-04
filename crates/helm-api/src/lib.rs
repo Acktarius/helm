@@ -293,6 +293,12 @@ pub enum Command {
         #[serde(default)]
         first_run_seen: Option<bool>,
     },
+
+    // ---------------------------------------------------------- session ---
+    /// Write the attached session store immediately (active side, panes/tabs,
+    /// cursor/selection basenames, history). Refuses with a typed error when
+    /// no session store is configured — never a false success.
+    SessionFlush,
 }
 
 /// Synchronous-feeling reads with bounded payloads.
@@ -377,6 +383,16 @@ pub enum Query {
     /// handle hangs off the workspace the way the operation engine does, so
     /// with no workspace there is no store to ask.
     Settings,
+    /// The current workspace session snapshot (v1 session-store fields:
+    /// active side, per-pane tabs with paths, cursor name, selected names,
+    /// and history stacks) — see [`SessionSnapshot`]. Bounded by tab count,
+    /// never by directory size (ADR-0002); results MUST NOT include full
+    /// directory listings.
+    ///
+    /// Requires a live workspace with a session store attached — refused
+    /// with a typed error when either is missing (same arrangement as
+    /// [`Query::Settings`]).
+    Session,
 }
 
 /// The answer to a [`Query`] — one variant per `Query` case, so a transport
@@ -410,6 +426,8 @@ pub enum QueryResult {
     JobQueued(JobId),
     /// Answers [`Query::Settings`].
     Settings(SettingsSnapshot),
+    /// Answers [`Query::Session`].
+    Session(SessionSnapshot),
 }
 
 /// The outcome of resolving a chord sequence against a keymap — the wire
@@ -955,6 +973,51 @@ pub struct SettingsSnapshot {
     pub ui: UiSettingsSnapshot,
 }
 
+// --------------------------------------------------------------- session ---
+
+/// One persisted tab within a pane — part of [`SessionSnapshot`].
+///
+/// Wire-level mirror of `helm_core::TabSession`. Paths as [`VPathRepr`];
+/// cursor and selection as basenames (not entry ids). Never carries listing
+/// rows (ADR-0002).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SessionTabSnapshot {
+    pub path: VPathRepr,
+    /// Cursor basename within the listing, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor_name: Option<String>,
+    /// Selected entry basenames.
+    #[serde(default)]
+    pub selected_names: Vec<String>,
+    /// Paths behind the current directory in history (oldest → newest).
+    #[serde(default)]
+    pub history_back: Vec<VPathRepr>,
+    /// Paths ahead of the current directory in history (nearest → farthest).
+    #[serde(default)]
+    pub history_forward: Vec<VPathRepr>,
+}
+
+/// One pane's ordered tabs and active-tab index — part of [`SessionSnapshot`].
+///
+/// `active_tab` is an index into [`Self::tabs`] (the session-store schema),
+/// not a live [`TabId`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SessionPaneSnapshot {
+    pub active_tab: u64,
+    pub tabs: Vec<SessionTabSnapshot>,
+}
+
+/// The current workspace session — answers [`Query::Session`].
+///
+/// Bounded by tab count, never by directory size (ADR-0002). Wire-level
+/// mirror of `helm_core::Session` / the `session.toml` v1 fields.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SessionSnapshot {
+    pub active_side: PaneSide,
+    pub left: SessionPaneSnapshot,
+    pub right: SessionPaneSnapshot,
+}
+
 /// Machine-readable classification of an [`ApiError`].
 ///
 /// Maps 1:1 onto `helm_core::CoreError`'s variants (see that crate's
@@ -1051,6 +1114,15 @@ pub enum ApiErrorKind {
     /// Reading or writing the settings file failed, or no settings store is
     /// configured on the workspace.
     SettingsIo,
+    /// Session TOML could not be parsed for the session schema.
+    SessionSyntax,
+    /// The session file declares a schema version this build doesn't support.
+    SessionUnsupportedVersion,
+    /// The session file named an `active_side` outside `left | right`.
+    SessionUnknownActiveSide,
+    /// Reading or writing the session file failed, or no session store is
+    /// configured on the workspace.
+    SessionIo,
 }
 
 /// A serde- and schema-derived error every core failure converts into
@@ -1102,6 +1174,7 @@ pub struct PublicApiSurface {
     pub query_result_job_errors: QueryResult,
     pub query_result_job_queued: QueryResult,
     pub query_result_settings: QueryResult,
+    pub query_result_session: QueryResult,
     pub event: Event,
     pub event_job: Event,
     pub job_submission: JobSubmission,
@@ -1782,6 +1855,29 @@ mod tests {
                     first_run_seen: true,
                 },
             }),
+            query_result_session: QueryResult::Session(SessionSnapshot {
+                active_side: PaneSide::Right,
+                left: SessionPaneSnapshot {
+                    active_tab: 0,
+                    tabs: vec![SessionTabSnapshot {
+                        path: VPathRepr::from("/a"),
+                        cursor_name: Some("readme.md".into()),
+                        selected_names: vec!["a.txt".into()],
+                        history_back: vec![VPathRepr::from("/")],
+                        history_forward: vec![],
+                    }],
+                },
+                right: SessionPaneSnapshot {
+                    active_tab: 0,
+                    tabs: vec![SessionTabSnapshot {
+                        path: VPathRepr::from("/b"),
+                        cursor_name: None,
+                        selected_names: vec![],
+                        history_back: vec![],
+                        history_forward: vec![],
+                    }],
+                },
+            }),
             job_submission: JobSubmission::Copy {
                 sources: vec![VPathRepr::from("/a.txt")],
                 destination: VPathRepr::from("/dst"),
@@ -2163,6 +2259,76 @@ mod tests {
         assert_eq!(
             value.pointer("/Settings/ui/first_run_seen"),
             Some(&json!(true))
+        );
+        let round_tripped: QueryResult = serde_json::from_value(value).expect("deserialize");
+        assert_eq!(round_tripped, result);
+    }
+
+    #[test]
+    fn query_session_serializes_as_unit_variant() {
+        assert_eq!(
+            serde_json::to_value(Query::Session).expect("serialize"),
+            json!("Session")
+        );
+    }
+
+    #[test]
+    fn session_flush_command_serializes_as_unit_variant() {
+        assert_eq!(
+            serde_json::to_value(Command::SessionFlush).expect("serialize"),
+            json!("SessionFlush")
+        );
+    }
+
+    /// `QueryResult::Session` carries v1 session-store fields — paths,
+    /// cursor/selection basenames, history stacks — never directory listings.
+    #[test]
+    fn session_query_result_round_trips_v1_fields() {
+        let result = QueryResult::Session(SessionSnapshot {
+            active_side: PaneSide::Right,
+            left: SessionPaneSnapshot {
+                active_tab: 1,
+                tabs: vec![
+                    SessionTabSnapshot {
+                        path: VPathRepr::from("/a"),
+                        cursor_name: Some("readme.md".into()),
+                        selected_names: vec!["a.txt".into(), "b.txt".into()],
+                        history_back: vec![VPathRepr::from("/")],
+                        history_forward: vec![],
+                    },
+                    SessionTabSnapshot {
+                        path: VPathRepr::from("/b"),
+                        cursor_name: None,
+                        selected_names: vec![],
+                        history_back: vec![],
+                        history_forward: vec![VPathRepr::from("/c")],
+                    },
+                ],
+            },
+            right: SessionPaneSnapshot {
+                active_tab: 0,
+                tabs: vec![SessionTabSnapshot {
+                    path: VPathRepr::from("/c"),
+                    cursor_name: None,
+                    selected_names: vec![],
+                    history_back: vec![],
+                    history_forward: vec![],
+                }],
+            },
+        });
+        let value = serde_json::to_value(&result).expect("serialize");
+        assert_eq!(value.pointer("/Session/active_side"), Some(&json!("right")));
+        assert_eq!(
+            value.pointer("/Session/left/tabs/0/cursor_name"),
+            Some(&json!("readme.md"))
+        );
+        assert_eq!(
+            value.pointer("/Session/left/tabs/0/selected_names"),
+            Some(&json!(["a.txt", "b.txt"]))
+        );
+        assert!(
+            value.pointer("/Session/left/tabs/0/rows").is_none(),
+            "session snapshot must not carry listing rows"
         );
         let round_tripped: QueryResult = serde_json::from_value(value).expect("deserialize");
         assert_eq!(round_tripped, result);

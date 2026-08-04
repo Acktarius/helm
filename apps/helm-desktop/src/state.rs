@@ -136,13 +136,17 @@ impl ShellState {
         f(workspace, registry)
     }
 
-    /// Run `f` against the workspace immutably — the query path.
+    /// Run `f` against the workspace — the query path.
+    ///
+    /// Takes `&mut Workspace` because [`helm_core::handle_query`] may apply
+    /// settled session basename rebinds for [`helm_api::Query::Session`].
+    /// The shell mutex already serializes access.
     pub fn with_workspace<T>(
         &self,
-        f: impl FnOnce(&Workspace, &Registry<Workspace>, &Keymap) -> T,
+        f: impl FnOnce(&mut Workspace, &Registry<Workspace>, &Keymap) -> T,
     ) -> T {
-        let inner = lock(&self.inner);
-        f(&inner.workspace, &inner.registry, &inner.keymap)
+        let mut inner = lock(&self.inner);
+        f(&mut inner.workspace, &inner.registry, &inner.keymap)
     }
 
     /// Take an owned subscription to core's event stream.

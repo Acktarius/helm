@@ -95,7 +95,7 @@ impl Panel {
     }
 
     fn ask(&self, query: Query) -> QueryResult {
-        handle_query(Some(&self.ws), &self.registry, &self.keymap, query)
+        handle_query(Some(&mut self.ws), &self.registry, &self.keymap, query)
             .expect("query must answer")
     }
 

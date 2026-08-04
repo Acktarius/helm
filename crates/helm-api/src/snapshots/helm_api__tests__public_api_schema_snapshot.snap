@@ -1,6 +1,5 @@
 ---
 source: crates/helm-api/src/lib.rs
-assertion_line: 2179
 expression: rendered
 ---
 {
@@ -23,6 +22,7 @@ expression: rendered
     "query_result_job_errors",
     "query_result_job_queued",
     "query_result_jobs",
+    "query_result_session",
     "query_result_settings",
     "query_result_tab_history",
     "query_result_window",
@@ -71,6 +71,9 @@ expression: rendered
       "$ref": "#/definitions/QueryResult"
     },
     "query_result_jobs": {
+      "$ref": "#/definitions/QueryResult"
+    },
+    "query_result_session": {
       "$ref": "#/definitions/QueryResult"
     },
     "query_result_settings": {
@@ -419,6 +422,34 @@ expression: rendered
           "type": "string",
           "enum": [
             "SettingsIo"
+          ]
+        },
+        {
+          "description": "Session TOML could not be parsed for the session schema.",
+          "type": "string",
+          "enum": [
+            "SessionSyntax"
+          ]
+        },
+        {
+          "description": "The session file declares a schema version this build doesn't support.",
+          "type": "string",
+          "enum": [
+            "SessionUnsupportedVersion"
+          ]
+        },
+        {
+          "description": "The session file named an `active_side` outside `left | right`.",
+          "type": "string",
+          "enum": [
+            "SessionUnknownActiveSide"
+          ]
+        },
+        {
+          "description": "Reading or writing the session file failed, or no session store is configured on the workspace.",
+          "type": "string",
+          "enum": [
+            "SessionIo"
           ]
         }
       ]
@@ -776,6 +807,13 @@ expression: rendered
             }
           },
           "additionalProperties": false
+        },
+        {
+          "description": "Write the attached session store immediately (active side, panes/tabs, cursor/selection basenames, history). Refuses with a typed error when no session store is configured — never a false success.",
+          "type": "string",
+          "enum": [
+            "SessionFlush"
+          ]
         }
       ]
     },
@@ -1600,6 +1638,13 @@ expression: rendered
           "enum": [
             "Settings"
           ]
+        },
+        {
+          "description": "The current workspace session snapshot (v1 session-store fields: active side, per-pane tabs with paths, cursor name, selected names, and history stacks) — see [`SessionSnapshot`]. Bounded by tab count, never by directory size (ADR-0002); results MUST NOT include full directory listings.\n\nRequires a live workspace with a session store attached — refused with a typed error when either is missing (same arrangement as [`Query::Settings`]).",
+          "type": "string",
+          "enum": [
+            "Session"
+          ]
         }
       ]
     },
@@ -1766,6 +1811,19 @@ expression: rendered
             }
           },
           "additionalProperties": false
+        },
+        {
+          "description": "Answers [`Query::Session`].",
+          "type": "object",
+          "required": [
+            "Session"
+          ],
+          "properties": {
+            "Session": {
+              "$ref": "#/definitions/SessionSnapshot"
+            }
+          },
+          "additionalProperties": false
         }
       ]
     },
@@ -1812,6 +1870,90 @@ expression: rendered
           "type": "integer",
           "format": "uint64",
           "minimum": 0.0
+        }
+      }
+    },
+    "SessionPaneSnapshot": {
+      "description": "One pane's ordered tabs and active-tab index — part of [`SessionSnapshot`].\n\n`active_tab` is an index into [`Self::tabs`] (the session-store schema), not a live [`TabId`].",
+      "type": "object",
+      "required": [
+        "active_tab",
+        "tabs"
+      ],
+      "properties": {
+        "active_tab": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "tabs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/SessionTabSnapshot"
+          }
+        }
+      }
+    },
+    "SessionSnapshot": {
+      "description": "The current workspace session — answers [`Query::Session`].\n\nBounded by tab count, never by directory size (ADR-0002). Wire-level mirror of `helm_core::Session` / the `session.toml` v1 fields.",
+      "type": "object",
+      "required": [
+        "active_side",
+        "left",
+        "right"
+      ],
+      "properties": {
+        "active_side": {
+          "$ref": "#/definitions/PaneSide"
+        },
+        "left": {
+          "$ref": "#/definitions/SessionPaneSnapshot"
+        },
+        "right": {
+          "$ref": "#/definitions/SessionPaneSnapshot"
+        }
+      }
+    },
+    "SessionTabSnapshot": {
+      "description": "One persisted tab within a pane — part of [`SessionSnapshot`].\n\nWire-level mirror of `helm_core::TabSession`. Paths as [`VPathRepr`]; cursor and selection as basenames (not entry ids). Never carries listing rows (ADR-0002).",
+      "type": "object",
+      "required": [
+        "path"
+      ],
+      "properties": {
+        "cursor_name": {
+          "description": "Cursor basename within the listing, if any.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "history_back": {
+          "description": "Paths behind the current directory in history (oldest → newest).",
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "history_forward": {
+          "description": "Paths ahead of the current directory in history (nearest → farthest).",
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "path": {
+          "type": "string"
+        },
+        "selected_names": {
+          "description": "Selected entry basenames.",
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
         }
       }
     },

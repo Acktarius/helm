@@ -11,9 +11,9 @@
 
 ## 3. API + CLI wiring
 
-- [ ] 3.1 Add `Query::Session` and `Command::SessionFlush`; refuse without workspace/store; snapshot-guard + regenerate TS types
-- [ ] 3.2 Wire `helm-cli workspace --session-store`; attach store on open; flush on workspace end; expose session query
-- [ ] 3.3 CLI/unit tests for query + flush + reopen round-trip against a temp store
+- [x] 3.1 Add `Query::Session` and `Command::SessionFlush`; refuse without workspace/store; snapshot-guard + regenerate TS types
+- [x] 3.2 Wire `helm-cli workspace --session-store`; attach store on open; flush on workspace end; expose session query
+- [x] 3.3 CLI/unit tests for query + flush + reopen round-trip against a temp store
 
 ## 4. Desktop + product loop
 

@@ -273,6 +273,10 @@ pub struct WorkspaceConnectionsOptions {
     /// workspace opens [`helm_core::SettingsStore::open_default`]
     /// (`data_dir()/settings.toml`).
     pub settings_store: Option<PathBuf>,
+    /// Override session TOML path (`--session-store`). When `None`,
+    /// workspace opens [`helm_core::SessionStore::open_default`]
+    /// (`data_dir()/session.toml`).
+    pub session_store: Option<PathBuf>,
     /// Skip auto-reconnect on workspace open (`--no-auto-reconnect`).
     pub no_auto_reconnect: bool,
     /// Use in-memory [`FakeCredentialStore`] (fixture / CI; no OS keychain).
@@ -759,6 +763,9 @@ pub enum Commands {
         /// Settings TOML path (default: `data_dir()/settings.toml`).
         #[arg(long, value_name = "PATH")]
         settings_store: Option<PathBuf>,
+        /// Session TOML path (default: `data_dir()/session.toml`).
+        #[arg(long, value_name = "PATH")]
+        session_store: Option<PathBuf>,
         /// Skip auto-reconnect of saved connections on workspace open.
         #[arg(long, default_value_t = false)]
         no_auto_reconnect: bool,
@@ -1194,6 +1201,7 @@ pub fn run_main() -> Result<(), CliError> {
             sftp_known_hosts,
             connections_store,
             settings_store,
+            session_store,
             no_auto_reconnect,
             fake_credentials,
         } => {
@@ -1212,6 +1220,7 @@ pub fn run_main() -> Result<(), CliError> {
             let connections = WorkspaceConnectionsOptions {
                 connections_store,
                 settings_store,
+                session_store,
                 no_auto_reconnect,
                 fake_credentials,
             };
@@ -1677,6 +1686,29 @@ fn open_workspace_pair_with_drives(
     Ok((ws, ctx))
 }
 
+/// Open via [`Workspace::open_from_session_with_drives`] when a session file
+/// exists so prior state restores; a missing file opens both panes on
+/// `os_path` (the safe local root) and attaches the store — matching the
+/// session-store "missing → defaults on safe root" contract without landing
+/// on VFS `/` from [`Session::default`].
+fn open_workspace_from_session(
+    os_path: &Path,
+    drives: DriveCache,
+    store: helm_core::SessionStore,
+) -> Result<(Workspace, DispatchContext), CliError> {
+    if !store.path().is_file() {
+        let (mut ws, ctx) = open_workspace_pair_with_drives(os_path, drives)?;
+        ws.set_session_store(store);
+        return Ok((ws, ctx));
+    }
+    let vpath = canonicalize_to_vpath(os_path)?;
+    let mounts = MountTable::platform_local();
+    let ws = Workspace::open_from_session_with_drives(mounts, store, vpath, drives)
+        .map_err(CliError::from)?;
+    let ctx = DispatchContext::new()?;
+    Ok((ws, ctx))
+}
+
 /// FakeVfs tree with one hung subdirectory (`dev-fixtures` product loop).
 ///
 /// `list` on `/<hang_name>` blocks until the process exits (never released),
@@ -1828,7 +1860,7 @@ fn load_drives_fixture(path: &Path) -> Result<DriveCache, CliError> {
 /// [`crate::dispatch::tab_snapshot`](helm_core) uses internally to get a
 /// cheap `total` without materializing rows), across BOTH pane columns via
 /// `Query::Workspace` — the shared read [`wait_workspace_ready`] polls.
-fn all_tab_windows(ws: &Workspace, ctx: &DispatchContext) -> Result<Vec<WindowResult>, CliError> {
+fn all_tab_windows(ws: &mut Workspace, ctx: &DispatchContext) -> Result<Vec<WindowResult>, CliError> {
     let snapshot = match handle_query(Some(ws), &ctx.registry, &ctx.keymap, Query::Workspace)
         .map_err(|e| CliError::Msg(describe_api_error(&e)))?
     {
@@ -1877,7 +1909,7 @@ fn all_tab_windows(ws: &Workspace, ctx: &DispatchContext) -> Result<Vec<WindowRe
 /// `WindowResult::complete` exists on the wire, this polls it through
 /// [`all_tab_windows`] — `handle_query` and nothing else, same as every
 /// other read in this module.
-fn wait_workspace_ready(ws: &Workspace, ctx: &DispatchContext) -> Result<(), CliError> {
+fn wait_workspace_ready(ws: &mut Workspace, ctx: &DispatchContext) -> Result<(), CliError> {
     let deadline = Instant::now() + SESSION_COMPLETE_TIMEOUT;
     let spin_until = Instant::now() + WAIT_SPIN_WINDOW;
     loop {
@@ -1910,7 +1942,7 @@ fn wait_workspace_ready(ws: &Workspace, ctx: &DispatchContext) -> Result<(), Cli
 /// exact same directory, purely to satisfy `Workspace`'s two-column
 /// invariant — a finding about the boundary, not a bug: there is no
 /// single-pane `Workspace` constructor to ask for instead.
-fn active_tab_id(ws: &Workspace, ctx: &DispatchContext, pane: PaneSide) -> Result<TabId, CliError> {
+fn active_tab_id(ws: &mut Workspace, ctx: &DispatchContext, pane: PaneSide) -> Result<TabId, CliError> {
     let result = handle_query(Some(ws), &ctx.registry, &ctx.keymap, Query::Workspace)
         .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
     match result {
@@ -1929,9 +1961,9 @@ fn active_tab_id(ws: &Workspace, ctx: &DispatchContext, pane: PaneSide) -> Resul
 /// one-shot `ls`/`sort`/`filter` entry point needs before it can print a
 /// deterministic window.
 fn open_workspace_at(os_path: &Path) -> Result<(Workspace, DispatchContext, TabId), CliError> {
-    let (ws, ctx) = open_workspace_pair(os_path)?;
-    wait_workspace_ready(&ws, &ctx)?;
-    let tab_id = active_tab_id(&ws, &ctx, PaneSide::Left)?;
+    let (mut ws, ctx) = open_workspace_pair(os_path)?;
+    wait_workspace_ready(&mut ws, &ctx)?;
+    let tab_id = active_tab_id(&mut ws, &ctx, PaneSide::Left)?;
     Ok((ws, ctx, tab_id))
 }
 
@@ -1963,7 +1995,7 @@ fn describe_api_error(err: &ApiError) -> String {
 /// as a result. This function is what closes that gap: every caller now
 /// goes through the real wire API, `Workspace` and all.
 fn query_window_output(
-    ws: &Workspace,
+    ws: &mut Workspace,
     ctx: &DispatchContext,
     tab: TabId,
     offset: u64,
@@ -1988,8 +2020,8 @@ fn query_window_output(
 /// ([`open_workspace_at`]), then query its bounded window through
 /// `handle_query` and format the rows exactly like fixture mode.
 pub fn run_ls_local(os_path: &Path, offset: u64, len: u32) -> Result<String, CliError> {
-    let (ws, ctx, tab_id) = open_workspace_at(os_path)?;
-    query_window_output(&ws, &ctx, tab_id, offset, len)
+    let (mut ws, ctx, tab_id) = open_workspace_at(os_path)?;
+    query_window_output(&mut ws, &ctx, tab_id, offset, len)
 }
 
 /// Re-sort a real local directory: open a [`Workspace`] on it, dispatch
@@ -2017,7 +2049,7 @@ pub fn run_sort_local(
         },
     )
     .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
-    query_window_output(&ws, &ctx, tab_id, offset, len)
+    query_window_output(&mut ws, &ctx, tab_id, offset, len)
 }
 
 /// Recursive find under `root`: open a [`Workspace`], dispatch `find.start`,
@@ -2196,7 +2228,7 @@ pub fn run_multi_rename(
     ws.attach_engine(Arc::new(engine));
 
     for basename in &basenames {
-        let window = window_for_pane(&ws, &ctx, PaneSide::Left)?;
+        let window = window_for_pane(&mut ws, &ctx, PaneSide::Left)?;
         let index = window
             .rows
             .iter()
@@ -2242,7 +2274,7 @@ pub fn run_multi_rename(
     .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
 
     let mut reported_through = None;
-    settle_workspace_queue(&ws, &ctx, &mut reported_through)?;
+    settle_workspace_queue(&mut ws, &ctx, &mut reported_through)?;
 
     if let Some(rows) = ws.multi_rename_preview() {
         for row in rows {
@@ -2396,7 +2428,7 @@ fn wait_find_ready(ws: &Workspace) -> Result<(), CliError> {
 
 /// Active pane side via [`Query::Workspace`] — same wire path as every other
 /// workspace read in this module.
-fn active_pane_side(ws: &Workspace, ctx: &DispatchContext) -> Result<PaneSide, CliError> {
+fn active_pane_side(ws: &mut Workspace, ctx: &DispatchContext) -> Result<PaneSide, CliError> {
     let result = handle_query(Some(ws), &ctx.registry, &ctx.keymap, Query::Workspace)
         .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
     match result {
@@ -2411,7 +2443,7 @@ fn active_pane_side(ws: &Workspace, ctx: &DispatchContext) -> Result<PaneSide, C
 /// advances (the size job's `DirectorySizeHandle::apply` bumps it). No-op when
 /// the cursor was not on a directory — that path starts no background job.
 fn wait_dir_size_ready(
-    ws: &Workspace,
+    ws: &mut Workspace,
     ctx: &DispatchContext,
     pane: PaneSide,
     generation_before: u64,
@@ -2454,7 +2486,7 @@ pub fn run_filter_local(
         },
     )
     .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
-    query_window_output(&ws, &ctx, tab_id, offset, len)
+    query_window_output(&mut ws, &ctx, tab_id, offset, len)
 }
 
 /// Watch a real local directory: open a [`Workspace`] on it
@@ -2486,8 +2518,8 @@ pub fn run_filter_local(
 /// [`active_tab_id`]'s doc comment for why a right-pane watcher exists at
 /// all here) instead of fabricating anything.
 pub fn run_watch_local(os_path: &Path, take: Option<u64>) -> Result<(), CliError> {
-    let (ws, ctx) = open_workspace_pair(os_path)?;
-    let target_tab = active_tab_id(&ws, &ctx, PaneSide::Left)?;
+    let (mut ws, ctx) = open_workspace_pair(os_path)?;
+    let target_tab = active_tab_id(&mut ws, &ctx, PaneSide::Left)?;
     let events = ws.subscribe();
 
     let mut printed: u64 = 0;
@@ -2599,6 +2631,14 @@ enum Directive {
     /// [`Query::TabHistory`] — one `back: <path>` / `forward: <path>` line
     /// per entry, or `back: (none)` / `forward: (none)` when empty.
     QueryTabHistory,
+    /// `query session`: print the workspace session snapshot via
+    /// [`Query::Session`] (active side, per-pane tabs/paths/cursor/selection/
+    /// history). Pending basename rebinds are applied by the query path when
+    /// listings have settled.
+    QuerySession,
+    /// `flush-session`: write the attached session store immediately via
+    /// [`Command::SessionFlush`].
+    FlushSession,
 }
 
 fn parse_pane(text: &str) -> Result<PaneSide, CliError> {
@@ -2618,6 +2658,14 @@ fn parse_directive(line: &str) -> Result<Directive, CliError> {
     let keyword = head.next().unwrap_or("");
     let rest = head.next().unwrap_or("").trim();
     match keyword {
+        "flush-session" => {
+            if !rest.is_empty() {
+                return Err(CliError::Msg(format!(
+                    "malformed `flush-session` directive (unexpected trailing tokens): {line:?}"
+                )));
+            }
+            Ok(Directive::FlushSession)
+        }
         "exec" | "exec-nowait" => {
             let mut it = rest.splitn(2, char::is_whitespace);
             let id = it.next().unwrap_or("").trim().to_string();
@@ -2694,6 +2742,14 @@ fn parse_directive(line: &str) -> Result<Directive, CliError> {
                     }
                     Ok(Directive::QueryTabHistory)
                 }
+                "session" => {
+                    if !it.next().unwrap_or("").trim().is_empty() {
+                        return Err(CliError::Msg(
+                            "query session takes no pane (got trailing tokens)".into(),
+                        ));
+                    }
+                    Ok(Directive::QuerySession)
+                }
                 "window" | "selection" | "cursor" | "path" | "listing-status" => {
                     let pane = parse_pane(it.next().unwrap_or("").trim())?;
                     Ok(match sub {
@@ -2706,12 +2762,12 @@ fn parse_directive(line: &str) -> Result<Directive, CliError> {
                     })
                 }
                 other => Err(CliError::Msg(format!(
-                    "unknown query `{other}` (expected `window`, `selection`, `cursor`, `path`, `listing-status`, `locations`, `find`, `view`, `quick-view`, or `tab-history`)"
+                    "unknown query `{other}` (expected `window`, `selection`, `cursor`, `path`, `listing-status`, `locations`, `find`, `view`, `quick-view`, `tab-history`, or `session`)"
                 ))),
             }
         }
         other => Err(CliError::Msg(format!(
-            "unknown directive `{other}` (expected `exec`, `exec-nowait`, `wait`, or `query`): {line:?}"
+            "unknown directive `{other}` (expected `exec`, `exec-nowait`, `wait`, `flush-session`, or `query`): {line:?}"
         ))),
     }
 }
@@ -2723,7 +2779,7 @@ fn parse_directive(line: &str) -> Result<Directive, CliError> {
 /// given one to name. A scripted session names none — it dispatches `file.copy`
 /// and the id is invented inside the handler — so the only way to find the work
 /// it just started is to ask what is in the queue.
-fn workspace_jobs(ws: &Workspace, ctx: &DispatchContext) -> Result<Vec<JobInfo>, CliError> {
+fn workspace_jobs(ws: &mut Workspace, ctx: &DispatchContext) -> Result<Vec<JobInfo>, CliError> {
     match handle_query(Some(ws), &ctx.registry, &ctx.keymap, Query::Jobs)
         .map_err(|e| CliError::Msg(describe_api_error(&e)))?
     {
@@ -2770,7 +2826,7 @@ fn job_has_settled(info: &JobInfo) -> bool {
 /// a watermark rather than a fix to a visible bug: the branch exists, and it
 /// should not start lying the day a policy flag reaches it.
 fn settle_workspace_queue(
-    ws: &Workspace,
+    ws: &mut Workspace,
     ctx: &DispatchContext,
     reported_through: &mut Option<JobId>,
 ) -> Result<(), CliError> {
@@ -2846,7 +2902,7 @@ fn settle_workspace_queue(
 /// [`active_tab_id`] first — the shared read every `query` directive in
 /// [`run_workspace`] builds on.
 fn window_for_pane(
-    ws: &Workspace,
+    ws: &mut Workspace,
     ctx: &DispatchContext,
     pane: PaneSide,
 ) -> Result<WindowResult, CliError> {
@@ -2874,7 +2930,7 @@ fn window_for_pane(
 /// as [`active_tab_id`], so a headless script can assert `locations.open`
 /// moved the pane without reaching into `Workspace` internals.
 fn path_for_pane(
-    ws: &Workspace,
+    ws: &mut Workspace,
     ctx: &DispatchContext,
     pane: PaneSide,
 ) -> Result<String, CliError> {
@@ -2899,7 +2955,7 @@ fn path_for_pane(
 }
 
 /// Active-tab back/forward stacks through [`Query::TabHistory`].
-fn format_tab_history(ws: &Workspace, ctx: &DispatchContext) -> Result<String, CliError> {
+fn format_tab_history(ws: &mut Workspace, ctx: &DispatchContext) -> Result<String, CliError> {
     let result = handle_query(Some(ws), &ctx.registry, &ctx.keymap, Query::TabHistory)
         .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
     let history = match result {
@@ -2921,6 +2977,67 @@ fn format_tab_history(ws: &Workspace, ctx: &DispatchContext) -> Result<String, C
     } else {
         for path in &history.forward {
             out.push_str(&format!("forward: {}\n", path.as_str()));
+        }
+    }
+    Ok(out)
+}
+
+/// Workspace session snapshot through [`Query::Session`].
+fn format_session(ws: &mut Workspace, ctx: &DispatchContext) -> Result<String, CliError> {
+    let result = handle_query(Some(ws), &ctx.registry, &ctx.keymap, Query::Session)
+        .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
+    let snapshot = match result {
+        QueryResult::Session(snapshot) => snapshot,
+        other => {
+            unreachable!("Query::Session always answers with QueryResult::Session, got {other:?}")
+        }
+    };
+    let mut out = String::new();
+    out.push_str(&format!(
+        "session: active_side={}\n",
+        match snapshot.active_side {
+            PaneSide::Left => "left",
+            PaneSide::Right => "right",
+        }
+    ));
+    for (label, pane) in [("left", &snapshot.left), ("right", &snapshot.right)] {
+        out.push_str(&format!(
+            "session: {label} active_tab={}\n",
+            pane.active_tab
+        ));
+        for (i, tab) in pane.tabs.iter().enumerate() {
+            let cursor = tab.cursor_name.as_deref().unwrap_or("(none)");
+            let selected = if tab.selected_names.is_empty() {
+                "(none)".to_owned()
+            } else {
+                tab.selected_names.join(",")
+            };
+            out.push_str(&format!(
+                "session: {label} tab[{i}] path={} cursor={cursor} selected={selected}\n",
+                tab.path.as_str()
+            ));
+            if tab.history_back.is_empty() {
+                out.push_str(&format!("session: {label} tab[{i}] history_back=(none)\n"));
+            } else {
+                for path in &tab.history_back {
+                    out.push_str(&format!(
+                        "session: {label} tab[{i}] history_back={}\n",
+                        path.as_str()
+                    ));
+                }
+            }
+            if tab.history_forward.is_empty() {
+                out.push_str(&format!(
+                    "session: {label} tab[{i}] history_forward=(none)\n"
+                ));
+            } else {
+                for path in &tab.history_forward {
+                    out.push_str(&format!(
+                        "session: {label} tab[{i}] history_forward={}\n",
+                        path.as_str()
+                    ));
+                }
+            }
         }
     }
     Ok(out)
@@ -3055,14 +3172,22 @@ pub fn run_workspace(
         Some(path) => load_drives_fixture(path)?,
         None => DriveCache::native(),
     };
+    let session_store = session_store_from_flag(connections.session_store.clone())?;
     let (mut ws, ctx) = match hang_list {
-        Some(name) => open_workspace_pair_with_hang_list(name, drives)?,
-        None => open_workspace_pair_with_drives(root, drives)?,
+        Some(name) => {
+            let (mut ws, ctx) = open_workspace_pair_with_hang_list(name, drives)?;
+            ws.set_session_store(session_store);
+            (ws, ctx)
+        }
+        None => open_workspace_from_session(root, drives, session_store)?,
     };
     apply_workspace_connections(&mut ws, sftp, connections)?;
+    if let Some(reason) = ws.session_load_error() {
+        eprintln!("session restore: {reason}");
+    }
     let engine = open_engine(queue_dir.path(), &ws, None)?;
     ws.attach_engine(Arc::new(engine));
-    wait_workspace_ready(&ws, &ctx)?;
+    wait_workspace_ready(&mut ws, &ctx)?;
     // The watermark [`settle_workspace_queue`] carries across directives, so a
     // job's clean-but-noteworthy line is printed once rather than once per
     // directive that follows it.
@@ -3087,8 +3212,8 @@ pub fn run_workspace(
                 // finishes — capture whether we need to wait for its
                 // generation bump (directory cursor) before the next query.
                 let size_wait = if id == "select.toggle_size" {
-                    let pane = active_pane_side(&ws, &ctx)?;
-                    let window = window_for_pane(&ws, &ctx, pane)?;
+                    let pane = active_pane_side(&mut ws, &ctx)?;
+                    let window = window_for_pane(&mut ws, &ctx, pane)?;
                     let cursor_is_dir = window
                         .cursor_index
                         .and_then(|idx| window.rows.get(idx as usize))
@@ -3101,13 +3226,13 @@ pub fn run_workspace(
                     .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
                 // A file operation returns once the job is *queued*; the next
                 // directive must see what it did, not race it.
-                settle_workspace_queue(&ws, &ctx, &mut reported_through)?;
-                wait_workspace_ready(&ws, &ctx)?;
+                settle_workspace_queue(&mut ws, &ctx, &mut reported_through)?;
+                wait_workspace_ready(&mut ws, &ctx)?;
                 // `find.start` returns while the walk is still running — wait
                 // so `query find` / `find.jump` see completed hits.
                 wait_find_ready(&ws)?;
                 if let Some((pane, generation_before)) = size_wait {
-                    wait_dir_size_ready(&ws, &ctx, pane, generation_before)?;
+                    wait_dir_size_ready(&mut ws, &ctx, pane, generation_before)?;
                 }
             }
             Directive::ExecNoWait { id, args } => {
@@ -3122,14 +3247,18 @@ pub fn run_workspace(
                     .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
             }
             Directive::Wait => {
-                wait_workspace_ready(&ws, &ctx)?;
+                wait_workspace_ready(&mut ws, &ctx)?;
+            }
+            Directive::FlushSession => {
+                handle_command(&mut ws, &ctx.registry, Command::SessionFlush)
+                    .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
             }
             Directive::QueryWindow { pane } => {
-                let window = window_for_pane(&ws, &ctx, pane)?;
+                let window = window_for_pane(&mut ws, &ctx, pane)?;
                 print!("{}", format_window_with_sizes(&window));
             }
             Directive::QuerySelection { pane } => {
-                let window = window_for_pane(&ws, &ctx, pane)?;
+                let window = window_for_pane(&mut ws, &ctx, pane)?;
                 let mut names: Vec<&str> = window
                     .rows
                     .iter()
@@ -3144,7 +3273,7 @@ pub fn run_workspace(
                 }
             }
             Directive::QueryCursor { pane } => {
-                let window = window_for_pane(&ws, &ctx, pane)?;
+                let window = window_for_pane(&mut ws, &ctx, pane)?;
                 let name = window
                     .cursor_index
                     .and_then(|idx| window.rows.get(idx as usize))
@@ -3155,11 +3284,11 @@ pub fn run_workspace(
                 }
             }
             Directive::QueryPath { pane } => {
-                let path = path_for_pane(&ws, &ctx, pane)?;
+                let path = path_for_pane(&mut ws, &ctx, pane)?;
                 println!("path: {path}");
             }
             Directive::QueryListingStatus { pane } => {
-                let window = window_for_pane(&ws, &ctx, pane)?;
+                let window = window_for_pane(&mut ws, &ctx, pane)?;
                 print!("{}", format_listing_status(&window));
             }
             Directive::QueryLocations => {
@@ -3195,9 +3324,19 @@ pub fn run_workspace(
                 print!("{out}");
             }
             Directive::QueryTabHistory => {
-                print!("{}", format_tab_history(&ws, &ctx)?);
+                print!("{}", format_tab_history(&mut ws, &ctx)?);
+            }
+            Directive::QuerySession => {
+                print!("{}", format_session(&mut ws, &ctx)?);
             }
         }
+    }
+    // Flush on orderly workspace end so a clean exit does not rely solely on
+    // Drop / debounce (session-store P2 headless contract). Surface I/O
+    // failures — a silent Ok after a failed write is a false success.
+    if ws.session_store().is_some() {
+        handle_command(&mut ws, &ctx.registry, Command::SessionFlush)
+            .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
     }
     Ok(())
 }
@@ -3226,6 +3365,8 @@ fn apply_workspace_connections(
     ws.set_settings_store(settings_store_from_flag(
         connections.settings_store.clone(),
     )?);
+    // Session store is attached at open (`open_from_session` / hang-list
+    // path). Do not re-attach here.
     if !connections.no_auto_reconnect {
         let report = ws.run_auto_reconnect(&auto_reconnect_opts_from_sftp(sftp));
         for (nickname, err) in &report.failures {
@@ -3276,6 +3417,15 @@ fn settings_store_from_flag(store: Option<PathBuf>) -> Result<helm_core::Setting
     match store {
         Some(path) => Ok(helm_core::SettingsStore::at(path)),
         None => helm_core::SettingsStore::open_default()
+            .map_err(helm_core::CoreError::from)
+            .map_err(CliError::from),
+    }
+}
+
+fn session_store_from_flag(store: Option<PathBuf>) -> Result<helm_core::SessionStore, CliError> {
+    match store {
+        Some(path) => Ok(helm_core::SessionStore::at(path)),
+        None => helm_core::SessionStore::open_default()
             .map_err(helm_core::CoreError::from)
             .map_err(CliError::from),
     }
@@ -3374,8 +3524,8 @@ pub fn run_settings(
 /// short-lived-workspace pattern as [`run_connections_connect`] — with the
 /// store attached at `--store` (default `data_dir()/settings.toml`).
 pub fn run_settings_show(store: Option<PathBuf>) -> Result<String, CliError> {
-    let (ws, ctx, _root) = open_settings_workspace(store)?;
-    let result = handle_query(Some(&ws), &ctx.registry, &ctx.keymap, Query::Settings)
+    let (mut ws, ctx, _root) = open_settings_workspace(store)?;
+    let result = handle_query(Some(&mut ws), &ctx.registry, &ctx.keymap, Query::Settings)
         .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
     let snapshot = match result {
         QueryResult::Settings(snapshot) => snapshot,
@@ -4524,13 +4674,13 @@ impl QueueSession {
     }
 
     /// Answer one query, exactly as a transport would.
-    fn ask(&self, query: Query) -> Result<QueryResult, CliError> {
-        handle_query(Some(&self.ws), &self.ctx.registry, &self.ctx.keymap, query)
+    fn ask(&mut self, query: Query) -> Result<QueryResult, CliError> {
+        handle_query(Some(&mut self.ws), &self.ctx.registry, &self.ctx.keymap, query)
             .map_err(|err| CliError::Msg(describe_api_error(&err)))
     }
 
     /// One job's state, through `Query::Job`.
-    pub fn job(&self, id: JobId) -> Result<JobInfo, CliError> {
+    pub fn job(&mut self, id: JobId) -> Result<JobInfo, CliError> {
         match self.ask(Query::Job { job: id })? {
             QueryResult::Job(Some(info)) => Ok(info),
             QueryResult::Job(None) => Err(CliError::Msg(format!("{id} vanished from the queue"))),
@@ -4579,7 +4729,7 @@ impl QueueSession {
     /// *skipped* items is not: the caller asked for that, and
     /// [`JobInfo::is_clean_outcome`] makes the argument in full. It still says how many
     /// were skipped, because a caller who cannot tell would report a full copy.
-    pub fn settle(&self, id: JobId) -> Result<(), CliError> {
+    pub fn settle(&mut self, id: JobId) -> Result<(), CliError> {
         let info = self.wait_for_settled(id)?;
         if info.is_clean_outcome() {
             if info.skipped > 0 {
@@ -4641,7 +4791,7 @@ impl QueueSession {
     /// `Engine::wait` exactly: terminal, `Paused`, and `AwaitingDecision` —
     /// the last two never settle without the caller doing something, and
     /// waiting forever on a job that is waiting for *you* is a hang.
-    fn wait_for_settled(&self, id: JobId) -> Result<JobInfo, CliError> {
+    fn wait_for_settled(&mut self, id: JobId) -> Result<JobInfo, CliError> {
         let events = self.ws.subscribe();
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
@@ -4696,7 +4846,7 @@ impl QueueSession {
 
     /// A bounded window over one job's recorded failures.
     fn errors(
-        &self,
+        &mut self,
         id: JobId,
         offset: u64,
         len: u32,
@@ -4824,7 +4974,7 @@ impl QueueSession {
     }
 
     /// Every job the queue holds, one [`job_line`] each.
-    pub fn list_jobs(&self) -> Result<String, CliError> {
+    pub fn list_jobs(&mut self) -> Result<String, CliError> {
         let jobs = match self.ask(Query::Jobs)? {
             QueryResult::Jobs(jobs) => jobs,
             other => {
@@ -4836,7 +4986,7 @@ impl QueueSession {
 
     /// One job in full: its line, the collision it is parked on if any, and a
     /// bounded window of its recorded failures.
-    pub fn show(&self, id: JobId) -> Result<String, CliError> {
+    pub fn show(&mut self, id: JobId) -> Result<String, CliError> {
         let info = self.job(id)?;
         let mut out = job_line(&info);
         if let Some(conflict) = &info.parked_on {
@@ -5603,6 +5753,7 @@ mod tests {
             &WorkspaceConnectionsOptions {
                 connections_store: None,
                 settings_store: None,
+                session_store: None,
                 no_auto_reconnect: true,
                 fake_credentials: false,
             },
@@ -5631,6 +5782,7 @@ mod tests {
             &WorkspaceConnectionsOptions {
                 connections_store: Some(custom.clone()),
                 settings_store: None,
+                session_store: None,
                 no_auto_reconnect: true,
                 fake_credentials: false,
             },
@@ -5661,6 +5813,7 @@ mod tests {
             &WorkspaceConnectionsOptions {
                 connections_store: None,
                 settings_store: None,
+                session_store: None,
                 no_auto_reconnect: true,
                 fake_credentials: false,
             },
@@ -5689,6 +5842,7 @@ mod tests {
             &WorkspaceConnectionsOptions {
                 connections_store: None,
                 settings_store: Some(custom.clone()),
+                session_store: None,
                 no_auto_reconnect: true,
                 fake_credentials: false,
             },
@@ -5719,13 +5873,14 @@ mod tests {
             &WorkspaceConnectionsOptions {
                 connections_store: Some(store_dir.path().join("connections.toml")),
                 settings_store: Some(settings_path.clone()),
+                session_store: None,
                 no_auto_reconnect: true,
                 fake_credentials: false,
             },
         )
         .expect("apply");
 
-        let snapshot = handle_query(Some(&ws), &ctx.registry, &ctx.keymap, Query::Settings)
+        let snapshot = handle_query(Some(&mut ws), &ctx.registry, &ctx.keymap, Query::Settings)
             .expect("settings query must succeed once the session wires the store");
         match snapshot {
             QueryResult::Settings(settings) => {
@@ -5757,7 +5912,7 @@ mod tests {
         );
 
         let snapshot =
-            handle_query(Some(&ws), &ctx.registry, &ctx.keymap, Query::Settings).expect("re-query");
+            handle_query(Some(&mut ws), &ctx.registry, &ctx.keymap, Query::Settings).expect("re-query");
         match snapshot {
             QueryResult::Settings(settings) => {
                 assert_eq!(settings.ui.theme, helm_api::ThemeChoice::Dark);
@@ -5765,6 +5920,254 @@ mod tests {
             }
             other => panic!("expected a settings snapshot, got {other:?}"),
         }
+    }
+
+    /// When `--session-store` is omitted, workspace open attaches
+    /// `data_dir()/session.toml` (missing file → defaults).
+    #[test]
+    fn open_workspace_from_session_without_path_attaches_default_store() {
+        let fixture = tempfile::tempdir().expect("fixture");
+        std::fs::write(fixture.path().join("a.txt"), b"a").expect("seed");
+        let store = session_store_from_flag(None).expect("default session store");
+        let expected = helm_core::session_default_path().expect("data_dir");
+        assert_eq!(store.path(), expected.as_path());
+
+        let (ws, _) =
+            open_workspace_from_session(fixture.path(), DriveCache::native(), store).expect("open");
+        let attached = ws
+            .session_store()
+            .expect("default session store must be attached at open");
+        assert_eq!(attached.path(), expected.as_path());
+    }
+
+    /// Explicit `--session-store PATH` must win over the default data_dir path.
+    #[test]
+    fn open_workspace_from_session_flag_path_wins_over_default() {
+        let fixture = tempfile::tempdir().expect("fixture");
+        std::fs::write(fixture.path().join("a.txt"), b"a").expect("seed");
+        let store_dir = tempfile::tempdir().expect("store");
+        let custom = store_dir.path().join("custom-session.toml");
+        let store = session_store_from_flag(Some(custom.clone())).expect("store");
+
+        let (ws, _) =
+            open_workspace_from_session(fixture.path(), DriveCache::native(), store).expect("open");
+        let attached = ws.session_store().expect("session store attached");
+        assert_eq!(attached.path(), custom.as_path());
+    }
+
+    /// SessionFlush without a store is a typed refusal (frontend-api spec).
+    #[test]
+    fn session_flush_without_store_is_refused_through_cli_dispatch() {
+        let fixture = tempfile::tempdir().expect("fixture");
+        std::fs::write(fixture.path().join("a.txt"), b"a").expect("seed");
+        let (mut ws, ctx) = open_workspace_pair(fixture.path()).expect("workspace");
+        assert!(ws.session_store().is_none());
+
+        let err = handle_command(&mut ws, &ctx.registry, Command::SessionFlush)
+            .expect_err("flush without store must fail");
+        assert_eq!(err.kind, helm_api::ApiErrorKind::SessionIo);
+    }
+
+    /// Orderly workspace end must surface SessionFlush I/O failures — not
+    /// swallow them with `let _ =` and return Ok.
+    #[test]
+    fn workspace_end_flush_propagates_session_io_errors() {
+        let fixture = tempfile::tempdir().expect("fixture");
+        std::fs::write(fixture.path().join("a.txt"), b"a").expect("seed");
+        let store_dir = tempfile::tempdir().expect("store dir");
+        // Directory where a file is required — SessionStore::save rename fails.
+        let session_path = store_dir.path().join("session.toml");
+        std::fs::create_dir(&session_path).expect("dir standing in for session.toml");
+
+        let err = run_workspace(
+            fixture.path(),
+            None,
+            None,
+            &empty_sftp_defaults(),
+            &WorkspaceConnectionsOptions {
+                connections_store: None,
+                settings_store: None,
+                session_store: Some(session_path),
+                no_auto_reconnect: true,
+                fake_credentials: false,
+            },
+            std::io::Cursor::new("wait\n"),
+        )
+        .expect_err("end-of-workspace SessionFlush I/O failure must not be Ok");
+        let msg = err.to_string();
+        assert!(
+            msg.to_lowercase().contains("session") || msg.to_lowercase().contains("io"),
+            "error should name the session flush failure, got: {msg}"
+        );
+    }
+
+    /// Mutate → flush → reopen against a temp `--session-store` preserves
+    /// active side, paths, cursor, selection, and history (session-store P2).
+    #[test]
+    fn workspace_session_flush_reopen_round_trip_via_cli() {
+        let fixture = tempfile::tempdir().expect("fixture");
+        let left_a = fixture.path().join("pane-a");
+        let left_b = fixture.path().join("pane-b");
+        std::fs::create_dir(&left_a).expect("dir a");
+        std::fs::create_dir(&left_b).expect("dir b");
+        std::fs::write(left_a.join("a.txt"), b"a").expect("seed a");
+        std::fs::write(left_b.join("b.txt"), b"b").expect("seed b");
+        std::fs::write(left_b.join("extra.txt"), b"e").expect("seed extra");
+
+        let store_dir = tempfile::tempdir().expect("store dir");
+        let session_path = store_dir.path().join("session.toml");
+
+        let path_a = canonicalize_to_vpath(&left_a).expect("vpath a");
+        let path_b = canonicalize_to_vpath(&left_b).expect("vpath b");
+        let path_a_str = path_a.display();
+        let path_b_str = path_b.display();
+
+        // Open on the fixture root with an injected session store (same
+        // attach shape `run_workspace` uses after resolving `--session-store`).
+        let (mut ws, ctx) = open_workspace_pair(fixture.path()).expect("workspace");
+        ws.set_session_store(helm_core::SessionStore::at(&session_path));
+        wait_workspace_ready(&mut ws, &ctx).expect("ready");
+
+        handle_command(
+            &mut ws,
+            &ctx.registry,
+            Command::Navigate {
+                path: path_a_str.as_str().into(),
+            },
+        )
+        .expect("navigate left to pane-a");
+        wait_workspace_ready(&mut ws, &ctx).expect("ready after nav");
+
+        handle_command(
+            &mut ws,
+            &ctx.registry,
+            Command::Execute {
+                id: "tab.new".into(),
+                args: serde_json::Value::Null,
+            },
+        )
+        .expect("tab.new");
+        handle_command(
+            &mut ws,
+            &ctx.registry,
+            Command::Navigate {
+                path: path_b_str.as_str().into(),
+            },
+        )
+        .expect("navigate new tab to pane-b");
+        wait_workspace_ready(&mut ws, &ctx).expect("ready after second nav");
+
+        // Cursor + selection on the active left tab (pane-b) before switching.
+        handle_command(
+            &mut ws,
+            &ctx.registry,
+            Command::Execute {
+                id: "select.pattern".into(),
+                args: serde_json::json!({ "pattern": "*.txt" }),
+            },
+        )
+        .expect("select.pattern");
+        handle_command(
+            &mut ws,
+            &ctx.registry,
+            Command::Execute {
+                id: "cursor.to".into(),
+                args: serde_json::json!({ "index": 0 }),
+            },
+        )
+        .expect("cursor.to");
+
+        handle_command(
+            &mut ws,
+            &ctx.registry,
+            Command::Execute {
+                id: "panel.switch".into(),
+                args: serde_json::Value::Null,
+            },
+        )
+        .expect("panel.switch");
+
+        let before = match handle_query(Some(&mut ws), &ctx.registry, &ctx.keymap, Query::Session)
+            .expect("query before flush")
+        {
+            QueryResult::Session(s) => s,
+            other => panic!("expected Session, got {other:?}"),
+        };
+        assert_eq!(before.active_side, PaneSide::Right);
+        assert_eq!(before.left.tabs.len(), 2);
+        let before_b = before
+            .left
+            .tabs
+            .iter()
+            .find(|t| t.path.as_str() == path_b_str.as_str())
+            .expect("pane-b tab before flush");
+        assert!(
+            before_b.cursor_name.is_some(),
+            "fixture must set a cursor before flush, got none"
+        );
+        assert!(
+            !before_b.selected_names.is_empty(),
+            "fixture must set a selection before flush"
+        );
+        assert!(
+            !before_b.history_back.is_empty(),
+            "navigate pane-a→pane-b must leave a non-empty history_back"
+        );
+
+        handle_command(&mut ws, &ctx.registry, Command::SessionFlush).expect("flush");
+        drop(ws);
+
+        assert!(
+            session_path.exists(),
+            "SessionFlush must create session.toml"
+        );
+
+        // Reopen through the CLI session-open path (`open_from_session`).
+        let store = helm_core::SessionStore::at(&session_path);
+        let (mut ws, ctx) =
+            open_workspace_from_session(fixture.path(), DriveCache::native(), store)
+                .expect("reopen");
+        wait_workspace_ready(&mut ws, &ctx).expect("ready after reopen");
+
+        let after = match handle_query(Some(&mut ws), &ctx.registry, &ctx.keymap, Query::Session)
+            .expect("query after reopen")
+        {
+            QueryResult::Session(s) => s,
+            other => panic!("expected Session, got {other:?}"),
+        };
+        assert_eq!(after.active_side, before.active_side);
+        assert_eq!(after.left.tabs.len(), before.left.tabs.len());
+        let after_paths: Vec<&str> = after.left.tabs.iter().map(|t| t.path.as_str()).collect();
+        let before_paths: Vec<&str> = before.left.tabs.iter().map(|t| t.path.as_str()).collect();
+        assert_eq!(after_paths, before_paths);
+        assert!(
+            after_paths.contains(&path_a_str.as_str())
+                && after_paths.contains(&path_b_str.as_str()),
+            "restored left tabs must include both fixture paths, got {after_paths:?}"
+        );
+
+        let after_b = after
+            .left
+            .tabs
+            .iter()
+            .find(|t| t.path.as_str() == path_b_str.as_str())
+            .expect("pane-b tab after reopen");
+        assert_eq!(
+            after_b.cursor_name, before_b.cursor_name,
+            "cursor_name must round-trip across flush→reopen"
+        );
+        assert_eq!(
+            after_b.selected_names, before_b.selected_names,
+            "selected_names must round-trip across flush→reopen"
+        );
+        assert_eq!(
+            after_b.history_back, before_b.history_back,
+            "history_back must round-trip across flush→reopen"
+        );
+        assert_eq!(
+            after_b.history_forward, before_b.history_forward,
+            "history_forward must round-trip across flush→reopen"
+        );
     }
 
     /// phase-7-ux-polish task 3.1: `helm-cli settings` (show) on a missing

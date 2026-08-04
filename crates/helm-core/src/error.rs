@@ -272,6 +272,27 @@ pub enum CoreError {
     /// failed — or no settings store is configured on the workspace.
     #[error("settings store I/O error: {0}")]
     SettingsIo(String),
+    /// Session TOML could not be parsed for the session schema (the message
+    /// names the file and the offending key, from
+    /// [`crate::SessionError::Syntax`]).
+    #[error("session TOML could not be parsed: {0}")]
+    SessionSyntax(String),
+    /// The session file declares a schema version this build doesn't
+    /// understand.
+    #[error("session file declares unsupported version {found} (this build supports version {supported})")]
+    SessionUnsupportedVersion {
+        /// The version read from the file.
+        found: u64,
+        /// The version this build supports.
+        supported: u32,
+    },
+    /// The session file named an `active_side` outside `left | right`.
+    #[error("invalid active_side `{0}` (expected left | right)")]
+    SessionUnknownActiveSide(String),
+    /// Reading or writing the session file (or resolving its default path)
+    /// failed — or no session store is configured on the workspace.
+    #[error("session store I/O error: {0}")]
+    SessionIo(String),
 }
 
 /// Result alias for core fallible paths.
@@ -323,6 +344,29 @@ impl From<crate::SettingsError> for CoreError {
             crate::SettingsError::UnknownTheme { theme } => CoreError::SettingsUnknownTheme(theme),
             crate::SettingsError::Io { path, reason } => {
                 CoreError::SettingsIo(format!("`{path}`: {reason}"))
+            }
+        }
+    }
+}
+
+/// Convert a [`crate::SessionError`] into a [`CoreError`] — one arm per
+/// variant, mapped faithfully (no collapsing into one stringly variant), so
+/// `Query::Session` / `Command::SessionFlush` failures reach the wire with
+/// their own [`helm_api::ApiErrorKind`] each (see [`classify`]).
+impl From<crate::SessionError> for CoreError {
+    fn from(err: crate::SessionError) -> Self {
+        match err {
+            crate::SessionError::Syntax { path, reason } => {
+                CoreError::SessionSyntax(format!("`{path}`: {reason}"))
+            }
+            crate::SessionError::UnsupportedVersion { found, supported } => {
+                CoreError::SessionUnsupportedVersion { found, supported }
+            }
+            crate::SessionError::UnknownActiveSide { side } => {
+                CoreError::SessionUnknownActiveSide(side)
+            }
+            crate::SessionError::Io { path, reason } => {
+                CoreError::SessionIo(format!("`{path}`: {reason}"))
             }
         }
     }
@@ -533,6 +577,26 @@ fn classify(err: &CoreError) -> (helm_api::ApiErrorKind, Option<String>, Option<
             None,
             Some("check the settings file path and permissions"),
         ),
+        CoreError::SessionSyntax(_) => (
+            Kind::SessionSyntax,
+            None,
+            Some("fix the session TOML and reload"),
+        ),
+        CoreError::SessionUnsupportedVersion { supported, .. } => (
+            Kind::SessionUnsupportedVersion,
+            Some(supported.to_string()),
+            Some("fix or remove the `version` field in session.toml"),
+        ),
+        CoreError::SessionUnknownActiveSide(side) => (
+            Kind::SessionUnknownActiveSide,
+            Some(side.clone()),
+            Some("use one of: left, right"),
+        ),
+        CoreError::SessionIo(_) => (
+            Kind::SessionIo,
+            None,
+            Some("check the session file path and permissions, or attach a session store"),
+        ),
     }
 }
 
@@ -664,6 +728,13 @@ mod tests {
             },
             CoreError::SettingsUnknownTheme("neon".into()),
             CoreError::SettingsIo("denied".into()),
+            CoreError::SessionSyntax("bad".into()),
+            CoreError::SessionUnsupportedVersion {
+                found: 99,
+                supported: 1,
+            },
+            CoreError::SessionUnknownActiveSide("middle".into()),
+            CoreError::SessionIo("no session store configured".into()),
         ];
 
         let kinds: Vec<helm_api::ApiErrorKind> = samples
