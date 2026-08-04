@@ -37,7 +37,8 @@ path. SFTP/SMB clients come later; OS-mounted network volumes must show up now.
 ### Negative
 - Hung `metadata`/`stat` on navigate can still block (listing `list` hang is
   covered by ADR-0033).
-- `panel.drive_menu` remains a chord placeholder; UI uses `locations.*`.
+- `panel.drive_menu` is a UI entry-point no-op (ADR-0051); the desktop opens
+  the locations overlay and navigates via `Query::Locations` / `locations.open`.
 
 ### Neutral
 - Multi-mount Unix MountTable roots map per-entry (no longer collapse onto `/`).
