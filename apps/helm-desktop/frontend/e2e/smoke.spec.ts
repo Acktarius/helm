@@ -1,7 +1,7 @@
 /**
  * Thin Playwright smoke: real webview, dual panes with rows, one Tab chord.
  *
- * Spec: openspec/changes/phase-2b-ii-playwright/specs/desktop-playwright
+ * Spec: openspec/specs/desktop-playwright
  */
 import { expectedMinRows } from "./helpers/fixture.ts";
 import { startDesktop, stopDesktop, type RunningDesktop } from "./helpers/app.ts";

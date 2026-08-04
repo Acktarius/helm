@@ -4,7 +4,7 @@
   "steps": [
     {
       "name": "playwright-desktop-smoke",
-      "cmd": "bash openspec/changes/phase-2b-ii-playwright/scripts/e2e-playwright-smoke.sh",
+      "cmd": "bash openspec/changes/archive/2026-08-04-phase-2b-ii-playwright/scripts/e2e-playwright-smoke.sh",
       "expect": "PLAYWRIGHT_SMOKE_OK"
     }
   ]

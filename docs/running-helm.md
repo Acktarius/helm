@@ -1183,7 +1183,7 @@ npm run test:e2e
 
 Optional: `HELM_DESKTOP_BIN=/path/to/helm-desktop` to point at a prebuilt e2e-featured
 binary. Product-loop wrapper:
-`openspec/changes/phase-2b-ii-playwright/scripts/e2e-playwright-smoke.sh`.
+`openspec/changes/archive/2026-08-04-phase-2b-ii-playwright/scripts/e2e-playwright-smoke.sh`.
 
 Measured so far (release build, VMware guest, software renderer): windowed query roundtrip **p50
 1 ms / p95 1–2 ms** against R2's 5 ms budget. Frame times from this host are not evidence.

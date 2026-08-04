@@ -9,7 +9,7 @@
       "writes": "none (presentation asserts only)",
       "reads": "webview DOM via bridge",
       "uiConsumer": "Playwright locators (panes/rows)",
-      "evidence": "openspec/changes/phase-2b-ii-playwright/scripts/e2e-playwright-smoke.sh → PLAYWRIGHT_SMOKE_OK"
+      "evidence": "openspec/changes/archive/2026-08-04-phase-2b-ii-playwright/scripts/e2e-playwright-smoke.sh → PLAYWRIGHT_SMOKE_OK"
     },
     {
       "capability": "shell-acceptance Playwright gate",

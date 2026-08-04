@@ -5,7 +5,7 @@
 # Fail closed — never print PLAYWRIGHT_SMOKE_OK unless the smoke exits 0.
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)"
+ROOT="$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)"
 cd "$ROOT"
 test -f Cargo.toml
 

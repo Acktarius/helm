@@ -1,7 +1,8 @@
 # desktop-playwright Specification
 
 ## Purpose
-TBD - created by archiving change phase-2b-ii-playwright. Update Purpose after archive.
+Linux Playwright smoke against the real `helm-desktop` webview via a
+feature-gated bridge — complementary to `HELM_UI_AUTORUN`, presentation-only.
 ## Requirements
 ### Requirement: Playwright drives the real desktop webview on Linux
 
