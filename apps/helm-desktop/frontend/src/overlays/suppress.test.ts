@@ -9,6 +9,7 @@ function closed(): OverlayChordState {
     paletteOpen: false,
     hotlistOpen: false,
     historyOpen: false,
+    locationsOpen: false,
   };
 }
 
@@ -23,6 +24,7 @@ describe("shouldSuppressChords", () => {
     ["palette", { paletteOpen: true }],
     ["hotlist", { hotlistOpen: true }],
     ["history", { historyOpen: true }],
+    ["locations", { locationsOpen: true }],
   ] as const)("suppresses chords while the %s owns focus", (_label, patch) => {
     expect(shouldSuppressChords({ ...closed(), ...patch })).toBe(true);
   });
@@ -36,8 +38,25 @@ describe("shouldSuppressChords", () => {
     const state = closed();
     state.paletteOpen = true;
     expect(shouldSuppressChords(state)).toBe(true);
-    expect(state.introOpen || state.namePromptOpen || state.hotlistOpen || state.historyOpen).toBe(
-      false,
-    );
+    expect(
+      state.introOpen ||
+        state.namePromptOpen ||
+        state.hotlistOpen ||
+        state.historyOpen ||
+        state.locationsOpen,
+    ).toBe(false);
+  });
+
+  it("suppresses when only the locations overlay is open", () => {
+    const state = closed();
+    state.locationsOpen = true;
+    expect(shouldSuppressChords(state)).toBe(true);
+    expect(
+      state.introOpen ||
+        state.namePromptOpen ||
+        state.paletteOpen ||
+        state.hotlistOpen ||
+        state.historyOpen,
+    ).toBe(false);
   });
 });

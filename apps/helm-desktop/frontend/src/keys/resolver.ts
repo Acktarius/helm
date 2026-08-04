@@ -13,11 +13,14 @@ import { requiresHotlistPicker } from "../overlays/hotlist";
 import { chordFromEvent, type KeyEventLike } from "./chord";
 import { requiresNamePrompt } from "./namePrompt";
 
+/** Pane side carried on executed outcomes when chord args include `pane`. */
+export type ExecutedPane = "left" | "right";
+
 /** What happened to a key press, for a caller that wants to show something. */
 export type FeedOutcome =
   | { kind: "ignored" }
   | { kind: "pending"; sequence: readonly string[] }
-  | { kind: "executed"; id: string }
+  | { kind: "executed"; id: string; pane?: ExecutedPane }
   /** mkdir / rename — collect a name in the UI before Execute. */
   | { kind: "needsName"; id: string }
   /** hotlist.go without a name — open the hotlist picker, not NamePrompt. */
@@ -93,8 +96,12 @@ export class ChordResolver {
       return { kind: "needsName", id };
     }
     try {
-      await execute(id, isRecord(args) ? args : undefined);
-      return { kind: "executed", id };
+      const record = isRecord(args) ? args : undefined;
+      await execute(id, record);
+      const pane = paneFromArgs(record);
+      return pane === undefined
+        ? { kind: "executed", id }
+        : { kind: "executed", id, pane };
     } catch (err) {
       return { kind: "failed", message: err instanceof Error ? err.message : String(err) };
     }
@@ -103,4 +110,12 @@ export class ChordResolver {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** Extract `pane` from command args when it is a valid side. */
+function paneFromArgs(args: Record<string, unknown> | undefined): ExecutedPane | undefined {
+  if (args === undefined) return undefined;
+  const pane = args.pane;
+  if (pane === "left" || pane === "right") return pane;
+  return undefined;
 }

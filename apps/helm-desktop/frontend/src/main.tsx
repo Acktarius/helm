@@ -30,9 +30,10 @@ import {
 import { NamePrompt } from "./keys/NamePrompt";
 import { confirmedNameArgs } from "./keys/namePrompt";
 import { isCursorOrSelectionOnly } from "./refreshClass";
-import { ChordResolver } from "./keys/resolver";
+import { ChordResolver, type ExecutedPane } from "./keys/resolver";
 import { HistoryOverlay } from "./overlays/HistoryOverlay";
 import { HotlistOverlay } from "./overlays/HotlistOverlay";
+import { LocationsOverlay } from "./overlays/LocationsOverlay";
 import { loadHotlist, requiresHotlistPicker } from "./overlays/hotlist";
 import { executePaletteCommand } from "./overlays/palette";
 import { PaletteOverlay } from "./overlays/PaletteOverlay";
@@ -239,6 +240,9 @@ function App(props: AppProps) {
   const [paletteOpen, setPaletteOpen] = createSignal(false);
   const [hotlistOpen, setHotlistOpen] = createSignal(false);
   const [historyOpen, setHistoryOpen] = createSignal(false);
+  const [locationsOpen, setLocationsOpen] = createSignal(false);
+  /** Target pane for the open locations overlay (Alt+F1 left / Alt+F2 right). */
+  const [locationsPane, setLocationsPane] = createSignal<ExecutedPane>("left");
   // The dialog's own `close()`, handed up by `IntroOverlay.exposeClose` once
   // it mounts — task 8.3's autorun calls this exact function so it drives
   // the same dismissal path the button does, rather than writing the
@@ -446,19 +450,38 @@ function App(props: AppProps) {
     }
   }
 
-  /** Open palette / history / hotlist for UI entry-point and needsHotlist ids. */
-  function openShellOverlayFor(id: string) {
+  /**
+   * Resolve the locations-overlay target pane: prefer execute args, else
+   * fall back to the workspace active side (palette confirm without pane).
+   */
+  function resolveLocationsPane(pane?: ExecutedPane): ExecutedPane {
+    if (pane === "left" || pane === "right") return pane;
+    if (workspace.error == null) {
+      const ws = workspace();
+      if (ws?.active_side === "left" || ws?.active_side === "right") {
+        return ws.active_side;
+      }
+    }
+    return "left";
+  }
+
+  /** Open palette / history / hotlist / locations for UI entry-point ids. */
+  function openShellOverlayFor(id: string, pane?: ExecutedPane) {
     const target = shellOverlayForCommand(id);
     if (target === "palette") setPaletteOpen(true);
     else if (target === "history") setHistoryOpen(true);
     else if (target === "hotlist") setHotlistOpen(true);
+    else if (target === "locations") {
+      setLocationsPane(resolveLocationsPane(pane));
+      setLocationsOpen(true);
+    }
   }
 
   /**
    * Shared post-execute shell effects for chord resolve and palette confirm:
    * refresh classification, theme re-apply, and overlay routing.
    */
-  function handleExecutedCommand(id: string) {
+  function handleExecutedCommand(id: string, pane?: ExecutedPane) {
     setMessage(null);
     // Cursor / selection only change marks inside an unchanged directory —
     // re-query the active tab window instead of remounting both panes via
@@ -470,8 +493,8 @@ function App(props: AppProps) {
       if (workspace.error == null) {
         const ws = workspace();
         if (ws) {
-          const pane = ws.active_side === "left" ? ws.left : ws.right;
-          setStale(pane.active_tab, (n) => n + 1);
+          const active = ws.active_side === "left" ? ws.left : ws.right;
+          setStale(active.active_tab, (n) => n + 1);
         }
       }
     } else {
@@ -484,7 +507,7 @@ function App(props: AppProps) {
       void loadAndApplyTheme();
     }
     // UI entry-point no-ops + hotlist.go: shell opens the corresponding overlay.
-    openShellOverlayFor(id);
+    openShellOverlayFor(id, pane);
   }
 
   async function onKeyDown(event: KeyboardEvent) {
@@ -501,6 +524,7 @@ function App(props: AppProps) {
         paletteOpen: paletteOpen(),
         hotlistOpen: hotlistOpen(),
         historyOpen: historyOpen(),
+        locationsOpen: locationsOpen(),
       })
     ) {
       return;
@@ -520,7 +544,7 @@ function App(props: AppProps) {
     setPending(outcome.kind === "pending" ? outcome.sequence : []);
     switch (outcome.kind) {
       case "executed":
-        handleExecutedCommand(outcome.id);
+        handleExecutedCommand(outcome.id, outcome.pane);
         break;
       case "needsName":
         setMessage(null);
@@ -753,6 +777,17 @@ function App(props: AppProps) {
             void refetch();
           }}
           onCancel={() => setHistoryOpen(false)}
+        />
+      </Show>
+      <Show when={locationsOpen()}>
+        <LocationsOverlay
+          pane={locationsPane()}
+          onConfirm={() => {
+            setLocationsOpen(false);
+            setMessage(null);
+            void refetch();
+          }}
+          onCancel={() => setLocationsOpen(false)}
         />
       </Show>
       <JobPanel

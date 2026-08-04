@@ -15,9 +15,15 @@ describe("shellOverlayForCommand", () => {
     expect(shellOverlayForCommand("hotlist.go")).toBe("hotlist");
   });
 
+  it("opens locations after panel.drive_menu", () => {
+    expect(shellOverlayForCommand("panel.drive_menu")).toBe("locations");
+  });
+
   it("returns null for ordinary workspace commands", () => {
     expect(shellOverlayForCommand("nav.parent")).toBeNull();
     expect(shellOverlayForCommand("ui.theme_cycle")).toBeNull();
+    // Discriminating loser: drive-menu opens locations; parent must not.
+    expect(shellOverlayForCommand("nav.parent")).not.toBe("locations");
   });
 });
 

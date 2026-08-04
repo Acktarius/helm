@@ -242,3 +242,49 @@ describe("hotlist.go name-needed", () => {
     expect(outcome.kind).toBe("needsHotlist");
   });
 });
+
+describe("executed outcome pane carry", () => {
+  it("carries pane=left from chord args on panel.drive_menu", async () => {
+    resolves({ Command: { id: "panel.drive_menu", args: { pane: "left" } } });
+    const resolver = new ChordResolver();
+
+    const outcome = await resolver.feed(press("F1", { altKey: true }));
+
+    expect(executeMock).toHaveBeenCalledWith("panel.drive_menu", { pane: "left" });
+    expect(outcome).toEqual({
+      kind: "executed",
+      id: "panel.drive_menu",
+      pane: "left",
+    });
+  });
+
+  it("carries pane=right from chord args on panel.drive_menu", async () => {
+    resolves({ Command: { id: "panel.drive_menu", args: { pane: "right" } } });
+    const resolver = new ChordResolver();
+
+    const outcome = await resolver.feed(press("F2", { altKey: true }));
+
+    expect(outcome).toEqual({
+      kind: "executed",
+      id: "panel.drive_menu",
+      pane: "right",
+    });
+    // Discriminating: left vs right must differ — a bug that always
+    // reported "left" would pass the left-only case.
+    expect(outcome).not.toEqual({
+      kind: "executed",
+      id: "panel.drive_menu",
+      pane: "left",
+    });
+  });
+
+  it("omits pane when args have no pane field", async () => {
+    resolves({ Command: { id: "nav.parent", args: {} } });
+    const resolver = new ChordResolver();
+
+    const outcome = await resolver.feed(press("Backspace"));
+
+    expect(outcome).toEqual({ kind: "executed", id: "nav.parent" });
+    expect(outcome).not.toHaveProperty("pane");
+  });
+});

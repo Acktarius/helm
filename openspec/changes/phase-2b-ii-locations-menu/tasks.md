@@ -12,10 +12,10 @@
 
 ## 3. Desktop locations overlay
 
-- [ ] 3.1 Extend chord resolver `executed` outcome to carry pane (from args); routing + suppress for locations overlay
-- [ ] 3.2 Implement `LocationsOverlay` over `Query::Locations`; confirm → `locations.open` with target pane
-- [ ] 3.3 Wire `main.tsx`: open locations overlay on successful `panel.drive_menu`; pane from args or `active_side`
-- [ ] 3.4 Frontend unit tests (routing, pane carry, load/pick/dismiss helpers)
+- [x] 3.1 Extend chord resolver `executed` outcome to carry pane (from args); routing + suppress for locations overlay
+- [x] 3.2 Implement `LocationsOverlay` over `Query::Locations`; confirm → `locations.open` with target pane
+- [x] 3.3 Wire `main.tsx`: open locations overlay on successful `panel.drive_menu`; pane from args or `active_side`
+- [x] 3.4 Frontend unit tests (routing, pane carry, load/pick/dismiss helpers)
 
 ## 4. Docs
 

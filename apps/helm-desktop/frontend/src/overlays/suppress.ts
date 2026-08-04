@@ -13,6 +13,7 @@ export interface OverlayChordState {
   paletteOpen: boolean;
   hotlistOpen: boolean;
   historyOpen: boolean;
+  locationsOpen: boolean;
 }
 
 /** True when workspace chords must not reach the resolver. */
@@ -22,6 +23,7 @@ export function shouldSuppressChords(state: OverlayChordState): boolean {
     state.namePromptOpen ||
     state.paletteOpen ||
     state.hotlistOpen ||
-    state.historyOpen
+    state.historyOpen ||
+    state.locationsOpen
   );
 }
