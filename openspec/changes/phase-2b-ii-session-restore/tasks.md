@@ -17,6 +17,6 @@
 
 ## 4. Desktop + product loop
 
-- [ ] 4.1 Desktop: resolve/attach default session store at open (soft-fail like settings); restore on open; flush on shutdown
-- [ ] 4.2 Author `e2e.json` + script proving mutate → flush → reopen domain assertions; green `forge e2e run`; fill `spine.json` evidence
-- [ ] 4.3 Update `docs/running-helm.md` for session restore / `--session-store`
+- [x] 4.1 Desktop: resolve/attach default session store at open (soft-fail like settings); restore on open; flush on shutdown
+- [x] 4.2 Author `e2e.json` + script proving mutate → flush → reopen domain assertions; green `forge e2e run`; fill `spine.json` evidence
+- [x] 4.3 Update `docs/running-helm.md` for session restore / `--session-store`

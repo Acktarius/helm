@@ -17,6 +17,7 @@ use helm_vfs::{MountTable, VPath};
 
 use crate::error::ShellError;
 use crate::queue_dir::prepare_queue_dir;
+use crate::session_file::resolve_session_store;
 use crate::settings_file::resolve_settings_store;
 
 /// Everything the shell owns, behind one lock.
@@ -41,6 +42,15 @@ pub struct ShellState {
     /// commands fail closed with the typed "no settings store configured"
     /// refusal rather than a false success.
     settings_error: Option<String>,
+    /// Actionable reason the session store path could not be resolved.
+    ///
+    /// Non-fatal: the shell still opens on the launch root. Distinct from
+    /// [`Self::session_load_error`], which records a corrupt/unsupported
+    /// session.toml after a successful path resolve.
+    session_error: Option<String>,
+    /// Soft-fail reason from loading an existing session.toml at open
+    /// (corrupt TOML / unsupported version). Missing file is not an error.
+    session_load_error: Option<String>,
 }
 
 struct Inner {
@@ -64,13 +74,49 @@ impl ShellState {
     ///
     /// [`helm_ops::Engine::open`] recovers the journal; this path does **not**
     /// call `resume_recovered` — show-and-wait until the user acts.
+    ///
+    /// Also resolves and attaches the session store (`HELM_SESSION_FILE` or
+    /// `data_dir()/session.toml`). A missing file opens both panes on the
+    /// launch root (not VFS `/`); an existing file restores via
+    /// [`Workspace::open_from_session`]. Resolve failure is non-fatal
+    /// ([`Self::session_error`]); corrupt TOML soft-fails to defaults
+    /// ([`Self::session_load_error`]). Shutdown flush is
+    /// [`Drop`](ShellState#impl-Drop) → [`Workspace::flush_session`] when a
+    /// store is attached (errors are logged, not swallowed silently).
     pub fn open(root: &Path) -> Result<Self, ShellError> {
         let canonical = std::fs::canonicalize(root)
             .map_err(|err| ShellError::Startup(format!("{}: {err}", root.display())))?;
         let vpath = VPath::from_os_path(&canonical)
             .map_err(|err| ShellError::Startup(format!("{}: {err}", canonical.display())))?;
-        let mut workspace = Workspace::new(MountTable::platform_local(), vpath.clone(), vpath)
-            .map_err(|err| ShellError::Startup(err.to_string()))?;
+
+        let (mut workspace, session_error, session_load_error) = match resolve_session_store() {
+            Ok(store) => {
+                if store.path().is_file() {
+                    let ws = Workspace::open_from_session(
+                        MountTable::platform_local(),
+                        store,
+                        vpath.clone(),
+                    )
+                    .map_err(|err| ShellError::Startup(err.to_string()))?;
+                    let load_err = ws.session_load_error().map(str::to_owned);
+                    (ws, None, load_err)
+                } else {
+                    let mut ws = Workspace::new(
+                        MountTable::platform_local(),
+                        vpath.clone(),
+                        vpath.clone(),
+                    )
+                    .map_err(|err| ShellError::Startup(err.to_string()))?;
+                    ws.set_session_store(store);
+                    (ws, None, None)
+                }
+            }
+            Err(reason) => {
+                let ws = Workspace::new(MountTable::platform_local(), vpath.clone(), vpath.clone())
+                    .map_err(|err| ShellError::Startup(err.to_string()))?;
+                (ws, Some(reason), None)
+            }
+        };
 
         let (queue_dir, queue_error) = match prepare_queue_dir() {
             Ok(dir) => match attach_queue_engine(&mut workspace, &dir) {
@@ -97,6 +143,8 @@ impl ShellState {
             queue_dir,
             queue_error,
             settings_error,
+            session_error,
+            session_load_error,
         })
     }
 
@@ -113,6 +161,17 @@ impl ShellState {
     /// Actionable settings-resolution failure from open, if any.
     pub fn settings_error(&self) -> Option<&str> {
         self.settings_error.as_deref()
+    }
+
+    /// Actionable session-path resolution failure from open, if any.
+    pub fn session_error(&self) -> Option<&str> {
+        self.session_error.as_deref()
+    }
+
+    /// Soft-fail reason from loading session.toml at open (corrupt /
+    /// unsupported version). Missing file is not recorded here.
+    pub fn session_load_error(&self) -> Option<&str> {
+        self.session_load_error.as_deref()
     }
 
     /// Whether the shell claims file / job commands are available.
@@ -146,7 +205,12 @@ impl ShellState {
         f: impl FnOnce(&mut Workspace, &Registry<Workspace>, &Keymap) -> T,
     ) -> T {
         let mut inner = lock(&self.inner);
-        f(&mut inner.workspace, &inner.registry, &inner.keymap)
+        let Inner {
+            workspace,
+            registry,
+            keymap,
+        } = &mut *inner;
+        f(workspace, registry, keymap)
     }
 
     /// Take an owned subscription to core's event stream.
@@ -166,6 +230,23 @@ impl ShellState {
     /// to the one thread that reads it, not to shared state.
     pub fn subscribe(&self) -> EventSubscription {
         lock(&self.inner).workspace.subscribe()
+    }
+}
+
+impl Drop for ShellState {
+    /// Flush the attached session store on shutdown.
+    ///
+    /// [`Workspace`]'s own `Drop` also flushes when dirty, but swallows I/O
+    /// errors. The shell logs failures here so a failed last-write is visible
+    /// (mirroring the CLI end-of-workspace flush contract).
+    fn drop(&mut self) {
+        let mut inner = lock(&self.inner);
+        if inner.workspace.session_store().is_none() {
+            return;
+        }
+        if let Err(err) = inner.workspace.flush_session() {
+            eprintln!("helm-desktop: session flush on shutdown failed: {err}");
+        }
     }
 }
 
@@ -201,7 +282,41 @@ mod tests {
     use helm_api::{Query, QueryResult};
 
     fn workspace_at(dir: &Path) -> ShellState {
-        ShellState::open(dir).expect("workspace must open")
+        use crate::session_file::{ENV_LOCK, SESSION_FILE_ENV};
+
+        // Isolate from the developer's real data_dir/session.toml so unrelated
+        // tests keep both panes on the launch root. `try_lock`: settings tests
+        // already hold ENV_LOCK when they call this helper — re-locking would
+        // deadlock.
+        let owned_guard = match ENV_LOCK.try_lock() {
+            Ok(guard) => Some(guard),
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner()),
+            Err(std::sync::TryLockError::WouldBlock) => None,
+        };
+        let previous = std::env::var_os(SESSION_FILE_ENV);
+        let isolated = if previous.is_none() {
+            let path = std::env::temp_dir().join(format!(
+                "helm-desktop-session-{}-{}.toml",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_nanos())
+                    .unwrap_or(0)
+            ));
+            std::env::set_var(SESSION_FILE_ENV, &path);
+            true
+        } else {
+            false
+        };
+        let state = ShellState::open(dir).expect("workspace must open");
+        if isolated {
+            match previous {
+                Some(value) => std::env::set_var(SESSION_FILE_ENV, value),
+                None => std::env::remove_var(SESSION_FILE_ENV),
+            }
+        }
+        drop(owned_guard);
+        state
     }
 
     /// The shell opens against a real directory and both panes see it.
@@ -302,6 +417,162 @@ mod tests {
         match previous {
             Some(value) => std::env::set_var(SETTINGS_FILE_ENV, value),
             None => std::env::remove_var(SETTINGS_FILE_ENV),
+        }
+    }
+
+    /// phase-2b-ii-session-restore task 4.1: `HELM_SESSION_FILE` attaches that
+    /// store at open (same injection shape as settings).
+    #[test]
+    fn session_env_override_attaches_the_store_at_open() {
+        use crate::session_file::{ENV_LOCK, SESSION_FILE_ENV};
+
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("a.txt"), b"a").expect("write");
+        let session_dir = tempfile::tempdir().expect("session dir");
+        let session_file = session_dir.path().join("session.toml");
+        let previous = std::env::var_os(SESSION_FILE_ENV);
+        std::env::set_var(SESSION_FILE_ENV, &session_file);
+
+        let state = ShellState::open(dir.path()).expect("workspace must open");
+        assert!(
+            state.session_error().is_none(),
+            "resolve via env override must not surface a session_error"
+        );
+        let attached = state.with_workspace(|ws, _, _| {
+            ws.session_store().map(|s| s.path().to_path_buf())
+        });
+        assert_eq!(
+            attached.as_deref(),
+            Some(session_file.as_path()),
+            "shell must attach the HELM_SESSION_FILE store"
+        );
+
+        match previous {
+            Some(value) => std::env::set_var(SESSION_FILE_ENV, value),
+            None => std::env::remove_var(SESSION_FILE_ENV),
+        }
+    }
+
+    /// Missing session.toml keeps both panes on the launch root (not VFS `/`).
+    #[test]
+    fn missing_session_file_opens_both_panes_on_launch_root() {
+        use crate::session_file::{ENV_LOCK, SESSION_FILE_ENV};
+        use helm_vfs::VPath;
+
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("a.txt"), b"a").expect("write");
+        let session_dir = tempfile::tempdir().expect("session dir");
+        let session_file = session_dir.path().join("session.toml");
+        assert!(!session_file.exists(), "fixture must start without a store file");
+        let previous = std::env::var_os(SESSION_FILE_ENV);
+        std::env::set_var(SESSION_FILE_ENV, &session_file);
+
+        let state = ShellState::open(dir.path()).expect("workspace must open");
+        let root = VPath::from_os_path(
+            &std::fs::canonicalize(dir.path()).expect("canonicalize launch root"),
+        )
+        .expect("launch root vpath");
+        let root_display = root.display();
+
+        let (left, right) = state.with_workspace(|ws, _, _| {
+            (
+                ws.column(helm_core::PaneSide::Left)
+                    .active()
+                    .path()
+                    .display(),
+                ws.column(helm_core::PaneSide::Right)
+                    .active()
+                    .path()
+                    .display(),
+            )
+        });
+        assert_eq!(left, root_display, "left pane must open on launch root");
+        assert_eq!(right, root_display, "right pane must open on launch root");
+
+        match previous {
+            Some(value) => std::env::set_var(SESSION_FILE_ENV, value),
+            None => std::env::remove_var(SESSION_FILE_ENV),
+        }
+    }
+
+    /// Existing session.toml restores distinct left/right paths through ShellState::open.
+    #[test]
+    fn existing_session_file_restores_pane_paths_at_open() {
+        use crate::session_file::{ENV_LOCK, SESSION_FILE_ENV};
+        use helm_core::{PaneSession, Session, SessionStore, TabSession};
+        use helm_vfs::VPath;
+
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let fixture = tempfile::tempdir().expect("fixture");
+        let left_dir = fixture.path().join("left-pane");
+        let right_dir = fixture.path().join("right-pane");
+        std::fs::create_dir(&left_dir).expect("left dir");
+        std::fs::create_dir(&right_dir).expect("right dir");
+        std::fs::write(left_dir.join("l.txt"), b"l").expect("seed left");
+        std::fs::write(right_dir.join("r.txt"), b"r").expect("seed right");
+
+        let left_vp = VPath::from_os_path(&std::fs::canonicalize(&left_dir).expect("canon left"))
+            .expect("left vpath")
+            .display();
+        let right_vp =
+            VPath::from_os_path(&std::fs::canonicalize(&right_dir).expect("canon right"))
+                .expect("right vpath")
+                .display();
+
+        let session_dir = tempfile::tempdir().expect("session dir");
+        let session_file = session_dir.path().join("session.toml");
+        let store = SessionStore::at(&session_file);
+        store
+            .save(&Session {
+                active_side: helm_core::PaneSide::Right,
+                left: PaneSession {
+                    active_tab: 0,
+                    tabs: vec![TabSession {
+                        path: left_vp.clone(),
+                        ..TabSession::default()
+                    }],
+                },
+                right: PaneSession {
+                    active_tab: 0,
+                    tabs: vec![TabSession {
+                        path: right_vp.clone(),
+                        ..TabSession::default()
+                    }],
+                },
+            })
+            .expect("seed session.toml");
+
+        let previous = std::env::var_os(SESSION_FILE_ENV);
+        std::env::set_var(SESSION_FILE_ENV, &session_file);
+
+        // Launch root is the fixture parent — restore must ignore it for reachable tabs.
+        let state = ShellState::open(fixture.path()).expect("workspace must open");
+        let (left, right, active) = state.with_workspace(|ws, _, _| {
+            (
+                ws.column(helm_core::PaneSide::Left)
+                    .active()
+                    .path()
+                    .display(),
+                ws.column(helm_core::PaneSide::Right)
+                    .active()
+                    .path()
+                    .display(),
+                ws.active_side(),
+            )
+        });
+        assert_eq!(left, left_vp, "left pane must restore from session.toml");
+        assert_eq!(right, right_vp, "right pane must restore from session.toml");
+        assert_eq!(
+            active,
+            helm_core::PaneSide::Right,
+            "active_side must restore from session.toml"
+        );
+
+        match previous {
+            Some(value) => std::env::set_var(SESSION_FILE_ENV, value),
+            None => std::env::remove_var(SESSION_FILE_ENV),
         }
     }
 }

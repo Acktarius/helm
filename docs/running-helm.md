@@ -293,8 +293,18 @@ one-shot command cannot express.
 | `query view` | Print the active viewer window (text / hex / image meta); uses `view.goto` offset (default 0), length 50; errors if no session |
 | `query quick-view` | Print the quick-view preview window (same shapes as `query view`); errors if quick view is off or has no file preview |
 | `query tab-history` | Print the active tab's back/forward stacks (`back: <path>` / `forward: <path>` per entry, or empty) |
+| `query session` | Print the workspace session snapshot (active side, per-pane tabs/paths/cursor/selection/history) |
+| `flush-session` | Write the attached session store immediately (`Command::SessionFlush`) |
 
 `<pane>` is `left` or `right`.
+
+Optional `--session-store <PATH>` injects the session TOML path (default:
+`data_dir()/session.toml`). On open, a missing file keeps both panes on
+`--root`; an existing file restores panes/tabs/active side/history (unreachable
+tabs fall back to `--root`). Corrupt or unsupported-version files soft-fail to
+defaults and print a reason on stderr — the workspace still boots. Orderly
+end-of-session (and `flush-session`) write the live snapshot; exit is non-zero
+if that flush fails.
 
 Optional `--drives-fixture <FILE>` injects a JSON array of `{root,label,kind}` drive
 entries (`kind` is `system` | `local` | `network`) so `locations.list` / `locations.open`
@@ -1080,6 +1090,14 @@ Queue directory: platform data dir `…/queue` by default, or set `HELM_QUEUE_DI
 override (see `apps/helm-desktop/.env.example`). Opening the shell attaches one engine,
 recovers the journal, and **does not** auto-resume abandoned work — show-and-wait until you
 Resume / Resolve in the job panel (or `helm-cli queue recover --resume`).
+
+**Session restore:** on open the shell attaches `data_dir()/session.toml` (or
+`HELM_SESSION_FILE` for a full path override — same shape as `HELM_SETTINGS_FILE`).
+A missing file opens both panes on the launch root; an existing file restores the
+last panes/tabs. Corrupt/unsupported session files soft-fail to defaults and stay
+bootable. Shutdown flushes the attached store (errors are logged). Headless product
+loop: `openspec/changes/phase-2b-ii-session-restore/scripts/e2e-session-restore.sh`
+(`SESSION_RESTORE_OK`).
 
 ### What works
 

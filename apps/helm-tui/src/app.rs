@@ -376,7 +376,7 @@ impl App {
         body_height: u16,
         scroll_top: u64,
         tab_id: helm_api::TabId,
-        ws: &helm_core::Workspace,
+        ws: &mut helm_core::Workspace,
         reg: &helm_core::Registry<helm_core::Workspace>,
         km: &helm_core::Keymap,
     ) -> Result<PaneRender, ApiError> {
@@ -607,7 +607,7 @@ impl App {
 }
 
 fn query_list_window(
-    ws: &helm_core::Workspace,
+    ws: &mut helm_core::Workspace,
     reg: &helm_core::Registry<helm_core::Workspace>,
     km: &helm_core::Keymap,
     tab_id: helm_api::TabId,

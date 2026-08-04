@@ -87,7 +87,12 @@ impl ShellState {
         f: impl FnOnce(&mut Workspace, &Registry<Workspace>, &Keymap) -> T,
     ) -> T {
         let mut inner = lock(&self.inner);
-        f(&mut inner.workspace, &inner.registry, &inner.keymap)
+        let Inner {
+            workspace,
+            registry,
+            keymap,
+        } = &mut *inner;
+        f(workspace, registry, keymap)
     }
 
     pub fn subscribe(&self) -> EventSubscription {
