@@ -1,0 +1,11 @@
+{
+  "change": "phase-2b-ii-playwright",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "playwright-desktop-smoke",
+      "cmd": "bash openspec/changes/phase-2b-ii-playwright/scripts/e2e-playwright-smoke.sh",
+      "expect": "PLAYWRIGHT_SMOKE_OK"
+    }
+  ]
+}

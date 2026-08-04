@@ -4,7 +4,7 @@
   "steps": [
     {
       "name": "cli-session-restore-roundtrip",
-      "cmd": "bash openspec/changes/phase-2b-ii-session-restore/scripts/e2e-session-restore.sh",
+      "cmd": "bash openspec/changes/archive/2026-08-04-phase-2b-ii-session-restore/scripts/e2e-session-restore.sh",
       "expect": "SESSION_RESTORE_OK"
     }
   ]

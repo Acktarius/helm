@@ -23,10 +23,12 @@
 //! | [`bridge`] | the only place the renderer meets `helm-api` — forwards, never decides |
 //! | [`events`] | forwarding core's invalidation events to the webview |
 //! | [`webkit`] | the Linux blank-window workaround R9 found |
+//! | [`e2e_bridge`] | feature-gated Playwright ↔ WebKitGTK control server |
 //! | [`error`] | what a failure looks like on the wire |
 
 mod acceptance;
 mod bridge;
+mod e2e_bridge;
 mod error;
 mod events;
 pub mod queue_dir;
@@ -36,6 +38,7 @@ pub mod settings_file;
 mod state;
 mod webkit;
 
+pub use e2e_bridge::{bridge_compiled_in, SOCKET_PATH};
 pub use error::ShellError;
 pub use state::ShellState;
 
@@ -68,7 +71,7 @@ pub fn run(root: Option<PathBuf>) -> Result<(), ShellError> {
     let state = ShellState::open(&root)?;
     let mode = acceptance::autorun_mode();
 
-    tauri::Builder::default()
+    let builder = tauri::Builder::default()
         .manage(state)
         .setup(move |app| {
             events::spawn_pump(app.handle().clone());
@@ -127,7 +130,13 @@ pub fn run(root: Option<PathBuf>) -> Result<(), ShellError> {
             acceptance::report_theme_cycle_result,
             acceptance::overlays_autorun_requested,
             acceptance::report_overlays_result
-        ])
+        ]);
+
+    // Playwright control server — only compiled in for e2e/CI builds.
+    #[cfg(feature = "e2e-testing")]
+    let builder = e2e_bridge::attach_plugin(builder);
+
+    builder
         .run(tauri::generate_context!())
         .map_err(|err| ShellError::Startup(err.to_string()))
 }

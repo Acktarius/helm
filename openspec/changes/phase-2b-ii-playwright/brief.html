@@ -1,0 +1,86 @@
+<!-- forge-brief-specs-hash:f47b7623d437d495 -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>phase-2b-ii-playwright — operator brief</title>
+  <style>
+    body { font-family: system-ui, sans-serif; line-height: 1.5; max-width: 48rem; margin: 2rem auto; padding: 0 1rem; color: #111; }
+    h1 { font-size: 1.5rem; }
+    h2 { font-size: 1.15rem; margin-top: 1.75rem; }
+    ul { padding-left: 1.25rem; }
+    code { font-size: 0.9em; background: #f4f4f4; padding: 0.1em 0.35em; border-radius: 3px; }
+    .muted { color: #555; }
+  </style>
+  <script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+  <script>mermaid.initialize({ startOnLoad: true });</script>
+</head>
+<body>
+  <h1>phase-2b-ii-playwright</h1>
+  <p class="muted">Operator brief — thin Playwright smoke against the real desktop window on Linux CI</p>
+
+  <h2>TL;DR</h2>
+  <p>
+    After this change, every Linux CI push runs a small Playwright smoke against
+    the real Helm desktop window: both panes show files, one keypress updates
+    the UI. That closes the remaining 2B-ii MVP testing exit. The existing
+    autorun checks stay; this adds the interaction/presentation gate we deferred.
+  </p>
+
+  <h2>What you'll get</h2>
+  <ul>
+    <li>A CI-red smoke if the desktop UI fails to show dual panes with rows.</li>
+    <li>A CI-red smoke if a basic key chord does nothing visible in the UI.</li>
+    <li>Local instructions to run the same smoke under a virtual display.</li>
+    <li>No change to normal day-to-day desktop builds (bridge is e2e-only).</li>
+  </ul>
+
+  <h2>How it works</h2>
+  <p>
+    CI builds the desktop app with an e2e-only feature that opens a bridge into
+    the real Linux webview (Playwright cannot talk to WebKitGTK via CDP alone).
+    Playwright starts the app under a virtual display, attaches, checks panes
+    and rows, presses one key, and asserts the DOM changed. Autorun continues
+    to prove IPC and timing structure separately.
+  </p>
+  <pre class="mermaid">
+flowchart LR
+  CI[Linux CI] --> Build[Build desktop + e2e bridge]
+  Build --> Xvfb[Start under xvfb]
+  Xvfb --> PW[Playwright smoke]
+  PW --> Assert[Panes + rows + one key]
+  Assert --> Gate[Pass / fail job]
+  CI --> Autorun[HELM_UI_AUTORUN unchanged]
+  </pre>
+
+  <h2>What changes for you</h2>
+  <ul>
+    <li>Developers: optional local Playwright smoke command (documented).</li>
+    <li>CI: one extra Linux step; autorun still runs.</li>
+    <li>Users: nothing visible in normal releases.</li>
+  </ul>
+
+  <h2>Risks and open questions</h2>
+  <ul>
+    <li>Bridge choice is spiked first — if the plugin is flaky on WebKitGTK, we may need an operator call to switch to WebdriverIO instead.</li>
+    <li>Attach timeouts must fail loudly; hangs would burn CI minutes.</li>
+    <li>macOS/Windows Playwright CI is deliberately later.</li>
+  </ul>
+
+  <h2>Out of scope</h2>
+  <ul>
+    <li>Full UI coverage (overlays, session restore UI, multi-OS matrix).</li>
+    <li>Replacing autorun or enforcing 60 fps (R9).</li>
+  </ul>
+
+  <h2>Work overview</h2>
+  <ul>
+    <li>Bridge spike + feature gate (3 tasks)</li>
+    <li>Presentation hooks (2 tasks)</li>
+    <li>Playwright smoke suite (3 tasks)</li>
+    <li>CI + docs (2 tasks)</li>
+    <li>Product loop acceptance (2 tasks)</li>
+  </ul>
+</body>
+</html>

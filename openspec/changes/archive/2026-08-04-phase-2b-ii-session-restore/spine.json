@@ -9,7 +9,7 @@
       "writes": "data_dir()/session.toml (injectable path)",
       "reads": "session.toml on open",
       "uiConsumer": "desktop shell + Query::Session",
-      "evidence": "cargo test -p helm-core session; openspec/changes/phase-2b-ii-session-restore/scripts/e2e-session-restore.sh → SESSION_RESTORE_OK"
+      "evidence": "cargo test -p helm-core session; openspec/changes/archive/2026-08-04-phase-2b-ii-session-restore/scripts/e2e-session-restore.sh → SESSION_RESTORE_OK"
     },
     {
       "capability": "workspace restore + capture/flush",

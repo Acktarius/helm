@@ -17,6 +17,7 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 tauri = { version = "2", features = [] }
+tauri-plugin-playwright = { version = "=0.4.1", optional = true }
 helm-api = { path = "../../crates/helm-api" }
 helm-core = { path = "../../crates/helm-core" }
 helm-ops = { path = "../../crates/helm-ops" }
@@ -25,6 +26,11 @@ helm-vfs = { path = "../../crates/helm-vfs" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
+
+[features]
+# Default-off: enables the Playwright ↔ WebKitGTK control-server bridge for
+# e2e/CI only. Interactive builds leave the bridge uninitialised.
+e2e-testing = ["dep:tauri-plugin-playwright"]
 
 [dev-dependencies]
 tempfile = "3"

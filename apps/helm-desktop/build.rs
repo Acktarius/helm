@@ -20,6 +20,13 @@
 //! instead of shipping.
 //!
 //! A real `npm run build` overwrites the directory, so this never masks one.
+//!
+//! # Playwright e2e capability
+//!
+//! `playwright:default` is only a valid permission when
+//! `tauri-plugin-playwright` is a dependency (`--features e2e-testing`).
+//! Default builds would otherwise fail ACL validation, so this script writes
+//! (or removes) a generated capability file before `tauri_build::build()`.
 
 use std::fs;
 use std::path::Path;
@@ -27,6 +34,9 @@ use std::path::Path;
 /// Marker naming the placeholder, so the acceptance run and a human can both
 /// recognise one without inferring it from page content.
 const PLACEHOLDER_MARKER: &str = "helm-frontend-not-built";
+
+/// Generated when `e2e-testing` is on; removed otherwise. Gitignored.
+const PLAYWRIGHT_CAPABILITY: &str = "capabilities/playwright-e2e.json";
 
 fn main() {
     let dist = Path::new("frontend/dist");
@@ -41,12 +51,40 @@ fn main() {
         }
     }
 
+    sync_playwright_capability();
+
     // Rebuild when the real frontend appears or changes, so `cargo build`
     // after `npm run build` picks up the real assets.
     println!("cargo:rerun-if-changed=frontend/dist/index.html");
     println!("cargo:rerun-if-changed=tauri.conf.json");
+    println!("cargo:rerun-if-changed=capabilities");
+    println!("cargo:rerun-if-env-changed=CARGO_FEATURE_E2E_TESTING");
 
     tauri_build::build();
+}
+
+fn sync_playwright_capability() {
+    let path = Path::new(PLAYWRIGHT_CAPABILITY);
+    let e2e = std::env::var_os("CARGO_FEATURE_E2E_TESTING").is_some();
+    if e2e {
+        if let Err(err) = fs::write(
+            path,
+            r#"{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "playwright-e2e",
+  "description": "Playwright bridge pw_result IPC — generated for e2e-testing builds only",
+  "windows": ["main"],
+  "permissions": ["playwright:default"]
+}
+"#,
+        ) {
+            println!("cargo:warning=could not write {PLAYWRIGHT_CAPABILITY}: {err}");
+        }
+    } else if path.exists() {
+        if let Err(err) = fs::remove_file(path) {
+            println!("cargo:warning=could not remove {PLAYWRIGHT_CAPABILITY}: {err}");
+        }
+    }
 }
 
 fn write_placeholder(dist: &Path, index: &Path) -> std::io::Result<()> {

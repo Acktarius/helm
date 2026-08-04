@@ -1,0 +1,33 @@
+{
+  "change": "phase-2b-ii-playwright",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "desktop-playwright smoke + bridge",
+      "library": "apps/helm-desktop e2e feature + Playwright Test",
+      "runtimeOwner": "helm-desktop process under xvfb (CI / e2e script)",
+      "writes": "none (presentation asserts only)",
+      "reads": "webview DOM via bridge",
+      "uiConsumer": "Playwright locators (panes/rows)",
+      "evidence": "openspec/changes/phase-2b-ii-playwright/scripts/e2e-playwright-smoke.sh → PLAYWRIGHT_SMOKE_OK"
+    },
+    {
+      "capability": "shell-acceptance Playwright gate",
+      "library": "CI workflow + smoke harness",
+      "runtimeOwner": "GitHub Actions Linux desktop job",
+      "writes": "none",
+      "reads": "smoke exit code",
+      "uiConsumer": "N/A",
+      "evidence": "ci.yml Playwright step; forge e2e run"
+    },
+    {
+      "capability": "desktop-shell testids + feature gate",
+      "library": "helm-desktop frontend + Cargo feature",
+      "runtimeOwner": "helm-desktop render + e2e build",
+      "writes": "none",
+      "reads": "data-testid hooks",
+      "uiConsumer": "Playwright smoke",
+      "evidence": "smoke locators; default-feature build has no bridge"
+    }
+  ]
+}

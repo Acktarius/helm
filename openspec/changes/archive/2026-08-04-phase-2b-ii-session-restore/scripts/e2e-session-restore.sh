@@ -4,7 +4,7 @@
 # SESSION_RESTORE_OK. Must fail if restore is a no-op (fresh defaults).
 set -euo pipefail
 
-REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)"
+REPO_ROOT="$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)"
 cd "$REPO_ROOT"
 test -f Cargo.toml
 

@@ -56,3 +56,5 @@ Canonical index of ADRs for this project. See [decisions.md](../decisions.md) fo
 | 0050 | Motion lives on chrome and never on rows, enforced by a gate | Accepted | 2026-08-02 |
 | 0051 | UI entry-point commands succeed as no-ops; shell opens chrome | Accepted | 2026-08-03 |
 | 0052 | Tab history via dedicated `Query::TabHistory` | Accepted | 2026-08-03 |
+| 0053 | Session state is a separate versioned TOML store in core | Accepted | 2026-08-04 |
+| 0054 | Session cursor and selection restore by basename | Accepted | 2026-08-04 |

@@ -1096,7 +1096,7 @@ Resume / Resolve in the job panel (or `helm-cli queue recover --resume`).
 A missing file opens both panes on the launch root; an existing file restores the
 last panes/tabs. Corrupt/unsupported session files soft-fail to defaults and stay
 bootable. Shutdown flushes the attached store (errors are logged). Headless product
-loop: `openspec/changes/phase-2b-ii-session-restore/scripts/e2e-session-restore.sh`
+loop: `openspec/changes/archive/2026-08-04-phase-2b-ii-session-restore/scripts/e2e-session-restore.sh`
 (`SESSION_RESTORE_OK`).
 
 ### What works

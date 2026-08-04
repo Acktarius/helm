@@ -52,3 +52,8 @@ after this one.
 - `apps/helm-desktop` — store attach + shutdown flush
 - Tests: unit round-trips + `helm-cli` e2e script under the change
 - Docs: `docs/running-helm.md` session restore notes
+
+## Decision record
+
+This change is recorded as ADR-0053 (docs/adr/0053-session-store-separate-toml-in-core.md)
+and ADR-0054 (docs/adr/0054-session-cursor-selection-by-basename.md).

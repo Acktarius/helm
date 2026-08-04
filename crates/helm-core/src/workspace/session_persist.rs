@@ -169,7 +169,10 @@ impl Workspace {
     ) -> Result<Self> {
         let (snapshot, load_error) = match store.load() {
             Ok(session) => (session, None),
-            Err(err) => (Session::default(), Some(err.to_string())),
+            // Corrupt / unsupported store: seed both panes at `safe_root`
+            // (not `Session::default`'s `/`), matching missing-file product
+            // paths that open on the launch root.
+            Err(err) => (session_at_path(&safe_root), Some(err.to_string())),
         };
 
         let mounts = MountedProvider::new(mounts);
@@ -343,6 +346,23 @@ where
         out.push(open_tab(side, tab_session)?);
     }
     Ok(out)
+}
+
+/// Dual-pane snapshot with one tab per side at `path` (corrupt-store seed).
+fn session_at_path(path: &VPath) -> Session {
+    let tab = TabSession {
+        path: path.display().to_string(),
+        ..TabSession::default()
+    };
+    let pane = PaneSession {
+        active_tab: 0,
+        tabs: vec![tab],
+    };
+    Session {
+        active_side: PaneSide::Left,
+        left: pane.clone(),
+        right: pane,
+    }
 }
 
 fn parse_tab_path(raw: &str) -> Option<VPath> {
@@ -734,7 +754,8 @@ mod tests {
             .expect("corrupt store must not abort open");
         assert_eq!(ws.active_side(), PaneSide::Left);
         assert_eq!(ws.column(PaneSide::Left).tabs().len(), 1);
-        assert_eq!(ws.column(PaneSide::Left).active().path().display(), "/");
+        assert_eq!(ws.column(PaneSide::Left).active().path().display(), "/safe");
+        assert_eq!(ws.column(PaneSide::Right).active().path().display(), "/safe");
         let err = ws
             .session_load_error()
             .expect("corrupt load must surface a reason");
