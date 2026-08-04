@@ -17,8 +17,8 @@
 
 ## 4. CI and docs
 
-- [ ] 4.1 Wire the Linux CI desktop job to build with the e2e feature, install Playwright deps, and run the smoke under `xvfb` without removing `HELM_UI_AUTORUN`
-- [ ] 4.2 Update `docs/running-helm.md` with local smoke instructions; mark Playwright vs webview in-stack in `docs/tech-stack.md`
+- [x] 4.1 Wire the Linux CI desktop job to build with the e2e feature, install Playwright deps, and run the smoke under `xvfb` without removing `HELM_UI_AUTORUN`
+- [x] 4.2 Update `docs/running-helm.md` with local smoke instructions; mark Playwright vs webview in-stack in `docs/tech-stack.md`
 
 ## 5. Product loop acceptance
 

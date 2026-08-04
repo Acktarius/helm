@@ -57,7 +57,7 @@
 | Unit / integration | `cargo test` | Prefer FakeVfs via testkit |
 | Coverage | `cargo llvm-cov` | Gates: ≥90% core/vfs/ops; ≥80% platform |
 | Benchmarks | Criterion + `helm-cli` | Performance budgets (ARCHITECTURE §3) |
-| UI (later) | Playwright vs Tauri webview | Presentation only |
+| UI e2e (Linux) | Playwright + real Tauri / WebKitGTK webview | In stack for desktop presentation smoke (`e2e-testing` + `npm run test:e2e`); not a mocked browser-only frontend. See `apps/helm-desktop/frontend/e2e/README.md`. |
 | Fuzz | `cargo-fuzz` | Archive zip/tar/7z list targets + corpus under `crates/helm-vfs/fuzz/` (`zip_list`, `tar_list`, `sevenz_list`); CI replays corpus on Linux (stable). See `fuzz/README.md`. Rar fuzz stays feature-gated / optional. |
 | Mutation (planned) | `cargo-mutants` | Scheduled against core |
 

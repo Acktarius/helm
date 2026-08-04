@@ -530,6 +530,31 @@ jobs:
           cargo build --release -p helm-desktop
           xvfb-run -a ./target/release/helm-desktop "$target"
 
+      # -- Playwright smoke against the real WebKitGTK webview (Phase 2B-ii).
+      # Complementary to HELM_UI_AUTORUN above — does not replace it. Builds
+      # with the default-off `e2e-testing` feature (Playwright bridge), installs
+      # Chromium for the Node test-runner host only (assertions hit the native
+      # webview via `/tmp/helm-playwright.sock`), and runs under xvfb.
+      # See apps/helm-desktop/frontend/e2e/README.md.
+      - name: Install Playwright Chromium (e2e runner host)
+        if: matrix.os == 'ubuntu-latest'
+        working-directory: apps/helm-desktop/frontend
+        run: |
+          npx playwright install chromium
+          npx playwright install-deps chromium
+
+      - name: Desktop Playwright smoke (real webview, headless)
+        if: matrix.os == 'ubuntu-latest'
+        env:
+          # Same headless GPU hints as the autorun step — WebKitGTK under xvfb.
+          LIBGL_ALWAYS_SOFTWARE: "1"
+          GALLIUM_DRIVER: llvmpipe
+        run: |
+          set -euo pipefail
+          cargo build --release -p helm-desktop --features e2e-testing
+          cd apps/helm-desktop/frontend
+          xvfb-run -a npm run test:e2e
+
       # -- "No test writes outside a temporary directory it owns" (task 9.4),
       # enforced rather than audited. The suite has just run several times
       # over in the steps above; if any test created, modified or deleted a

@@ -1158,6 +1158,33 @@ as the bridge and print `QUEUE_UI_OK` / `SHOW_AND_WAIT_OK` when the domain side 
 as a palette pick, and prints `OVERLAYS_UI_OK` only when a fresh `Query::Hotlist` shows growth
 (dialog-open alone is not enough).
 
+### Playwright smoke (real webview)
+
+Thin presentation e2e against the **real** Tauri / WebKitGTK webview (not a mocked
+browser page). Complementary to `HELM_UI_AUTORUN` — Linux CI runs both. Full
+prerequisites and failure modes: [`apps/helm-desktop/frontend/e2e/README.md`](../apps/helm-desktop/frontend/e2e/README.md).
+
+```bash
+# once: frontend deps + Playwright Chromium (runner host only)
+cd apps/helm-desktop/frontend
+npm ci
+npx playwright install chromium
+npm run build
+
+# from repo root — default-off bridge feature
+cargo build -p helm-desktop --features e2e-testing --release
+
+# smoke (needs a display, or wrap with xvfb-run on headless hosts)
+cd apps/helm-desktop/frontend
+npm run test:e2e
+# headless / CI-shaped:
+# xvfb-run -a npm run test:e2e
+```
+
+Optional: `HELM_DESKTOP_BIN=/path/to/helm-desktop` to point at a prebuilt e2e-featured
+binary. Product-loop wrapper:
+`openspec/changes/phase-2b-ii-playwright/scripts/e2e-playwright-smoke.sh`.
+
 Measured so far (release build, VMware guest, software renderer): windowed query roundtrip **p50
 1 ms / p95 1–2 ms** against R2's 5 ms budget. Frame times from this host are not evidence.
 
