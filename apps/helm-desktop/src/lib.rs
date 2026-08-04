@@ -114,6 +114,13 @@ pub fn run(root: Option<PathBuf>) -> Result<(), ShellError> {
                     // `overlays_autorun_requested` / `report_overlays_result`.
                     acceptance::spawn_watchdog();
                 }
+                acceptance::AutorunMode::LocationsMenu => {
+                    // Same shape as Overlays: overlay open + Workspace
+                    // re-query live in the frontend — see
+                    // `locations_menu_autorun_requested` /
+                    // `report_locations_menu_result`.
+                    acceptance::spawn_watchdog();
+                }
                 acceptance::AutorunMode::Off => {}
             }
             Ok(())
@@ -129,7 +136,9 @@ pub fn run(root: Option<PathBuf>) -> Result<(), ShellError> {
             acceptance::theme_cycle_autorun_requested,
             acceptance::report_theme_cycle_result,
             acceptance::overlays_autorun_requested,
-            acceptance::report_overlays_result
+            acceptance::report_overlays_result,
+            acceptance::locations_menu_autorun_requested,
+            acceptance::report_locations_menu_result
         ]);
 
     // Playwright control server — only compiled in for e2e/CI builds.

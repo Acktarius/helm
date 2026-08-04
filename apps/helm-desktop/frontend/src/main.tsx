@@ -46,7 +46,16 @@ import { JobPanel } from "./queue/JobPanel";
 import { ProgressStrip } from "./queue/ProgressStrip";
 import { createQueueStore } from "./queue/store";
 import { applyTheme } from "./theme";
+import {
+  activePanePath,
+  pickLocationDifferingFrom,
+} from "./overlays/autorun-proof";
+import { loadLocations, openLocation } from "./overlays/locations";
 import { overlaysAutorunRequested, reportOverlaysResult } from "./overlays-autorun";
+import {
+  locationsMenuAutorunRequested,
+  reportLocationsMenuResult,
+} from "./locations-menu-autorun";
 import { reportThemeCycleResult, themeCycleAutorunRequested } from "./theme-cycle-autorun";
 import type {
   PaneSnapshot,
@@ -435,6 +444,89 @@ function App(props: AppProps) {
     await reportOverlaysResult(beforeCount, afterCount);
   }
 
+  /**
+   * `HELM_UI_AUTORUN=locations-menu`: open the locations overlay through the
+   * real `panel.drive_menu` execute + shell routing path, pick a location
+   * whose root differs from the left pane path, call `locations.open`, and
+   * require a fresh `Query::Workspace` to show that path. Dialog-open alone
+   * must not print `LOCATIONS_MENU_UI_OK`.
+   */
+  async function runLocationsMenuAutorun(): Promise<void> {
+    const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+    const deadline = performance.now() + 30_000;
+
+    let beforePath = "";
+    try {
+      const ws = await loadWorkspace();
+      beforePath = activePanePath(ws, "left") ?? "";
+    } catch (err) {
+      console.error("locations-menu autorun: could not query Workspace before open", err);
+      await reportLocationsMenuResult("", "", "");
+      return;
+    }
+
+    try {
+      await execute("panel.drive_menu", { pane: "left" });
+    } catch (err) {
+      console.error("locations-menu autorun: execute(\"panel.drive_menu\") failed", err);
+      await reportLocationsMenuResult(beforePath, beforePath, "");
+      return;
+    }
+    handleExecutedCommand("panel.drive_menu", "left");
+
+    while (!locationsOpen() && performance.now() < deadline) {
+      await sleep(50);
+    }
+    if (!locationsOpen()) {
+      console.error("locations-menu autorun: locations overlay never opened");
+      await reportLocationsMenuResult(beforePath, beforePath, "");
+      return;
+    }
+
+    let locations;
+    try {
+      locations = await loadLocations();
+    } catch (err) {
+      console.error("locations-menu autorun: could not query Locations", err);
+      await reportLocationsMenuResult(beforePath, beforePath, "");
+      return;
+    }
+
+    const picked = pickLocationDifferingFrom(locations, beforePath);
+    if (picked == null) {
+      console.error(
+        "locations-menu autorun: no location with a root differing from",
+        beforePath,
+      );
+      await reportLocationsMenuResult(beforePath, beforePath, "");
+      return;
+    }
+
+    try {
+      // Same execute path LocationsOverlay.pick uses for a normal confirm.
+      await openLocation(picked.id, "left");
+    } catch (err) {
+      console.error("locations-menu autorun: locations.open failed", err);
+      await reportLocationsMenuResult(beforePath, beforePath, picked.root);
+      return;
+    }
+    // Mirror LocationsOverlay onConfirm: close the dialog signal, then refetch.
+    setLocationsOpen(false);
+    void refetch();
+
+    let afterPath = beforePath;
+    try {
+      const ws = await loadWorkspace();
+      afterPath = activePanePath(ws, "left") ?? beforePath;
+    } catch (err) {
+      console.error("locations-menu autorun: could not re-query Workspace after open", err);
+      await reportLocationsMenuResult(beforePath, beforePath, picked.root);
+      return;
+    }
+
+    await reportLocationsMenuResult(beforePath, afterPath, picked.root);
+  }
+
   async function submitNamedCommand(commandId: string, rawName: string) {
     const args = confirmedNameArgs(rawName);
     if (args == null) {
@@ -606,6 +698,13 @@ function App(props: AppProps) {
     void overlaysAutorunRequested().then((wanted) => {
       if (!wanted) return;
       void runOverlaysAutorun();
+    });
+
+    // Phase 2B-ii: HELM_UI_AUTORUN=locations-menu opens via panel.drive_menu,
+    // picks a differing location root, and requires Query::Workspace path change.
+    void locationsMenuAutorunRequested().then((wanted) => {
+      if (!wanted) return;
+      void runLocationsMenuAutorun();
     });
 
     // An acceptance run drives this same window: same assets, same code path,

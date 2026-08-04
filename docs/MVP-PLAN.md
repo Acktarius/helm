@@ -87,13 +87,12 @@ and the Playwright smoke suite — finished theming shipped separately, in
 `phase-7-ux-polish` (below), not here: three persisted themes (dark, light, night-helm,
 plus a `system` mode that defers to the OS via media query), contrast-checked, with
 `ui.theme_cycle` in the command registry but no default keybinding yet (tracked as
-finding F23; a picker lands with the Config UI bullet below). **Session restore and
-Playwright CI smoke are archived.** One exit criterion remains open: the scrolling
-budget is measured but unenforced until R9 has a host worth believing (see the risk
-register). Still deferred from the §7.1 set: Alt+F1/F2 locations/drive menu UI (core
-`locations.*` already ships). The shell is a navigator — and after Phase 3B it is also
-a file manager: the desktop attaches the operation queue and shows progress / conflicts
-instead of refusing writes at the bridge.
+finding F23; a picker lands with the Config UI bullet below). **Session restore, Playwright CI smoke, and Alt+F1/F2 locations/drive menu are
+archived.** One exit criterion remains open: the scrolling budget is measured but
+unenforced until R9 has a host worth believing (see the risk register). The shell is
+a navigator — and after Phase 3B it is also a file manager: the desktop attaches the
+operation queue and shows progress / conflicts instead of refusing writes at the
+bridge.
 
 - Tauri 2 shell; SolidJS app skeleton; design tokens + light/dark themes from the start (retrofitting theming is misery).
 - Virtualized file panel over windowed queries: 60 fps scrolling on the 100k fixture is the acceptance test, measured, on all three OSes.

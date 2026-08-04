@@ -334,8 +334,10 @@ OS drives and network mounts are **Locations**. Product path:
 2. `exec locations.open {"id":"loc:…","pane":"left"}` — navigate that pane to the Location root.
 3. `query path left` — assert the pane path; `query window left` — assert listing contents.
 
-`panel.drive_menu` (Alt+F1/F2) remains an unwired frontend-menu placeholder; frontends call
-`locations.list` + `locations.open` instead.
+Desktop Alt+F1/F2 runs `panel.drive_menu` (UI entry-point no-op), opens the locations
+overlay from `Query::Locations`, and navigates with `locations.open`. Headless
+`exec panel.drive_menu` succeeds with no UI; product path for navigation remains
+`query locations` + `locations.open`.
 
 Operator verify without a workspace session:
 
@@ -864,12 +866,12 @@ to succeed:
 
 ```bash
 printf 'exec no.such.command\n' | ./target/release/helm-cli workspace --root /tmp/helm-demo; echo "exit=$?"
-printf 'exec panel.drive_menu\n' | ./target/release/helm-cli workspace --root /tmp/helm-demo; echo "exit=$?"
 ```
 
-`palette.open` and `nav.history_list` are **UI entry-point no-ops**: they succeed
-with no path/hotlist/history mutation so a frontend can open chrome. Headless
-`helm-cli` prints success and moves on; the desktop opens the matching overlay.
+`palette.open`, `nav.history_list`, and `panel.drive_menu` are **UI entry-point
+no-ops**: they succeed with no path/hotlist/history/locations mutation so a
+frontend can open chrome. Headless `helm-cli` prints success and moves on; the
+desktop opens the matching overlay (locations for Alt+F1/F2).
 ### Entering an archive
 
 `nav.enter` / `Ctrl+PgDn` also opens allowlisted archives (`.zip`, `.tar`, `.tar.gz`,
@@ -965,7 +967,7 @@ Total Commander keymap and are snapshot-guarded in CI (ADR-0009).
 | --- | --- | --- |
 | `panel.switch` | `Tab` | Switch active pane |
 | `panel.swap` | `Ctrl+U` | Swap the two panes |
-| `panel.drive_menu` | `Alt+F1` `Alt+F2` | **Not wired** — frontend menu placeholder; product path is `locations.list` + `locations.open` |
+| `panel.drive_menu` | `Alt+F1` `Alt+F2` | UI entry-point no-op; desktop opens locations overlay (`Query::Locations`); pick → `locations.open` with bound pane |
 | `locations.list` | — | Refresh/list OS Locations (optional `{"refresh":true}`); CLI surfaces results via `query locations` |
 | `locations.open` | — | `{"id":"loc:…","pane":"left"\|"right"}` — navigate pane to that Location root |
 | `nav.enter` | `Enter` `Ctrl+PgDn` | Enter the directory under the cursor, or mount+enter an allowlisted archive (`.zip` / `.tar` / `.tar.gz` / `.tgz` / `.7z`; `.rar` only with `--features unrar`) after magic sniff |
@@ -1012,12 +1014,11 @@ Total Commander keymap and are snapshot-guarded in CI (ADR-0009).
 | `view.quick_toggle` | `Ctrl+Q` | Toggle quick-view overlay (inactive-pane preview of active cursor); results via `query quick-view` |
 | `connections.list` / `.save` / `.delete` / `.connect` | — | Saved SFTP remotes (ADR-0040); see § Saved connections |
 
-**One command deliberately fails closed** (`panel.drive_menu`). It surfaces a
-frontend drive menu that is not shipped yet; the product path is
-**`locations.list` + `locations.open`** (Phase 5 Tier 1). `palette.open` and
-`nav.history_list` used to fail closed the same way; they are now successful
-UI entry-point no-ops so the desktop can open overlays (and `helm-cli` can
-prove dispatch without a window).
+`palette.open`, `nav.history_list`, and `panel.drive_menu` are successful UI
+entry-point no-ops so the desktop can open overlays (and `helm-cli` can prove
+dispatch without a window). Alt+F1/F2 opens the locations overlay; confirm
+navigates via **`locations.open`** (list via `Query::Locations` / `query locations`).
+Unknown or registered-but-unattached ids still **fail closed**.
 
 **The `file.*` commands are registered, bound and wired** (trash in Phase 3C; create in Phase 3D;
 pack in Phase 4), and they do not all read the same thing. `file.copy` and `file.move` act on

@@ -73,6 +73,14 @@ pub(crate) const THEME_CYCLE_UI_OK: &str = "THEME_CYCLE_UI_OK";
 /// not merely that the dialog opened. See `report_overlays_result`.
 pub(crate) const OVERLAYS_UI_OK: &str = "OVERLAYS_UI_OK";
 
+/// Machine-readable success token for `HELM_UI_AUTORUN=locations-menu`
+/// (phase-2b-ii-locations-menu): opened the locations overlay via
+/// `panel.drive_menu`, picked a location whose root differs from the
+/// target pane path, and a fresh `Query::Workspace` showed that pane's
+/// active path equal to the chosen root — not merely that the dialog
+/// opened. See `report_locations_menu_result`.
+pub(crate) const LOCATIONS_MENU_UI_OK: &str = "LOCATIONS_MENU_UI_OK";
+
 /// Set to `1` on a host whose graphics can be trusted to time a frame — bare
 /// metal with real acceleration. Absent means "measure and report, do not
 /// enforce".
@@ -108,6 +116,11 @@ pub(crate) enum AutorunMode {
     /// domain state (`hotlist.add`), and require a fresh `Query::Hotlist`
     /// to show the new entry before printing [`OVERLAYS_UI_OK`].
     Overlays,
+    /// Phase 2B-ii locations-menu smoke (`HELM_UI_AUTORUN=locations-menu`):
+    /// open the locations overlay via `panel.drive_menu`, pick a location
+    /// with a different root, and require the target pane path to equal
+    /// that root before printing [`LOCATIONS_MENU_UI_OK`].
+    LocationsMenu,
 }
 
 /// How long the shell waits for the frontend's report before giving up.
@@ -186,6 +199,7 @@ pub(crate) fn autorun_mode() -> AutorunMode {
         Ok(value) if value == "intro" => AutorunMode::Intro,
         Ok(value) if value == "theme-cycle" => AutorunMode::ThemeCycle,
         Ok(value) if value == "overlays" => AutorunMode::Overlays,
+        Ok(value) if value == "locations-menu" => AutorunMode::LocationsMenu,
         _ => AutorunMode::Off,
     }
 }
@@ -473,6 +487,46 @@ pub(crate) fn report_overlays_result(ok: bool, before_count: u64, after_count: u
     std::process::exit(i32::from(!ok));
 }
 
+/// Is this a locations-menu product-loop autorun
+/// (`HELM_UI_AUTORUN=locations-menu`)?
+#[tauri::command]
+pub(crate) fn locations_menu_autorun_requested() -> bool {
+    matches!(autorun_mode(), AutorunMode::LocationsMenu)
+}
+
+/// Receive what the frontend's locations-menu autorun observed — pane path
+/// before the pick, after `locations.open`, and the chosen location root —
+/// print the machine-readable token, and exit.
+///
+/// `ok` is decided by the frontend (`locationsAutorunSucceeded`): a dialog
+/// that only opened, or an open that never navigated, leaves
+/// `after_path == before_path` (or unequal to `chosen_root`) and is refused
+/// here. Opening the overlay alone must never print [`LOCATIONS_MENU_UI_OK`].
+#[tauri::command]
+pub(crate) fn report_locations_menu_result(
+    ok: bool,
+    before_path: String,
+    after_path: String,
+    chosen_root: String,
+) {
+    if ok {
+        println!(
+            "{LOCATIONS_MENU_UI_OK} before={before_path} after={after_path} chosen={chosen_root}"
+        );
+    } else {
+        eprintln!(
+            "helm-desktop locations-menu autorun: pane path did not become the chosen location \
+             root after panel.drive_menu → locations.open \
+             (before={before_path}, after={after_path}, chosen={chosen_root}) — the overlay may \
+             never have opened, openLocation may have failed, or Query::Workspace never reflected \
+             the navigation"
+        );
+    }
+    use std::io::Write;
+    let _ = std::io::stdout().flush();
+    std::process::exit(i32::from(!ok));
+}
+
 /// Receive the frontend's measurements, judge them, print, and exit.
 ///
 /// Exits the process directly rather than returning: this *is* the run, and
@@ -582,6 +636,9 @@ mod tests {
 
         std::env::set_var(AUTORUN_VAR, "overlays");
         assert_eq!(autorun_mode(), AutorunMode::Overlays);
+
+        std::env::set_var(AUTORUN_VAR, "locations-menu");
+        assert_eq!(autorun_mode(), AutorunMode::LocationsMenu);
 
         std::env::set_var(AUTORUN_VAR, "nope");
         assert_eq!(autorun_mode(), AutorunMode::Off);

@@ -19,9 +19,9 @@
 
 ## 4. Docs
 
-- [ ] 4.1 Update ADR-0051 / MVP-PLAN deferred line / `docs/running-helm.md` for Alt+F1/F2 locations menu
+- [x] 4.1 Update ADR-0051 / MVP-PLAN deferred line / `docs/running-helm.md` for Alt+F1/F2 locations menu
 
 ## 5. Product loop
 
-- [ ] 5.1 Add locations-menu autorun (or e2e) scenario: open → pick fixture location → assert target pane path
-- [ ] 5.2 Author/update `spine.json` + `e2e.json`; green `forge e2e run` (product-loop acceptance)
+- [x] 5.1 Add locations-menu autorun (or e2e) scenario: open → pick fixture location → assert target pane path
+- [x] 5.2 Author/update `spine.json` + `e2e.json`; green `forge e2e run` (product-loop acceptance)
