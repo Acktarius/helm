@@ -47,3 +47,7 @@ one Linux CI smoke.
 - OpenSpec: new `desktop-playwright`; deltas for `shell-acceptance` and
   `desktop-shell`
 - No `helm-api` / core contract changes expected
+
+## Decision record
+
+- ADR-0055 — Desktop UI e2e is Playwright against the real webview via a feature-gated bridge

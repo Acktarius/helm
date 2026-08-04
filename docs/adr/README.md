@@ -58,3 +58,4 @@ Canonical index of ADRs for this project. See [decisions.md](../decisions.md) fo
 | 0052 | Tab history via dedicated `Query::TabHistory` | Accepted | 2026-08-03 |
 | 0053 | Session state is a separate versioned TOML store in core | Accepted | 2026-08-04 |
 | 0054 | Session cursor and selection restore by basename | Accepted | 2026-08-04 |
+| 0055 | Desktop UI e2e is Playwright against the real webview via a feature-gated bridge | Accepted | 2026-08-04 |
