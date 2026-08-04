@@ -78,20 +78,22 @@ Phase 3½ makes for the TUI, applied a phase earlier where it is cheaper. The ex
 criteria below are unchanged; only the delivery is staged. The Linux webview spike (R9)
 runs during 2A so 2B never starts on an unvalidated assumption.
 
-**STATUS 2026-07-27.** 2A is archived. **2B was itself split**: `2B-i` shipped the shell
+**STATUS 2026-08-04.** 2A is archived. **2B was itself split**: `2B-i` shipped the shell
 that proves the API under a render loop — Tauri window, SolidJS app, design tokens,
 virtualized panel over windowed queries, dual panes and tabs, keymap wiring, live
-invalidation, and an automated acceptance run. `2B-ii` carries the rest of the list below:
-command palette, directory hotlist, per-pane history UI, and the Playwright suite —
-finished theming shipped separately, in `phase-7-ux-polish` (below), not here: three
-persisted themes (dark, light, night-helm, plus a `system` mode that defers to the OS via
-media query), contrast-checked, with `ui.theme_cycle` in the command registry but no
-default keybinding yet (tracked as finding F23; a picker lands with the Config UI bullet
-below). Two exit criteria are **not** met and are held by 2B-ii: session
-state does not yet restore on restart, and the scrolling budget is measured but
-unenforced until R9 has a host worth believing (see the risk register). The shell is a
-navigator — and after Phase 3B it is also a file manager: the desktop attaches the operation
-queue and shows progress / conflicts instead of refusing writes at the bridge.
+invalidation, and an automated acceptance run. `2B-ii` carried the rest of the list below:
+command palette, directory hotlist, per-pane history UI (overlays), session restore,
+and the Playwright smoke suite — finished theming shipped separately, in
+`phase-7-ux-polish` (below), not here: three persisted themes (dark, light, night-helm,
+plus a `system` mode that defers to the OS via media query), contrast-checked, with
+`ui.theme_cycle` in the command registry but no default keybinding yet (tracked as
+finding F23; a picker lands with the Config UI bullet below). **Session restore and
+Playwright CI smoke are archived.** One exit criterion remains open: the scrolling
+budget is measured but unenforced until R9 has a host worth believing (see the risk
+register). Still deferred from the §7.1 set: Alt+F1/F2 locations/drive menu UI (core
+`locations.*` already ships). The shell is a navigator — and after Phase 3B it is also
+a file manager: the desktop attaches the operation queue and shows progress / conflicts
+instead of refusing writes at the bridge.
 
 - Tauri 2 shell; SolidJS app skeleton; design tokens + light/dark themes from the start (retrofitting theming is misery).
 - Virtualized file panel over windowed queries: 60 fps scrolling on the 100k fixture is the acceptance test, measured, on all three OSes.
