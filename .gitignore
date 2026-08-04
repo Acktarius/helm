@@ -40,6 +40,10 @@ models.local.json
 # Desktop shell frontend build output (Vite writes it; Tauri consumes it).
 apps/helm-desktop/frontend/dist/
 apps/helm-desktop/frontend/node_modules/
+apps/helm-desktop/frontend/test-results/
+apps/helm-desktop/frontend/playwright-report/
+apps/helm-desktop/frontend/blob-report/
+apps/helm-desktop/frontend/playwright/.cache/
 
 # Tauri build-generated ACL/capability schemas: `tauri-build` rewrites these on
 # every build and their content is platform-specific, so tracking them would

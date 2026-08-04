@@ -16,13 +16,17 @@
     "test": "vitest run && npm run check:contrast && npm run check:row-motion",
     "test:watch": "vitest",
     "check:contrast": "node scripts/check-contrast.mjs",
-    "check:row-motion": "node scripts/check-row-motion.mjs"
+    "check:row-motion": "node scripts/check-row-motion.mjs",
+    "test:e2e": "playwright test -c e2e/playwright.config.ts",
+    "test:e2e:list": "playwright test -c e2e/playwright.config.ts --list"
   },
   "dependencies": {
     "@tauri-apps/api": "^2",
     "solid-js": "^1.9"
   },
   "devDependencies": {
+    "@playwright/test": "1.59.1",
+    "@srsholmes/tauri-playwright": "0.4.1",
     "@types/node": "^26.1.2",
     "json-schema-to-typescript": "^15",
     "typescript": "^5.7",

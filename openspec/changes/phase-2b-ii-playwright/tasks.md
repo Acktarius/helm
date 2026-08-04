@@ -11,9 +11,9 @@
 
 ## 3. Playwright smoke suite
 
-- [ ] 3.1 Add Playwright Test config + dependency under the desktop frontend (or sibling e2e package); document Node/Playwright browser install
-- [ ] 3.2 Implement one smoke: start e2e-featured `helm-desktop` on a fixture dir, attach, assert dual panes + ≥1 row each, one key chord, DOM change
-- [ ] 3.3 Fail clearly on attach timeout, placeholder frontend, or empty panes (no hang / false green)
+- [x] 3.1 Add Playwright Test config + dependency under the desktop frontend (or sibling e2e package); document Node/Playwright browser install
+- [x] 3.2 Implement one smoke: start e2e-featured `helm-desktop` on a fixture dir, attach, assert dual panes + ≥1 row each, one key chord, DOM change
+- [x] 3.3 Fail clearly on attach timeout, placeholder frontend, or empty panes (no hang / false green)
 
 ## 4. CI and docs
 

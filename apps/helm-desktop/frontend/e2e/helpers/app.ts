@@ -1,0 +1,134 @@
+/**
+ * Start / stop an e2e-featured helm-desktop against a fixture directory.
+ */
+import { spawn, type ChildProcess } from "node:child_process";
+import { access, constants, unlink } from "node:fs/promises";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { createSmokeFixture, type SmokeFixture } from "./fixture.ts";
+import { HELM_PLAYWRIGHT_SOCKET, waitForSocket } from "./socket.ts";
+
+const REPO_ROOT = fileURLToPath(new URL("../../../../../", import.meta.url));
+
+export interface RunningDesktop {
+  process: ChildProcess;
+  fixture: SmokeFixture;
+  binary: string;
+}
+
+function candidateBinaries(): string[] {
+  const envBin = process.env.HELM_DESKTOP_BIN;
+  const out: string[] = [];
+  if (envBin) out.push(envBin);
+  out.push(
+    join(REPO_ROOT, "target/release/helm-desktop"),
+    join(REPO_ROOT, "target/debug/helm-desktop"),
+  );
+  return out;
+}
+
+async function resolveBinary(): Promise<string> {
+  for (const path of candidateBinaries()) {
+    try {
+      await access(path, constants.X_OK);
+      return path;
+    } catch {
+      // try next
+    }
+  }
+  throw new Error(
+    "helm-desktop binary not found. Build with:\n" +
+      "  cargo build -p helm-desktop --features e2e-testing --release\n" +
+      "Or set HELM_DESKTOP_BIN to an e2e-featured binary.",
+  );
+}
+
+async function removeStaleSocket(): Promise<void> {
+  try {
+    await unlink(HELM_PLAYWRIGHT_SOCKET);
+  } catch {
+    // absent is fine
+  }
+}
+
+/**
+ * Launch helm-desktop on a fresh fixture, isolated from the developer's
+ * queue/session/settings, and wait for the Playwright control socket.
+ */
+export async function startDesktop(timeoutMs = 45_000): Promise<RunningDesktop> {
+  const fixture = await createSmokeFixture();
+  const binary = await resolveBinary();
+  await removeStaleSocket();
+
+  const sessionFile = join(fixture.isolation, "session.toml");
+  const settingsFile = fixture.settingsFile;
+  const queueDir = join(fixture.isolation, "queue");
+
+  const env = {
+    ...process.env,
+    // Fresh store → both panes open on launch root (see state.rs tests).
+    HELM_SESSION_FILE: sessionFile,
+    HELM_SETTINGS_FILE: settingsFile,
+    HELM_QUEUE_DIR: queueDir,
+  };
+  // Never inherit autorun acceptance while under Playwright.
+  delete env.HELM_UI_AUTORUN;
+
+  const child = spawn(binary, [fixture.root], {
+    env,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+
+  const stderrChunks: Buffer[] = [];
+  child.stderr?.on("data", (chunk: Buffer) => {
+    stderrChunks.push(chunk);
+  });
+
+  let exitedEarly: { code: number | null; signal: NodeJS.Signals | null } | null = null;
+  child.once("exit", (code, signal) => {
+    exitedEarly = { code, signal };
+  });
+
+  try {
+    await waitForSocket(HELM_PLAYWRIGHT_SOCKET, timeoutMs);
+  } catch (err) {
+    await stopDesktop(child);
+    const stderr = Buffer.concat(stderrChunks).toString("utf8").trim();
+    const early = exitedEarly
+      ? ` Process exited early (code=${exitedEarly.code}, signal=${exitedEarly.signal}).`
+      : "";
+    throw new Error(
+      `${err instanceof Error ? err.message : String(err)}.${early}` +
+        (stderr ? `\nhelm-desktop stderr:\n${stderr}` : ""),
+    );
+  }
+
+  if (exitedEarly) {
+    await stopDesktop(child);
+    throw new Error(
+      `helm-desktop exited before attach (code=${exitedEarly.code}, signal=${exitedEarly.signal})`,
+    );
+  }
+
+  return { process: child, fixture, binary };
+}
+
+export async function stopDesktop(child: ChildProcess): Promise<void> {
+  if (child.killed || child.exitCode !== null) {
+    await removeStaleSocket();
+    return;
+  }
+  await new Promise<void>((resolve) => {
+    const force = setTimeout(() => {
+      child.kill("SIGKILL");
+      resolve();
+    }, 5_000);
+    child.once("exit", () => {
+      clearTimeout(force);
+      resolve();
+    });
+    child.kill("SIGTERM");
+  });
+  await removeStaleSocket();
+}

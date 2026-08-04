@@ -1,0 +1,63 @@
+# Playwright smoke (helm-desktop)
+
+Thin e2e against the **real** Tauri / WebKitGTK webview via
+`tauri-plugin-playwright` (Cargo feature `e2e-testing`) and
+`@srsholmes/tauri-playwright`.
+
+## Prerequisites
+
+| Tool | Notes |
+| ---- | ----- |
+| **Node** | `>=22 <23` (see parent `package.json` `engines`) |
+| **npm** | used by this package (`npm ci`) |
+| **Rust / cargo** | build `helm-desktop` with `--features e2e-testing` |
+| **DISPLAY** | a real X11/Wayland display, **or** `xvfb-run` on headless CI |
+| **Playwright browsers** | Chromium for the test runner host (see below) |
+
+`xvfb-run` is optional locally when `DISPLAY` is already set. CI (task 4.1)
+should wrap the smoke under `xvfb-run`.
+
+## One-time setup
+
+```bash
+cd apps/helm-desktop/frontend
+npm ci
+npx playwright install chromium
+# Linux CI / headless hosts may also need OS deps:
+#   npx playwright install-deps chromium
+```
+
+Build the frontend assets (required — otherwise the webview shows
+`helm-frontend-not-built` and the smoke fails closed), then rebuild the
+desktop binary so Tauri embeds the new `frontend/dist`:
+
+```bash
+npm run build
+# from repo root — must rebuild after frontend changes (assets are baked in)
+cargo build -p helm-desktop --features e2e-testing --release
+```
+
+## Run the smoke
+
+```bash
+cd apps/helm-desktop/frontend
+npm run test:e2e
+# or:
+npx playwright test -c e2e/playwright.config.ts
+```
+
+Optional: point at a prebuilt binary with `HELM_DESKTOP_BIN=/path/to/helm-desktop`.
+
+The smoke creates a temp fixture directory (≥3 files), isolates
+`HELM_SESSION_FILE` / `HELM_QUEUE_DIR` / `HELM_SETTINGS_FILE`, waits up to ~45s
+for `/tmp/helm-playwright.sock`, attaches in tauri mode, asserts dual panes +
+rows, presses Tab, and kills the process in `afterAll`.
+
+## Failure modes (no false green)
+
+| Condition | Outcome |
+| --------- | ------- |
+| Socket never appears | clear timeout error (includes stderr if the process died) |
+| Placeholder frontend | assertion fails on `helm-frontend-not-built` |
+| Empty panes | visibility / count assertions fail |
+| Attach hang | Playwright + socket waits are bounded (~45–90s) |

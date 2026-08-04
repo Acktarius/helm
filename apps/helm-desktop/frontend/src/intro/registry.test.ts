@@ -39,15 +39,18 @@ describe("shouldShowIntro", () => {
 describe("buildDismissalCommand", () => {
   it("sets first_run_seen: true", () => {
     const command = buildDismissalCommand();
-    expect("UpdateSettings" in command).toBe(true);
-    if ("UpdateSettings" in command) {
+    expect(typeof command).toBe("object");
+    expect(command).not.toBeNull();
+    if (typeof command === "object" && command !== null && "UpdateSettings" in command) {
       expect(command.UpdateSettings.first_run_seen).toBe(true);
+    } else {
+      throw new Error("expected an UpdateSettings command");
     }
   });
 
   it("leaves theme entirely absent — dismissal must not disturb it", () => {
     const command = buildDismissalCommand();
-    if (!("UpdateSettings" in command)) {
+    if (typeof command !== "object" || command === null || !("UpdateSettings" in command)) {
       throw new Error("expected an UpdateSettings command");
     }
     // A discriminating assertion, not ceremony: `"theme" in obj` is true
