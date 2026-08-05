@@ -351,7 +351,7 @@ Per P3, deviations only where the TC binding no longer makes sense, each with ra
 | Key | TC meaning | Helm meaning | Rationale |
 |---|---|---|---|
 | `Ctrl+F` | FTP connect | Filter/find in current panel | Three decades of convention now say Ctrl+F = find. FTP-era default serves almost nobody; connections move to the command palette and hotlist. |
-| `Ctrl+P` | Copy path to command line | Command palette | The palette is Helm's discoverability backbone (VS Code convention). "Copy path" stays available as a palette command with a rebindable key (`Ctrl+Shift+C` default). |
+| `Ctrl+P` | Copy path to command line | Command palette | The palette is Helm's discoverability backbone (VS Code convention). "Copy path" stays available as a palette command (`file.copy_path`), rebindable like any other command — it ships with no default chord pending a frontend that actually performs the clipboard write. |
 | `Alt+F4` | Exit (Windows) | Left to the OS | The OS owns window-close conventions per platform. |
 
 Everything is rebindable: keymaps are data files mapping chords → command IDs, with the TC-compatible map as the shipped default. A "vanilla TC" overlay that restores even the deviated bindings is a supported preset.

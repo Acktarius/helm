@@ -152,8 +152,14 @@ $ echo $?
 
 This CLI gate does not itself read `[safety] confirm_permanent_delete` — it always asks unless
 `--yes` is given, because this one-shot path has no way to point at a settings store at all (no
-`--settings-store` flag on `delete`). The setting is fully honoured on the path that does attach a
-store: a `helm-cli workspace` session's `exec file.delete_permanent` (§3), and the desktop/TUI.
+`--settings-store` flag on `delete`). The setting *is* read on the path that does attach a store: a
+`helm-cli workspace` session's `exec file.delete_permanent` (§3), and both the desktop and
+`helm-tui`. But there, "honoured" means "refuses you": neither the desktop nor `helm-tui` has a
+confirmation dialog, a way to send `confirmed: true`, or a `[safety]` settings surface (the desktop's
+is slice 7-ii), so at the shipped default `Shift+Delete` simply does nothing in either GUI, with no
+in-app escape (ADR-0058). The workaround is the CLI: `helm-cli settings set
+safety.confirm_permanent_delete false` writes to the same settings file the desktop and `helm-tui`
+read, which turns the refusal off everywhere at once — a user just has to know to reach for it.
 
 **Five of these seven now go through the operation queue.** `mkdir`, `new-file`, `delete`,
 `trash` and `rename` are submitted as jobs — same conflict policy, same journal, same recovery
@@ -1112,7 +1118,7 @@ Total Commander keymap and are snapshot-guarded in CI (ADR-0009).
 | `shell.open_terminal` | `F9` | Open a platform terminal with cwd = active pane path (local OS only); override with `HELM_TERMINAL` || `file.copy` / `file.move` | `F5` / `F6` | Submit the chosen paths to the other pane, as a job |
 | `file.pack` | `Alt+F5` | `{"name":"…"}`; pack chosen paths into a new archive in the other pane (`.zip` / `.tar` / `.tar.gz` / `.tgz`) |
 | `file.rename` | `Shift+F6` | `{"name":"…"}`; renames the cursor entry in place |
-| `file.copy_path` | unbound by default; `Ctrl+P` under the `vanilla-tc` preset (see § Keymap customization) | Resolve the cursor entry's path (`Query::CursorPath` reads the same resolution); refuses if nothing is under the cursor. Palette-reachable; rebindable like any other command. Phase 7 — closes an `ARCHITECTURE.md` §7.2 promise |
+| `file.copy_path` | unbound by default; `Ctrl+P` under the `vanilla-tc` preset (see § Keymap customization) | Resolve the cursor entry's path (`Query::CursorPath` reads the same resolution); refuses if nothing is under the cursor. Palette-reachable; rebindable like any other command. Phase 7 — registers the command `ARCHITECTURE.md` §7.2 promises exists, but does not close it: the handler resolves and discards the path, no frontend consumes `Query::CursorPath` to write it anywhere, and no chord is bound by default because binding one would be a keystroke to nothing |
 | `file.mkdir` | `F7` | `{"name":"…"}` |
 | `file.create` | `Shift+F4` | `{"name":"…"}`; empty file in the active pane (create-only; no editor) |
 | `file.edit` | `F4` | `{"path":"…"}?`; open local OS path in `VISUAL`/`EDITOR` (cursor file if path omitted); remotes/archives refused |
@@ -1120,7 +1126,7 @@ Total Commander keymap and are snapshot-guarded in CI (ADR-0009).
 | `file.multi_rename.apply` | — | Same rules as preview; one MultiRename job; arms single-slot undo |
 | `file.multi_rename.undo` | — | Reverse the last successful apply (one queued job) |
 | `file.trash` | `F8` / `Delete` | Move chosen paths to the OS trash (recoverable) |
-| `file.delete_permanent` | `Shift+Delete` | Recursive and unrecoverable, which is why the id says so |
+| `file.delete_permanent` | `Shift+Delete` | Recursive and unrecoverable, which is why the id says so; refuses an unconfirmed call with a typed error naming the target(s) while `[safety] confirm_permanent_delete` is on (the default) — see the settings row above and ADR-0058 |
 | `hotlist.add` / `hotlist.go` | — / `Ctrl+D` | In-memory only; not persisted yet. Desktop: `Ctrl+D` opens the hotlist picker (add current / go by name) |
 | `palette.open` | `Ctrl+P` | UI entry-point no-op; desktop opens the command palette (`Query::Commands`, fuzzy filter, execute on confirm) |
 | `find.start` | `Alt+F7` | `{"name":"…","content":"…"?,"root":"…"?}` — recursive find; results via `query find` |
@@ -1164,9 +1170,11 @@ exactly the caller that can answer a parked job. **Exception:** `file.create` su
 `SubmitJob` and states its own policy.
 
 `F8` and `Delete` bind to `file.trash` (Phase 3C): recoverable delete through the OS trash /
-recycle bin. `Shift+Delete` stays on `file.delete_permanent` — permanent and recursive — and
-says "permanent" in both its id and its title so neither the palette nor a keymap can offer it as
-the recoverable one. Trash that the OS refuses fails the item closed (no fall-through to
+recycle bin. `Shift+Delete` stays on `file.delete_permanent` — permanent and recursive, and, since
+Phase 7 (ADR-0058), refused unless confirmed while `[safety] confirm_permanent_delete` is on (the
+default; see §2's "`delete` requires `--yes`" note) — and says "permanent" in both its id and its
+title so neither the palette nor a keymap can offer it as the recoverable one. Trash that the OS
+refuses fails the item closed (no fall-through to
 permanent delete).
 
 **The desktop shell and `helm-cli workspace` both dispatch them.** The shell resolves the

@@ -267,13 +267,17 @@ The remaining daily-driver TC features, all VFS-generic so they work on archives
   list|set|unset|reset|preset` (`list` doubles as the registry-generated keymap reference
   this phase's Docs bullet below asks for), extended `settings set`, `delete --yes`. Product
   loop proven end to end through the real binary: rebind → resolve → restart → resolve →
-  switch preset → reset → resolve, plus a confirmed and a refused permanent delete. Two
+  switch preset → reset → resolve, plus a confirmed and a refused permanent delete. Three
   gaps accepted and recorded rather than silently shipped (ADR-0058): `helm-cli delete
   --yes` gates on the flag alone and never consults `[safety] confirm_permanent_delete`,
   because the one-shot queue path it runs on attaches no settings store at all (same gap as
   `helm-cli edit`/`view` not honouring `[tools] editor`/`[viewer] default_mode` — see
-  `docs/running-helm.md`); and the desktop's restored tabs (second launch onward) still
-  don't keep a configured `show_hidden`/sort, because `TabSession` doesn't persist them yet.
+  `docs/running-helm.md`); neither `helm-desktop` nor `helm-tui` has a confirmation dialog
+  or a way to send `confirmed: true` (the desktop's Config UI is slice 7-ii), so at the
+  shipped default `Shift+Delete` is dead in both GUIs with no in-app escape — the workaround
+  is `helm-cli settings set safety.confirm_permanent_delete false`, which both read; and the
+  desktop's restored tabs (second launch onward) still don't keep a configured
+  `show_hidden`/sort, because `TabSession` doesn't persist them yet.
 - Config UI (the desktop keymap editor with TC-preset overlay, themes, editor/viewer
   settings surfaces — slice 7-ii; the configuration surface itself already shipped headless
   in `phase-7-i-config-surface` above) — config format is versioned and human-readable from

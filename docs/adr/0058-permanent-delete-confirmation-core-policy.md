@@ -66,11 +66,21 @@ dialog would not be a guarantee `helm-cli` or `helm-tui` could honour or a test 
   named, so a selection change between the refusal and the re-issued confirmed call deletes
   whatever is chosen *then*, not necessarily what was named in the prompt. This matches the
   approved design, which specifies a bare `confirmed` flag rather than an echoed target list.
-- `helm-tui` attaches no settings store of its own for `[safety]`/`[panel]`/`[keymap]` at the start
-  of this change; that gap was closed in the same change (`ShellState::open` now resolves and
-  threads a settings store the same way `helm-desktop` and `helm-cli` do), but is recorded here
-  because a TUI that never attached one would have made `confirm_permanent_delete = false`
-  silently unhonourable and left no way to confirm a permanent delete from inside the TUI at all.
+- **`helm-tui` had no settings store of its own for `[safety]`/`[panel]`/`[keymap]` at the start of
+  this change; that gap is closed for *reading* the setting, not for confirming from inside the
+  TUI.** `ShellState::open` now resolves and threads a settings store the same way `helm-desktop`
+  and `helm-cli` do, so `helm-tui` honours `confirm_permanent_delete` — but "honours" here means
+  "refuses you": the TUI has no confirmation prompt, no way to send `confirmed: true`, and no
+  `[safety]` settings surface of its own. At the shipped default, `Shift+Delete` is dead in
+  `helm-tui` with no in-app escape; only `helm-cli settings set
+  safety.confirm_permanent_delete false` (external to the TUI, reading/writing the same settings
+  file) unbreaks it.
+- **`helm-desktop` has the identical gap, for the identical reason.** No confirmation dialog, the
+  key path dispatches `{}` unconditionally so there is no way to send `confirmed: true`, and no
+  `[safety]` settings surface (the Config UI that would add one is slice 7-ii). At the shipped
+  default `Shift+Delete` is dead in the desktop GUI too, with the same CLI-only workaround
+  (`helm-cli settings set safety.confirm_permanent_delete false` — the desktop reads the same
+  settings file).
 
 ### Neutral
 - `file.trash`'s handler is byte-identical; its snapshot and bindings are untouched.
