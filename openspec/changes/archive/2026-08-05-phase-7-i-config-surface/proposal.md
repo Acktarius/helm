@@ -93,3 +93,20 @@ lives. That ordering is what P2 requires and what Phases 5 and 6 already did.
   for the overlay-precedence and confirmation-policy decisions.
 - **Not touched**: the desktop frontend. The Config UI is slice 7-ii; the
   bridge-purity tests stay green because nothing above `bridge.rs` changes.
+
+## Decision record
+
+- ADR-0057 — Keymap user overlay and precedence (`default → preset → variant → user`;
+  overrides stored as overrides, never a flattened map; `[[unbind]]` masks persist and win
+  within a document; the shipped map stays snapshot-guarded so P3 remains enforceable)
+- ADR-0058 — Permanent-delete confirmation is a core policy (ADR-0017), defaulting on, with an
+  argument type that deserializes from JSON `null` so the shipped `Shift+Delete` chord still
+  dispatches
+- ADR-0059 — Configured defaults are applied at construction, not retroactively (settings store
+  attached before the initial tabs are built; `set_settings_store` stays side-effect-free so a
+  live settings change never resorts an open tab, and a restored tab keeps its saved view)
+- ADR-0047 / ADR-0048 — relied on unchanged: settings stay `version = 1` with absent fields
+  taking defaults, and one `UpdateSettings` variant with optional fields absorbed all five new
+  sections without a new snapshot-guarded variant
+- ADR-0051 — extended in spirit: `file.copy_path` is the UI-entry-point shape (the command owns
+  the "is there a cursor entry" decision; the path text is read through `Query::CursorPath`)
