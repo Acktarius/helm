@@ -131,6 +131,7 @@ pub fn run(root: Option<PathBuf>) -> Result<(), ShellError> {
             bridge::dispatch_command,
             bridge::run_query,
             bridge::queue_status,
+            bridge::config_diagnostics,
             acceptance::autorun_requested,
             acceptance::report_acceptance,
             acceptance::intro_autorun_requested,
