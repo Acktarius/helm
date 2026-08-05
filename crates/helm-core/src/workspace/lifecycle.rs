@@ -20,6 +20,44 @@ impl Workspace {
     pub fn new_tab(&mut self, side: PaneSide) -> Result<()> {
         let path = self.column(side).active().path().clone();
         let session = open_session(&self.mounts, &path, &self.clock)?;
+        // workspace-session spec, Task 5.4: a tab being CREATED (this is
+        // `tab.new`'s entry point) adopts the configured `[panel]
+        // show_hidden` default — unlike a tab being RESTORED
+        // (`Workspace::open_from_session`'s `open_restored_tab` closure in
+        // `session_persist.rs`, which never touches this and so always
+        // starts a fresh session at the table's own default, `false`), so
+        // restoring a session never silently rewrites the view the user
+        // left. `None` (no settings store attached) is a silent no-op —
+        // the session already starts at that same `false` default, so
+        // there is nothing to apply.
+        //
+        // Sort's half of this same requirement (task 6.3, "New tabs adopt
+        // the configured default sort") is deliberately NOT implemented
+        // here — this is its seam: a second `if let Some(settings) = ...`
+        // read on the same `settings` value, calling `session.set_sort`.
+        //
+        // `.ok()` deliberately collapses a corrupt/unreadable settings file
+        // into "use the default", with no error recorded here. That is not a
+        // swallowed failure: `Query::Settings` loads the SAME store and
+        // propagates the load error as a typed one, so a user whose settings
+        // file is corrupt is told so by the surface that exists to read
+        // settings. Opening a tab is not that surface, and it has no error
+        // channel of its own to add one to — `tab.new` returning an error
+        // because a preference could not be read would make a corrupt
+        // preferences file stop the user working, which is precisely what
+        // the soft-fail pattern exists to avoid.
+        let configured_show_hidden = self
+            .settings_store()
+            .and_then(|store| store.load().ok())
+            .is_some_and(|settings| settings.panel.show_hidden);
+        // A freshly opened session already defaults to `false` (matches
+        // `Settings::default()`), so only the `true` case needs an actual
+        // call — this also keeps a tab opened with no settings store (or
+        // one that still has the default) from paying an unnecessary
+        // generation bump / view rebuild for a no-op toggle.
+        if configured_show_hidden {
+            session.set_show_hidden(true);
+        }
         let id = self.alloc_tab_id();
         self.bus.spawn_pump(side, id, session.events());
         self.column_mut(side).push_tab(Tab::new(id, path, session));
@@ -165,6 +203,68 @@ mod tests {
                 .filter(),
             None,
             "the original tab's filter must be untouched"
+        );
+    }
+
+    /// workspace-session spec, Task 5.4: a NEW tab honours the configured
+    /// `[panel] show_hidden` default — the seam this task closes is
+    /// `Workspace::new_tab`, which is what `tab.new` dispatches to. The
+    /// tab that already existed before the settings store was attached
+    /// must stay untouched, proving this is applied at creation time, not
+    /// retroactively to every tab a workspace happens to hold.
+    #[test]
+    fn new_tab_honours_the_configured_show_hidden_default() {
+        let vfs = FakeVfs::builder()
+            .dir("/a")
+            .file("/a/visible.txt", 1)
+            .hidden_file("/a/.secret", 1)
+            .build();
+        let mut ws = workspace(vfs, "/a", "/a");
+        assert_eq!(
+            ws.column(PaneSide::Left)
+                .active()
+                .session()
+                .query_window(0, 10)
+                .total,
+            1,
+            "the pre-existing tab must default to hidden-excluded"
+        );
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = crate::SettingsStore::at(dir.path().join("settings.toml"));
+        let settings = crate::Settings {
+            panel: crate::PanelSettings {
+                show_hidden: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        store.save(&settings).expect("seed settings");
+        ws.set_settings_store(store);
+
+        ws.new_tab(PaneSide::Left).expect("new tab must succeed");
+        wait_complete(ws.column(PaneSide::Left).active().session());
+
+        assert!(
+            ws.column(PaneSide::Left).active().session().show_hidden(),
+            "a newly created tab must adopt the configured show_hidden default"
+        );
+        assert_eq!(
+            ws.column(PaneSide::Left)
+                .active()
+                .session()
+                .query_window(0, 10)
+                .total,
+            2
+        );
+
+        assert!(
+            !ws.column(PaneSide::Left)
+                .tab(0)
+                .expect("tab 0")
+                .session()
+                .show_hidden(),
+            "the pre-existing tab must not be retroactively rewritten"
         );
     }
 

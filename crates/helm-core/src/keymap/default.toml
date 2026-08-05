@@ -44,6 +44,12 @@ chord = "Alt+F2"
 command = "panel.drive_menu"
 args = { pane = "right" }
 
+# TC-authentic addition (§7.1), not a §7.2 deviation: TC itself binds
+# Ctrl+H to hidden/system file visibility.
+[[binding]]
+chord = "Ctrl+H"
+command = "panel.toggle_hidden"
+
 # --- Navigation ----------------------------------------------------------
 [[binding]]
 chord = "Enter"

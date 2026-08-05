@@ -371,6 +371,65 @@ impl Workspace {
         self.set_sort(core_key, core_direction);
         Ok(())
     }
+
+    /// `panel.toggle_hidden`: flip the active tab's hidden-entry visibility
+    /// predicate (`ListingSession::set_show_hidden`, Task 5.1) — a view
+    /// change, so `generation` bumps and a `ListingUpdated` is emitted, the
+    /// same as `quick_filter`/`set_sort` above.
+    ///
+    /// Cursor (spec: "preserve the cursor's entry when that entry is still
+    /// visible" — Trap C in this unit's brief): the stable-`EntryId` cursor
+    /// needs no action to survive on its own — [`super::tab::Tab::
+    /// cursor_view_index`]/[`crate::ListingSession::position_of`] simply
+    /// recompute against whatever view exists after the toggle, same as
+    /// after any re-sort. What the spec leaves open is the entry the toggle
+    /// itself just hid: rather than leave the cursor pointing at an id no
+    /// longer in the view (legal for a filter narrowing —
+    /// `Tab::set_cursor`'s "reported absent" contract — but not the choice
+    /// made here), this clears it outright, deterministically, the same
+    /// "no stale survivor" discipline a `Rescan` already applies via
+    /// [`super::tab::Tab::sync_enumeration_epoch`]. A toggle is a
+    /// deliberate, user-initiated view-shape change, not incidental
+    /// narrowing mid-typing, so a harder reset reads as the more honest
+    /// default.
+    ///
+    /// **Selection is deliberately NOT cleared the same way**, so the two
+    /// halves of one operation follow two different precedents on purpose:
+    /// entries hidden by a toggle stay selected, exactly as entries narrowed
+    /// away by a filter do (`super::selection`), because a selection is a
+    /// set the user built up deliberately and a toggle is a temporary change
+    /// of what is on screen — losing it silently would be unrecoverable,
+    /// while a cleared cursor costs one keystroke. The cursor is the
+    /// singular "where am I" pointer, which has no meaning aimed at
+    /// something the pane does not list. Do not "fix" one to match the
+    /// other.
+    ///
+    /// Clearing the cursor goes through the same two side effects
+    /// [`Workspace::land_cursor_at`](super::cursor) applies after every
+    /// landing — [`Self::sync_quick_view`] (a quick-view overlay must not
+    /// keep previewing an entry the pane stopped listing) and
+    /// [`Self::mark_session_dirty`] (the cursor is persisted, so a cleared
+    /// one has to reach the store). A direct `Tab::set_cursor` bypasses that
+    /// choke point; `super::find` carries the same note at its own.
+    pub fn toggle_hidden(&mut self) -> Result<()> {
+        let cursor_cleared = {
+            let tab = self.active_tab_mut();
+            let next = !tab.session().show_hidden();
+            tab.session().set_show_hidden(next);
+            match tab.cursor() {
+                Some(id) if tab.session().position_of(id).is_none() => {
+                    tab.set_cursor(None);
+                    true
+                }
+                _ => false,
+            }
+        };
+        if cursor_cleared {
+            self.sync_quick_view();
+            self.mark_session_dirty();
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -1116,6 +1175,296 @@ mod tests {
             ws.column(PaneSide::Left).active().session().sort(),
             (SortKey::Mtime, SortDirection::Asc),
             "a genuinely new key must not inherit the old key's toggled direction"
+        );
+    }
+
+    // -- Task 5.3: panel.toggle_hidden ------------------------------------
+
+    /// listing-engine spec: `Workspace::toggle_hidden` must genuinely flip
+    /// what the active tab's session lists (observable through the ordinary
+    /// window query), and bump generation the same way `set_filter`/
+    /// `set_sort` do — this is what proves it is not a stub-with-success.
+    #[test]
+    fn toggle_hidden_reveals_hidden_entries_and_bumps_generation() {
+        let vfs = FakeVfs::builder()
+            .dir("/a")
+            .file("/a/visible.txt", 1)
+            .hidden_file("/a/.secret", 1)
+            .build();
+        let mut ws = workspace(vfs, "/a", "/a");
+        let generation_before = ws.column(PaneSide::Left).active().session().generation();
+        assert_eq!(
+            ws.column(PaneSide::Left)
+                .active()
+                .session()
+                .query_window(0, 10)
+                .total,
+            1,
+            "hidden entry must be excluded before the toggle"
+        );
+
+        ws.toggle_hidden().expect("toggle_hidden must succeed");
+
+        let tab = ws.column(PaneSide::Left).active();
+        assert!(
+            tab.session().generation() > generation_before,
+            "toggle_hidden must bump generation like set_filter/set_sort"
+        );
+        let window = tab.session().query_window(0, 10);
+        assert_eq!(window.total, 2);
+        let mut names: Vec<String> = window.rows.into_iter().map(|r| r.name).collect();
+        names.sort();
+        assert_eq!(names, vec![".secret".to_owned(), "visible.txt".to_owned()]);
+    }
+
+    /// Trap C, first half (spec-pinned: "preserve the cursor's entry when
+    /// that entry is still visible"): a toggle that does not remove the
+    /// cursor's own entry from the view must leave the cursor exactly where
+    /// it was.
+    #[test]
+    fn toggle_hidden_preserves_the_cursor_when_its_entry_stays_visible() {
+        let vfs = FakeVfs::builder()
+            .dir("/a")
+            .file("/a/keep.txt", 1)
+            .hidden_file("/a/.secret", 1)
+            .build();
+        let mut ws = workspace(vfs, "/a", "/a");
+        let keep_id = ws
+            .column(PaneSide::Left)
+            .active()
+            .session()
+            .matching_view_ids("keep.txt")
+            .into_iter()
+            .next()
+            .expect("keep.txt must resolve to an id");
+        ws.column_mut(PaneSide::Left)
+            .active_mut()
+            .set_cursor(Some(keep_id));
+
+        ws.toggle_hidden().expect("toggle_hidden must succeed");
+
+        assert_eq!(
+            ws.column(PaneSide::Left).active().cursor(),
+            Some(keep_id),
+            "the cursor's entry stayed visible, so it must be preserved"
+        );
+    }
+
+    /// Trap C, second half — this unit's own call, since the spec only pins
+    /// the "stays visible" half: a toggle that removes the cursor's OWN
+    /// entry from the view clears the cursor deterministically rather than
+    /// leaving it pointing at an entry no longer in the view. This mirrors
+    /// the "no stale survivor" discipline `Tab::sync_enumeration_epoch`
+    /// already applies on a `Rescan`, chosen over silently letting
+    /// `cursor_view_index`/the wire `cursor_index` report absent (the
+    /// existing re-filter precedent) because a toggle is a deliberate,
+    /// user-initiated view-shape change, not incidental narrowing.
+    #[test]
+    fn toggle_hidden_clears_the_cursor_when_its_entry_leaves_the_view() {
+        let vfs = FakeVfs::builder()
+            .dir("/a")
+            .file("/a/keep.txt", 1)
+            .hidden_file("/a/.secret", 1)
+            .build();
+        let mut ws = workspace(vfs, "/a", "/a");
+        ws.toggle_hidden().expect("show hidden entries first");
+        let secret_id = ws
+            .column(PaneSide::Left)
+            .active()
+            .session()
+            .matching_view_ids(".secret")
+            .into_iter()
+            .next()
+            .expect(".secret must resolve to an id while shown");
+        ws.column_mut(PaneSide::Left)
+            .active_mut()
+            .set_cursor(Some(secret_id));
+        assert_eq!(ws.column(PaneSide::Left).active().cursor(), Some(secret_id));
+
+        ws.toggle_hidden().expect("hide hidden entries again");
+
+        assert_eq!(
+            ws.column(PaneSide::Left).active().cursor(),
+            None,
+            "the cursor's own entry left the view, so it must be cleared, not left dangling"
+        );
+    }
+
+    /// Independent-review fix-round finding (Important): clearing the cursor
+    /// with a bare `tab.set_cursor(None)` skipped the two side effects every
+    /// other cursor change performs via
+    /// [`Workspace::land_cursor_at`](super::cursor) — `sync_quick_view` and
+    /// `mark_session_dirty` (`find.rs` states the rule at its own direct
+    /// `set_cursor`). Consequence, reproduced here: quick view keeps
+    /// previewing a file that just disappeared from the pane.
+    ///
+    /// The `path()` assertion before the toggle is what stops this from
+    /// being vacuous — it proves the overlay really was open on the hidden
+    /// entry, so `is_none()` afterwards can only mean the sync ran.
+    #[test]
+    fn toggle_hidden_that_clears_the_cursor_drops_the_stale_quick_view_preview() {
+        const HIDDEN: &str = "/a/.secret";
+        let vfs = FakeVfs::builder()
+            .dir("/a")
+            .file("/a/keep.txt", 1)
+            .hidden_file(HIDDEN, 8)
+            .build();
+        let mut ws = workspace(vfs, "/a", "/a");
+        ws.toggle_hidden().expect("show hidden entries first");
+        let secret_id = ws
+            .column(PaneSide::Left)
+            .active()
+            .session()
+            .matching_view_ids(".secret")
+            .into_iter()
+            .next()
+            .expect(".secret must resolve to an id while shown");
+        ws.column_mut(PaneSide::Left)
+            .active_mut()
+            .set_cursor(Some(secret_id));
+        ws.toggle_quick_view().expect("enable quick view");
+        assert_eq!(
+            ws.quick_view_session()
+                .expect("quick view must be previewing the hidden cursor entry")
+                .path(),
+            &vp(HIDDEN),
+            "without a live preview on the entry the toggle is about to hide, \
+             this test would prove nothing"
+        );
+
+        ws.toggle_hidden().expect("hide hidden entries again");
+
+        assert_eq!(
+            ws.column(PaneSide::Left).active().cursor(),
+            None,
+            "precondition: this toggle must be the cursor-clearing case"
+        );
+        assert!(
+            ws.quick_view_session().is_none(),
+            "the previewed entry left the view with the cursor, so quick view \
+             must not keep previewing a file the pane no longer lists: still \
+             on {:?}",
+            ws.quick_view_session().map(|s| s.path().display())
+        );
+        let err = ws
+            .query_quick_view_text_window(0, 5)
+            .expect_err("a dropped preview must refuse window queries");
+        assert!(
+            matches!(err, CoreError::NoViewerSession),
+            "expected NoViewerSession, got {err:?}"
+        );
+    }
+
+    /// The contrast half: syncing quick view on a toggle must not be read as
+    /// "tear the overlay down on every toggle". When the cursor's entry
+    /// survives, the preview must survive with it, still pointed at the same
+    /// file.
+    #[test]
+    fn toggle_hidden_keeps_the_quick_view_preview_when_the_cursor_survives() {
+        const KEEP: &str = "/a/keep.txt";
+        let content = "keep-me\n";
+        let vfs = FakeVfs::builder()
+            .dir("/a")
+            .file_with_content(KEEP, content)
+            .hidden_file("/a/.secret", 8)
+            .build();
+        let mut ws = workspace(vfs, "/a", "/a");
+        let keep_id = ws
+            .column(PaneSide::Left)
+            .active()
+            .session()
+            .matching_view_ids("keep.txt")
+            .into_iter()
+            .next()
+            .expect("keep.txt must resolve to an id");
+        ws.column_mut(PaneSide::Left)
+            .active_mut()
+            .set_cursor(Some(keep_id));
+        ws.toggle_quick_view().expect("enable quick view");
+
+        ws.toggle_hidden().expect("reveal hidden entries");
+
+        assert_eq!(
+            ws.column(PaneSide::Left).active().cursor(),
+            Some(keep_id),
+            "precondition: this toggle must be the cursor-surviving case"
+        );
+        assert_eq!(
+            ws.quick_view_session()
+                .expect("the surviving cursor must keep its preview")
+                .path(),
+            &vp(KEEP)
+        );
+        let window = ws
+            .query_quick_view_text_window(0, 5)
+            .expect("the surviving preview must still answer window queries");
+        assert_eq!(window.lines[0].text, content.trim_end());
+    }
+
+    /// The second missing side effect: the cursor is persisted
+    /// (`capture_tab`'s `cursor_name`), so clearing it without
+    /// `mark_session_dirty` leaves the saved session naming an entry the
+    /// pane no longer lists — and `Drop`'s flush is conditional on the dirty
+    /// flag, so nothing later rescues it.
+    ///
+    /// The store is written once with the cursor ON the hidden entry, so a
+    /// missing `mark_session_dirty` is observable as that stale name
+    /// surviving the reload rather than as an absent file.
+    #[test]
+    fn toggle_hidden_that_clears_the_cursor_marks_the_session_dirty() {
+        use crate::session_store::SessionStore;
+
+        let vfs = FakeVfs::builder()
+            .dir("/a")
+            .file("/a/keep.txt", 1)
+            .hidden_file("/a/.secret", 8)
+            .build();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store_path = dir.path().join("session.toml");
+
+        {
+            let mut ws = workspace(vfs, "/a", "/a");
+            ws.set_session_store(SessionStore::at(&store_path));
+            ws.toggle_hidden().expect("show hidden entries first");
+            let secret_id = ws
+                .column(PaneSide::Left)
+                .active()
+                .session()
+                .matching_view_ids(".secret")
+                .into_iter()
+                .next()
+                .expect(".secret must resolve to an id while shown");
+            ws.column_mut(PaneSide::Left)
+                .active_mut()
+                .set_cursor(Some(secret_id));
+            ws.flush_session().expect("seed the store with that cursor");
+            assert_eq!(
+                SessionStore::at(&store_path)
+                    .load()
+                    .expect("seed reload")
+                    .left
+                    .tabs[0]
+                    .cursor_name
+                    .as_deref(),
+                Some(".secret"),
+                "precondition: the saved session must name the hidden entry"
+            );
+
+            ws.toggle_hidden().expect("hide hidden entries again");
+            // Drop flushes only when the session is dirty — which is exactly
+            // the side effect under test.
+        }
+
+        assert_eq!(
+            SessionStore::at(&store_path)
+                .load()
+                .expect("reload after drop")
+                .left
+                .tabs[0]
+                .cursor_name,
+            None,
+            "clearing the cursor must mark the session dirty, or the saved \
+             session keeps naming an entry the pane no longer lists"
         );
     }
 }

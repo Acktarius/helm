@@ -3,16 +3,13 @@
 # meanings. Layered over `default.toml` via `compose`'s `preset` parameter —
 # this file is an overlay, not a full replacement map.
 #
-# DELIBERATELY INCOMPLETE: only Ctrl+F is restored today.
 #   - Ctrl+F -> connections.connect  (TC: connect to a saved remote)
-#   - Ctrl+P would restore TC's "copy path to command line", but that needs
-#     `file.copy_path`, which isn't registered until Task 4.1. The loader
-#     validates every binding's command id against the command catalog, so
-#     binding Ctrl+P here now would fail this whole file to load rather than
-#     silently skip it. Task 4.4 adds the Ctrl+P binding once
-#     `file.copy_path` exists — completing this preset, not deferred wiring
-#     left for someone else to notice.
+#   - Ctrl+P -> file.copy_path       (TC: copy path to command line)
 
 [[binding]]
 chord = "Ctrl+F"
 command = "connections.connect"
+
+[[binding]]
+chord = "Ctrl+P"
+command = "file.copy_path"

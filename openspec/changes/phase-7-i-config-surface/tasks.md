@@ -24,16 +24,16 @@
 ## 4. New commands
 
 - [x] 4.1 Register `file.copy_path` in the catalog, resolving the cursor entry's path (readable via `Query::CursorPath`) and refusing with a typed error when no cursor entry is available
-- [ ] 4.2 Register `panel.toggle_hidden` taking no arguments, rejecting a call that carries arguments — **reordered to land with task 5.1**: the `ListingTable` predicate it flips does not exist yet, and registering the id against a no-op handler would be a stub-with-success
-- [ ] 4.3 Bind `Ctrl+H` to `panel.toggle_hidden` in `default.toml`, update the keymap default-bindings snapshot as its own reviewed diff, and add the `Ctrl+H` row to the §7.1 table in `docs/ARCHITECTURE.md`
-- [ ] 4.4 Point `vanilla-tc` at `file.copy_path` for `Ctrl+P` and at the saved-connection command for `Ctrl+F`; test that both resolve to their Total Commander meanings under that preset
+- [x] 4.2 Register `panel.toggle_hidden` taking no arguments, rejecting a call that carries arguments — **reordered to land with task 5.1**: the `ListingTable` predicate it flips does not exist yet, and registering the id against a no-op handler would be a stub-with-success
+- [x] 4.3 Bind `Ctrl+H` to `panel.toggle_hidden` in `default.toml`, update the keymap default-bindings snapshot as its own reviewed diff, and add the `Ctrl+H` row to the §7.1 table in `docs/ARCHITECTURE.md`
+- [x] 4.4 Point `vanilla-tc` at `file.copy_path` for `Ctrl+P` and at the saved-connection command for `Ctrl+F`; test that both resolve to their Total Commander meanings under that preset
 
 ## 5. Hidden-entry visibility
 
-- [ ] 5.1 Add a `show_hidden` predicate to `ListingTable` composed with — not replacing — the substring filter, emitting the same listing-changed event `set_sort`/`set_filter` emit
-- [ ] 5.2 Test the composition both ways: filter applied while hidden entries are shown narrows the same view; turning visibility off with a filter active keeps the filter; sort order survives a toggle
-- [ ] 5.3 Wire `panel.toggle_hidden` to flip the active pane's predicate and preserve the cursor's entry when it stays visible
-- [ ] 5.4 Apply `[panel] show_hidden` as the initial value for newly created tabs
+- [x] 5.1 Add a `show_hidden` predicate to `ListingTable` composed with — not replacing — the substring filter, emitting the same listing-changed event `set_sort`/`set_filter` emit
+- [x] 5.2 Test the composition both ways: filter applied while hidden entries are shown narrows the same view; turning visibility off with a filter active keeps the filter; sort order survives a toggle
+- [x] 5.3 Wire `panel.toggle_hidden` to flip the active pane's predicate and preserve the cursor's entry when it stays visible
+- [x] 5.4 Apply `[panel] show_hidden` as the initial value for newly created tabs
 
 ## 6. Settings consumers
 

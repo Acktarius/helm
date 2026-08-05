@@ -277,9 +277,10 @@ impl DirectorySizeHandle {
 struct Shared {
     table: Mutex<ListingTable>,
     /// Bumped after each landed batch and after every view mutation
-    /// (`set_sort`/`set_filter`/`clear_filter`) — sort/filter changes are
-    /// view changes too, so callers polling for "something changed" only
-    /// need to watch this one counter.
+    /// (`set_sort`/`set_filter`/`clear_filter`/`set_show_hidden`) — sort,
+    /// filter and hidden-entry visibility changes are view changes too, so
+    /// callers polling for "something changed" only need to watch this one
+    /// counter.
     generation: AtomicU64,
     /// Bumped once per completed `Rescan` — see [`ListingSession::enumeration_epoch`].
     enumeration_epoch: AtomicU64,
@@ -651,6 +652,21 @@ impl ListingSession {
         lock_or_recover(&self.shared.table)
             .filter()
             .map(str::to_owned)
+    }
+
+    /// Whether hidden entries currently participate in the view (Task 5.1).
+    pub fn show_hidden(&self) -> bool {
+        lock_or_recover(&self.shared.table).show_hidden()
+    }
+
+    /// Set the hidden-entry visibility predicate. A view change, so it
+    /// bumps [`Self::generation`] and emits a [`ListingUpdated`], exactly
+    /// like [`Self::set_sort`]/[`Self::set_filter`] — see
+    /// [`ListingTable::set_show_hidden`] for how it composes with the
+    /// active filter.
+    pub fn set_show_hidden(&self, show_hidden: bool) {
+        lock_or_recover(&self.shared.table).set_show_hidden(show_hidden);
+        self.shared.bump_and_emit();
     }
 
     /// Position of `id` in the current active view (sorted, and filtered
@@ -1262,9 +1278,20 @@ fn apply_watch_batch(
 /// (provider lost the watch) or a `NotFound` race on a `Created`/`Modified`
 /// path.
 ///
-/// The current sort/filter (if any) is preserved across the swap — a rescan
-/// shouldn't silently reset a session's active view — but [`EntryId`]s are
-/// NOT preserved: a fresh table is built via [`ListingTable::enumerate`],
+/// The current VIEW STATE is preserved across the swap — a rescan shouldn't
+/// silently reset a session's active view. That is the whole of what the
+/// user can set on a [`ListingTable`]: its sort, its filter, and its
+/// hidden-entry visibility predicate (`show_hidden`). Everything else the
+/// struct holds is either entry storage (`columns`/`free_list`/`live_count`,
+/// re-read by definition here) or derived from those three
+/// (`view`/`filtered`, rebuilt by the setters below). **Anything added to
+/// that view state later must be carried here too** — a fresh table starts
+/// at each field's default, so an omission does not fail loudly; it silently
+/// reverts a user's setting on the next overflow-recovery `Rescan`. Missing
+/// `show_hidden` here is exactly the bug an independent review caught.
+///
+/// [`EntryId`]s are NOT preserved, however:
+/// a fresh table is built via [`ListingTable::enumerate`],
 /// so every entry (even ones that survived unchanged) gets a new id. This is
 /// the documented exception to the stable-id guarantee: only per-event
 /// PATCHES ([`apply_watch_batch`]'s targeted/fallback paths) are required to
@@ -1283,6 +1310,14 @@ fn rescan(shared: &Arc<Shared>, provider: &(dyn VfsProvider + Send + Sync), watc
             let mut table = lock_or_recover(&shared.table);
             let (key, direction) = table.sort();
             let filter = table.filter().map(str::to_owned);
+            let show_hidden = table.show_hidden();
+            // Order matters only in one direction: `set_show_hidden` and
+            // `set_sort` each run a full `ListingTable::rebuild_view`, which
+            // ends by re-deriving `filtered` from the fresh `view`, so
+            // applying the filter LAST is the one arrangement that needs no
+            // argument about what a rebuild does to an already-computed
+            // `filtered`.
+            fresh.set_show_hidden(show_hidden);
             fresh.set_sort(key, direction);
             if let Some(pattern) = filter {
                 fresh.set_filter(&pattern);
@@ -2067,6 +2102,53 @@ mod tests {
         );
     }
 
+    /// listing-engine spec: `ListingSession::set_show_hidden` composes with
+    /// the table's predicate (Task 5.1) and, like `set_sort`/`set_filter`,
+    /// bumps `generation` — proof this is a real session-level setter, not
+    /// just a `ListingTable` method nothing above it calls.
+    #[test]
+    fn set_show_hidden_reveals_hidden_entries_and_bumps_generation() {
+        let (provider, tx) = GatedProvider::new();
+        let session = ListingSession::open(provider, root()).expect("open must succeed");
+
+        tx.send(GatedItem::Entry(file_entry("visible.txt")))
+            .unwrap();
+        tx.send(GatedItem::Entry(DirEntry {
+            name: VfsName::from(".secret"),
+            metadata: Metadata {
+                file_type: FileType::File,
+                is_hidden: true,
+                size: 0,
+                mtime: None,
+            },
+        }))
+        .unwrap();
+        drop(tx);
+        assert!(
+            wait_for(|| session.is_complete(), POLL_TIMEOUT),
+            "session never reached completion"
+        );
+
+        assert!(!session.show_hidden(), "default must be hidden-excluded");
+        assert_eq!(
+            names_in(&session),
+            vec!["visible.txt".to_string()],
+            "hidden entries must be excluded from the default view"
+        );
+
+        let gen_before = session.generation();
+        session.set_show_hidden(true);
+        assert!(
+            session.generation() > gen_before,
+            "toggling visibility must bump generation, same as set_sort/set_filter"
+        );
+        assert!(session.show_hidden());
+        assert_eq!(
+            names_in(&session),
+            vec![".secret".to_string(), "visible.txt".to_string()]
+        );
+    }
+
     /// `set_filter` (via `Shared::bump_and_emit`) must have already queued a
     /// [`ListingUpdated`] on [`ListingSession::events`] by the time it
     /// RETURNS — deterministically, not "eventually": `Shared::emit`'s
@@ -2526,6 +2608,121 @@ mod tests {
                 session.sort(),
                 (SortKey::Name, SortDirection::Desc),
                 "rescan must preserve the session's active sort"
+            );
+        }
+
+        /// Independent-review fix-round finding (Critical): [`rescan`]
+        /// replaces the WHOLE table with a freshly enumerated one, so it must
+        /// carry every piece of view state across — not just sort and filter.
+        /// A fresh [`ListingTable`] starts at `show_hidden: false`, so before
+        /// this test a `Rescan` (the watch backend's overflow /
+        /// dropped-event recovery, a normal production event) silently
+        /// reverted a user-enabled hidden-entry toggle, and
+        /// `bump_and_emit` told every consumer to re-query immediately — so
+        /// the reversion was instantly visible with no user action.
+        ///
+        /// All three pieces of view state are asserted together, on a
+        /// fixture that makes each one discriminating rather than
+        /// incidental:
+        ///
+        /// - a HIDDEN entry that ALSO matches the filter pattern, so
+        ///   dropping `show_hidden` changes the *filtered* result and not
+        ///   merely the unfiltered one;
+        /// - a VISIBLE entry that does NOT match the pattern, so dropping
+        ///   the filter changes the result too;
+        /// - two matching names that differ, so dropping the sort changes
+        ///   their order.
+        ///
+        /// The expected view is derived from the fixture list in code (the
+        /// matching names, ordered by the active sort), never written down.
+        #[test]
+        fn rescan_preserves_show_hidden_alongside_sort_and_filter() {
+            const PATTERN: &str = "fresh";
+            // (path, is_hidden) — the single source of truth this test
+            // derives every expectation from.
+            let fresh_entries: &[(&str, bool)] = &[
+                ("/docs/fresh_alpha.txt", false),
+                ("/docs/.fresh_secret.txt", true),
+                ("/docs/other.txt", false),
+            ];
+            let leaf = |p: &str| p.rsplit('/').next().expect("leaf").to_owned();
+
+            let path = VPath::parse("/docs").expect("path");
+            let initial = FakeVfs::builder()
+                .dir("/docs")
+                .file("/docs/old.txt", 1)
+                .build();
+            let current = {
+                let mut builder = FakeVfs::builder().dir("/docs");
+                for (p, hidden) in fresh_entries {
+                    builder = if *hidden {
+                        builder.hidden_file(p, 1)
+                    } else {
+                        builder.file(p, 1)
+                    };
+                }
+                builder.build()
+            };
+            let (provider, script) = two_phase(initial, current, &path);
+            let clock = LocalTestClock::new();
+
+            let session =
+                ListingSession::open_with_watch(provider, path.clone(), Arc::new(clock.clone()))
+                    .expect("open_with_watch must succeed");
+            assert!(
+                wait_for(|| session.is_complete(), POLL_TIMEOUT),
+                "initial enumeration never completed"
+            );
+
+            session.set_show_hidden(true);
+            session.set_sort(SortKey::Name, SortDirection::Desc);
+            session.set_filter(PATTERN);
+
+            script.emit(WatchEvent {
+                path: path.clone(),
+                kind: WatchEventKind::Rescan,
+            });
+            settle_then_advance_past_debounce(&clock);
+
+            // Every fixture entry whose name matches the filter, hidden or
+            // not, in the active sort's order (Name/Desc — dirs first is
+            // moot here, all three are files).
+            let mut expected: Vec<String> = fresh_entries
+                .iter()
+                .map(|(p, _)| leaf(p))
+                .filter(|name| name.to_lowercase().contains(PATTERN))
+                .collect();
+            expected.sort_by_key(|name| std::cmp::Reverse(name.to_lowercase()));
+            assert_eq!(
+                expected.len(),
+                2,
+                "fixture must offer two matching names (one hidden, one not) \
+                 or this test cannot discriminate"
+            );
+
+            assert!(
+                wait_for(|| names_in(&session) == expected, POLL_TIMEOUT),
+                "rescan never landed the fresh contents under the preserved \
+                 view state: wanted {expected:?}, got {:?} (show_hidden={}, \
+                 sort={:?}, filter={:?})",
+                names_in(&session),
+                session.show_hidden(),
+                session.sort(),
+                session.filter()
+            );
+            assert!(
+                session.show_hidden(),
+                "rescan must preserve the session's hidden-entry visibility"
+            );
+            assert_eq!(
+                session.sort(),
+                (SortKey::Name, SortDirection::Desc),
+                "rescan must preserve the session's active sort"
+            );
+            assert_eq!(
+                session.filter().as_deref(),
+                Some(PATTERN),
+                "rescan must preserve the session's active filter"
             );
         }
 

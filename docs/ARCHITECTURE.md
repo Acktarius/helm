@@ -329,6 +329,7 @@ therefore mechanically enforced rather than aspirational.
 | `Ctrl+PgUp` | Parent directory |
 | `Ctrl+PgDn` | Enter directory/archive under cursor |
 | `Alt+F1` / `Alt+F2` | Drive/mount menu, left / right pane |
+| `Ctrl+H` | Toggle hidden/system files |
 | `Ctrl+R` | Refresh pane |
 | `Ctrl+U` | Swap panes |
 | `Ctrl+T` / `Ctrl+W` | New tab / close tab |

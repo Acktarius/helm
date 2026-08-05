@@ -90,6 +90,19 @@ mod tests {
         assert_eq!(command_id(&resolve_one(&keymap, "Ctrl+P")), "palette.open");
     }
 
+    /// keymap spec, "Ctrl+H toggles hidden entries" scenario. TC-authentic
+    /// addition (§7.1), not a deviation: `panel.toggle_hidden`'s catalog
+    /// entry already names `Ctrl+H` as its `default_binding` (task 4.2);
+    /// this proves the shipped `default.toml` actually wires the chord.
+    #[test]
+    fn ctrl_h_resolves_to_panel_toggle_hidden() {
+        let keymap = default_keymap().expect("load");
+        assert_eq!(
+            command_id(&resolve_one(&keymap, "Ctrl+H")),
+            "panel.toggle_hidden"
+        );
+    }
+
     /// Group 4 P3 audit fix: the two pane-targeted commands resolve at
     /// both their chords, each carrying the pane that disambiguates them.
     #[test]

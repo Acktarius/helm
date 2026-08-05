@@ -82,6 +82,18 @@ pub fn phase2a_commands() -> Vec<CommandMeta> {
             Category::Panel,
             Some("Alt+F1"),
         ),
+        // Task 4.2 (phase-7-i-config-surface): flips the active pane's
+        // hidden-entry visibility predicate (5.1). Metadata only, per this
+        // module's usual deferral shape — `default_binding` names the
+        // chord `docs/ARCHITECTURE.md`'s config-surface addendum assigns
+        // it, but wiring `Ctrl+H` into the shipped `default.toml` is task
+        // 4.3's own reviewed diff, not this one's.
+        CommandMeta::new::<NoArgs>(
+            CommandId::new("panel.toggle_hidden"),
+            "Toggle Hidden Files",
+            Category::Panel,
+            Some("Ctrl+H"),
+        ),
         // --- Navigation ------------------------------------------------
         CommandMeta::new::<NoArgs>(
             CommandId::new("nav.enter"),
@@ -578,6 +590,7 @@ mod tests {
             "nav.history_list",
             "panel.swap",
             "panel.drive_menu",
+            "panel.toggle_hidden",
             "nav.open_in_other_pane",
             "nav.quick_filter",
             "select.toggle",
@@ -1204,5 +1217,38 @@ mod tests {
         let no_args_schema =
             schemars::gen::SchemaGenerator::default().into_root_schema_for::<NoArgs>();
         assert_eq!(meta.args_schema, no_args_schema);
+    }
+
+    /// Task 4.2 (phase-7-i-config-surface): `panel.toggle_hidden` is
+    /// registered — `NoArgs`, `Panel` category, `Ctrl+H` default binding
+    /// (command-registry spec: "It SHALL carry the default binding
+    /// `Ctrl+H`"). This is CATALOG METADATA ONLY: the chord isn't wired
+    /// into the shipped `default.toml`/keymap snapshot here — that stays
+    /// task 4.3's separate, reviewed diff (see `keymap::loader::load`'s doc
+    /// comment: a binding's `default.toml` presence and a command's
+    /// `default_binding` metadata are validated independently, so this is
+    /// safe to register without touching `default.toml`).
+    #[test]
+    fn panel_toggle_hidden_is_registered_with_no_args_and_ctrl_h_default() {
+        let registry = build_registry();
+        let meta = registry
+            .enumerate()
+            .into_iter()
+            .find(|m| m.id.as_str() == "panel.toggle_hidden")
+            .expect("panel.toggle_hidden must be registered");
+        assert_eq!(meta.title, "Toggle Hidden Files");
+        assert_eq!(meta.category, Category::Panel);
+        assert_eq!(meta.default_binding, Some("Ctrl+H"));
+        let no_args_schema =
+            schemars::gen::SchemaGenerator::default().into_root_schema_for::<NoArgs>();
+        assert_eq!(meta.args_schema, no_args_schema);
+
+        let ranked = registry.fuzzy_match("Hidden");
+        assert!(
+            ranked
+                .iter()
+                .any(|m| m.id.as_str() == "panel.toggle_hidden"),
+            "fuzzy must find panel.toggle_hidden for a subsequence of its title"
+        );
     }
 }

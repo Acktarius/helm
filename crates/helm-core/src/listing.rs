@@ -19,6 +19,20 @@
 //! from the freshly sorted `view` whenever one is active, so `set_sort` and
 //! mutation (`insert`/`remove_by_name`) keep the subset-in-sorted-order
 //! invariant for free.
+//!
+//! [`ListingTable::set_show_hidden`] (Task 5.1) governs a THIRD thing that
+//! composes underneath both of the above rather than beside them: `view`
+//! itself excludes any entry whose `Row::is_hidden` flag is set, unless
+//! hidden entries are toggled visible. Because `filtered` is always derived
+//! from `view` (never the other way around), the substring filter narrows
+//! whatever `view` currently contains "for free" — no separate
+//! hidden-and-filtered intersection to maintain. The watch-patch splice
+//! paths ([`ListingTable::insert_sorted`], the batch merge behind
+//! [`ListingTable::insert_batch`]) apply the same predicate before ever
+//! touching `view`, since they bypass `rebuild_view` entirely; a toggle
+//! itself goes through a full `rebuild_view` (same shape as `set_sort`) so
+//! `filtered` is always re-derived fresh, never left stale against a `view`
+//! whose membership just changed.
 
 use std::cmp::Ordering;
 
@@ -218,6 +232,13 @@ struct Columns {
 /// - `filtered` is `Some` iff a filter is active (`filter_state.is_some()`
 ///   iff `filtered.is_some()`); when present it is always a subsequence of
 ///   `view` (same relative order, entries removed).
+/// - `view` contains only entries passing the hidden-entry visibility
+///   predicate: every id with `columns.occupied[id] == true` AND
+///   (`show_hidden` OR `!columns.flags[id].is_hidden()`) — Task 5.1. A
+///   hidden entry still exists in `columns` (and counts toward
+///   [`Self::len`]) even while excluded from `view`, so toggling
+///   [`Self::show_hidden`] can reveal it via [`Self::rebuild_view`] without
+///   re-enumerating.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ListingTable {
     columns: Columns,
@@ -235,6 +256,13 @@ pub struct ListingTable {
     /// `None` when no filter is active. `query_window` reads this when
     /// present, else `view`.
     filtered: Option<Vec<EntryId>>,
+    /// Hidden-entry visibility predicate (Task 5.1; mirrors `[panel]
+    /// show_hidden` in `settings.rs`, default `false`). `false` means
+    /// `view` excludes every entry with `Row::is_hidden` set; `true` means
+    /// every occupied entry participates in `view` regardless of the flag.
+    /// See [`Self::set_show_hidden`] for how a toggle composes with the
+    /// active filter.
+    show_hidden: bool,
 }
 
 impl ListingTable {
@@ -251,6 +279,7 @@ impl ListingTable {
             sort: (SortKey::Name, SortDirection::Asc),
             filter_state: None,
             filtered: None,
+            show_hidden: false,
         }
     }
 
@@ -359,6 +388,21 @@ impl ListingTable {
     /// re-deriving it from the whole merged view.
     fn merge_into_view(&mut self, mut landed: Vec<EntryId>) {
         let (key, direction) = self.sort;
+
+        // Task 5.1 (Trap B): a landed id that fails the hidden-entry
+        // visibility predicate is dropped here, before it ever reaches
+        // `view` or `filtered` — this is a splice path, not
+        // `rebuild_view`, so nothing else downstream re-checks visibility.
+        // The id was already pushed into `columns` by the caller
+        // (`insert_batch`), so it still exists (and still counts toward
+        // `len()`) for a later `set_show_hidden(true)` to reveal via
+        // `rebuild_view` — no re-enumeration needed.
+        if !self.show_hidden {
+            landed.retain(|&id| self.is_visible(id));
+        }
+        if landed.is_empty() {
+            return;
+        }
 
         {
             // NOT decorated the way `rebuild_view` is, deliberately: a
@@ -493,8 +537,18 @@ impl ListingTable {
     ///
     /// `rows.len()` never exceeds `len`. Order matches the active view.
     /// `total` is the ACTIVE view's length — the filtered count when
-    /// filtering, else the full sorted count — not [`Self::len`] (frontends
-    /// showing "N of M" use `total` for N and `len()` for M).
+    /// filtering, else the sorted count — and it is the only number here
+    /// that answers "how many rows can this pane scroll through".
+    ///
+    /// It is **not** [`Self::len`], and `len()` is not the denominator of a
+    /// "N of M" display: `len()` counts every live entry in `columns`,
+    /// including the ones the substring filter dropped AND the hidden ones
+    /// the visibility predicate excludes (Task 5.1 — see
+    /// [`Self::set_show_hidden`]). Pairing them would render "3 of 4" over a
+    /// pane in which the fourth entry is invisible and unreachable. There is
+    /// deliberately no accessor for "visible but unfiltered" today; a
+    /// frontend that wants a filtered-out count should compare `total`
+    /// across clearing the filter rather than reach for `len()`.
     ///
     /// `generation` is always `0` here: a bare [`ListingTable`] has no
     /// session context to source a real counter from (that's
@@ -712,6 +766,47 @@ impl ListingTable {
         self.sort
     }
 
+    /// Whether hidden entries (`Row::is_hidden`) currently participate in
+    /// the view. Default `false`.
+    pub fn show_hidden(&self) -> bool {
+        self.show_hidden
+    }
+
+    /// Set the hidden-entry visibility predicate and rebuild the view.
+    ///
+    /// A full [`Self::rebuild_view`] rather than a targeted splice: toggling
+    /// can add or remove any number of entries scattered anywhere in the
+    /// sorted order (every currently-hidden entry at once), which is exactly
+    /// what a full rebuild is for — same shape as [`Self::set_sort`]. This
+    /// is also what keeps `filtered` correct across a toggle: `rebuild_view`
+    /// always ends with [`Self::rederive_filter`]'s FULL pass over the fresh
+    /// `view`, never [`Self::set_filter`]'s incremental-narrowing fast path,
+    /// so a `filtered` cached from before the toggle can never leak a
+    /// visibility decision that no longer holds into a later narrowing
+    /// `set_filter` call (that fast path narrows from `self.filtered`,
+    /// which is only sound when `self.filtered` already reflects the
+    /// CURRENT `view` — see `set_filter`'s doc comment on incremental
+    /// narrowing).
+    pub fn set_show_hidden(&mut self, show_hidden: bool) {
+        self.show_hidden = show_hidden;
+        self.rebuild_view();
+    }
+
+    /// Whether `id` currently passes the hidden-entry visibility predicate
+    /// (always `true` when `show_hidden` is on). Reads `columns.flags`
+    /// directly rather than a `view`/`filtered` lookup, so it is usable for
+    /// an id NOT YET spliced into `view` (the watch-patch splice paths:
+    /// [`Self::merge_into_view`]/[`Self::insert_sorted`] decide whether to
+    /// splice at all using this).
+    fn is_visible(&self, id: EntryId) -> bool {
+        self.show_hidden
+            || !self
+                .columns
+                .flags
+                .get(id.index())
+                .is_some_and(|f| f.is_hidden())
+    }
+
     /// Binary-search the current view (via the active comparator, including
     /// the [`EntryId`]-ascending tie-break a stable full re-sort would apply)
     /// for the index at which `id` belongs.
@@ -747,11 +842,22 @@ impl ListingTable {
     /// pattern matches, not a full [`filter_ids`] pass over the whole view.
     /// A watch stream delivering k single-entry patches is otherwise k full
     /// filter passes, the same quadratic shape the enumeration merge avoids.
+    ///
+    /// Task 5.1 (Trap B): `entry` is always pushed into `columns` (so it
+    /// exists — and counts toward [`Self::len`] — for a later
+    /// [`Self::set_show_hidden`] to reveal), but only spliced into `view`
+    /// (and, through that, into `filtered`) when it currently passes the
+    /// hidden-entry visibility predicate. A hidden entry created while
+    /// visibility is off must not appear — this is the splice path, not
+    /// [`Self::rebuild_view`], so nothing else downstream re-checks
+    /// visibility.
     pub(crate) fn insert_sorted(&mut self, entry: DirEntry) -> EntryId {
         let id = self.push_entry(entry);
-        let pos = self.view_insert_position(id);
-        self.view.insert(pos, id);
-        self.merge_into_filtered(&[id]);
+        if self.is_visible(id) {
+            let pos = self.view_insert_position(id);
+            self.view.insert(pos, id);
+            self.merge_into_filtered(&[id]);
+        }
         id
     }
 
@@ -1009,13 +1115,14 @@ impl ListingTable {
     /// `Vec<u64>`/`Vec<Option<i64>>`, not a scattered `String`.
     fn rebuild_view(&mut self) {
         let (key, direction) = self.sort;
+        let show_hidden = self.show_hidden;
         let columns = &self.columns;
 
         let mut rows: Vec<SortRow> = columns
             .occupied
             .iter()
             .enumerate()
-            .filter(|(_, occupied)| **occupied)
+            .filter(|(i, occupied)| **occupied && (show_hidden || !columns.flags[*i].is_hidden()))
             .map(|(i, _)| SortRow::for_id(columns, EntryId(i as u32)))
             .collect();
         rows.sort_unstable_by(|a, b| sort_row_order(columns, key, direction, a, b));
@@ -2393,13 +2500,21 @@ mod tests {
             mtime: None,
             selected: false,
         }];
-        let flagged_table = ListingTable::from_rows(flagged);
+        let mut flagged_table = ListingTable::from_rows(flagged);
         let flagged_row_ref = flagged_table
             .get(EntryId(0))
             .expect("flagged entry present");
         assert!(flagged_row_ref.is_symlink());
         assert!(flagged_row_ref.is_hidden());
 
+        // `get` resolves by id regardless of view membership, but this
+        // test's point is the `RowRef` -> `Row` (wire) round-trip through
+        // `query_window` — since Task 5.1 the default view excludes hidden
+        // entries (see the `hidden_entries_excluded_by_default_*` /
+        // `set_show_hidden_*` tests for THAT behavior), so this reveals it
+        // first, deliberately, to isolate the flag round-trip from view
+        // exclusion.
+        flagged_table.set_show_hidden(true);
         let flagged_row = flagged_table
             .query_window(0, 10)
             .rows
@@ -2464,7 +2579,7 @@ mod tests {
     fn enumerate_captures_real_symlink_and_hidden_flags_from_provider_metadata() {
         let vfs = FlagFixtureVfs;
         let path = VPath::parse("/").expect("root path");
-        let table = ListingTable::enumerate(&vfs, &path).expect("enumerate must succeed");
+        let mut table = ListingTable::enumerate(&vfs, &path).expect("enumerate must succeed");
         assert_eq!(table.len(), 3);
 
         fn find_by_name<'a>(table: &'a ListingTable, name: &str) -> RowRef<'a> {
@@ -2499,6 +2614,12 @@ mod tests {
                 .cloned()
                 .unwrap_or_else(|| panic!("row `{name}` must be present"))
         }
+        // Since Task 5.1 the default view excludes `.secret` (hidden) — see
+        // the `hidden_entries_excluded_by_default_*` tests for that
+        // behavior directly. This test's point is the flag round-trip
+        // through the wire, so it reveals hidden entries first to isolate
+        // that from view-exclusion.
+        table.set_show_hidden(true);
         let window = table.query_window(0, 10);
         assert_eq!(window.rows.len(), 3);
 
@@ -2812,6 +2933,282 @@ mod tests {
             .find(|r| r.name == "gamma")
             .expect("gamma present");
         assert_eq!(batch_row.size, 99);
+    }
+
+    // -- Task 5.1: hidden-entry visibility predicate ---------------------
+
+    /// listing-engine spec, "hidden entries excluded by default" scenario:
+    /// a fresh table with a mix of hidden/visible entries reports ONLY the
+    /// visible ones in `query_window`'s rows AND its `total` — the expected
+    /// count is derived from the fixture itself, never a literal, so a bug
+    /// that under- or over-excludes still fails this assertion.
+    #[test]
+    fn hidden_entries_excluded_by_default_and_reported_length_matches() {
+        let fixture = [
+            ("alpha.txt", false),
+            (".git", true),
+            ("beta.txt", false),
+            (".secret", true),
+            ("gamma.txt", false),
+        ];
+        let expected_visible = fixture.iter().filter(|(_, hidden)| !hidden).count() as u64;
+
+        let mut table = ListingTable::from_rows(Vec::new());
+        for (name, hidden) in fixture {
+            table.insert(dir_entry(name, 0, false, hidden));
+        }
+
+        let window = table.query_window(0, 10);
+        assert_eq!(window.total, expected_visible);
+        assert_eq!(window.rows.len(), expected_visible as usize);
+        assert!(
+            window.rows.iter().all(|r| !r.is_hidden),
+            "no hidden row may appear in the default view: {:?}",
+            window.rows.iter().map(|r| &r.name).collect::<Vec<_>>()
+        );
+    }
+
+    /// listing-engine spec, "enabling visibility reveals them" scenario.
+    #[test]
+    fn set_show_hidden_true_reveals_hidden_entries() {
+        let fixture = [("a.txt", false), (".dot", true), ("b.txt", false)];
+        let total_entries = fixture.len() as u64;
+
+        let mut table = ListingTable::from_rows(Vec::new());
+        for (name, hidden) in fixture {
+            table.insert(dir_entry(name, 0, false, hidden));
+        }
+        assert!(
+            table.query_window(0, 10).total < total_entries,
+            "fixture must actually contain a hidden entry excluded by default"
+        );
+
+        table.set_show_hidden(true);
+
+        let window = table.query_window(0, 10);
+        assert_eq!(window.total, total_entries);
+        assert!(window.rows.iter().any(|r| r.name == ".dot"));
+    }
+
+    /// listing-engine spec: "quick-filtering a directory while hidden
+    /// entries are shown must narrow the same view, not reset it" — the
+    /// filter must be able to match hidden entries too when they are
+    /// currently shown, proving it composes with (rather than replaces or
+    /// ignores) the visibility predicate.
+    #[test]
+    fn filter_while_hidden_shown_narrows_the_same_view() {
+        let fixture = [
+            ("report.txt", false),
+            (".report_hidden", true),
+            ("other.txt", false),
+        ];
+        let expected_matches: Vec<&str> = fixture
+            .iter()
+            .filter(|(name, _)| name.to_lowercase().contains("report"))
+            .map(|(name, _)| *name)
+            .collect();
+
+        let mut table = ListingTable::from_rows(Vec::new());
+        for (name, hidden) in fixture {
+            table.insert(dir_entry(name, 0, false, hidden));
+        }
+        table.set_show_hidden(true);
+        table.set_filter("report");
+
+        assert_eq!(
+            table.query_window(0, 10).total,
+            expected_matches.len() as u64
+        );
+        let mut names = names_in_window(&table);
+        names.sort();
+        let mut expected: Vec<String> = expected_matches.into_iter().map(String::from).collect();
+        expected.sort();
+        assert_eq!(names, expected);
+    }
+
+    /// listing-engine spec: "disabling visibility keeps an active filter" —
+    /// the filter pattern itself survives the toggle, and whatever still
+    /// matches under the new visibility state stays in the view.
+    #[test]
+    fn disabling_visibility_keeps_the_active_filter() {
+        let mut table = ListingTable::from_rows(Vec::new());
+        table.insert(dir_entry("report.txt", 0, false, false));
+        table.insert(dir_entry(".report_hidden", 0, false, true));
+        table.set_show_hidden(true);
+        table.set_filter("report");
+        assert_eq!(table.query_window(0, 10).total, 2);
+
+        table.set_show_hidden(false);
+
+        assert_eq!(
+            table.filter(),
+            Some("report"),
+            "the filter pattern must survive the toggle"
+        );
+        assert_eq!(names_in_window(&table), vec!["report.txt".to_string()]);
+    }
+
+    /// listing-engine spec: "sort order is unaffected by a toggle".
+    #[test]
+    fn sort_order_survives_a_toggle() {
+        let mut table = ListingTable::from_rows(Vec::new());
+        for (name, size) in [("bravo", 20u64), ("alpha", 5), ("delta", 15)] {
+            table.insert(dir_entry(name, size, false, false));
+        }
+        table.insert(dir_entry(".hidden_small", 1, false, true));
+        table.set_sort(SortKey::Size, SortDirection::Desc);
+        let before = names_in_window(&table);
+
+        table.set_show_hidden(true);
+        table.set_show_hidden(false);
+
+        assert_eq!(
+            names_in_window(&table),
+            before,
+            "toggling must not disturb the active sort order"
+        );
+        assert_eq!(table.sort(), (SortKey::Size, SortDirection::Desc));
+    }
+
+    /// Trap A: `set_filter`'s incremental-narrowing fast path narrows from
+    /// `self.filtered` when the new pattern extends the previous one — but a
+    /// visibility toggle in between can leave that cached `filtered` stale
+    /// relative to the fresh `view`. This fixture is discriminating: the
+    /// buggy behavior (narrowing from a `filtered` computed BEFORE the
+    /// toggle) resurrects the hidden entry the toggle just excluded, because
+    /// its name ALSO matches the extended pattern — so a wrong
+    /// implementation produces a real extra row, not just a wrong count.
+    #[test]
+    fn toggling_hidden_mid_incremental_filter_narrowing_never_resurrects_a_hidden_entry() {
+        let mut table = ListingTable::from_rows(Vec::new());
+        table.insert(dir_entry("report.txt", 0, false, false));
+        table.insert(dir_entry("report2.txt", 0, false, false));
+        table.insert(dir_entry("reporthidden.txt", 0, false, true));
+        table.insert(dir_entry("other.txt", 0, false, false));
+
+        table.set_show_hidden(true);
+        table.set_filter("rep"); // filtered: report.txt, report2.txt, reporthidden.txt
+        assert_eq!(table.query_window(0, 10).total, 3);
+
+        table.set_show_hidden(false); // must rederive `filtered` from the now hidden-excluding `view`
+        assert_eq!(
+            table.query_window(0, 10).total,
+            2,
+            "toggling off must drop the hidden match from the active filtered view"
+        );
+
+        // Extends "rep" -> "repo": this is exactly the sequence that
+        // exercises `set_filter`'s incremental-narrowing fast path (it
+        // narrows from `self.filtered` rather than recomputing from
+        // `self.view`).
+        table.set_filter("repo");
+
+        let mut names = names_in_window(&table);
+        names.sort();
+        assert_eq!(
+            names,
+            vec!["report.txt".to_string(), "report2.txt".to_string()],
+            "a stale pre-toggle `filtered` must never resurrect a hidden entry \
+             through the incremental-narrowing fast path"
+        );
+    }
+
+    /// Trap B: `insert_sorted` (the watch-patch single-entry splice) writes
+    /// directly into `view`, bypassing `rebuild_view` entirely. A hidden
+    /// entry landing through it while visibility is off must not appear —
+    /// and must become visible after a toggle WITHOUT a re-enumeration: the
+    /// entry was already pushed into `columns` by `insert_sorted`, so
+    /// `set_show_hidden`'s `rebuild_view` finds it there with no new
+    /// provider call.
+    #[test]
+    fn watch_patch_hidden_entry_is_excluded_then_revealed_by_a_toggle_without_re_enumeration() {
+        let mut table = ListingTable::from_rows(Vec::new());
+        table.insert(dir_entry("visible.txt", 0, false, false));
+
+        table.insert_sorted(dir_entry(".secret", 0, false, true));
+
+        assert_eq!(
+            names_in_window(&table),
+            vec!["visible.txt".to_string()],
+            "a hidden entry patched in while visibility is off must not appear in the view"
+        );
+        assert_eq!(
+            table.len(),
+            2,
+            "the entry must still exist in the table for a later toggle to reveal"
+        );
+
+        table.set_show_hidden(true);
+
+        let mut names = names_in_window(&table);
+        names.sort();
+        assert_eq!(
+            names,
+            vec![".secret".to_string(), "visible.txt".to_string()],
+            "toggling visibility must reveal the already-patched-in hidden entry \
+             without a re-enumeration"
+        );
+    }
+
+    /// `apply_patch_batch` (the `RESORT_THRESHOLD` fallback the watch worker
+    /// uses for large debounced batches) ends with a full `rebuild_view`, so
+    /// it inherits the predicate for free — pinned directly since the brief
+    /// names this path alongside `insert_sorted` for Trap B.
+    #[test]
+    fn apply_patch_batch_excludes_a_hidden_upsert_by_default() {
+        let mut table = ListingTable::from_rows(Vec::new());
+        table.insert(dir_entry("keep.txt", 0, false, false));
+
+        table.apply_patch_batch(
+            [],
+            [
+                dir_entry("keep.txt", 0, false, false),
+                dir_entry(".new_hidden", 0, false, true),
+            ],
+        );
+
+        assert_eq!(names_in_window(&table), vec!["keep.txt".to_string()]);
+        assert_eq!(
+            table.len(),
+            2,
+            "the hidden upsert must still land in the table, just excluded from the view"
+        );
+    }
+
+    /// The enumeration-streaming merge path (`insert_batch`, landed through
+    /// `merge_into_view`) is a third direct-splice path bypassing
+    /// `rebuild_view` — not named by function in the brief's Trap B list,
+    /// but the same hazard: a hidden entry landing here while visibility is
+    /// off must not appear in the view a still-streaming enumeration shows.
+    #[test]
+    fn insert_batch_excludes_hidden_entries_by_default() {
+        let mut table = ListingTable::from_rows(Vec::new());
+        table.insert_batch([
+            dir_entry("a.txt", 0, false, false),
+            dir_entry(".b_hidden", 0, false, true),
+            dir_entry("c.txt", 0, false, false),
+        ]);
+
+        let mut names = names_in_window(&table);
+        names.sort();
+        assert_eq!(names, vec!["a.txt".to_string(), "c.txt".to_string()]);
+        assert_eq!(
+            table.len(),
+            3,
+            "the hidden entry must still exist in the table"
+        );
+
+        table.set_show_hidden(true);
+        let mut names = names_in_window(&table);
+        names.sort();
+        assert_eq!(
+            names,
+            vec![
+                ".b_hidden".to_string(),
+                "a.txt".to_string(),
+                "c.txt".to_string()
+            ]
+        );
     }
 
     /// Property: natural_cmp is a total order (antisymmetric, produces

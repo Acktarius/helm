@@ -11,14 +11,9 @@
 //! selects the preset, which the keymap-customization spec forbids.
 //!
 //! `vanilla-tc` restores Helm's two documented Total Commander deviations
-//! (`docs/ARCHITECTURE.md` §7.2). It is **deliberately incomplete today**:
-//! it can only restore `Ctrl+F` (-> `connections.connect`, TC's "connect to
-//! a remote" meaning). `Ctrl+P` must point at `file.copy_path`, which task
-//! 4.1 hasn't registered yet — [`super::loader::load`] validates every
-//! binding's command id against the catalog, so binding it now would fail
-//! `vanilla-tc.toml` to load outright rather than silently omit it. Task
-//! 4.4 adds that binding once `file.copy_path` exists; see
-//! `vanilla-tc.toml`'s own header for the same note.
+//! (`docs/ARCHITECTURE.md` §7.2): `Ctrl+F` (-> `connections.connect`, TC's
+//! "connect to a remote" meaning) and `Ctrl+P` (-> `file.copy_path`, TC's
+//! "copy path to command line" meaning).
 
 use super::loader::load;
 use super::resolve::Keymap;
@@ -90,11 +85,10 @@ mod tests {
     }
 
     /// keymap-customization spec, "the vanilla preset restores the deviated
-    /// chords" scenario (today, only Ctrl+F is expressible — Ctrl+P follows
-    /// task 4.4). Discriminating fixture: assert the TC meaning wins AND
-    /// that Helm's own meaning — read from the shipped default map, never
-    /// hardcoded — no longer wins, so a layering bug that left both bound
-    /// would still fail this.
+    /// chords" scenario, Ctrl+F leg. Discriminating fixture: assert the TC
+    /// meaning wins AND that Helm's own meaning — read from the shipped
+    /// default map, never hardcoded — no longer wins, so a layering bug
+    /// that left both bound would still fail this.
     #[test]
     fn vanilla_tc_restores_ctrl_f_to_its_tc_meaning() {
         let helm_meaning = {
@@ -114,6 +108,35 @@ mod tests {
         assert_eq!(
             tc_meaning, "connections.connect",
             "vanilla-tc's Ctrl+F must resolve to TC's 'connect to a remote' meaning"
+        );
+    }
+
+    /// keymap-customization spec, "the vanilla preset restores the deviated
+    /// chords" scenario, Ctrl+P leg (task 4.4: `file.copy_path` is now
+    /// registered, completing the preset). Same discriminating shape as
+    /// the Ctrl+F test above: assert the TC meaning wins AND that Helm's
+    /// own documented Ctrl+P meaning — read from the shipped default map,
+    /// never hardcoded — no longer wins, so a layering bug that left both
+    /// bound would still fail this.
+    #[test]
+    fn vanilla_tc_restores_ctrl_p_to_its_tc_meaning() {
+        let helm_meaning = {
+            let default = default_keymap().expect("shipped default must load");
+            command_id(&resolve_one(&default, "Ctrl+P")).to_string()
+        };
+
+        let overlay = preset_keymap(KeymapPreset::VanillaTc)
+            .expect("vanilla-tc must resolve without error")
+            .expect("vanilla-tc must contribute an overlay");
+
+        let tc_meaning = command_id(&resolve_one(&overlay, "Ctrl+P")).to_string();
+        assert_ne!(
+            tc_meaning, helm_meaning,
+            "vanilla-tc's Ctrl+P must differ from Helm's own documented Ctrl+P meaning"
+        );
+        assert_eq!(
+            tc_meaning, "file.copy_path",
+            "vanilla-tc's Ctrl+P must resolve to TC's 'copy path to command line' meaning"
         );
     }
 }

@@ -1,6 +1,5 @@
 ---
 source: crates/helm-core/src/keymap/default.rs
-assertion_line: 239
 expression: "lines.join(\"\\n\")"
 ---
 cursor.down -> Down
@@ -39,6 +38,7 @@ panel.drive_menu -> Alt+F1 {"pane":"left"}
 panel.drive_menu -> Alt+F2 {"pane":"right"}
 panel.swap -> Ctrl+U
 panel.switch -> Tab
+panel.toggle_hidden -> Ctrl+H
 select.all -> Ctrl+A
 select.invert -> Num *
 select.pattern -> Num +

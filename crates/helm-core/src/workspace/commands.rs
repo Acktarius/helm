@@ -17,7 +17,8 @@
 //! `select.toggle`, `select.toggle_size`, `select.pattern`,
 //! `select.pattern_deselect`, `select.invert`, `select.all`,
 //! `palette.open`, `panel.drive_menu` — 33 ids (including UI entry-point
-//! no-ops).
+//! no-ops). `panel.toggle_hidden` is a 34th, added below alongside the
+//! others.
 //!
 //! Phase 3A-ii added the file operations, wired by [`attach_file_handlers`]
 //! rather than in the block below because each one turns pane state into a
@@ -39,7 +40,9 @@
 //! `shell.open_terminal` (external terminal via platform launcher).
 //! Phase 7 adds `ui.theme_cycle` (persisted-theme cycling through
 //! [`Workspace::update_settings`], the same path `Command::UpdateSettings`
-//! dispatches to) and `file.copy_path` (task 4.1).
+//! dispatches to), `file.copy_path` (task 4.1), and `panel.toggle_hidden`
+//! (task 5.3 — flips the active pane's hidden-entry visibility predicate,
+//! `Workspace::toggle_hidden` in `navigation.rs`).
 //!
 //! # UI entry-point no-ops (wired, no workspace mutation)
 //! - `nav.history_list` — surfaces a history menu; core returns `Ok(())`
@@ -235,6 +238,9 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
     })?;
     registry
         .attach_handler::<NoArgs, _>(CommandId::new("panel.swap"), |ws, NoArgs| ws.swap_panes())?;
+    registry.attach_handler::<NoArgs, _>(CommandId::new("panel.toggle_hidden"), |ws, NoArgs| {
+        ws.toggle_hidden()
+    })?;
 
     registry.attach_handler::<NoArgs, _>(CommandId::new("nav.enter"), |ws, NoArgs| ws.enter())?;
     registry.attach_handler::<NoArgs, _>(CommandId::new("nav.parent"), |ws, NoArgs| ws.parent())?;
@@ -781,6 +787,85 @@ mod tests {
             .dispatch(&mut ws, "panel.switch", serde_json::Value::Null)
             .expect("dispatch must succeed");
         assert_eq!(ws.active_side(), PaneSide::Right);
+    }
+
+    /// Task 5.3 + runtime-integrity: dispatching `panel.toggle_hidden`
+    /// through the REGISTRY must genuinely change what the active pane
+    /// lists — the exact "not a stub-with-success" proof the brief calls
+    /// for, since this command waited for the predicate to exist first.
+    #[test]
+    fn dispatching_panel_toggle_hidden_through_the_registry_changes_what_the_pane_lists() {
+        let registry = build_registry().expect("registry must build");
+        let vfs = FakeVfs::builder()
+            .dir("/a")
+            .file("/a/visible.txt", 1)
+            .hidden_file("/a/.secret", 1)
+            .build();
+        let mut ws = workspace(vfs, "/a", "/a");
+        assert_eq!(
+            ws.column(PaneSide::Left)
+                .active()
+                .session()
+                .query_window(0, 10)
+                .total,
+            1,
+            "hidden entry must be excluded before dispatch"
+        );
+
+        registry
+            .dispatch(&mut ws, "panel.toggle_hidden", serde_json::Value::Null)
+            .expect("dispatch must succeed");
+
+        assert_eq!(
+            ws.column(PaneSide::Left)
+                .active()
+                .session()
+                .query_window(0, 10)
+                .total,
+            2,
+            "dispatching panel.toggle_hidden must reveal the hidden entry"
+        );
+    }
+
+    /// command-registry spec: `panel.toggle_hidden` takes no arguments and
+    /// MUST reject a call carrying them, with no side effect.
+    #[test]
+    fn dispatching_panel_toggle_hidden_with_arguments_is_rejected_without_side_effects() {
+        let registry = build_registry().expect("registry must build");
+        let vfs = FakeVfs::builder()
+            .dir("/a")
+            .file("/a/visible.txt", 1)
+            .hidden_file("/a/.secret", 1)
+            .build();
+        let mut ws = workspace(vfs, "/a", "/a");
+        let total_before = ws
+            .column(PaneSide::Left)
+            .active()
+            .session()
+            .query_window(0, 10)
+            .total;
+
+        let err = registry
+            .dispatch(
+                &mut ws,
+                "panel.toggle_hidden",
+                json!({"unexpected": "field"}),
+            )
+            .expect_err("a call carrying arguments must be rejected");
+
+        assert!(
+            matches!(&err, CoreError::InvalidArguments { id, .. } if id == "panel.toggle_hidden"),
+            "got {err:?}"
+        );
+        assert_eq!(
+            ws.column(PaneSide::Left)
+                .active()
+                .session()
+                .query_window(0, 10)
+                .total,
+            total_before,
+            "a rejected call must not toggle visibility"
+        );
     }
 
     #[test]

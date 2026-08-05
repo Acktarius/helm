@@ -271,30 +271,31 @@ impl Panel {
     }
 }
 
-/// Every registered command that names a file operation, taken from the
-/// registry rather than written down here.
+/// Every registered `file.*` command the generic argument probe can drive,
+/// taken from the registry rather than written down here.
 ///
 /// [`Category::File`] is the registry's own answer to "does this go through the
 /// operation queue" — the same field the palette groups by, the API snapshot
 /// pins, and `helm-desktop`'s bridge refuses on. Queue-*control* ids that share
-/// that category (today: `queue.resume_recovered`) are excluded: they name an
-/// existing job rather than submitting a new file operation, and the loops
-/// below assert submit-and-complete semantics that do not apply to them.
-/// `file.edit` is also excluded: it launches an external editor and submits no
-/// job. Deriving the set from `file.*` under `Category::File` means a new file
-/// command registered tomorrow is dispatched by the loops below without anyone
-/// remembering to come back here — unless it is a non-job command like
-/// `file.edit`, which must be listed in the exclusion below.
+/// that category (today: `queue.resume_recovered`) are excluded by the `file.`
+/// prefix: they name an existing job rather than submitting a new file
+/// operation, and the loops below assert semantics that do not apply to them.
+/// Deriving the set from the registry means a new file command registered
+/// tomorrow is dispatched by the loops below without anyone remembering to come
+/// back here.
+///
+/// Two ids are excluded because the *probe* cannot drive them, not because they
+/// are exempt from being implemented: `file.edit` launches an external editor
+/// (and would need one to exist), and `file.multi_rename.apply` needs rule args
+/// that the generic `NoArgs`/`NameArgs` probe cannot supply (with `preview` /
+/// `undo` sharing its prefix). Anything else that is registered is driven.
+///
 /// The non-vacuity guard lives here rather than in the callers, because every
 /// test that loops over this set is vacuous without it: a `Category::File` that
 /// matched nothing would make each of them pass by iterating zero times. One
 /// caller used to carry the assert and the other did not, which is exactly the
 /// asymmetry a shared helper removes.
-/// `file.edit` launches an editor (no job). `file.multi_rename.preview` /
-/// `undo` do not submit a file job on their own; `apply` needs rule args that
-/// the generic NameArgs/Null probe cannot supply. Exclude them so the
-/// submit-and-complete loops stay honest.
-fn file_operation_ids() -> Vec<String> {
+fn probeable_file_command_ids() -> Vec<String> {
     let ids: Vec<String> = build_registry()
         .expect("registry must build")
         .enumerate()
@@ -313,6 +314,64 @@ fn file_operation_ids() -> Vec<String> {
          would make every assertion that loops over it vacuous"
     );
     ids
+}
+
+/// The `file.*` commands that are **read-only**: they resolve something for the
+/// caller and correctly queue no job.
+///
+/// This is not an exemption from being implemented — it is a reassignment to a
+/// *different*, equally strict guard. Ids listed here are removed from
+/// [`file_operation_ids`]'s submit-exactly-one-job loop and handed to
+/// [`no_read_only_file_command_lacks_an_implementation`], which requires each
+/// of them to own a real decision (refuse with a typed error when its
+/// precondition does not hold) and to have a named observable product. A stub
+/// `|_, _| Ok(())` moved onto this list still fails, so nothing is bought by
+/// adding an id here except the obligation to say what it produces.
+///
+/// Keep it short. Every entry costs a hand-written arm in that test, which is
+/// the intended friction.
+const READ_ONLY_FILE_COMMANDS: &[&str] = &[
+    // Resolves the cursor entry's full path for the shell to place on the OS
+    // clipboard. Writing to the clipboard is a platform action, not core's, so
+    // there is genuinely no job — see `workspace::commands`' module docs.
+    "file.copy_path",
+];
+
+/// The job-submitting half of the `file.*` partition: everything probeable that
+/// is not declared read-only. Together with [`read_only_file_command_ids`] this
+/// covers [`probeable_file_command_ids`] exactly, by construction — there is no
+/// third bucket a command can fall into and be tested by nothing.
+fn file_operation_ids() -> Vec<String> {
+    let ids: Vec<String> = probeable_file_command_ids()
+        .into_iter()
+        .filter(|id| !READ_ONLY_FILE_COMMANDS.contains(&id.as_str()))
+        .collect();
+    assert!(
+        !ids.is_empty(),
+        "every file command cannot be read-only — an empty set here would make \
+         the submit-and-complete loops vacuous"
+    );
+    ids
+}
+
+/// The read-only half of the partition, checked against the registry rather
+/// than trusted: an id listed in [`READ_ONLY_FILE_COMMANDS`] that is not
+/// actually a probeable `file.*` command is a stale exemption, and a stale
+/// exemption is how a real command quietly stops being tested.
+fn read_only_file_command_ids() -> Vec<String> {
+    let probeable = probeable_file_command_ids();
+    for id in READ_ONLY_FILE_COMMANDS {
+        assert!(
+            probeable.iter().any(|probeable_id| probeable_id == id),
+            "`{id}` is exempted from the submit-a-job loop but is not a \
+             registered `file.*` command — a stale exemption silently widens \
+             into whatever gets registered under that name next"
+        );
+    }
+    READ_ONLY_FILE_COMMANDS
+        .iter()
+        .map(|id| (*id).to_owned())
+        .collect()
 }
 
 /// Dispatch `id` with whichever argument shape it registered.
@@ -956,6 +1015,19 @@ fn trash_removes_exactly_the_chosen_entries_via_fake_trash() {
 /// remembered. "No-op" is read strictly: a job that queued and then did nothing
 /// would still be a no-op, so each one is settled and its state checked, and
 /// the tests above pin what each one did to the filesystem.
+///
+/// **Scope note (task 4.1 fix round).** "Each produces a job" is the right
+/// reading for every file command that *acts*, and the wrong one for a file
+/// command that only *resolves* — `file.copy_path` hands the caller a path to
+/// put on the clipboard and correctly queues nothing. Rather than let this
+/// assertion soften into "a job, or maybe not", the read-only ones are named in
+/// [`READ_ONLY_FILE_COMMANDS`] and carried by
+/// [`no_read_only_file_command_lacks_an_implementation`] below, which is no
+/// weaker: it requires each of them to refuse when its precondition fails and
+/// to have a named observable product. The partition is exhaustive by
+/// construction, so a genuinely unimplemented `file.*` command registered
+/// tomorrow lands in THIS loop and fails it on the missing job, exactly as
+/// before.
 #[test]
 fn no_file_operation_command_lacks_an_implementation() {
     let ids = file_operation_ids();
@@ -1038,6 +1110,97 @@ fn no_file_operation_command_lacks_an_implementation() {
     }
 }
 
+/// The other half of "no file operation command lacks an implementation", for
+/// the file commands that legitimately queue nothing (see
+/// [`READ_ONLY_FILE_COMMANDS`]).
+///
+/// Being on that list buys an id nothing. It still has to prove all four:
+///
+/// 1. it dispatches successfully once its precondition holds;
+/// 2. it queues **no** job — the read-only claim asserted, not assumed;
+/// 3. it **refuses with a typed error** when its precondition does not hold,
+///    and queues nothing then either. This is the clause with the teeth: a stub
+///    `|_, _| Ok(())` satisfies 1 and 2 effortlessly and cannot satisfy this
+///    one, because a stub owns no decision to get wrong;
+/// 4. it has a **named observable product** — a per-id arm below, so adding an
+///    id to the exemption list forces its author to write down what the command
+///    actually resolved and to assert it against the fixture. An id with no arm
+///    panics rather than passing quietly.
+#[test]
+fn no_read_only_file_command_lacks_an_implementation() {
+    let ids = read_only_file_command_ids();
+    assert!(
+        !ids.is_empty(),
+        "with no read-only file commands this test is vacuous — delete it \
+         rather than leaving it as decoration"
+    );
+
+    for id in &ids {
+        let mut panel = Panel::open();
+
+        // (3) The refusal, checked FIRST — before anything has put a cursor on
+        // the pane, so the precondition genuinely does not hold.
+        let err = panel
+            .exec(id, Value::Null)
+            .expect_err("a read-only file command must still own a real decision");
+        assert_eq!(
+            err.kind,
+            ApiErrorKind::NothingChosen,
+            "`{id}` with nothing under the cursor must refuse with a typed \
+             error — a handler that answers Ok here is a stub wearing a \
+             registered id, got {err:?}"
+        );
+        assert!(
+            panel.jobs().is_empty(),
+            "`{id}` refused but queued something anyway: {:?}",
+            panel.jobs()
+        );
+
+        // (1) and (2): with the precondition met it succeeds, and queues
+        // nothing — which is what earns it a place on the read-only list.
+        let focused = "alpha.txt";
+        panel.focus(PaneSide::Left, focused);
+        panel
+            .exec(id, Value::Null)
+            .unwrap_or_else(|err| panic!("`{id}` must dispatch with a cursor entry: {err:?}"));
+        let jobs = panel.settle();
+        assert!(
+            jobs.is_empty(),
+            "`{id}` is declared read-only but submitted {jobs:?} — move it back \
+             to the job-submitting set rather than exempting it"
+        );
+
+        // (4) The observable product. One arm per id, on purpose.
+        match id.as_str() {
+            "file.copy_path" => {
+                // The path text never crosses the handler's return value
+                // (`Registry::dispatch` has no value channel); it is read back
+                // through the query, which shares `Workspace::cursor_path` with
+                // the handler. Expected value built from the fixture constants,
+                // not written out.
+                let expected = format!("{LEFT}/{focused}");
+                match panel.ask(Query::CursorPath) {
+                    QueryResult::CursorPath(Some(path)) => assert_eq!(
+                        path.as_str(),
+                        expected,
+                        "`file.copy_path` must resolve the entry under the \
+                         cursor for the caller to place on the clipboard"
+                    ),
+                    other => panic!(
+                        "`file.copy_path` succeeded but resolved no path: {other:?} \
+                         — a read-only command whose product is absent did nothing"
+                    ),
+                }
+            }
+            other => panic!(
+                "`{other}` was added to READ_ONLY_FILE_COMMANDS with no arm here. \
+                 State what it produces and assert it against the fixture — the \
+                 exemption is not free, that is the point of it."
+            ),
+        }
+    }
+}
+
 /// command-registry spec, "File operation commands validate their arguments
 /// like any other":
 ///
@@ -1052,9 +1215,14 @@ fn no_file_operation_command_lacks_an_implementation() {
 /// The three malformed values fit *neither* registered shape — `NoArgs` accepts
 /// only `null`, `NameArgs` requires a string `name` — so the same three are
 /// wrong for every command in the derived set.
+///
+/// Deliberately loops over [`probeable_file_command_ids`] rather than
+/// [`file_operation_ids`]: argument validation happens in the registry, before
+/// any handler runs, so it applies identically to the read-only file commands —
+/// splitting the submit-a-job guard must not narrow this one.
 #[test]
 fn bad_arguments_are_refused_with_a_typed_error_and_submit_nothing() {
-    for id in file_operation_ids() {
+    for id in probeable_file_command_ids() {
         let mut panel = Panel::open();
         // A cursor, so that a refusal can only be about the arguments: without
         // one, `file.copy` would be refused for having nothing to act on and

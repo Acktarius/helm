@@ -483,6 +483,73 @@ mod tests {
         (dir, store)
     }
 
+    /// workspace-session spec, Task 5.4: "the configured defaults apply to
+    /// tabs being created, not to tabs being restored" — a tab restored via
+    /// `open_from_session` must NOT pick up a configured `show_hidden`
+    /// default (there is nothing in `TabSession` to restore it FROM, and
+    /// `open_restored_tab` never reads settings at all), while a tab
+    /// CREATED afterward on the SAME workspace (`tab.new`) does. Both
+    /// assertions live in one test so one settings store proves the
+    /// distinction, rather than two workspaces that could coincidentally
+    /// agree.
+    #[test]
+    fn restored_tab_keeps_its_view_while_a_new_tab_honours_the_configured_default() {
+        let vfs = FakeVfs::builder()
+            .dir("/a")
+            .file("/a/visible.txt", 1)
+            .hidden_file("/a/.secret", 1)
+            .build();
+        let fixture = Session {
+            active_side: PaneSide::Left,
+            left: PaneSession {
+                active_tab: 0,
+                tabs: vec![TabSession {
+                    path: "/a".to_owned(),
+                    ..TabSession::default()
+                }],
+            },
+            right: PaneSession {
+                active_tab: 0,
+                tabs: vec![TabSession {
+                    path: "/a".to_owned(),
+                    ..TabSession::default()
+                }],
+            },
+        };
+        let (_dir, store) = store_with_session(&fixture);
+
+        let mut ws =
+            Workspace::open_from_session(mounts(vfs), store, vp("/a")).expect("restore must open");
+        wait_workspace(&ws);
+
+        let settings_dir = tempfile::tempdir().expect("tempdir");
+        let settings_store = crate::SettingsStore::at(settings_dir.path().join("settings.toml"));
+        let settings = crate::Settings {
+            panel: crate::PanelSettings {
+                show_hidden: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        settings_store.save(&settings).expect("seed settings");
+        ws.set_settings_store(settings_store);
+
+        assert!(
+            !ws.column(PaneSide::Left).active().session().show_hidden(),
+            "a tab restored from the session store must keep its saved view, not \
+             silently pick up a configured default set afterward"
+        );
+
+        ws.new_tab(PaneSide::Left).expect("new tab must succeed");
+        wait_workspace(&ws);
+
+        assert!(
+            ws.column(PaneSide::Left).active().session().show_hidden(),
+            "a tab CREATED afterward, on the same workspace, must honour the \
+             configured default"
+        );
+    }
+
     #[test]
     fn restore_rebuilds_tabs_active_indices_and_active_side() {
         let (vfs, fixture) = restore_structure_fixture();
