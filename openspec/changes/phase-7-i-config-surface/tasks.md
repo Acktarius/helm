@@ -37,21 +37,21 @@
 
 ## 6. Settings consumers
 
-- [ ] 6.1 Thread the configured editor into `resolve_editor_program` at its single call site (`workspace/edit.rs`); test precedence setting → `VISUAL` → `EDITOR`, that an empty setting falls through rather than failing, and that the not-configured error names all three
-- [ ] 6.2 Apply `[viewer] default_mode` to `ViewerOpenOptions.mode` only when `view.open` supplies no mode; test that an explicit mode still wins and that absent configuration keeps detection
-- [ ] 6.3 Apply `[panel] sort_key`/`sort_direction` at `Tab::new`; test that a new tab opens at the configured sort and that a tab restored from the session store keeps its saved sort instead
+- [x] 6.1 Thread the configured editor into `resolve_editor_program` at its single call site (`workspace/edit.rs`); test precedence setting → `VISUAL` → `EDITOR`, that an empty setting falls through rather than failing, and that the not-configured error names all three
+- [x] 6.2 Apply `[viewer] default_mode` to `ViewerOpenOptions.mode` only when `view.open` supplies no mode; test that an explicit mode still wins and that absent configuration keeps detection
+- [x] 6.3 Apply `[panel] sort_key`/`sort_direction` at `Tab::new`; test that a new tab opens at the configured sort and that a tab restored from the session store keeps its saved sort instead
 
 ## 7. Permanent-delete confirmation
 
-- [ ] 7.1 Add a `confirmed` argument to `file.delete_permanent` defaulting to unconfirmed, and a typed `ConfirmationRequired` error naming the target
-- [ ] 7.2 Refuse unconfirmed calls while `[safety] confirm_permanent_delete` is on, proceed when confirmed, and proceed unconfirmed when the setting is off; test all three plus that `file.trash` is unaffected
-- [ ] 7.3 Add `--yes` to the `helm-cli` permanent-delete path and report the typed refusal without it
+- [x] 7.1 Add a `confirmed` argument to `file.delete_permanent` defaulting to unconfirmed, and a typed `ConfirmationRequired` error naming the target
+- [x] 7.2 Refuse unconfirmed calls while `[safety] confirm_permanent_delete` is on, proceed when confirmed, and proceed unconfirmed when the setting is off; test all three plus that `file.trash` is unaffected
+- [x] 7.3 Add `--yes` to the `helm-cli` permanent-delete path and report the typed refusal without it
 
 ## 8. Headless surface
 
-- [ ] 8.1 Add `helm-cli keymap list` generated from the keymap in effect, so the reference cannot drift from the bindings; support filtering by text
-- [ ] 8.2 Add `helm-cli keymap set|unset|reset|preset`, each reporting the typed refusals from group 3
-- [ ] 8.3 Integration-test the CLI lifecycle: rebind, resolve, reset, resolve again
+- [x] 8.1 Add `helm-cli keymap list` generated from the keymap in effect, so the reference cannot drift from the bindings; support filtering by text
+- [x] 8.2 Add `helm-cli keymap set|unset|reset|preset`, each reporting the typed refusals from group 3
+- [x] 8.3 Integration-test the CLI lifecycle: rebind, resolve, reset, resolve again
 
 ## 9. Product loop and closeout
 

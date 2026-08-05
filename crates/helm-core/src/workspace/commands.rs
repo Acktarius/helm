@@ -92,8 +92,8 @@ use helm_vfs::{SftpConnectOptions, VPath, VfsName};
 
 use crate::command::{
     phase2a_commands, CommandId, ConnectionsConnectArgs, ConnectionsDeleteArgs,
-    ConnectionsSaveArgs, CursorToArgs, FileEditArgs, FindJumpArgs, FindStartArgs,
-    HotlistTargetArgs, JobIdArgs, LocationsConnectArgs, LocationsDisconnectArgs,
+    ConnectionsSaveArgs, CursorToArgs, DeletePermanentArgs, FileEditArgs, FindJumpArgs,
+    FindStartArgs, HotlistTargetArgs, JobIdArgs, LocationsConnectArgs, LocationsDisconnectArgs,
     LocationsDiscoverArgs, LocationsListArgs, LocationsOpenArgs, MultiRenameArgs, NameArgs, NoArgs,
     PageArgs, PaneArgs, PatternArgs, Registry, SortArgs, ViewGotoArgs, ViewModeArg, ViewOpenArgs,
     ViewSetModeArgs,
@@ -155,11 +155,30 @@ fn attach_file_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
         ws.cursor_path()?;
         Ok(())
     })?;
-    registry.attach_handler::<NoArgs, _>(
+    // Task 7.1/7.2 (phase-7-i-config-surface, os-trash spec "Permanent
+    // delete requires explicit confirmation while configured"): resolve the
+    // targets FIRST — same as every other file op, `NothingChosen` still
+    // wins when nothing is chosen at all, confirmation or not — then, only
+    // once there is a real target to name, check confirmation. An
+    // unconfirmed call while the setting is on is refused with a typed
+    // `ConfirmationRequired` naming every target, and nothing is submitted.
+    // `args.confirmed` explicit, or the setting off, both fall through to
+    // the SAME `submit_job` call every other file op uses — confirmation
+    // gates whether the job is submitted, never how it runs.
+    registry.attach_handler::<DeletePermanentArgs, _>(
         CommandId::new("file.delete_permanent"),
-        |ws, NoArgs| {
+        |ws, args: DeletePermanentArgs| {
+            let targets = ws.chosen_paths()?;
+            if !args.confirmed && ws.confirm_permanent_delete_required() {
+                let target = targets
+                    .iter()
+                    .map(VPath::display)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                return Err(CoreError::ConfirmationRequired { target });
+            }
             let request = helm_ops::JobRequest::Delete {
-                targets: ws.chosen_paths()?,
+                targets,
                 recursive: true,
             };
             ws.submit_job(request)
@@ -444,10 +463,12 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
                 Some(raw) => Some(VPath::parse(&raw)?),
                 None => None,
             };
-            let mode = args
-                .mode
-                .map(view_mode_from_arg)
-                .unwrap_or(ViewerMode::Auto);
+            // `None` (no `mode` on the command) reaches `open_view` as
+            // `None`, not a pre-collapsed `ViewerMode::Auto` — `open_view`
+            // is what distinguishes "no mode supplied" (configured default
+            // applies) from "explicit auto" (always wins), and collapsing
+            // here would erase that distinction before it gets there.
+            let mode = args.mode.map(view_mode_from_arg);
             ws.open_view(path, mode)
         },
     )?;
@@ -617,6 +638,25 @@ impl Workspace {
         engine
             .resume_recovered_job(job)
             .map_err(crate::dispatch::from_ops)
+    }
+
+    /// Whether an unconfirmed `file.delete_permanent` must be refused right
+    /// now — the persisted `[safety] confirm_permanent_delete` value.
+    ///
+    /// Defaults to `true` (refuse) when no settings store is attached,
+    /// mirroring [`crate::settings::SafetySettings::default`]'s own
+    /// default: a workspace with no persistence at all must still get the
+    /// SAFER of the two behaviors — the whole point of this change is that
+    /// the default asks — not silently fall back to the pre-change
+    /// behavior just because nothing has been configured yet. A store that
+    /// exists but fails to load (I/O error, malformed TOML) is treated the
+    /// same way, for the same reason: a read failure is not evidence the
+    /// user turned the safety prompt off.
+    fn confirm_permanent_delete_required(&self) -> bool {
+        self.settings_store()
+            .and_then(|store| store.load().ok())
+            .map(|settings| settings.safety.confirm_permanent_delete)
+            .unwrap_or(true)
     }
 
     /// The validate-apply-save core of [`helm_api::Command::UpdateSettings`],

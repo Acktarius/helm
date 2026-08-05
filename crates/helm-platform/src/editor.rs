@@ -11,8 +11,9 @@
 //! | [`OsEditorLauncher`] | Production — detached `Command::spawn` of the editor program |
 //! | [`FakeEditor`] | Tests — records `(editor, file)` invocations; can refuse |
 //!
-//! Editor program resolution lives in [`resolve_editor_program`] (`VISUAL`
-//! then `EDITOR`). Missing/empty → [`EditorError::NotConfigured`].
+//! Editor program resolution lives in [`resolve_editor_program`] (configured
+//! setting, then `VISUAL`, then `EDITOR`). Missing/empty everywhere →
+//! [`EditorError::NotConfigured`].
 //!
 //! Inject either behind `dyn EditorLauncher` (or a generic bound). Prefer
 //! `helm_platform::editor::…` imports — same module-path style as
@@ -163,16 +164,25 @@ impl EditorLauncher for FakeEditor {
     }
 }
 
-/// Resolve the external editor program from the process environment.
+/// Resolve the external editor program, preferring `configured` (Helm's own
+/// `tools.editor` setting) over the process environment.
 ///
-/// Prefers `VISUAL` when set and non-empty; otherwise `EDITOR`. When neither
-/// is set to a non-empty value, returns [`EditorError::NotConfigured`] with a
-/// hint that names both variables.
+/// `configured` wins when non-empty — a user who names an editor in Helm's
+/// own settings has expressed a preference about Helm, while `VISUAL`/
+/// `EDITOR` are machine-wide defaults. An empty `configured` (unset setting,
+/// or no settings store attached) falls through to the environment: `VISUAL`
+/// when set and non-empty, otherwise `EDITOR`. When none of the three yields
+/// a non-empty value, returns [`EditorError::NotConfigured`] with a hint that
+/// names the setting and both variables.
 ///
 /// # Errors
 ///
-/// [`EditorError::NotConfigured`] when both vars are missing or empty.
-pub fn resolve_editor_program() -> Result<PathBuf, EditorError> {
+/// [`EditorError::NotConfigured`] when `configured` is empty and both env
+/// vars are missing or empty.
+pub fn resolve_editor_program(configured: &str) -> Result<PathBuf, EditorError> {
+    if !configured.is_empty() {
+        return Ok(PathBuf::from(configured));
+    }
     if let Ok(visual) = std::env::var("VISUAL") {
         if !visual.is_empty() {
             return Ok(PathBuf::from(visual));
@@ -184,7 +194,8 @@ pub fn resolve_editor_program() -> Result<PathBuf, EditorError> {
         }
     }
     Err(EditorError::NotConfigured {
-        hint: "set VISUAL or EDITOR to a non-empty program path".to_string(),
+        hint: "set the editor setting (tools.editor), or VISUAL/EDITOR, to a non-empty program path"
+            .to_string(),
     })
 }
 
@@ -326,11 +337,12 @@ mod tests {
         }
     }
 
-    /// VISUAL wins when both VISUAL and EDITOR are set to non-empty values.
+    /// VISUAL wins when both VISUAL and EDITOR are set to non-empty values
+    /// and no setting is configured.
     #[test]
     fn resolve_prefers_visual_over_editor() {
         with_editor_env(Some("/bin/visual-ed"), Some("/bin/editor-ed"), || {
-            let resolved = resolve_editor_program().expect("VISUAL set");
+            let resolved = resolve_editor_program("").expect("VISUAL set");
             assert_eq!(
                 resolved,
                 PathBuf::from("/bin/visual-ed"),
@@ -343,7 +355,7 @@ mod tests {
     #[test]
     fn resolve_uses_editor_when_visual_unset() {
         with_editor_env(None, Some("/bin/editor-only"), || {
-            let resolved = resolve_editor_program().expect("EDITOR set");
+            let resolved = resolve_editor_program("").expect("EDITOR set");
             assert_eq!(resolved, PathBuf::from("/bin/editor-only"));
         });
     }
@@ -352,7 +364,7 @@ mod tests {
     #[test]
     fn resolve_empty_visual_falls_through_to_editor() {
         with_editor_env(Some(""), Some("/bin/from-editor"), || {
-            let resolved = resolve_editor_program().expect("EDITOR set");
+            let resolved = resolve_editor_program("").expect("EDITOR set");
             assert_eq!(resolved, PathBuf::from("/bin/from-editor"));
         });
     }
@@ -361,7 +373,7 @@ mod tests {
     #[test]
     fn resolve_missing_both_returns_not_configured_naming_both_vars() {
         with_editor_env(None, None, || {
-            let err = resolve_editor_program().expect_err("must fail when unset");
+            let err = resolve_editor_program("").expect_err("must fail when unset");
             match err {
                 EditorError::NotConfigured { hint } => {
                     let lower = hint.to_lowercase();
@@ -383,7 +395,7 @@ mod tests {
     #[test]
     fn resolve_empty_both_returns_not_configured() {
         with_editor_env(Some(""), Some(""), || {
-            let err = resolve_editor_program().expect_err("empty must fail");
+            let err = resolve_editor_program("").expect_err("empty must fail");
             assert!(
                 matches!(err, EditorError::NotConfigured { .. }),
                 "expected NotConfigured, got {err:?}"
@@ -394,6 +406,62 @@ mod tests {
                     || msg.to_lowercase().contains("visual"),
                 "display should signal not-configured, got: {msg}"
             );
+        });
+    }
+
+    /// The configured setting wins over both env vars — fixture picks three
+    /// distinct program paths so a passing test proves the *right* one won,
+    /// not merely that resolution ran.
+    #[test]
+    fn resolve_configured_setting_wins_over_visual_and_editor() {
+        with_editor_env(Some("/bin/visual-ed"), Some("/bin/editor-ed"), || {
+            let resolved =
+                resolve_editor_program("/opt/configured-ed").expect("configured setting present");
+            assert_eq!(
+                resolved,
+                PathBuf::from("/opt/configured-ed"),
+                "the configured setting must win over VISUAL and EDITOR"
+            );
+        });
+    }
+
+    /// An empty configured setting falls through to the environment rather
+    /// than being treated as a configured (but blank) program.
+    #[test]
+    fn resolve_empty_configured_setting_falls_through_to_visual() {
+        with_editor_env(Some("/bin/visual-ed"), Some("/bin/editor-ed"), || {
+            let resolved = resolve_editor_program("").expect("VISUAL set");
+            assert_eq!(
+                resolved,
+                PathBuf::from("/bin/visual-ed"),
+                "empty configured setting must fall through to VISUAL, not fail"
+            );
+        });
+    }
+
+    /// Configured setting empty, VISUAL empty/unset, EDITOR unset → typed
+    /// NotConfigured naming the setting and both env vars.
+    ///
+    /// Asserts the literal setting key `tools.editor`, not merely the
+    /// substring "editor" — the hint already contains "editor" verbatim via
+    /// the `EDITOR` env var name, so a weaker `contains("editor")` check
+    /// would pass even if the setting's own name were dropped from the
+    /// message.
+    #[test]
+    fn resolve_all_three_empty_returns_not_configured_naming_the_setting() {
+        with_editor_env(None, None, || {
+            let err = resolve_editor_program("").expect_err("nothing configured must fail");
+            match err {
+                EditorError::NotConfigured { hint } => {
+                    assert!(
+                        hint.contains("tools.editor"),
+                        "hint must name the configured setting key `tools.editor`, got: {hint}"
+                    );
+                    assert!(hint.contains("VISUAL"), "hint must name VISUAL, got: {hint}");
+                    assert!(hint.contains("EDITOR"), "hint must name EDITOR, got: {hint}");
+                }
+                other => panic!("expected NotConfigured, got {other:?}"),
+            }
         });
     }
 

@@ -316,6 +316,18 @@ pub enum CoreError {
     /// instead, from the same loader every other keymap document uses.
     #[error("user keymap store I/O error: {0}")]
     KeymapIo(String),
+    /// `file.delete_permanent` (Shift+Delete) was dispatched without
+    /// explicit confirmation while `[safety] confirm_permanent_delete` is
+    /// on — its default. Nothing is deleted; `target` names what would have
+    /// been, so a frontend can render a prompt and re-issue the SAME
+    /// command id with `{"confirmed": true}`. os-trash spec: "Permanent
+    /// delete requires explicit confirmation while configured".
+    #[error("permanent delete of `{target}` requires confirmation")]
+    ConfirmationRequired {
+        /// Display form of what would have been permanently deleted (one or
+        /// more paths, comma-joined).
+        target: String,
+    },
 }
 
 /// Result alias for core fallible paths.
@@ -648,6 +660,14 @@ fn classify(err: &CoreError) -> (helm_api::ApiErrorKind, Option<String>, Option<
             Kind::KeymapIo,
             None,
             Some("check the keymap.toml path and permissions"),
+        ),
+        CoreError::ConfirmationRequired { target } => (
+            Kind::ConfirmationRequired,
+            Some(target.clone()),
+            Some(
+                "re-issue file.delete_permanent with {\"confirmed\": true}, or pass \
+                 --yes on the CLI",
+            ),
         ),
     }
 }

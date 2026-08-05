@@ -110,6 +110,23 @@ impl ShellState {
         let vpath = VPath::from_os_path(&canonical)
             .map_err(|err| ShellError::Startup(format!("{}: {err}", canonical.display())))?;
 
+        // Resolved BEFORE the workspace opens, and threaded into
+        // construction for the two FRESH (non-restored) branches below —
+        // not attached only afterward via `set_settings_store` (what this
+        // used to do). Every production entry point used to build the
+        // initial two tabs first and attach the store second, so the panes
+        // open at startup never saw a configured `[panel]`
+        // `show_hidden`/`sort_key` default; only tabs opened afterward
+        // (`tab.new`) did (phase-7 task 6.3). The `open_from_session`
+        // (restored) branch deliberately does NOT get this treatment —
+        // workspace-session spec: configured defaults apply to tabs being
+        // created, never to tabs being restored — `set_settings_store`
+        // below still attaches the store to it, for `Query::Settings`/
+        // `Command::UpdateSettings` and the keymap composition, but that
+        // attach has no retroactive effect on tabs that already exist.
+        let resolved_settings = resolve_settings_store();
+        let settings_store = resolved_settings.as_ref().ok().cloned();
+
         let (mut workspace, session_error, session_load_error) = match resolve_session_store() {
             Ok(store) => {
                 if store.path().is_file() {
@@ -122,10 +139,11 @@ impl ShellState {
                     let load_err = ws.session_load_error().map(str::to_owned);
                     (ws, None, load_err)
                 } else {
-                    let mut ws = Workspace::new(
+                    let mut ws = Workspace::new_with_settings(
                         MountTable::platform_local(),
                         vpath.clone(),
                         vpath.clone(),
+                        settings_store.clone(),
                     )
                     .map_err(|err| ShellError::Startup(err.to_string()))?;
                     ws.set_session_store(store);
@@ -133,8 +151,13 @@ impl ShellState {
                 }
             }
             Err(reason) => {
-                let ws = Workspace::new(MountTable::platform_local(), vpath.clone(), vpath.clone())
-                    .map_err(|err| ShellError::Startup(err.to_string()))?;
+                let ws = Workspace::new_with_settings(
+                    MountTable::platform_local(),
+                    vpath.clone(),
+                    vpath.clone(),
+                    settings_store.clone(),
+                )
+                .map_err(|err| ShellError::Startup(err.to_string()))?;
                 (ws, Some(reason), None)
             }
         };
@@ -147,11 +170,11 @@ impl ShellState {
             Err(reason) => (None, Some(reason)),
         };
 
-        // Resolved once and kept: the workspace needs the store for
-        // `Query::Settings`/`Command::UpdateSettings`, and the keymap
-        // composition below needs the SAME one.
-        let resolved_settings = resolve_settings_store();
-        let settings_store = resolved_settings.as_ref().ok().cloned();
+        // Still attach here too — needed for the `open_from_session` branch
+        // above (which was not given a store at construction), and a
+        // harmless idempotent re-set for the other two branches (no
+        // retroactive tab mutation: `set_settings_store` is a plain field
+        // assignment).
         let settings_error = match resolved_settings {
             Ok(store) => {
                 workspace.set_settings_store(store);
@@ -520,6 +543,91 @@ mod tests {
         std::fs::create_dir_all(&root).expect("root");
         std::fs::write(root.join("a.txt"), b"a").expect("seed");
         ShellState::open(&root)
+    }
+
+    /// phase-7 task 6.3 (the structural fix): `ShellState::open`'s fresh
+    /// (non-restored) branch must apply configured `[panel]` defaults to
+    /// BOTH panes open at startup — this is the shell's own production
+    /// entry point, so it is what a real desktop launch goes through.
+    /// Before this fix, settings were resolved and attached only AFTER
+    /// `Workspace::new` had already built the two initial tabs, so a user
+    /// who set `show_hidden`/`sort_key` and restarted never saw it on the
+    /// panes that exist at startup — only on tabs opened afterward.
+    ///
+    /// Goes through the bridge's own query surface (`Query::Workspace` /
+    /// `Query::ListWindow`), same as `settings_round_trip_through_the_shell_state`
+    /// above, rather than `with_workspace_mut` — `bridge::tests::
+    /// the_bridge_is_the_only_module_that_reaches_the_command_path` enforces
+    /// that only `bridge.rs` reaches core's command/query path directly.
+    #[test]
+    fn startup_applies_configured_panel_defaults_to_the_initial_panes() {
+        use crate::keymap_file::KEYMAP_FILE_ENV;
+        use crate::session_file::SESSION_FILE_ENV;
+        use crate::settings_file::{ENV_LOCK, SETTINGS_FILE_ENV};
+
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let dir = tempfile::tempdir().expect("tempdir");
+        let settings_file = dir.path().join("settings.toml");
+        std::fs::write(
+            &settings_file,
+            "version = 1\n\n[panel]\nshow_hidden = true\nsort_key = \"size\"\n\
+             sort_direction = \"desc\"\n",
+        )
+        .expect("seed settings.toml");
+        std::env::set_var(SETTINGS_FILE_ENV, &settings_file);
+        std::env::set_var(KEYMAP_FILE_ENV, dir.path().join("keymap.toml"));
+        std::env::set_var(SESSION_FILE_ENV, dir.path().join("session.toml"));
+
+        // Two visible files whose Size/Desc order differs from Name/Asc
+        // (discriminating), plus one dotfile that only a show_hidden=true
+        // listing includes.
+        let root = dir.path().join("root");
+        std::fs::create_dir_all(&root).expect("root");
+        std::fs::write(root.join("a-small.txt"), b"a").expect("seed");
+        std::fs::write(root.join("b-large.txt"), b"bbbbbbbbbb").expect("seed");
+        std::fs::write(root.join(".secret"), b"hidden").expect("seed hidden");
+
+        let state = ShellState::open(&root).expect("shell must open");
+
+        let snapshot = crate::bridge::ask(&state, Query::Workspace).expect("workspace query");
+        let (left_tab, right_tab) = match &snapshot {
+            QueryResult::Workspace(ws) => {
+                assert_eq!(
+                    (ws.left.tabs[0].sort_key, ws.left.tabs[0].sort_direction),
+                    (helm_api::SortKey::Size, helm_api::SortDirection::Desc),
+                    "left initial pane must honour the configured sort at startup"
+                );
+                assert_eq!(
+                    (ws.right.tabs[0].sort_key, ws.right.tabs[0].sort_direction),
+                    (helm_api::SortKey::Size, helm_api::SortDirection::Desc),
+                    "right initial pane must honour the configured sort at startup"
+                );
+                (ws.left.active_tab, ws.right.active_tab)
+            }
+            other => panic!("expected a workspace snapshot, got {other:?}"),
+        };
+
+        for (label, tab) in [("left", left_tab), ("right", right_tab)] {
+            let window = match crate::bridge::ask(
+                &state,
+                Query::ListWindow {
+                    tab,
+                    offset: 0,
+                    len: 10,
+                },
+            )
+            .expect("list window query")
+            {
+                QueryResult::Window(window) => window,
+                other => panic!("expected a list window, got {other:?}"),
+            };
+            assert_eq!(
+                window.total, 3,
+                "{label} initial pane must honour configured show_hidden at startup \
+                 (2 visible + 1 dotfile), got {} rows",
+                window.total
+            );
+        }
     }
 
     fn resolve_chord(state: &ShellState, chord: &str) -> helm_api::ChordResolution {

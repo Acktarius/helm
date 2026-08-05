@@ -53,7 +53,18 @@ impl Workspace {
             Err(err) => return Err(err.into()),
         };
 
-        let editor = resolve_editor_program().map_err(map_editor_resolve)?;
+        // Read from the workspace's ATTACHED store — never a global default
+        // path (a corrupt/unreadable file soft-fails to "no configured
+        // value", the same `.ok()` discipline `new_tab`'s `[panel]` read
+        // uses, for the same reason: `file.edit` is not the surface that
+        // exists to report a broken settings file, `Query::Settings` is).
+        let configured_editor = self
+            .settings_store()
+            .and_then(|store| store.load().ok())
+            .map(|settings| settings.tools.editor)
+            .unwrap_or_default();
+        let editor =
+            resolve_editor_program(&configured_editor).map_err(map_editor_resolve)?;
         self.editor_launcher
             .launch(&editor, &os_path)
             .map_err(map_editor_launch)
@@ -245,6 +256,118 @@ mod tests {
             fake.launched(),
             vec![(PathBuf::from("/usr/bin/visual-ed"), expected_os)],
             "VISUAL must win and FakeEditor must record the OS path"
+        );
+    }
+
+    /// The configured `tools.editor` setting wins over `VISUAL`/`EDITOR` —
+    /// fixture picks three distinct program paths so a passing assertion
+    /// proves the *configured* one won, not merely that resolution ran.
+    #[test]
+    fn file_edit_configured_setting_wins_over_environment() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let left_os = dir.path().join("left");
+        let right_os = dir.path().join("right");
+        std::fs::create_dir(&left_os).expect("left");
+        std::fs::create_dir(&right_os).expect("right");
+        std::fs::write(left_os.join("notes.txt"), b"edit-me").expect("seed");
+
+        let provider = Arc::new(LocalProvider::new(dir.path().to_path_buf()));
+        let provider_dyn = Arc::clone(&provider) as Arc<dyn VfsProvider + Send + Sync>;
+        let mut table = MountTable::new();
+        table.mount(VPath::from_segments(Vec::new()), provider_dyn);
+
+        let mut ws = Workspace::new(table, vp("/left"), vp("/right")).expect("workspace");
+        wait_listing(ws.column(PaneSide::Left).active().session());
+        wait_listing(ws.column(PaneSide::Right).active().session());
+
+        let settings_dir = tempfile::tempdir().expect("settings dir");
+        let settings_store =
+            crate::SettingsStore::at(settings_dir.path().join("settings.toml"));
+        let settings = crate::Settings {
+            tools: crate::ToolsSettings {
+                editor: "/opt/configured-ed".to_owned(),
+            },
+            ..Default::default()
+        };
+        settings_store.save(&settings).expect("seed settings");
+        ws.set_settings_store(settings_store);
+
+        let fake = Arc::new(FakeEditor::new());
+        ws.set_editor_launcher(Arc::clone(&fake) as Arc<dyn EditorLauncher>);
+        let registry = build_registry().expect("registry");
+        let expected_os = provider
+            .to_os_path(&vp("/left/notes.txt"))
+            .expect("local OS path");
+
+        with_editor_env(
+            Some("/usr/bin/visual-ed"),
+            Some("/usr/bin/editor-ed"),
+            || {
+                registry
+                    .dispatch(&mut ws, "file.edit", json!({ "path": "/left/notes.txt" }))
+                    .expect("file.edit on local file");
+            },
+        );
+
+        assert_eq!(
+            fake.launched(),
+            vec![(PathBuf::from("/opt/configured-ed"), expected_os)],
+            "the configured tools.editor setting must win over VISUAL and EDITOR"
+        );
+    }
+
+    /// An empty configured setting (attached store, `tools.editor` at its
+    /// default) falls through to the environment rather than failing or
+    /// being treated as a configured-but-blank program.
+    #[test]
+    fn file_edit_empty_configured_setting_falls_through_to_environment() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let left_os = dir.path().join("left");
+        let right_os = dir.path().join("right");
+        std::fs::create_dir(&left_os).expect("left");
+        std::fs::create_dir(&right_os).expect("right");
+        std::fs::write(left_os.join("notes.txt"), b"edit-me").expect("seed");
+
+        let provider = Arc::new(LocalProvider::new(dir.path().to_path_buf()));
+        let provider_dyn = Arc::clone(&provider) as Arc<dyn VfsProvider + Send + Sync>;
+        let mut table = MountTable::new();
+        table.mount(VPath::from_segments(Vec::new()), provider_dyn);
+
+        let mut ws = Workspace::new(table, vp("/left"), vp("/right")).expect("workspace");
+        wait_listing(ws.column(PaneSide::Left).active().session());
+        wait_listing(ws.column(PaneSide::Right).active().session());
+
+        let settings_dir = tempfile::tempdir().expect("settings dir");
+        let settings_store =
+            crate::SettingsStore::at(settings_dir.path().join("settings.toml"));
+        // Default settings: tools.editor == "" — an attached store with
+        // nothing configured, not the absence of a store.
+        settings_store
+            .save(&crate::Settings::default())
+            .expect("seed settings");
+        ws.set_settings_store(settings_store);
+
+        let fake = Arc::new(FakeEditor::new());
+        ws.set_editor_launcher(Arc::clone(&fake) as Arc<dyn EditorLauncher>);
+        let registry = build_registry().expect("registry");
+        let expected_os = provider
+            .to_os_path(&vp("/left/notes.txt"))
+            .expect("local OS path");
+
+        with_editor_env(
+            Some("/usr/bin/visual-ed"),
+            Some("/usr/bin/editor-ed"),
+            || {
+                registry
+                    .dispatch(&mut ws, "file.edit", json!({ "path": "/left/notes.txt" }))
+                    .expect("file.edit on local file");
+            },
+        );
+
+        assert_eq!(
+            fake.launched(),
+            vec![(PathBuf::from("/usr/bin/visual-ed"), expected_os)],
+            "an empty configured setting must fall through to VISUAL"
         );
     }
 

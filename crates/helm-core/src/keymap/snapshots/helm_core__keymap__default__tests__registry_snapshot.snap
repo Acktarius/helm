@@ -279,9 +279,16 @@ expression: rendered
     "id": "file.delete_permanent",
     "args_schema": {
       "$schema": "http://json-schema.org/draft-07/schema#",
-      "description": "Explicit \"this command takes no arguments\" marker — Task 3.1's required \"no-args representation\".\n\nA true unit struct: `serde` derives `Deserialize` for it as expecting JSON `null`, so a call carrying any other JSON value (an object, a string, …) fails to deserialize into `NoArgs` and is rejected as a typed [`crate::CoreError::InvalidArguments`] before a handler ever runs — the command-registry spec's \"a command registered as taking no arguments MUST reject a call carrying arguments\", satisfied without a hand-written check.",
-      "title": "NoArgs",
-      "type": "null"
+      "description": "Confirmation flag for `file.delete_permanent` (Shift+Delete).\n\nDefaults to unconfirmed (`confirmed: false`) — the os-trash spec's \"Permanent delete requires explicit confirmation while configured\": the `[safety] confirm_permanent_delete` setting (on by default) refuses an unconfirmed call with a typed `ConfirmationRequired` error naming the target, and a frontend that gets that back re-issues the SAME command id with `{\"confirmed\": true}`.\n\nDeserializes from JSON `null` as well as `{}` (both -> unconfirmed) — same shape and same reason as [`FileEditArgs`]: the shipped `Shift+Delete` keymap chord carries no fixed args, so it dispatches `null`, and this type has to accept that or the binding breaks at keypress (and `Registry::validate_args` would refuse to let it be rebound at all — see that method's doc comment). Confirmation is not a keymap concept — no chord ever carries `{\"confirmed\": true}` — so `null`/`{}` always means unconfirmed; only an explicit wire-level re-dispatch can confirm.\n\nThe hand-written `Raw` shape denies unknown fields (unlike `FileEditArgs`'s): `file.delete_permanent` is probed by `helm-core/tests/file_commands.rs`'s generic bad-arguments check, which expects `{\"name\": 42}` refused as `InvalidArguments` for every probed `file.*` command, and an unknown field silently ignored would accept it instead.",
+      "properties": {
+        "confirmed": {
+          "default": false,
+          "description": "Explicit confirmation. Omitted / `false` -> unconfirmed.",
+          "type": "boolean"
+        }
+      },
+      "title": "DeletePermanentArgs",
+      "type": "object"
     },
     "bindings": [
       "Shift+Delete"
@@ -1289,7 +1296,7 @@ expression: rendered
           "type": "string"
         }
       },
-      "description": "Open the internal viewer (`view.open`).\n\n`path` omitted → active pane cursor file. `mode` omitted → Auto.\n\nDeserializes from JSON `null` as well as `{}` so the F3 keymap chord (no fixed args) can dispatch without a dialog.",
+      "description": "Open the internal viewer (`view.open`).\n\n`path` omitted → active pane cursor file. `mode` omitted → the configured `[viewer] default_mode` (falling back to Auto when nothing is configured). An explicit `mode` — even `\"auto\"` — always wins over the configuration.\n\nDeserializes from JSON `null` as well as `{}` so the F3 keymap chord (no fixed args) can dispatch without a dialog.",
       "properties": {
         "mode": {
           "anyOf": [
@@ -1301,7 +1308,7 @@ expression: rendered
             }
           ],
           "default": null,
-          "description": "Optional mode override. Omitted → Auto."
+          "description": "Optional mode override. Omitted → the configured `[viewer] default_mode`, falling back to Auto when nothing is configured."
         },
         "path": {
           "default": null,

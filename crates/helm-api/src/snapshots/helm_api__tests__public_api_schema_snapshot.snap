@@ -1,6 +1,5 @@
 ---
 source: crates/helm-api/src/lib.rs
-assertion_line: 2915
 expression: rendered
 ---
 {
@@ -477,6 +476,13 @@ expression: rendered
           "type": "string",
           "enum": [
             "KeymapIo"
+          ]
+        },
+        {
+          "description": "`file.delete_permanent` was dispatched without explicit confirmation while `[safety] confirm_permanent_delete` is on (its default). Nothing was deleted; `target` names what would have been.",
+          "type": "string",
+          "enum": [
+            "ConfirmationRequired"
           ]
         }
       ]

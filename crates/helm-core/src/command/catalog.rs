@@ -47,11 +47,11 @@
 //! inside that popup rather than via its own top-level chord.
 
 use super::args::{
-    ConnectionsConnectArgs, ConnectionsDeleteArgs, ConnectionsSaveArgs, CursorToArgs, FileEditArgs,
-    FindJumpArgs, FindStartArgs, HotlistTargetArgs, JobIdArgs, LocationsConnectArgs,
-    LocationsDisconnectArgs, LocationsDiscoverArgs, LocationsListArgs, LocationsOpenArgs,
-    MultiRenameArgs, NameArgs, NoArgs, PageArgs, PaneArgs, PatternArgs, SortArgs, ViewGotoArgs,
-    ViewOpenArgs, ViewSetModeArgs,
+    ConnectionsConnectArgs, ConnectionsDeleteArgs, ConnectionsSaveArgs, CursorToArgs,
+    DeletePermanentArgs, FileEditArgs, FindJumpArgs, FindStartArgs, HotlistTargetArgs, JobIdArgs,
+    LocationsConnectArgs, LocationsDisconnectArgs, LocationsDiscoverArgs, LocationsListArgs,
+    LocationsOpenArgs, MultiRenameArgs, NameArgs, NoArgs, PageArgs, PaneArgs, PatternArgs,
+    SortArgs, ViewGotoArgs, ViewOpenArgs, ViewSetModeArgs,
 };
 use super::meta::{Category, CommandId, CommandMeta};
 
@@ -384,7 +384,15 @@ pub fn phase2a_commands() -> Vec<CommandMeta> {
             Category::File,
             Some("F8"),
         ),
-        CommandMeta::new::<NoArgs>(
+        // Task 7.1 (phase-7-i-config-surface): `DeletePermanentArgs`, not
+        // `NoArgs` — a `confirmed` flag defaulting to unconfirmed, gated by
+        // `[safety] confirm_permanent_delete` (workspace::commands' handler).
+        // It deserializes from `null` exactly like `NoArgs` did, so the
+        // shipped `Shift+Delete` chord above still dispatches unchanged; see
+        // `DeletePermanentArgs`'s doc comment for why that matters here
+        // specifically (`Registry::validate_args` would refuse to let this
+        // id be rebound otherwise).
+        CommandMeta::new::<DeletePermanentArgs>(
             CommandId::new("file.delete_permanent"),
             "Delete Permanently",
             Category::File,
@@ -796,6 +804,32 @@ mod tests {
             meta.id.as_str(),
             meta.title
         );
+    }
+
+    /// Task 7.1: `file.delete_permanent` now carries a `confirmed` flag
+    /// ([`DeletePermanentArgs`]), not [`NoArgs`] — but its schema must still
+    /// let a bare `null` through (asserted directly against the deserializer
+    /// in `command::args`'s tests, and against a live dispatch in
+    /// `helm-core/tests/file_commands.rs`), or the shipped `Shift+Delete`
+    /// chord breaks at keypress.
+    #[test]
+    fn delete_permanent_uses_the_delete_permanent_args_schema_not_no_args() {
+        let registry = build_registry();
+        let meta = registry
+            .enumerate()
+            .into_iter()
+            .find(|m| m.id.as_str() == "file.delete_permanent")
+            .expect("file.delete_permanent must stay registered");
+        let no_args_schema =
+            schemars::gen::SchemaGenerator::default().into_root_schema_for::<NoArgs>();
+        let delete_permanent_schema = schemars::gen::SchemaGenerator::default()
+            .into_root_schema_for::<DeletePermanentArgs>();
+        assert_ne!(
+            meta.args_schema, no_args_schema,
+            "file.delete_permanent must take a confirmation argument, not NoArgs"
+        );
+        assert_eq!(meta.args_schema, delete_permanent_schema);
+        assert_eq!(meta.default_binding, Some("Shift+Delete"));
     }
 
     #[test]

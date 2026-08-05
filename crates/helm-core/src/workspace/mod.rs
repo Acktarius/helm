@@ -145,6 +145,36 @@ fn open_session(
     ListingSession::open_with_watch(provider, relative, Arc::clone(clock))
 }
 
+/// Apply configured `[panel]` defaults (`show_hidden`, `sort_key`/
+/// `sort_direction`) to a freshly opened `session` — shared by every place
+/// that CREATES a tab ([`Self::new_with_clock_drives_and_settings`]'s
+/// initial two tabs, [`lifecycle`]'s `tab.new`), never by a tab being
+/// RESTORED (`session_persist`'s `open_restored_tab`, which does not call
+/// this), per the workspace-session spec's "the configured defaults apply
+/// to tabs being created, not to tabs being restored."
+///
+/// A freshly opened session already starts at `ListingTable`'s own defaults
+/// (`show_hidden = false`, `sort = (Name, Asc)`, matching
+/// [`crate::PanelSettings::default`] by construction — see that type's doc
+/// comment), so each field only calls its setter when the configured value
+/// differs from the default: this both matches the pattern already
+/// established for `show_hidden` and avoids an unnecessary generation bump
+/// / view rebuild for a no-op.
+pub(super) fn apply_configured_panel_defaults(session: &ListingSession, settings: &crate::Settings) {
+    if settings.panel.show_hidden {
+        session.set_show_hidden(true);
+    }
+    let default_sort = crate::PanelSettings::default();
+    if (settings.panel.sort_key, settings.panel.sort_direction)
+        != (default_sort.sort_key, default_sort.sort_direction)
+    {
+        session.set_sort(
+            crate::dispatch::to_core_sort_key(settings.panel.sort_key),
+            crate::dispatch::to_core_sort_direction(settings.panel.sort_direction),
+        );
+    }
+}
+
 /// `"left"`/`"right"` for error messages — [`PaneSide`] has no `Display`
 /// impl of its own (see its doc comment), so every module in this crate
 /// that needs to name a side in an error message shares this one spelling.
@@ -326,7 +356,7 @@ impl Workspace {
         )
     }
 
-    /// Full constructor: explicit clock and drive cache.
+    /// Full constructor: explicit clock and drive cache, no settings store.
     ///
     /// # Errors
     /// Same as [`Self::new`].
@@ -337,12 +367,99 @@ impl Workspace {
         clock: Arc<dyn Clock>,
         drives: DriveCache,
     ) -> Result<Self> {
+        Self::new_with_clock_drives_and_settings(mounts, left_path, right_path, clock, drives, None)
+    }
+
+    /// Like [`Self::new_with_drives`], with a settings store to attach
+    /// BEFORE the initial two tabs are built.
+    ///
+    /// This — not [`Self::set_settings_store`] called after construction —
+    /// is what closes the startup gap workspace-session's `[panel]`
+    /// defaults (`show_hidden`, `sort_key`/`sort_direction`) had: every
+    /// production entry point used to build the initial tabs first and
+    /// attach the store second, so the two panes open at startup never saw
+    /// a configured default — only tabs opened afterward
+    /// ([`super::lifecycle::Workspace::new_tab`]) did. Passing the store
+    /// in here applies those same configured defaults to the initial tabs
+    /// too, through the identical [`apply_configured_panel_defaults`] both
+    /// use, while leaving [`Self::set_settings_store`] itself exactly as
+    /// non-retroactive as before (attaching a store to an already-running
+    /// workspace must not silently resort tabs the user already has open —
+    /// see that method's callers and `lifecycle`'s `new_tab` tests).
+    ///
+    /// # Errors
+    /// Same as [`Self::new`].
+    pub fn new_with_drives_and_settings(
+        mounts: MountTable,
+        left_path: VPath,
+        right_path: VPath,
+        drives: DriveCache,
+        initial_settings: Option<crate::SettingsStore>,
+    ) -> Result<Self> {
+        Self::new_with_clock_drives_and_settings(
+            mounts,
+            left_path,
+            right_path,
+            Arc::new(SystemClock),
+            drives,
+            initial_settings,
+        )
+    }
+
+    /// Like [`Self::new`], with a settings store to attach BEFORE the
+    /// initial two tabs are built — [`SystemClock`] + native drives, the
+    /// common case for `helm-desktop`/`helm-tui`-shaped shells. See
+    /// [`Self::new_with_drives_and_settings`] for why this exists as a
+    /// separate constructor rather than a post-construction attach.
+    ///
+    /// # Errors
+    /// Same as [`Self::new`].
+    pub fn new_with_settings(
+        mounts: MountTable,
+        left_path: VPath,
+        right_path: VPath,
+        initial_settings: Option<crate::SettingsStore>,
+    ) -> Result<Self> {
+        Self::new_with_drives_and_settings(
+            mounts,
+            left_path,
+            right_path,
+            DriveCache::native(),
+            initial_settings,
+        )
+    }
+
+    /// Full constructor: explicit clock, drive cache, and a settings store
+    /// to attach BEFORE the initial two tabs are built (see
+    /// [`Self::new_with_drives_and_settings`]).
+    ///
+    /// # Errors
+    /// Same as [`Self::new`].
+    pub fn new_with_clock_drives_and_settings(
+        mounts: MountTable,
+        left_path: VPath,
+        right_path: VPath,
+        clock: Arc<dyn Clock>,
+        drives: DriveCache,
+        initial_settings: Option<crate::SettingsStore>,
+    ) -> Result<Self> {
         let mounts = MountedProvider::new(mounts);
         let bus = EventBus::new();
         let mut next_tab_id = 0u64;
+        // Read once, up front — the same soft-fail `.ok()` discipline
+        // `lifecycle::new_tab` uses: a corrupt/unreadable settings file
+        // collapses to "no configured value" here too, not a construction
+        // failure (`Query::Settings` is the surface that reports a broken
+        // settings file, not workspace open).
+        let configured_settings = initial_settings
+            .as_ref()
+            .and_then(|store| store.load().ok());
 
         let mut open_tab = |side: PaneSide, path: VPath| -> Result<Tab> {
             let session = open_session(&mounts, &path, &clock)?;
+            if let Some(settings) = &configured_settings {
+                apply_configured_panel_defaults(&session, settings);
+            }
             let id = TabId::new(next_tab_id);
             next_tab_id += 1;
             bus.spawn_pump(side, id, session.events());
@@ -368,7 +485,7 @@ impl Workspace {
             credentials: Arc::new(helm_platform::credentials::OsKeychain),
             discovery: Arc::new(helm_platform::discovery::MdnsDiscoveryProbe::new()),
             connection_store: None,
-            settings_store: None,
+            settings_store: initial_settings,
             user_keymap_store: None,
             session_writer: None,
             session_dirty: false,
@@ -609,6 +726,71 @@ mod tests {
         assert_eq!(ws.active_side(), PaneSide::Left);
         assert_eq!(ws.column(PaneSide::Left).active().path(), &vp("/a"));
         assert_eq!(ws.column(PaneSide::Right).active().path(), &vp("/b"));
+    }
+
+    /// Phase-7 task 6.3 (the structural fix): a settings store passed into
+    /// [`Workspace::new_with_settings`] — attached BEFORE the initial two
+    /// tabs are built — must apply configured `[panel]` defaults to BOTH
+    /// panes open at startup, not only to tabs opened afterward. This is
+    /// the gap: every production entry point used to construct with
+    /// [`Workspace::new`] (no settings) and attach via
+    /// [`Workspace::set_settings_store`] only after, so a user who
+    /// configured `show_hidden`/`sort_key` and restarted never saw it on
+    /// the two panes that exist at startup.
+    #[test]
+    fn new_with_settings_applies_configured_defaults_to_both_initial_panes() {
+        let vfs = FakeVfs::builder()
+            .dir("/a")
+            .file("/a/visible.txt", 1)
+            .hidden_file("/a/.secret", 1)
+            .build();
+
+        let settings_dir = tempfile::tempdir().expect("settings dir");
+        let store = crate::SettingsStore::at(settings_dir.path().join("settings.toml"));
+        let settings = crate::Settings {
+            panel: crate::PanelSettings {
+                show_hidden: true,
+                sort_key: helm_api::SortKey::Size,
+                sort_direction: helm_api::SortDirection::Desc,
+            },
+            ..Default::default()
+        };
+        store.save(&settings).expect("seed settings");
+
+        let ws = Workspace::new_with_settings(mounts(vfs), vp("/a"), vp("/a"), Some(store))
+            .expect("workspace must open");
+        wait_complete(ws.column(PaneSide::Left).active().session());
+        wait_complete(ws.column(PaneSide::Right).active().session());
+
+        for side in [PaneSide::Left, PaneSide::Right] {
+            assert!(
+                ws.column(side).active().session().show_hidden(),
+                "{side:?} initial pane must honour the configured show_hidden default at startup"
+            );
+            assert_eq!(
+                ws.column(side).active().session().sort(),
+                (crate::listing::SortKey::Size, crate::listing::SortDirection::Desc),
+                "{side:?} initial pane must honour the configured sort default at startup"
+            );
+        }
+    }
+
+    /// The counterpart: no settings passed to [`Workspace::new_with_settings`]
+    /// (or plain [`Workspace::new`]) keeps today's hardcoded defaults —
+    /// absent configuration must not silently change behavior for a
+    /// workspace that predates this setting.
+    #[test]
+    fn new_with_settings_none_keeps_hardcoded_defaults() {
+        let vfs = FakeVfs::builder().dir("/a").build();
+        let ws = Workspace::new_with_settings(mounts(vfs), vp("/a"), vp("/a"), None)
+            .expect("workspace must open");
+        wait_complete(ws.column(PaneSide::Left).active().session());
+
+        assert!(!ws.column(PaneSide::Left).active().session().show_hidden());
+        assert_eq!(
+            ws.column(PaneSide::Left).active().session().sort(),
+            (crate::listing::SortKey::Name, crate::listing::SortDirection::Asc)
+        );
     }
 
     #[test]

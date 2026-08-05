@@ -37,7 +37,7 @@ use helm_api::{
 };
 use helm_core::{
     build_registry, default_keymap, handle_command, handle_query, Category, Keymap, Registry,
-    Workspace,
+    SettingsStore, Workspace,
 };
 use helm_platform::trash::FakeTrash;
 use helm_testkit::FakeVfs;
@@ -140,6 +140,13 @@ struct Panel {
     registry: Registry<Workspace>,
     keymap: Keymap,
     vfs: Arc<FakeVfs>,
+    /// Backing directory for a settings store attached via
+    /// [`Self::set_confirm_permanent_delete`], if any. Held here (not
+    /// dropped at the end of that method) because `SettingsStore::load`
+    /// reads the file lazily, at dispatch time — dropping the `TempDir`
+    /// early would delete it first and silently fall back to
+    /// `Settings::default()`, defeating the very thing the setter sets up.
+    _settings_dir: Option<tempfile::TempDir>,
 }
 
 impl Panel {
@@ -160,9 +167,26 @@ impl Panel {
             registry: build_registry().expect("registry must build"),
             keymap: default_keymap().expect("shipped default keymap must load"),
             vfs,
+            _settings_dir: None,
         };
         panel.wait_listed();
         panel
+    }
+
+    /// Attach a settings store whose `[safety] confirm_permanent_delete` is
+    /// set explicitly to `confirm`, replacing the "no store attached"
+    /// default every other `Panel` test in this file relies on (which reads
+    /// as the setting's own default, `true`).
+    fn set_confirm_permanent_delete(&mut self, confirm: bool) {
+        let dir = tempfile::tempdir().expect("settings tempdir");
+        let path = dir.path().join("settings.toml");
+        std::fs::write(
+            &path,
+            format!("version = 1\n[safety]\nconfirm_permanent_delete = {confirm}\n"),
+        )
+        .expect("write settings fixture");
+        self.ws.set_settings_store(SettingsStore::at(path));
+        self._settings_dir = Some(dir);
     }
 
     fn ask(&mut self, query: Query) -> QueryResult {
@@ -392,6 +416,28 @@ fn dispatch_with_registered_args(panel: &mut Panel, id: &str, name: &str) -> Res
         }
         outcome => outcome,
     }
+}
+
+/// The sharpest trap in task 7.1: the shipped `Shift+Delete` keymap chord
+/// dispatches with `args: null`. If `DeletePermanentArgs` did not
+/// deserialize from `null`, this would fail as `InvalidArguments` before the
+/// handler ever ran — reproducing, for `file.delete_permanent`, the
+/// pre-existing defect this change already found and filed against
+/// `PgUp`/`PgDn` (bound with no args to a command whose `PageArgs` rejects
+/// `null`). `Registry::validate_args` is the same check
+/// `Command::RebindKey` runs before persisting a binding, so this also
+/// proves the id stays rebindable to a bare chord — not just dispatchable
+/// once.
+#[test]
+fn file_delete_permanent_validates_a_bare_null_chord_dispatch() {
+    let registry = build_registry().expect("registry must build");
+    registry
+        .validate_args("file.delete_permanent", &Value::Null)
+        .expect(
+            "file.delete_permanent must accept args: null — the exact JSON a bare \
+             Shift+Delete chord dispatches with — or the shipped binding breaks at \
+             keypress and Registry::validate_args would refuse to let it be rebound",
+        );
 }
 
 // ------------------------------------------------- what a keystroke does ---
@@ -771,8 +817,16 @@ fn delete_permanent_removes_exactly_the_chosen_entries() {
          thing a non-recursive delete refuses"
     );
 
+    // Task 7.2: with no settings store attached, `[safety]
+    // confirm_permanent_delete` reads as its own default (`true`), so an
+    // unconfirmed call is now refused (covered by
+    // `unconfirmed_permanent_delete_is_refused_by_default_and_leaves_the_target_on_disk`
+    // below). This test's subject is untouched — "the recursive delete
+    // removes exactly the chosen entries" — so it supplies explicit
+    // confirmation to reach the SAME queued job path it always exercised,
+    // rather than weakening the assertion or disabling the setting.
     panel
-        .exec("file.delete_permanent", Value::Null)
+        .exec("file.delete_permanent", json!({ "confirmed": true }))
         .expect("file.delete_permanent must dispatch");
     panel.one_completed_job("delete");
 
@@ -791,6 +845,124 @@ fn delete_permanent_removes_exactly_the_chosen_entries() {
         names(&panel.vfs, RIGHT),
         set(&["delta.dat"]),
         "and nothing was deleted from the other pane"
+    );
+}
+
+/// os-trash spec, "Permanent delete requires explicit confirmation while
+/// configured" — "Unconfirmed permanent delete is refused by default"
+/// scenario.
+///
+/// Dispatched with `Value::Null` — exactly the JSON the shipped
+/// `Shift+Delete` keymap chord sends (it carries no fixed args): this proves
+/// the null path reaches the confirmation guard rather than failing earlier
+/// as `InvalidArguments`, which is the trap `DeletePermanentArgs`'s
+/// hand-written `Deserialize` exists to avoid.
+#[test]
+fn unconfirmed_permanent_delete_is_refused_by_default_and_leaves_the_target_on_disk() {
+    let mut panel = Panel::open();
+    // No settings store attached: `[safety] confirm_permanent_delete` reads
+    // as its own default, `true` — the "which it is by default" the spec
+    // names.
+    panel.focus(PaneSide::Left, "beta.txt");
+    let expected_target = format!("{LEFT}/beta.txt");
+
+    let err = panel
+        .exec("file.delete_permanent", Value::Null)
+        .expect_err(
+            "an unconfirmed permanent delete must be refused while \
+             confirm_permanent_delete is on",
+        );
+    assert_eq!(
+        err.kind,
+        ApiErrorKind::ConfirmationRequired,
+        "the refusal must be the typed ConfirmationRequired kind, not a generic one"
+    );
+    assert_eq!(
+        err.target.as_deref(),
+        Some(expected_target.as_str()),
+        "the refusal must name exactly what would have been deleted"
+    );
+    assert!(
+        panel.jobs().is_empty(),
+        "an unconfirmed refusal must queue nothing: {:?}",
+        panel.jobs()
+    );
+    assert_eq!(
+        names(&panel.vfs, LEFT),
+        set(&["alpha.txt", "beta.txt", "gamma.log", NESTED]),
+        "the target must still exist on disk after the refusal"
+    );
+}
+
+/// The same scenario's other half: explicit confirmation proceeds through
+/// the SAME queued job path unconfirmed used to take, even while the
+/// setting is on. `delete_permanent_removes_exactly_the_chosen_entries`
+/// above already exercises this path in detail (recursive directory
+/// removal); this test's job is only to prove the confirmed/unconfirmed
+/// FORK itself — same target, same setting, differing only in `confirmed`.
+#[test]
+fn confirmed_permanent_delete_proceeds_while_the_setting_is_on() {
+    let mut panel = Panel::open();
+    panel.focus(PaneSide::Left, "beta.txt");
+
+    panel
+        .exec("file.delete_permanent", json!({ "confirmed": true }))
+        .expect("an explicitly confirmed permanent delete must proceed");
+    panel.one_completed_job("delete");
+
+    assert_eq!(
+        names(&panel.vfs, LEFT),
+        set(&["alpha.txt", "gamma.log", NESTED]),
+        "beta.txt must be gone"
+    );
+}
+
+/// os-trash spec, "Disabling the setting restores unprompted deletion"
+/// scenario.
+#[test]
+fn confirm_permanent_delete_setting_off_lets_unconfirmed_delete_proceed() {
+    let mut panel = Panel::open();
+    panel.set_confirm_permanent_delete(false);
+    panel.focus(PaneSide::Left, "beta.txt");
+
+    panel
+        .exec("file.delete_permanent", Value::Null)
+        .expect(
+            "with the setting off, an unconfirmed permanent delete must proceed \
+             exactly as it did before this change",
+        );
+    panel.one_completed_job("delete");
+
+    assert_eq!(
+        names(&panel.vfs, LEFT),
+        set(&["alpha.txt", "gamma.log", NESTED]),
+        "beta.txt must be gone"
+    );
+}
+
+/// os-trash spec, "Trash is unaffected" scenario: `file.trash` proceeds
+/// without confirmation even while `confirm_permanent_delete` is on — it is
+/// the recoverable path, and the setting only gates the permanent one.
+#[test]
+fn file_trash_is_unaffected_by_the_confirm_permanent_delete_setting() {
+    let mut panel = Panel::open();
+    // No settings store attached: confirm_permanent_delete reads as `true`
+    // — the same "on" state that refuses an unconfirmed
+    // `file.delete_permanent` in the tests above.
+    panel.focus(PaneSide::Left, "beta.txt");
+
+    panel
+        .exec("file.trash", Value::Null)
+        .expect(
+            "file.trash must proceed without confirmation regardless of \
+             confirm_permanent_delete — it is the recoverable path",
+        );
+    panel.one_completed_job("trash");
+
+    assert_eq!(
+        names(&panel.vfs, LEFT),
+        set(&["alpha.txt", "gamma.log", NESTED]),
+        "beta.txt must be gone (moved to trash / deleted via the FakeVfs fallback)"
     );
 }
 
@@ -1063,7 +1235,22 @@ fn no_file_operation_command_lacks_an_implementation() {
             format!("made-by-{}", id.replace('.', "-"))
         };
 
-        if let Err(err) = dispatch_with_registered_args(&mut panel, id, &name) {
+        // Task 7.1/7.2: `file.delete_permanent`'s null-probe still
+        // deserializes (see `DeletePermanentArgs`) but is now legitimately
+        // refused with `ConfirmationRequired` (not `InvalidArguments`) while
+        // the setting is on its default — `dispatch_with_registered_args`
+        // would read that as a genuine dispatch failure, since only
+        // `InvalidArguments` triggers its NameArgs fallback. Supplying
+        // explicit confirmation directly is the deliberate, minimal
+        // accommodation for the one command in this set whose contract
+        // changed; every other id still goes through the shared probe
+        // unchanged.
+        let outcome = if id == "file.delete_permanent" {
+            panel.exec(id, json!({ "confirmed": true }))
+        } else {
+            dispatch_with_registered_args(&mut panel, id, &name)
+        };
+        if let Err(err) = outcome {
             panic!(
                 "`{id}` is registered as a file operation but did not dispatch: \
                  {:?} — {}. A registered id that dispatches to nothing is worse \

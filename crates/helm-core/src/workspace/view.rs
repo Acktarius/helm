@@ -25,10 +25,24 @@ impl Workspace {
     ///
     /// `path` omitted → active pane cursor file ([`Self::cursor_path`]).
     /// Directories are refused by [`ViewerSession::open`].
-    pub fn open_view(&mut self, path: Option<VPath>, mode: ViewerMode) -> Result<()> {
+    ///
+    /// `mode` is what the command supplied, if anything — internal-viewer
+    /// spec: "When `view.open` is dispatched without an explicit mode, the
+    /// viewer SHALL open in the configured default mode. An explicit mode on
+    /// the command SHALL always win over the configuration." `None` reads
+    /// `[viewer] default_mode` from the workspace's ATTACHED settings store
+    /// ([`Self::configured_default_viewer_mode`]); `Some(_)` — even
+    /// `Some(ViewerMode::Auto)` — always wins outright and never consults
+    /// the store, so an explicit `auto` overrides a configured `hex`/`text`
+    /// default exactly as any other explicit mode would.
+    pub fn open_view(&mut self, path: Option<VPath>, mode: Option<ViewerMode>) -> Result<()> {
         let path = match path {
             Some(p) => p,
             None => self.cursor_path()?,
+        };
+        let mode = match mode {
+            Some(mode) => mode,
+            None => self.configured_default_viewer_mode(),
         };
         let session = ViewerSession::open(
             self.vfs_provider(),
@@ -41,6 +55,24 @@ impl Workspace {
         self.viewer_session = Some(session);
         self.viewer_offset = 0;
         Ok(())
+    }
+
+    /// `[viewer] default_mode` from the workspace's ATTACHED settings store,
+    /// mapped onto [`ViewerMode`] — never a global default path (see this
+    /// module's sibling reads, e.g. `edit.rs`'s `file.edit`, for why). No
+    /// store attached, or an unreadable/corrupt file, soft-fails to
+    /// [`ViewerMode::Auto`] (today's behavior, unchanged) — `view.open` is
+    /// not the surface that exists to report a broken settings file;
+    /// `Query::Settings` is.
+    fn configured_default_viewer_mode(&self) -> ViewerMode {
+        self.settings_store()
+            .and_then(|store| store.load().ok())
+            .map(|settings| match settings.viewer.default_mode {
+                crate::ViewerDefaultMode::Auto => ViewerMode::Auto,
+                crate::ViewerDefaultMode::Text => ViewerMode::Text,
+                crate::ViewerDefaultMode::Hex => ViewerMode::Hex,
+            })
+            .unwrap_or(ViewerMode::Auto)
     }
 
     /// `view.close`: drop the active session. Error when none.
@@ -335,6 +367,105 @@ mod tests {
                 "{id}: got {err:?}"
             );
         }
+    }
+
+    /// internal-viewer spec: no `mode` on `view.open` opens in the
+    /// configured `[viewer] default_mode` — a text file forced to Hex is a
+    /// discriminating fixture (Auto detection would have picked Text for
+    /// this content, so landing on Hex proves the configured value actually
+    /// won, not just that resolution ran).
+    #[test]
+    fn open_without_mode_applies_the_configured_default_mode() {
+        let vfs = FakeVfs::builder()
+            .dir("/")
+            .file_with_content("/notes.txt", "hello\nworld\n")
+            .build();
+        let mut ws = workspace(vfs, "/", "/");
+
+        let settings_dir = tempfile::tempdir().expect("settings dir");
+        let settings_store =
+            crate::SettingsStore::at(settings_dir.path().join("settings.toml"));
+        let settings = crate::Settings {
+            viewer: crate::ViewerSettings {
+                default_mode: crate::ViewerDefaultMode::Hex,
+            },
+            ..Default::default()
+        };
+        settings_store.save(&settings).expect("seed settings");
+        ws.set_settings_store(settings_store);
+
+        let registry = build_registry().expect("registry");
+        registry
+            .dispatch(&mut ws, "view.open", json!({ "path": "/notes.txt" }))
+            .expect("view.open with no mode");
+
+        assert_eq!(
+            ws.viewer_session().expect("session").mode(),
+            ResolvedMode::Hex,
+            "absent mode must apply the configured default, not auto-detect"
+        );
+    }
+
+    /// An explicit mode on the command always wins over the configured
+    /// default — fixture picks a configured default (Hex) that differs from
+    /// the explicit mode (Text) so a passing assertion proves the explicit
+    /// choice actually won.
+    #[test]
+    fn open_with_explicit_mode_wins_over_the_configured_default() {
+        let vfs = FakeVfs::builder()
+            .dir("/")
+            .file_with_content("/notes.txt", "hello\nworld\n")
+            .build();
+        let mut ws = workspace(vfs, "/", "/");
+
+        let settings_dir = tempfile::tempdir().expect("settings dir");
+        let settings_store =
+            crate::SettingsStore::at(settings_dir.path().join("settings.toml"));
+        let settings = crate::Settings {
+            viewer: crate::ViewerSettings {
+                default_mode: crate::ViewerDefaultMode::Hex,
+            },
+            ..Default::default()
+        };
+        settings_store.save(&settings).expect("seed settings");
+        ws.set_settings_store(settings_store);
+
+        let registry = build_registry().expect("registry");
+        registry
+            .dispatch(
+                &mut ws,
+                "view.open",
+                json!({ "path": "/notes.txt", "mode": "text" }),
+            )
+            .expect("view.open with explicit mode");
+
+        assert_eq!(
+            ws.viewer_session().expect("session").mode(),
+            ResolvedMode::Text,
+            "an explicit mode must win over the configured default"
+        );
+    }
+
+    /// No settings store attached keeps today's automatic detection —
+    /// absent configuration is not the same as a configured Auto.
+    #[test]
+    fn open_without_mode_and_no_settings_store_keeps_automatic_detection() {
+        let vfs = FakeVfs::builder()
+            .dir("/")
+            .file_with_content("/notes.txt", "hello\nworld\n")
+            .build();
+        let mut ws = workspace(vfs, "/", "/");
+        let registry = build_registry().expect("registry");
+
+        registry
+            .dispatch(&mut ws, "view.open", json!({ "path": "/notes.txt" }))
+            .expect("view.open with no mode, no store");
+
+        assert_eq!(
+            ws.viewer_session().expect("session").mode(),
+            ResolvedMode::Text,
+            "no settings store attached must keep automatic detection"
+        );
     }
 
     #[test]

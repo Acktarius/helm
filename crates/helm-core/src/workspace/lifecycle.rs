@@ -20,21 +20,16 @@ impl Workspace {
     pub fn new_tab(&mut self, side: PaneSide) -> Result<()> {
         let path = self.column(side).active().path().clone();
         let session = open_session(&self.mounts, &path, &self.clock)?;
-        // workspace-session spec, Task 5.4: a tab being CREATED (this is
-        // `tab.new`'s entry point) adopts the configured `[panel]
-        // show_hidden` default — unlike a tab being RESTORED
-        // (`Workspace::open_from_session`'s `open_restored_tab` closure in
-        // `session_persist.rs`, which never touches this and so always
-        // starts a fresh session at the table's own default, `false`), so
-        // restoring a session never silently rewrites the view the user
-        // left. `None` (no settings store attached) is a silent no-op —
-        // the session already starts at that same `false` default, so
-        // there is nothing to apply.
-        //
-        // Sort's half of this same requirement (task 6.3, "New tabs adopt
-        // the configured default sort") is deliberately NOT implemented
-        // here — this is its seam: a second `if let Some(settings) = ...`
-        // read on the same `settings` value, calling `session.set_sort`.
+        // workspace-session spec, Task 5.4 (show_hidden) + Task 6.3 (sort
+        // key/direction): a tab being CREATED (this is `tab.new`'s entry
+        // point) adopts the configured `[panel]` defaults — unlike a tab
+        // being RESTORED (`Workspace::open_from_session`'s
+        // `open_restored_tab` closure in `session_persist.rs`, which never
+        // touches this and so always starts a fresh session at the table's
+        // own defaults), so restoring a session never silently rewrites the
+        // view the user left. No settings store attached is a silent no-op
+        // — the session already starts at those same defaults, so there is
+        // nothing to apply.
         //
         // `.ok()` deliberately collapses a corrupt/unreadable settings file
         // into "use the default", with no error recorded here. That is not a
@@ -46,17 +41,9 @@ impl Workspace {
         // because a preference could not be read would make a corrupt
         // preferences file stop the user working, which is precisely what
         // the soft-fail pattern exists to avoid.
-        let configured_show_hidden = self
-            .settings_store()
-            .and_then(|store| store.load().ok())
-            .is_some_and(|settings| settings.panel.show_hidden);
-        // A freshly opened session already defaults to `false` (matches
-        // `Settings::default()`), so only the `true` case needs an actual
-        // call — this also keeps a tab opened with no settings store (or
-        // one that still has the default) from paying an unnecessary
-        // generation bump / view rebuild for a no-op toggle.
-        if configured_show_hidden {
-            session.set_show_hidden(true);
+        let configured_settings = self.settings_store().and_then(|store| store.load().ok());
+        if let Some(settings) = &configured_settings {
+            super::apply_configured_panel_defaults(&session, settings);
         }
         let id = self.alloc_tab_id();
         self.bus.spawn_pump(side, id, session.events());
@@ -125,6 +112,7 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::listing::{SortDirection, SortKey};
     use helm_testkit::FakeVfs;
     use helm_vfs::{MountTable, VPath};
     use std::sync::Arc;
@@ -265,6 +253,86 @@ mod tests {
                 .session()
                 .show_hidden(),
             "the pre-existing tab must not be retroactively rewritten"
+        );
+    }
+
+    /// workspace-session spec, Task 6.3: a NEW tab honours the configured
+    /// `[panel] sort_key`/`sort_direction` default — mirrors the
+    /// `show_hidden` guard above. Fixture: three files whose Name/Asc order
+    /// (`a-small.txt`, `b-large.txt`, `c-mid.txt`) differs from their
+    /// Size/Desc order (`b-large.txt`, `c-mid.txt`, `a-small.txt`), so
+    /// asserting the actual listing order — not just the `sort()` accessor
+    /// — proves the configured key/direction actually won, and the
+    /// pre-existing tab (built before the store was attached) must stay at
+    /// the table's own Name/Asc default, proving this applies at creation
+    /// time, not retroactively.
+    #[test]
+    fn new_tab_honours_the_configured_sort_default_and_direction() {
+        let vfs = FakeVfs::builder()
+            .dir("/a")
+            .file("/a/a-small.txt", 1)
+            .file("/a/b-large.txt", 300)
+            .file("/a/c-mid.txt", 50)
+            .build();
+        let mut ws = workspace(vfs, "/a", "/a");
+        wait_complete(ws.column(PaneSide::Left).active().session());
+        let pre_existing_names = |ws: &Workspace| -> Vec<String> {
+            ws.column(PaneSide::Left)
+                .tab(0)
+                .expect("tab 0")
+                .session()
+                .query_window(0, 10)
+                .rows
+                .into_iter()
+                .map(|row| row.name)
+                .collect()
+        };
+        assert_eq!(
+            pre_existing_names(&ws),
+            vec!["a-small.txt", "b-large.txt", "c-mid.txt"],
+            "the pre-existing tab must default to Name/Asc"
+        );
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = crate::SettingsStore::at(dir.path().join("settings.toml"));
+        let settings = crate::Settings {
+            panel: crate::PanelSettings {
+                sort_key: helm_api::SortKey::Size,
+                sort_direction: helm_api::SortDirection::Desc,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        store.save(&settings).expect("seed settings");
+        ws.set_settings_store(store);
+
+        ws.new_tab(PaneSide::Left).expect("new tab must succeed");
+        wait_complete(ws.column(PaneSide::Left).active().session());
+
+        assert_eq!(
+            ws.column(PaneSide::Left).active().session().sort(),
+            (SortKey::Size, SortDirection::Desc),
+            "a newly created tab must adopt the configured sort default"
+        );
+        let new_tab_names: Vec<String> = ws
+            .column(PaneSide::Left)
+            .active()
+            .session()
+            .query_window(0, 10)
+            .rows
+            .into_iter()
+            .map(|row| row.name)
+            .collect();
+        assert_eq!(
+            new_tab_names,
+            vec!["b-large.txt", "c-mid.txt", "a-small.txt"],
+            "the new tab's listing must actually reflect Size/Desc order"
+        );
+
+        assert_eq!(
+            pre_existing_names(&ws),
+            vec!["a-small.txt", "b-large.txt", "c-mid.txt"],
+            "the pre-existing tab must not be retroactively re-sorted"
         );
     }
 

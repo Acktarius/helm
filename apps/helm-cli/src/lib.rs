@@ -29,6 +29,20 @@
 //! `run_*` functions' doc comments for exactly what they call instead and
 //! why.
 //!
+//! `keymap list|set|unset|reset|preset` (tasks 8.1-8.3) close the deferral
+//! registered against task 3.3: `Command::RebindKey`/`UnbindKey`/
+//! `ResetKeymap` existed and were unit-tested, but no production caller ever
+//! attached a `UserKeymapStore` via `Workspace::set_user_keymap_store`, so
+//! dispatching them against a real workspace always answered the typed
+//! `KeymapIo` "no store configured" refusal — reachable only from tests,
+//! never from a terminal. [`open_keymap_workspace`] is what attaches it now.
+//! `keymap list` shares its renderer with `commands list` (see
+//! [`render_commands_query`]) rather than duplicating the table format; the
+//! two differ only in whether the keymap is composed from the platform
+//! defaults or from caller-injected `--settings-store`/`--keymap-store`
+//! paths, which the override lifecycle needs to prove a listing tracks a
+//! rebind rather than reading the developer's own live config.
+//!
 //! `copy`/`move`/`trash` and the `queue` subcommands (Tasks 10.5-10.8, Phase
 //! 3C trash) are this phase's only driver for the operation queue: the
 //! desktop shell refuses every file operation until the queue UI lands in
@@ -619,9 +633,14 @@ pub enum Commands {
     View {
         /// OS path of the file to view.
         path: PathBuf,
-        /// Display mode (`auto` sniffs image / hex / text).
-        #[arg(long, value_enum, default_value_t = CliViewMode::Auto)]
-        mode: CliViewMode,
+        /// Display mode (`auto` sniffs image / hex / text). Omitted → the
+        /// configured `[viewer] default_mode` when a settings store is
+        /// attached, falling back to auto-detection otherwise. An explicit
+        /// `--mode auto` always wins over the configuration, same as any
+        /// other explicit mode — so it is a distinct choice from omitting
+        /// the flag, not a synonym for clap's prior default.
+        #[arg(long, value_enum)]
+        mode: Option<CliViewMode>,
         /// Window offset (text line index or hex row index).
         #[arg(long, default_value_t = 0)]
         offset: u64,
@@ -879,7 +898,8 @@ pub enum Commands {
         #[command(flatten)]
         queue: QueueArgs,
     },
-    /// Delete a file, a symlink, or a directory.
+    /// Delete a file, a symlink, or a directory. Permanent — see `trash` for
+    /// the recoverable alternative.
     Delete {
         /// Path to delete.
         path: PathBuf,
@@ -887,6 +907,12 @@ pub enum Commands {
         /// populated directory is refused rather than emptied.
         #[arg(long)]
         recursive: bool,
+        /// Confirm the permanent delete. Without this, the command is
+        /// refused and nothing is deleted (task 7.3, os-trash spec) — the
+        /// same safety default `Shift+Delete` asks for interactively, made
+        /// explicit for a script.
+        #[arg(long)]
+        yes: bool,
         #[command(flatten)]
         queue: QueueArgs,
     },
@@ -998,7 +1024,16 @@ pub enum QueueAction {
     },
 }
 
-/// `helm-cli keymap` subcommands.
+/// `helm-cli keymap` subcommands (tasks 8.1-8.4).
+///
+/// `Set`/`Unset`/`Reset` are the production caller that closes the deferral
+/// registered against task 3.3: `Command::RebindKey`/`UnbindKey`/
+/// `ResetKeymap` were implemented and unit-tested, but until these variants
+/// existed nothing in `helm-cli` (or any other shipping binary) ever called
+/// `Workspace::set_user_keymap_store`, so dispatching them against a real
+/// workspace always answered the typed `KeymapIo("no user keymap store
+/// configured")` refusal — reachable from a test harness, never from a
+/// terminal. See `run_keymap_set`/`open_keymap_workspace` in `lib.rs`.
 #[derive(Debug, Subcommand)]
 pub enum KeymapAction {
     /// Resolve one chord against the full composed keymap — shipped default,
@@ -1021,6 +1056,103 @@ pub enum KeymapAction {
         /// `data_dir()/keymap.toml` (missing file → no overrides).
         #[arg(long, value_name = "PATH")]
         keymap_store: Option<PathBuf>,
+    },
+    /// List every registered command's id and its LIVE chords — generated
+    /// from the keymap actually in effect (shipped default, then the
+    /// selected preset, then this store's overrides), so the listing cannot
+    /// drift from the bindings it documents (Phase 7's "keymap reference
+    /// generated from the command registry" bullet, and the
+    /// keymap-customization spec's "The CLI lists commands with their live
+    /// bindings" scenario).
+    ///
+    /// Renders identically to `helm-cli commands list` (same
+    /// `Query::Commands` payload, same one renderer — see
+    /// `render_commands_query`'s doc comment) — the two subcommands differ
+    /// ONLY in which stores compose the keymap: `commands list` always reads
+    /// the platform defaults, while this one can be pointed at an injected
+    /// `--settings-store`/`--keymap-store` pair, which is what lets a script
+    /// (or this crate's own integration tests) prove a listing tracks a
+    /// rebind rather than reading it off the developer's own live config.
+    List {
+        /// Fuzzy subsequence query over command ids/titles, same as
+        /// `commands list --query`. Omitted (or empty) lists the whole
+        /// registry.
+        #[arg(long)]
+        query: Option<String>,
+        /// Settings TOML path — where `[keymap] preset` is read from.
+        /// Omitted → platform `data_dir()/settings.toml`.
+        #[arg(long, value_name = "PATH")]
+        settings_store: Option<PathBuf>,
+        /// User keymap override TOML path. Omitted → platform
+        /// `data_dir()/keymap.toml` (missing file → no overrides).
+        #[arg(long, value_name = "PATH")]
+        keymap_store: Option<PathBuf>,
+    },
+    /// Rebind `chord` to dispatch `command` — `Command::RebindKey`,
+    /// persisted to the user keymap overrides store. Refused (a typed core
+    /// error, surfaced as actionable text) when: the chord will not parse;
+    /// `command` is not a registered id; `command` requires arguments a bare
+    /// chord cannot supply; or `chord` is shadowed by an already-bound
+    /// shorter prefix and so could never fire.
+    Set {
+        /// A chord string in [`Chord`]'s grammar, e.g. `"Ctrl+PgUp"`.
+        chord: String,
+        /// A registered command id, e.g. `"nav.parent"`.
+        command: String,
+        /// Settings TOML path — the preset layer `RebindKey` composes
+        /// against to compute which command(s) this rebind displaces.
+        /// Omitted → platform `data_dir()/settings.toml`.
+        #[arg(long, value_name = "PATH")]
+        settings_store: Option<PathBuf>,
+        /// User keymap override TOML path this rebind is written to.
+        /// Omitted → platform `data_dir()/keymap.toml`.
+        #[arg(long, value_name = "PATH")]
+        keymap_store: Option<PathBuf>,
+    },
+    /// Unbind `chord` — `Command::UnbindKey`. Masks the chord in the user
+    /// overrides store so it resolves to no command regardless of the
+    /// shipped default or preset beneath it (unlike `reset`, which restores
+    /// that lower layer).
+    Unset {
+        /// A chord string in [`Chord`]'s grammar, e.g. `"Ctrl+PgUp"`.
+        chord: String,
+        /// User keymap override TOML path this unbind is written to.
+        /// Omitted → platform `data_dir()/keymap.toml`.
+        #[arg(long, value_name = "PATH")]
+        keymap_store: Option<PathBuf>,
+    },
+    /// Reset one chord's override, or every override when `--chord` is
+    /// omitted — `Command::ResetKeymap`. A chord goes back to resolving
+    /// through whatever lower layer (shipped default, preset) would
+    /// otherwise supply it; this is the recovery path for a `keymap.toml`
+    /// broken badly enough that it must be repaired without hand-editing it.
+    Reset {
+        /// The single chord to reset. Omitted resets EVERY override in the
+        /// store.
+        #[arg(long, value_name = "CHORD")]
+        chord: Option<String>,
+        /// User keymap override TOML path to reset. Omitted → platform
+        /// `data_dir()/keymap.toml`.
+        #[arg(long, value_name = "PATH")]
+        keymap_store: Option<PathBuf>,
+    },
+    /// Select a keymap preset by name (`helm-default` | `vanilla-tc`).
+    ///
+    /// A thin alias for `helm-cli settings set keymap.preset <PRESET>` — it
+    /// dispatches through that exact function (`run_settings_set`), the same
+    /// `Command::UpdateSettings` core call and the same typed refusal for an
+    /// unrecognized name. "Select a preset" is one of the
+    /// keymap-customization spec's own headless-reachable capabilities, so
+    /// it gets a `keymap`-namespaced entry point; the mutation itself is
+    /// settings state, not a `UserKeymapStore` write, so it reuses the
+    /// settings machinery rather than duplicating it.
+    Preset {
+        /// `helm-default` or `vanilla-tc`.
+        preset: String,
+        /// Settings TOML path this preset is written to. Omitted → platform
+        /// `data_dir()/settings.toml`.
+        #[arg(long, value_name = "PATH")]
+        settings_store: Option<PathBuf>,
     },
 }
 
@@ -1259,18 +1391,60 @@ pub fn run_main() -> Result<(), CliError> {
         Commands::Connections { action } => run_connections(action),
         Commands::Settings { store, action } => run_settings(store, action),
         Commands::SftpFixture => run_sftp_fixture(),
-        Commands::Keymap {
-            action:
-                KeymapAction::Resolve {
-                    chord,
-                    settings_store,
-                    keymap_store,
-                },
-        } => {
-            let out = run_keymap_resolve(&chord, settings_store, keymap_store)?;
-            print!("{out}");
-            Ok(())
-        }
+        Commands::Keymap { action } => match action {
+            KeymapAction::Resolve {
+                chord,
+                settings_store,
+                keymap_store,
+            } => {
+                let out = run_keymap_resolve(&chord, settings_store, keymap_store)?;
+                print!("{out}");
+                Ok(())
+            }
+            KeymapAction::List {
+                query,
+                settings_store,
+                keymap_store,
+            } => {
+                let out = run_keymap_list(query.as_deref(), settings_store, keymap_store)?;
+                print!("{out}");
+                Ok(())
+            }
+            KeymapAction::Set {
+                chord,
+                command,
+                settings_store,
+                keymap_store,
+            } => {
+                let out = run_keymap_set(&chord, &command, settings_store, keymap_store)?;
+                print!("{out}");
+                Ok(())
+            }
+            KeymapAction::Unset {
+                chord,
+                keymap_store,
+            } => {
+                let out = run_keymap_unset(&chord, keymap_store)?;
+                print!("{out}");
+                Ok(())
+            }
+            KeymapAction::Reset {
+                chord,
+                keymap_store,
+            } => {
+                let out = run_keymap_reset(chord.as_deref(), keymap_store)?;
+                print!("{out}");
+                Ok(())
+            }
+            KeymapAction::Preset {
+                preset,
+                settings_store,
+            } => {
+                let out = run_keymap_preset(&preset, settings_store)?;
+                print!("{out}");
+                Ok(())
+            }
+        },
         Commands::CommandsCmd {
             action: CommandsAction::List { query },
         } => {
@@ -1325,9 +1499,10 @@ pub fn run_main() -> Result<(), CliError> {
         Commands::Delete {
             path,
             recursive,
+            yes,
             queue,
         } => {
-            let out = run_delete_queued(&path, recursive, queue.options())?;
+            let out = run_delete_queued(&path, recursive, yes, queue.options())?;
             print!("{out}");
             Ok(())
         }
@@ -1567,9 +1742,12 @@ pub fn run_new_file(path: &Path) -> Result<(), CliError> {
 }
 
 /// Delete a path, in the requested mode, on a queue that lives only for this
-/// command. See [`run_mkdir`] for why the one-argument shape survives.
-pub fn run_delete(path: &Path, recursive: bool) -> Result<(), CliError> {
-    run_delete_queued(path, recursive, QueueOptions::default()).map(drop)
+/// command. See [`run_mkdir`] for why the one-argument shape survives —
+/// `yes` (task 7.3) is a second addition on top of that, for the same
+/// reason `recursive` already is one: this delete is permanent, so its
+/// confirmation gate belongs at this call site, not folded into `queue`.
+pub fn run_delete(path: &Path, recursive: bool, yes: bool) -> Result<(), CliError> {
+    run_delete_queued(path, recursive, yes, QueueOptions::default()).map(drop)
 }
 
 /// Move `from` to `to`, on a queue that lives only for this command. See
@@ -1735,7 +1913,20 @@ fn open_workspace_pair_with_drives(
 ) -> Result<(Workspace, DispatchContext), CliError> {
     let vpath = canonicalize_to_vpath(os_path)?;
     let mounts = MountTable::platform_local();
-    let ws = Workspace::new_with_drives(mounts, vpath.clone(), vpath, drives)?;
+    // Attach BEFORE the initial two tabs are built, not after (phase-7 task
+    // 6.3): `settings` was already resolved by the caller for keymap
+    // composition below, and threading the SAME store into construction is
+    // what lets the two panes open at startup honour a configured
+    // `show_hidden`/`sort_key` default — attaching post-construction (what
+    // this used to do) meant only tabs opened afterward (`tab.new`) ever
+    // saw it.
+    let ws = Workspace::new_with_drives_and_settings(
+        mounts,
+        vpath.clone(),
+        vpath,
+        drives,
+        settings.cloned(),
+    )?;
     let ctx = DispatchContext::with_stores(settings, None)?;
     Ok((ws, ctx))
 }
@@ -1817,7 +2008,13 @@ fn open_workspace_pair_with_hang_list(
         let mut mounts = MountTable::new();
         mounts.mount(VPath::from_segments(Vec::new()), Arc::new(vfs));
         let root = VPath::parse("/").map_err(|e| CliError::Msg(e.to_string()))?;
-        let ws = Workspace::new_with_drives(mounts, root.clone(), root, drives)?;
+        let ws = Workspace::new_with_drives_and_settings(
+            mounts,
+            root.clone(),
+            root,
+            drives,
+            settings.cloned(),
+        )?;
         let ctx = DispatchContext::with_stores(settings, None)?;
         Ok((ws, ctx))
     }
@@ -2139,12 +2336,35 @@ pub fn run_find(
     Ok(format_window(&window))
 }
 
+/// Map a parsed `--mode` onto the `view.open` wire value.
+///
+/// `None` (flag omitted) maps to `None` so the `mode` key is left off the
+/// wire args entirely, letting a configured `[viewer] default_mode` apply.
+/// `Some(_)` — including `Some(CliViewMode::Auto)` — always maps to an
+/// explicit wire string, so an explicitly requested `auto` is sent on the
+/// wire rather than collapsed into "say nothing": per the internal-viewer
+/// spec, an explicit mode SHALL always win over the configuration, and
+/// `auto` is as valid an explicit choice as `text`/`hex`/`image`.
+fn cli_view_mode_wire(mode: Option<CliViewMode>) -> Option<&'static str> {
+    match mode? {
+        CliViewMode::Auto => Some("auto"),
+        CliViewMode::Text => Some("text"),
+        CliViewMode::Hex => Some("hex"),
+        CliViewMode::Image => Some("image"),
+    }
+}
+
 /// Open `path` in the internal viewer and format a bounded window.
 ///
 /// Opens a [`Workspace`] on the file's parent directory (listings need a
 /// directory root), dispatches `view.open` with the file's absolute VPath,
 /// then queries text / hex / image meta according to the resolved mode.
-pub fn run_view(path: &Path, mode: CliViewMode, offset: u64, len: u32) -> Result<String, CliError> {
+pub fn run_view(
+    path: &Path,
+    mode: Option<CliViewMode>,
+    offset: u64,
+    len: u32,
+) -> Result<String, CliError> {
     let file_vpath = canonicalize_to_vpath(path)?;
     let parent = path
         .parent()
@@ -2152,11 +2372,8 @@ pub fn run_view(path: &Path, mode: CliViewMode, offset: u64, len: u32) -> Result
         .unwrap_or_else(|| Path::new("."));
     let (mut ws, ctx, _tab_id) = open_workspace_at(parent)?;
     let mut args = serde_json::json!({ "path": file_vpath.display() });
-    match mode {
-        CliViewMode::Auto => {}
-        CliViewMode::Text => args["mode"] = serde_json::Value::String("text".into()),
-        CliViewMode::Hex => args["mode"] = serde_json::Value::String("hex".into()),
-        CliViewMode::Image => args["mode"] = serde_json::Value::String("image".into()),
+    if let Some(wire) = cli_view_mode_wire(mode) {
+        args["mode"] = serde_json::Value::String(wire.into());
     }
     handle_command(
         &mut ws,
@@ -4000,7 +4217,18 @@ pub fn run_keymap_resolve(
 /// prints, from the exact same wire payload.
 pub fn run_commands_list(query: Option<&str>) -> Result<String, CliError> {
     let ctx = DispatchContext::new()?;
+    render_commands_query(&ctx, query)
+}
 
+/// The one renderer both `commands list` and `keymap list` (Task 8.1) print
+/// through: `Query::Commands`'s wire payload, formatted as `id chord chord…`
+/// or `id (unbound)`.
+///
+/// Factored out rather than duplicated so the two subcommands cannot drift
+/// into two slightly-different table formats — see [`run_keymap_list`]'s
+/// doc comment for why there are two entry points onto this ONE renderer at
+/// all, rather than just one.
+fn render_commands_query(ctx: &DispatchContext, query: Option<&str>) -> Result<String, CliError> {
     let result = handle_query(
         None,
         &ctx.registry,
@@ -4026,6 +4254,147 @@ pub fn run_commands_list(query: Option<&str>) -> Result<String, CliError> {
         }
     }
     Ok(out)
+}
+
+/// List every registered command with its LIVE chords (Task 8.1), composed
+/// from the CALLER's stores rather than the platform defaults —
+/// [`run_commands_list`] cannot do this (it always builds a
+/// store-less/platform-default [`DispatchContext`]), and the
+/// keymap-customization spec's "generated from the keymap actually in
+/// effect" requirement means a listing that cannot be pointed at the exact
+/// `keymap.toml` a rebind just wrote would not actually prove anything about
+/// that rebind. See [`render_commands_query`] for the shared renderer.
+pub fn run_keymap_list(
+    query: Option<&str>,
+    settings_store: Option<PathBuf>,
+    keymap_store: Option<PathBuf>,
+) -> Result<String, CliError> {
+    let settings = settings_store_from_flag(settings_store)?;
+    let user = user_keymap_store_from_flag(keymap_store)?;
+    let ctx = DispatchContext::with_stores(Some(&settings), Some(&user))?;
+    render_commands_query(&ctx, query)
+}
+
+/// A short-lived workspace with BOTH the settings store and the user keymap
+/// overrides store attached — what `Command::RebindKey`/`UnbindKey`/
+/// `ResetKeymap` need from `workspace.settings_store()`/
+/// `workspace.user_keymap_store()` (see `helm_core::dispatch`'s doc comments
+/// on those arms). This is the production caller that closes the deferral
+/// registered against task 3.3: before this function's first caller
+/// (`run_keymap_set`) existed, nothing attached a `UserKeymapStore` to any
+/// workspace `helm-cli` opened, so every one of these three commands
+/// answered `KeymapIo("no user keymap store configured")` no matter what a
+/// real user asked for.
+///
+/// Reuses [`open_workspace_pair_with_drives`] (the same short-lived-
+/// workspace-on-a-temp-root shape [`open_settings_workspace`] uses) rather
+/// than constructing a `Workspace` by hand; its own `DispatchContext` is
+/// discarded because it composes the keymap from `settings` ALONE (see its
+/// call to `DispatchContext::with_stores(settings, None)`) — this function's
+/// own `ctx` layers `user`'s overrides on top too, the same composition
+/// [`run_keymap_resolve`] uses.
+fn open_keymap_workspace(
+    settings_store: Option<PathBuf>,
+    keymap_store: Option<PathBuf>,
+) -> Result<(Workspace, DispatchContext, tempfile::TempDir), CliError> {
+    let root =
+        tempfile::tempdir().map_err(|e| CliError::Msg(format!("temp root for keymap: {e}")))?;
+    let marker = root.path().join(".helm-cli-root");
+    std::fs::write(&marker, b"")?;
+    let settings = settings_store_from_flag(settings_store)?;
+    let user = user_keymap_store_from_flag(keymap_store)?;
+    let ctx = DispatchContext::with_stores(Some(&settings), Some(&user))?;
+    let (mut ws, _settings_only_ctx) =
+        open_workspace_pair_with_drives(root.path(), DriveCache::native(), Some(&settings))?;
+    ws.set_settings_store(settings);
+    ws.set_user_keymap_store(user);
+    Ok((ws, ctx, root))
+}
+
+/// Rebind `chord` to `command` (Task 8.2) — `Command::RebindKey`, dispatched
+/// against a workspace with both stores attached via
+/// [`open_keymap_workspace`]. Prints the chord, the command, and any
+/// commands the rebind displaced (mirrors [`QueryResult::KeymapRebound`]
+/// exactly; see that type's doc comment for what "displaced" covers — exact
+/// replacement AND longer sequences the new binding now shadows).
+pub fn run_keymap_set(
+    chord: &str,
+    command: &str,
+    settings_store: Option<PathBuf>,
+    keymap_store: Option<PathBuf>,
+) -> Result<String, CliError> {
+    let (mut ws, ctx, _root) = open_keymap_workspace(settings_store, keymap_store)?;
+    let result = handle_command(
+        &mut ws,
+        &ctx.registry,
+        Command::RebindKey {
+            chord: chord.to_owned(),
+            command: command.to_owned(),
+        },
+    )
+    .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
+    let displaced = match result {
+        Some(QueryResult::KeymapRebound { displaced }) => displaced,
+        other => unreachable!(
+            "Command::RebindKey always answers with QueryResult::KeymapRebound, got {other:?}"
+        ),
+    };
+    if displaced.is_empty() {
+        Ok(format!("bound: {chord} -> {command}\n"))
+    } else {
+        Ok(format!(
+            "bound: {chord} -> {command} (displaced: {})\n",
+            displaced.join(", ")
+        ))
+    }
+}
+
+/// Unbind `chord` (Task 8.2) — `Command::UnbindKey`. Masks the chord in the
+/// user overrides store: it resolves to no command afterward regardless of
+/// the shipped default or preset beneath it (see [`Command::UnbindKey`]'s
+/// doc comment for how that differs from `reset`).
+pub fn run_keymap_unset(chord: &str, keymap_store: Option<PathBuf>) -> Result<String, CliError> {
+    let (mut ws, ctx, _root) = open_keymap_workspace(None, keymap_store)?;
+    handle_command(
+        &mut ws,
+        &ctx.registry,
+        Command::UnbindKey {
+            chord: chord.to_owned(),
+        },
+    )
+    .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
+    Ok(format!("unbound: {chord}\n"))
+}
+
+/// Reset one chord's override, or every override when `chord` is `None`
+/// (Task 8.2) — `Command::ResetKeymap`.
+pub fn run_keymap_reset(
+    chord: Option<&str>,
+    keymap_store: Option<PathBuf>,
+) -> Result<String, CliError> {
+    let (mut ws, ctx, _root) = open_keymap_workspace(None, keymap_store)?;
+    handle_command(
+        &mut ws,
+        &ctx.registry,
+        Command::ResetKeymap {
+            chord: chord.map(str::to_owned),
+        },
+    )
+    .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
+    match chord {
+        Some(c) => Ok(format!("reset: {c}\n")),
+        None => Ok("reset: all\n".to_owned()),
+    }
+}
+
+/// Select a keymap preset (Task 8.2) — a thin delegate to
+/// [`run_settings_set`] (`"keymap.preset"`), not a parallel implementation.
+/// See [`KeymapAction::Preset`]'s doc comment for why.
+pub fn run_keymap_preset(
+    preset: &str,
+    settings_store: Option<PathBuf>,
+) -> Result<String, CliError> {
+    run_settings_set("keymap.preset", preset, settings_store)
 }
 
 /// Enumerate mounted drives/mount roots via `helm-platform`, one root per
@@ -5528,11 +5897,34 @@ pub fn run_new_file_queued(path: &Path, queue: QueueOptions<'_>) -> Result<Strin
 }
 
 /// Delete one path (`helm-cli delete`), on the queue `queue` names.
+///
+/// Task 7.3 (os-trash spec, "The CLI can confirm"): this delete is
+/// permanent, so — mirroring `file.delete_permanent`'s `confirmed` argument
+/// in `workspace::commands` (ADR-0017, "the shell renders, core decides") —
+/// it refuses to even open the queue without `yes`, reusing the SAME typed
+/// [`helm_core::CoreError::ConfirmationRequired`] the registry path raises.
+/// Refusing before [`QueueSession::open`] runs means an unconfirmed call
+/// touches nothing at all, not just "submits no job": there is no queue, no
+/// engine, and no possibility of a race with work already under way.
+///
+/// The `--yes` hint is appended here, on top of that shared error's own
+/// message, the same way [`QueueSession::submit_delete`] appends a
+/// `--recursive` hint to the engine's "not empty" refusal — a CLI-specific
+/// remedy layered onto a message that (via `CoreError::ConfirmationRequired`
+/// / `ApiErrorKind::ConfirmationRequired`) still means the same thing
+/// wherever it is read.
 pub fn run_delete_queued(
     path: &Path,
     recursive: bool,
+    yes: bool,
     queue: QueueOptions<'_>,
 ) -> Result<String, CliError> {
+    if !yes {
+        let core_err = helm_core::CoreError::ConfirmationRequired {
+            target: path.display().to_string(),
+        };
+        return Err(CliError::Msg(format!("{core_err} — pass --yes to proceed")));
+    }
     let mut session = QueueSession::open(queue.location)?;
     let wait = queue.waits();
     let id = session.submit_delete(path, recursive, wait)?;
@@ -5634,6 +6026,59 @@ mod tests {
         }
     }
 
+    /// M-5 guard: `helm-cli view` must distinguish "user said nothing about
+    /// `--mode`" from "user explicitly asked for `auto`" at the parse layer,
+    /// so `run_view` can in turn distinguish them on the wire (an omitted
+    /// `mode` key lets a configured `[viewer] default_mode` apply; an
+    /// explicit `"auto"` must always win per spec). Before this fix `mode`
+    /// carried a clap `default_value_t`, so both spellings parsed to the
+    /// same `CliViewMode::Auto` value and the distinction was lost before
+    /// `run_view` even ran.
+    #[test]
+    fn view_mode_omitted_parses_distinctly_from_explicit_auto() {
+        let omitted = Cli::try_parse_from(["helm-cli", "view", "some/path"])
+            .expect("`view` with no --mode must parse");
+        let explicit = Cli::try_parse_from(["helm-cli", "view", "some/path", "--mode", "auto"])
+            .expect("`view --mode auto` must parse");
+        let mode_of = |cli: Cli| match cli.command {
+            Commands::View { mode, .. } => mode,
+            other => panic!("parsed as {other:?}"),
+        };
+        assert_eq!(
+            mode_of(omitted),
+            None,
+            "omitted --mode must parse as None, not a default Auto value"
+        );
+        assert_eq!(
+            mode_of(explicit),
+            Some(CliViewMode::Auto),
+            "explicit `--mode auto` must parse as Some(Auto)"
+        );
+    }
+
+    /// M-5 guard, wire side: the parsed `Option<CliViewMode>` must still be
+    /// distinguishable once mapped onto the `view.open` `mode` wire field.
+    /// Omitted stays omitted (so a configured `[viewer] default_mode` can
+    /// apply); an explicit `auto` must be sent on the wire as `"auto"`
+    /// rather than collapsed to the same "say nothing" shape — otherwise the
+    /// parse-layer fix above would be undone one step later.
+    #[test]
+    fn cli_view_mode_wire_distinguishes_omitted_from_explicit_auto() {
+        assert_eq!(
+            cli_view_mode_wire(None),
+            None,
+            "omitted mode must not produce a wire value"
+        );
+        assert_eq!(
+            cli_view_mode_wire(Some(CliViewMode::Auto)),
+            Some("auto"),
+            "explicit auto must produce an explicit wire value distinct from omitted"
+        );
+        assert_eq!(cli_view_mode_wire(Some(CliViewMode::Text)), Some("text"));
+        assert_eq!(cli_view_mode_wire(Some(CliViewMode::Hex)), Some("hex"));
+        assert_eq!(cli_view_mode_wire(Some(CliViewMode::Image)), Some("image"));
+    }
+
     /// `--queue` and `--wait` are additive: every `mkdir`/`delete`/`rename`
     /// invocation that worked before still parses to the same behaviour
     /// (task 10.1's promise), and the queue flags are simply absent.
@@ -5645,10 +6090,21 @@ mod tests {
             Commands::Delete {
                 path,
                 recursive,
+                yes,
                 queue,
             } => {
                 assert_eq!(path, PathBuf::from("tree"));
                 assert!(recursive);
+                // Task 7.3: `--yes` is new and additive, exactly like
+                // `--queue`/`--wait` were at 10.1 — a pre-7.3 invocation
+                // still parses, but now defaults to the unconfirmed state
+                // that `run_delete_queued` refuses. That refusal (not a
+                // parse failure) is the intended, documented consequence
+                // for a script that permanently deletes without updating.
+                assert!(
+                    !yes,
+                    "omitted --yes must default to unconfirmed, not silently confirmed"
+                );
                 assert!(queue.queue.is_none(), "no --queue means an ephemeral one");
                 assert!(!queue.wait);
                 assert!(
@@ -6061,6 +6517,53 @@ mod tests {
 
         let store = ws.settings_store().expect("settings store attached");
         assert_eq!(store.path(), custom.as_path());
+    }
+
+    /// phase-7 task 6.3 (the structural fix): the CLI's own construction
+    /// path — `open_workspace_pair_with_drives`, what `run_workspace`'s
+    /// fresh (non-restored) branch calls — must apply configured `[panel]`
+    /// defaults to the panes open at startup, not only to tabs opened
+    /// afterward. This exercises the constructor directly, WITHOUT calling
+    /// `apply_workspace_connections`, so a regression that moved the fix
+    /// back to a post-construction `set_settings_store` (which
+    /// `apply_workspace_connections` still calls, for `Query::Settings`
+    /// purposes) would not be masked by that later call.
+    #[test]
+    fn open_workspace_pair_with_drives_applies_configured_defaults_at_startup() {
+        let fixture = tempfile::tempdir().expect("fixture");
+        std::fs::write(fixture.path().join("a.txt"), b"a").expect("seed");
+        let store_dir = tempfile::tempdir().expect("store dir");
+        let settings_path = store_dir.path().join("settings.toml");
+        let settings_store = helm_core::SettingsStore::at(&settings_path);
+        let settings = helm_core::Settings {
+            panel: helm_core::PanelSettings {
+                show_hidden: true,
+                sort_key: ApiSortKey::Size,
+                sort_direction: ApiSortDirection::Desc,
+            },
+            ..Default::default()
+        };
+        settings_store.save(&settings).expect("seed settings");
+
+        let (ws, _ctx) = open_workspace_pair_with_drives(
+            fixture.path(),
+            DriveCache::native(),
+            Some(&settings_store),
+        )
+        .expect("workspace must open");
+
+        for side in [PaneSide::Left, PaneSide::Right] {
+            assert!(
+                ws.column(side).active().session().show_hidden(),
+                "{side:?} initial pane must honour configured show_hidden at startup, \
+                 before any tab.new"
+            );
+            assert_eq!(
+                ws.column(side).active().session().sort(),
+                (helm_core::SortKey::Size, helm_core::SortDirection::Desc),
+                "{side:?} initial pane must honour configured sort at startup"
+            );
+        }
     }
 
     /// phase-7-ux-polish task 2.2: the exec session's production setup

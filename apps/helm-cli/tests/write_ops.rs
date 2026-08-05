@@ -157,12 +157,20 @@ fn new_file_creates_a_zero_byte_file_and_refuses_an_existing_path() {
 }
 
 // ----------------------------------------------------------- 8.2 delete ---
+//
+// Task 7.3 (phase-7-i-config-surface, os-trash spec "The CLI can confirm"):
+// `run_delete` now takes a third argument, `yes` — the CLI-side twin of
+// `file.delete_permanent`'s `confirmed` flag. The three tests below that
+// predate this task are not ABOUT confirmation (they are about `recursive`),
+// so they pass `yes: true` deliberately to keep exercising exactly what they
+// always exercised, through the same delete path; the two tests after them
+// are what proves the flag itself.
 
 #[test]
 fn delete_removes_a_single_file() {
     let dir = workspace();
     write(&dir, "gone.txt", b"x").expect("write");
-    run_delete(&dir.path().join("gone.txt"), false).expect("delete must succeed");
+    run_delete(&dir.path().join("gone.txt"), false, true).expect("delete must succeed");
 
     assert!(!dir.path().join("gone.txt").exists());
     assert!(real_names(dir.path()).is_empty());
@@ -174,7 +182,7 @@ fn a_non_recursive_delete_of_a_populated_directory_is_refused_and_says_how_to_pr
     run_mkdir(&dir.path().join("tree")).expect("mkdir");
     write(&dir, "tree/kept.txt", b"kept").expect("write");
 
-    let err = run_delete(&dir.path().join("tree"), false).expect_err("must be refused");
+    let err = run_delete(&dir.path().join("tree"), false, true).expect_err("must be refused");
     let message = err.to_string();
     assert!(message.contains("tree"), "must name the path: {message}");
     assert!(
@@ -195,8 +203,50 @@ fn a_recursive_delete_removes_the_whole_tree() {
     run_mkdir(&dir.path().join("tree/deeper")).expect("mkdir");
     write(&dir, "tree/deeper/leaf.txt", b"leaf").expect("write");
 
-    run_delete(&dir.path().join("tree"), true).expect("recursive delete must succeed");
+    run_delete(&dir.path().join("tree"), true, true).expect("recursive delete must succeed");
     assert!(!dir.path().join("tree").exists());
+    assert!(real_names(dir.path()).is_empty());
+}
+
+/// os-trash spec, "The CLI can confirm" scenario, refusal half: without
+/// `--yes`, `helm-cli delete` reports the typed confirmation-required
+/// refusal and deletes nothing — asserted on the filesystem, not the
+/// `Result` shape, so a stub that "refused" but deleted anyway would still
+/// fail this.
+#[test]
+fn delete_without_yes_is_refused_and_leaves_the_file_on_disk() {
+    let dir = workspace();
+    write(&dir, "keep.txt", b"still here").expect("write");
+
+    let err = run_delete(&dir.path().join("keep.txt"), false, false)
+        .expect_err("a permanent delete without --yes must be refused");
+    let message = err.to_string();
+    assert!(message.contains("keep.txt"), "must name the path: {message}");
+    assert!(
+        message.contains("--yes"),
+        "must name the remedy so a script author knows what to add: {message}"
+    );
+
+    assert_eq!(
+        fs::read(dir.path().join("keep.txt")).expect("the file must still be on disk"),
+        b"still here",
+        "an unconfirmed delete must leave the file byte-identical, not just present"
+    );
+    assert_eq!(real_names(dir.path()), vec!["keep.txt".to_owned()]);
+}
+
+/// The other half: `--yes` (`yes: true`) proceeds exactly like a delete
+/// always did — the same assertion shape as [`delete_removes_a_single_file`],
+/// kept as its own test so the refusal above and the confirmation here are
+/// each provable in isolation.
+#[test]
+fn delete_with_yes_removes_the_file() {
+    let dir = workspace();
+    write(&dir, "gone.txt", b"x").expect("write");
+
+    run_delete(&dir.path().join("gone.txt"), false, true).expect("delete --yes must succeed");
+
+    assert!(!dir.path().join("gone.txt").exists());
     assert!(real_names(dir.path()).is_empty());
 }
 

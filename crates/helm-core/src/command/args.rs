@@ -153,6 +153,53 @@ mod tests {
     }
 
     #[test]
+    fn delete_permanent_args_accept_null_and_empty_object_as_unconfirmed() {
+        let from_null: DeletePermanentArgs =
+            serde_json::from_value(serde_json::Value::Null).expect("null");
+        assert_eq!(
+            from_null,
+            DeletePermanentArgs::default(),
+            "the shipped Shift+Delete chord dispatches with args: null — it must \
+             deserialize into the default (unconfirmed) shape, not fail"
+        );
+        assert!(
+            !from_null.confirmed,
+            "null must mean unconfirmed, not silently confirmed"
+        );
+        let from_obj: DeletePermanentArgs =
+            serde_json::from_value(serde_json::json!({})).expect("empty object");
+        assert_eq!(from_obj, DeletePermanentArgs::default());
+    }
+
+    #[test]
+    fn delete_permanent_args_explicit_confirmed_true_round_trips() {
+        let confirmed: DeletePermanentArgs =
+            serde_json::from_value(serde_json::json!({ "confirmed": true }))
+                .expect("explicit confirmed: true");
+        assert!(confirmed.confirmed);
+        let value = serde_json::to_value(confirmed).expect("serializes");
+        let round_tripped: DeletePermanentArgs =
+            serde_json::from_value(value).expect("round trips");
+        assert_eq!(round_tripped, confirmed);
+    }
+
+    #[test]
+    fn delete_permanent_args_rejects_unrecognized_fields() {
+        // The generic bad-arguments probe in `helm-core/tests/file_commands.rs`
+        // dispatches every probeable `file.*` command with `{"name": 42}` and
+        // requires a typed `InvalidArguments` refusal. Without
+        // `deny_unknown_fields` on the hand-written `Deserialize` impl, an
+        // unrecognized `name` field would be silently ignored (the way
+        // `FileEditArgs`'s `path` field would be, if probed the same way) and
+        // this command would wrongly accept it.
+        assert!(
+            serde_json::from_value::<DeletePermanentArgs>(serde_json::json!({ "name": 42 }))
+                .is_err(),
+            "an unrecognized field must be refused, not silently ignored"
+        );
+    }
+
+    #[test]
     fn file_edit_args_accept_null_and_empty_object() {
         let from_null: FileEditArgs =
             serde_json::from_value(serde_json::Value::Null).expect("null");
@@ -532,7 +579,10 @@ pub enum ViewModeArg {
 
 /// Open the internal viewer (`view.open`).
 ///
-/// `path` omitted → active pane cursor file. `mode` omitted → Auto.
+/// `path` omitted → active pane cursor file. `mode` omitted → the
+/// configured `[viewer] default_mode` (falling back to Auto when nothing is
+/// configured). An explicit `mode` — even `"auto"` — always wins over the
+/// configuration.
 ///
 /// Deserializes from JSON `null` as well as `{}` so the F3 keymap chord
 /// (no fixed args) can dispatch without a dialog.
@@ -541,7 +591,8 @@ pub struct ViewOpenArgs {
     /// Optional file path (display form). Omitted → cursor entry.
     #[serde(default)]
     pub path: Option<String>,
-    /// Optional mode override. Omitted → Auto.
+    /// Optional mode override. Omitted → the configured `[viewer]
+    /// default_mode`, falling back to Auto when nothing is configured.
     #[serde(default)]
     pub mode: Option<ViewModeArg>,
 }
@@ -594,6 +645,58 @@ impl<'de> Deserialize<'de> for FileEditArgs {
         Ok(match raw {
             None => Self::default(),
             Some(r) => Self { path: r.path },
+        })
+    }
+}
+
+/// Confirmation flag for `file.delete_permanent` (Shift+Delete).
+///
+/// Defaults to unconfirmed (`confirmed: false`) — the os-trash spec's
+/// "Permanent delete requires explicit confirmation while configured": the
+/// `[safety] confirm_permanent_delete` setting (on by default) refuses an
+/// unconfirmed call with a typed `ConfirmationRequired` error naming the
+/// target, and a frontend that gets that back re-issues the SAME command id
+/// with `{"confirmed": true}`.
+///
+/// Deserializes from JSON `null` as well as `{}` (both -> unconfirmed) —
+/// same shape and same reason as [`FileEditArgs`]: the shipped
+/// `Shift+Delete` keymap chord carries no fixed args, so it dispatches
+/// `null`, and this type has to accept that or the binding breaks at
+/// keypress (and `Registry::validate_args` would refuse to let it be
+/// rebound at all — see that method's doc comment). Confirmation is not a
+/// keymap concept — no chord ever carries `{"confirmed": true}` — so
+/// `null`/`{}` always means unconfirmed; only an explicit wire-level
+/// re-dispatch can confirm.
+///
+/// The hand-written `Raw` shape denies unknown fields (unlike
+/// `FileEditArgs`'s): `file.delete_permanent` is probed by
+/// `helm-core/tests/file_commands.rs`'s generic bad-arguments check, which
+/// expects `{"name": 42}` refused as `InvalidArguments` for every probed
+/// `file.*` command, and an unknown field silently ignored would accept it
+/// instead.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, JsonSchema)]
+pub struct DeletePermanentArgs {
+    /// Explicit confirmation. Omitted / `false` -> unconfirmed.
+    #[serde(default)]
+    pub confirmed: bool,
+}
+
+impl<'de> Deserialize<'de> for DeletePermanentArgs {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Raw {
+            #[serde(default)]
+            confirmed: bool,
+        }
+        let raw = Option::<Raw>::deserialize(deserializer)?;
+        Ok(match raw {
+            None => Self::default(),
+            Some(r) => Self {
+                confirmed: r.confirmed,
+            },
         })
     }
 }

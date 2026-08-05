@@ -398,7 +398,7 @@ mod tests {
         set_cursor_named(&mut ws, "qv.txt");
         ws.toggle_quick_view().expect("qv on");
 
-        ws.open_view(Some(vp("/f3.txt")), ViewerMode::Text)
+        ws.open_view(Some(vp("/f3.txt")), Some(ViewerMode::Text))
             .expect("f3 open");
 
         assert!(ws.quick_view_enabled());

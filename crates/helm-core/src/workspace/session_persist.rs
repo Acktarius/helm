@@ -550,6 +550,75 @@ mod tests {
         );
     }
 
+    /// workspace-session spec, Task 6.3: "the configured defaults apply to
+    /// tabs being created, not to tabs being restored" — a tab restored via
+    /// `open_from_session` must NOT pick up a configured `sort_key`/
+    /// `sort_direction` default (`TabSession` carries no sort field to
+    /// restore FROM, and `open_restored_tab` never reads settings at all),
+    /// while a tab CREATED afterward on the SAME workspace (`tab.new`)
+    /// does. Both assertions live in one test so one settings store proves
+    /// the distinction, same shape as the `show_hidden` counterpart above.
+    #[test]
+    fn restored_tab_keeps_its_sort_while_a_new_tab_honours_the_configured_default() {
+        let vfs = FakeVfs::builder()
+            .dir("/a")
+            .file("/a/a-small.txt", 1)
+            .file("/a/b-large.txt", 300)
+            .file("/a/c-mid.txt", 50)
+            .build();
+        let fixture = Session {
+            active_side: PaneSide::Left,
+            left: PaneSession {
+                active_tab: 0,
+                tabs: vec![TabSession {
+                    path: "/a".to_owned(),
+                    ..TabSession::default()
+                }],
+            },
+            right: PaneSession {
+                active_tab: 0,
+                tabs: vec![TabSession {
+                    path: "/a".to_owned(),
+                    ..TabSession::default()
+                }],
+            },
+        };
+        let (_dir, store) = store_with_session(&fixture);
+
+        let mut ws =
+            Workspace::open_from_session(mounts(vfs), store, vp("/a")).expect("restore must open");
+        wait_workspace(&ws);
+
+        let settings_dir = tempfile::tempdir().expect("tempdir");
+        let settings_store = crate::SettingsStore::at(settings_dir.path().join("settings.toml"));
+        let settings = crate::Settings {
+            panel: crate::PanelSettings {
+                sort_key: helm_api::SortKey::Size,
+                sort_direction: helm_api::SortDirection::Desc,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        settings_store.save(&settings).expect("seed settings");
+        ws.set_settings_store(settings_store);
+
+        assert_eq!(
+            ws.column(PaneSide::Left).active().session().sort(),
+            (crate::listing::SortKey::Name, crate::listing::SortDirection::Asc),
+            "a tab restored from the session store must keep its saved (table-default) sort, \
+             not silently pick up a configured default set afterward"
+        );
+
+        ws.new_tab(PaneSide::Left).expect("new tab must succeed");
+        wait_workspace(&ws);
+
+        assert_eq!(
+            ws.column(PaneSide::Left).active().session().sort(),
+            (crate::listing::SortKey::Size, crate::listing::SortDirection::Desc),
+            "a tab CREATED afterward, on the same workspace, must honour the configured default"
+        );
+    }
+
     #[test]
     fn restore_rebuilds_tabs_active_indices_and_active_side() {
         let (vfs, fixture) = restore_structure_fixture();

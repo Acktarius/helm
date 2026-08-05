@@ -313,13 +313,22 @@ fn shift_delete_removes_exactly_the_chosen_entries() {
     )
     .expect("write inner.dat");
 
+    // Task 7.1/7.2: `file.delete_permanent` now refuses an unconfirmed call
+    // while `[safety] confirm_permanent_delete` is on — its default. This
+    // session opens no `--settings-store`, so it falls back to the
+    // platform default settings path (whatever that machine's real
+    // settings.toml, if any, says), which this test must not depend on to
+    // stay deterministic. Confirmation is supplied explicitly so this test
+    // keeps proving its original subject — exactly the chosen entries,
+    // including a non-empty directory, go through the real Shift+Delete
+    // keystroke path — regardless of what is on disk at that path.
     run_ok(
         dir.path(),
         &format!(
             "{PANES_APART}\
              exec select.pattern {{\"pattern\":\"*.txt\"}}\n\
              exec select.pattern {{\"pattern\":\"nested\"}}\n\
-             exec file.delete_permanent\n"
+             exec file.delete_permanent {{\"confirmed\":true}}\n"
         ),
     );
 

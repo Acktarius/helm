@@ -1382,6 +1382,10 @@ pub enum ApiErrorKind {
     /// Reading or writing the user keymap overrides file (`keymap.toml`)
     /// failed, or its default path could not be resolved.
     KeymapIo,
+    /// `file.delete_permanent` was dispatched without explicit confirmation
+    /// while `[safety] confirm_permanent_delete` is on (its default).
+    /// Nothing was deleted; `target` names what would have been.
+    ConfirmationRequired,
 }
 
 /// A serde- and schema-derived error every core failure converts into

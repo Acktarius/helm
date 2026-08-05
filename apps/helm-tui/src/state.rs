@@ -11,6 +11,7 @@ use helm_vfs::{MountTable, VPath};
 
 use crate::error::ShellError;
 use crate::queue_dir::prepare_queue_dir;
+use crate::settings_file::resolve_settings_store;
 
 /// Everything the TUI owns, behind one lock.
 pub struct ShellState {
@@ -25,6 +26,13 @@ pub struct ShellState {
     /// `settings.toml`'s enumerated fields stopped the TUI from starting at
     /// all, with no way to fix it from inside the app.
     keymap_error: Option<String>,
+    /// Actionable reason the settings store could not be resolved (platform
+    /// data dir unavailable). Non-fatal: `[safety]`/`[panel]`/`[keymap]`
+    /// read as their own defaults until it is fixed. `None` when a
+    /// settings store IS attached — it may still fail to *load* later
+    /// (corrupt TOML), which soft-fails elsewhere (`Query::Settings`,
+    /// [`Self::keymap_error`]), not here.
+    settings_error: Option<String>,
 }
 
 struct Inner {
@@ -43,8 +51,32 @@ impl ShellState {
             .map_err(|err| ShellError::Startup(format!("{}: {err}", root.display())))?;
         let vpath = VPath::from_os_path(&canonical)
             .map_err(|err| ShellError::Startup(format!("{}: {err}", canonical.display())))?;
-        let mut workspace = Workspace::new(MountTable::platform_local(), vpath.clone(), vpath)
-            .map_err(|err| ShellError::Startup(err.to_string()))?;
+
+        // Resolved BEFORE the workspace opens and threaded into
+        // construction — not attached only afterward via
+        // `set_settings_store` — so the two initial tabs see configured
+        // `[panel]` defaults the same way `helm-desktop`'s `ShellState::open`
+        // and `helm-cli`'s `open_workspace_pair_with_drives` do (phase-7
+        // task 6.3). `HELM_SETTINGS_FILE` / the platform data dir default,
+        // the same override `helm-desktop` uses (`settings_file::resolve_settings_store`).
+        // Resolution failure is non-fatal — `Self::settings_error` carries
+        // the reason, the workspace opens with no store at all, and
+        // `[safety]`/`[panel]`/`[keymap]` all read as their own defaults
+        // until it is fixed (phase-7 group-7 review, finding I-1: this used
+        // to never happen at all, so a user's `confirm_permanent_delete =
+        // false` was silently ignored and there was no way to confirm a
+        // permanent delete from inside the TUI).
+        let resolved_settings = resolve_settings_store();
+        let settings_store = resolved_settings.as_ref().ok().cloned();
+        let settings_error = resolved_settings.err();
+
+        let mut workspace = Workspace::new_with_settings(
+            MountTable::platform_local(),
+            vpath.clone(),
+            vpath,
+            settings_store.clone(),
+        )
+        .map_err(|err| ShellError::Startup(err.to_string()))?;
 
         let (queue_dir, queue_error) = match prepare_queue_dir() {
             Ok(dir) => match attach_queue_engine(&mut workspace, &dir) {
@@ -54,14 +86,23 @@ impl ShellState {
             Err(reason) => (None, Some(reason)),
         };
 
-        // `KeymapSources::default()` — the platform default `settings.toml`
-        // and `keymap.toml` — because unlike `helm-desktop` this shell has
-        // no config-path policy of its own to inject. That is a deliberate
-        // `None` at the call site rather than a hidden default inside the
-        // composition: if the TUI ever grows one, this is the line that
-        // changes.
-        let composed = default_keymap_with_terminal_and_user_overrides(KeymapSources::default())
-            .map_err(|err| ShellError::Startup(err.to_string()))?;
+        // Compose from the SAME store this function just resolved — not a
+        // second, independent resolution inside the composition.
+        // `KeymapSources::default()` used to be passed here, which meant the
+        // preset layer fell back to `Ambient::PlatformDefault` and read
+        // `SettingsStore::open_default()` on its own, invisible to (and, once
+        // `HELM_SETTINGS_FILE` is set, inconsistent with) whatever this
+        // function resolved for the workspace above. Passing the resolved
+        // store here instead means an unset override still composes from
+        // the platform default (the `(Some(store), _)` arm of
+        // `KeymapSources` matching is exactly the ambient path, just
+        // resolved once) — no behavior change for the common case, but one
+        // mechanism instead of two once an override IS set.
+        let composed = default_keymap_with_terminal_and_user_overrides(KeymapSources {
+            settings: settings_store.as_ref(),
+            user: None,
+        })
+        .map_err(|err| ShellError::Startup(err.to_string()))?;
         let keymap_error = if composed.errors.is_empty() {
             None
         } else {
@@ -84,7 +125,19 @@ impl ShellState {
             queue_dir,
             queue_error,
             keymap_error,
+            settings_error,
         })
+    }
+
+    /// Actionable settings-resolution failure from open, if any — the
+    /// platform data dir could not be resolved. `HELM_SETTINGS_FILE` naming
+    /// an unusable path is NOT a failure here: any path string is accepted
+    /// at resolve time, only a later `load()` call can fail, and that
+    /// soft-fails elsewhere (`Query::Settings`, [`Self::keymap_error`]).
+    /// `None` also on the common "no file yet" case — a missing
+    /// `settings.toml` is not an error, just [`helm_core::Settings::default`].
+    pub fn settings_error(&self) -> Option<&str> {
+        self.settings_error.as_deref()
     }
 
     pub fn queue_dir(&self) -> Option<&Path> {
