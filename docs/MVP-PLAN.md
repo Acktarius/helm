@@ -339,20 +339,62 @@ Run spikes early, timeboxed, before their dependent phase commits to an approach
 
 ## 5. What ships in MVP — the checklist
 
-The release checklist, phrased as user capabilities (each must also pass headless via `helm-cli` where applicable):
+The release checklist, phrased as user capabilities. **These are capabilities, not code:** an item
+is checked only when a person can do it in a shipped frontend. "Works in `helm-core`" and "drivable
+via `helm-cli`" are prerequisites, not the bar — the preamble's "each must also pass headless via
+`helm-cli` where applicable" is a floor beneath the capability, not a substitute for it.
 
-- [ ] Navigate dual panes with pure TC muscle memory (full §7.1 keymap)
-- [ ] Scroll a 100k-entry directory at 60 fps; filter it as fast as I can type
-- [ ] Copy/move/delete with a queue I can pause, resume, and trust after a crash
-- [ ] Enter a zip like a folder; copy files in and out of it; pack a selection
-- [ ] See my NAS appear automatically; browse it with a saved password from the OS keychain
-- [ ] Copy from NAS → local → SFTP host through one identical workflow, surviving a disconnect
-- [ ] Find files by name and content anywhere, including inside archives and remote shares
-- [ ] View any file instantly (text/hex/image), quick-view in the other pane with Ctrl+Q
-- [x] Batch-rename with live preview and single-step undo
-- [ ] Find any command by fuzzy name in the palette and see its keybinding
-- [ ] Restore my exact panes, tabs, and connections on restart
-- [ ] Do all of the above on Linux, Windows, and macOS with signed, installable builds
+**Reconciled 2026-08-05** against the archived changes and the shipped code, item by item. The
+previous state (1 of 12 checked) had drifted badly enough to be useless as a release gauge, and it
+was wrong in both directions: several items had been shipped for months, and one was checked while
+a desktop user could not perform it.
+
+The shape the audit found: **the core is largely done and the desktop chrome is not.** Six items
+are blocked on nothing but a frontend surface over capabilities that already exist headless — which
+is exactly what Phase 7 slice 7-ii builds. Two are blocked on release engineering, one on hardware.
+
+- [x] Navigate dual panes with pure TC muscle memory (full §7.1 keymap)
+- [ ] Scroll a 100k-entry directory at 60 fps; filter it as fast as I can type — **filter done**
+      (4.3 ms/100k, hard-gated in CI); **60 fps unproven**: measured on every push but enforced
+      nowhere, because every host so far is a software rasteriser. This is R9 (§4) and no code
+      closes it — it needs bare metal, X11 *and* Wayland, more than one GPU vendor. Windows and
+      macOS have never been frame-timed at all.
+- [x] Copy/move/delete with a queue I can pause, resume, and trust after a crash — three-OS CI.
+      One honest qualification: the SIGKILL-at-every-checkpoint suite is Unix-only by necessity;
+      Windows crash-trust rests on an `abort()`-based analogue, a different mechanism.
+- [x] Enter a zip like a folder; copy files in and out of it; pack a selection — zip/tar/tar.gz
+      read-write. (7z and rar stay read-only and pack no archives; extract wizards and encrypted
+      archives remain deferred — all documented in Phase 4, none of it this item's wording.)
+- [ ] See my NAS appear automatically; browse it with a saved password from the OS keychain —
+      **keychain done**; **"automatically" not delivered, by decision**: discovery yields
+      *candidates*, and ADR-0039 explicitly rejected auto-registering them as Locations. SMB has no
+      in-app connect path at all (ADR-0038) — the user mounts the share in the OS first. Either
+      build in-app connect, or reword this item to match the shipped design.
+- [ ] Copy from NAS → local → SFTP host through one identical workflow, surviving a disconnect —
+      core, CLI, reconnect-with-backoff and mid-transfer offset resume all real and e2e-tested, but
+      the disconnect is only ever simulated (a fixture killed with `SIGUSR1`); no real NAS and no
+      pulled cable. **No desktop connection UI exists** — the locations overlay lists, it cannot
+      connect.
+- [ ] Find files by name and content anywhere, including inside archives and remote shares —
+      engine is real and provider-generic, but **no find-results panel exists in any frontend**, so
+      `Alt+F7` changes backend state invisibly. Cross-provider search is untested: every test runs
+      against `FakeVfs` or a local tree, never an archive mount or SFTP.
+- [ ] View any file instantly (text/hex/image), quick-view in the other pane with Ctrl+Q —
+      `ViewerSession` and quick-view are real at core/CLI; **no viewer or quick-view component
+      exists in the desktop frontend**, so `F3` and `Ctrl+Q` do nothing a user can see.
+- [ ] Batch-rename with live preview and single-step undo — **unchecked 2026-08-05 for consistency,
+      not regression.** Core and CLI are solid (preview, one-slot undo) and nothing broke; but there
+      is no rename dialog in the desktop frontend, so it fails the same bar that leaves find and
+      view unchecked. Checking it while those stay unchecked was the inconsistency.
+- [x] Find any command by fuzzy name in the palette and see its keybinding — palette overlay ships,
+      and every command reports **all** its live chords, not one representative.
+- [ ] Restore my exact panes, tabs, and connections on restart — **panes, tabs, cursor, selection
+      and history restore**, proven by an e2e script; **connections do not**: remote
+      auto-reconnect-on-restore was scoped out, so a tab on an SFTP path falls back to a safe local
+      root. Restored tabs also do not adopt configured sort or hidden-file visibility.
+- [ ] Do all of the above on Linux, Windows, and macOS with signed, installable builds — not
+      started. `tauri.conf.json` has `bundle.active = false`, there is no release workflow, and no
+      signing or notarization config exists. Today the app runs only from a dev build.
 
 ---
 
