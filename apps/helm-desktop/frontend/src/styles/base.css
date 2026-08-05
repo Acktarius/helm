@@ -1095,6 +1095,35 @@ body {
   border-top: 1px solid var(--border-subtle);
 }
 
+/* ---- Config UI overlay (group 3) ----
+   Only the layout: a left section list beside a content panel. The list
+   itself reuses `.shell-overlay__list`/`.shell-overlay__row` above — this
+   is the one shell overlay whose body is two columns instead of one, so
+   these four rules are the minimum new surface that shape needs. */
+.settings-overlay__body {
+  display: flex;
+  gap: var(--space-4);
+}
+
+.settings-overlay__nav {
+  flex-shrink: 0;
+  width: 9rem;
+  border-right: 1px solid var(--border-subtle);
+  padding-right: var(--space-2);
+}
+
+.settings-overlay__panel {
+  flex: 1;
+  min-width: 0;
+}
+
+.settings-overlay__panel-title {
+  margin: 0 0 var(--space-2);
+  font-size: var(--text-base);
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
 .shell-overlay__btn:disabled {
   opacity: 0.55;
   cursor: not-allowed;

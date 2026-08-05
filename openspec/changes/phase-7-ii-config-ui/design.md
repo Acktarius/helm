@@ -36,6 +36,17 @@ capabilities are already headless-proven, so what is unproven here is that a *pe
 - Theme *authoring* — the four shipped themes stay the four shipped themes.
 - Any new core capability, command or setting. Where this slice touches core it is to close a gap
   7-i created, never to add surface.
+  **Carve-out (recorded after review):** `ui.settings_open` is the one exception, and it is
+  mechanism, not capability. ADR-0051 already established the pattern — `palette.open`,
+  `nav.history_list`, and `panel.drive_menu` are registered no-op entry points the shell opens an
+  overlay after, purely so a chord and the palette can reach the same shell chrome through one id
+  rather than the frontend inventing a second, un-driveable command surface. `ui.settings_open`
+  is a fourth instance of that exact ADR-0051 shape (`NoArgs`, no workspace mutation, no default
+  binding), needed for the same reason: the Config UI overlay must be reachable from the palette,
+  and there is no existing command id that already means "open Settings." Recording the addition
+  only in a code comment (`command::catalog`'s doc comment on the id, `workspace::commands`'s
+  module doc) left this Non-Goal and what shipped saying opposite things; this paragraph is that
+  correction.
 - A clipboard write for `file.copy_path`. `Query::CursorPath` has no reader and the handler
   discards the path — real, filed, and copy-path's gap rather than the Config UI's. Adopt it only
   as a deliberate decision.

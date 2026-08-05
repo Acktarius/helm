@@ -14,6 +14,9 @@ export interface OverlayChordState {
   hotlistOpen: boolean;
   historyOpen: boolean;
   locationsOpen: boolean;
+  /** The Config UI overlay (group 3) — a keystroke aimed at its section
+   *  list or a placeholder section must never also drive the panes. */
+  settingsOpen: boolean;
 }
 
 /** True when workspace chords must not reach the resolver. */
@@ -24,6 +27,7 @@ export function shouldSuppressChords(state: OverlayChordState): boolean {
     state.paletteOpen ||
     state.hotlistOpen ||
     state.historyOpen ||
-    state.locationsOpen
+    state.locationsOpen ||
+    state.settingsOpen
   );
 }

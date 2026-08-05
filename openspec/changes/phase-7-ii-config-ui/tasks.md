@@ -12,14 +12,14 @@
 
 ## 3. Config UI overlay shell
 
-- [ ] 3.1 Add the overlay component following the `.shell-overlay` pattern — native `<dialog>` + `showModal()`, dismissal via `closeShellDialog` — with a left section list (Appearance, Keymap, Tools, General) and pure logic in a `.ts` sibling
-- [ ] 3.2 Add `settingsOpen` to `shouldSuppressChords` and prove a workspace chord does not execute while the overlay is open
-- [ ] 3.3 Route the overlay open/close through the existing command/overlay routing so it opens the same way from a chord and from the palette
+- [x] 3.1 Add the overlay component following the `.shell-overlay` pattern — native `<dialog>` + `showModal()`, dismissal via `closeShellDialog` — with a left section list (Appearance, Keymap, Tools, General) and pure logic in a `.ts` sibling
+- [x] 3.2 Add `settingsOpen` to `shouldSuppressChords` and prove a workspace chord does not execute while the overlay is open
+- [x] 3.3 Route the overlay open/close through the existing command/overlay routing so it opens the same way from a chord and from the palette
 
 ## 4. Appearance section
 
-- [ ] 4.1 Theme picker over the shipped themes, applying immediately via the root theme attribute and persisting through `UpdateSettings`; assert no per-component colours are introduced
-- [ ] 4.2 Test the picker reflects the stored value on open (not a stale default), applies without a restart, and survives a restart — closing finding F23
+- [x] 4.1 Theme picker over the shipped themes, applying immediately via the root theme attribute and persisting through `UpdateSettings`; assert no per-component colours are introduced
+- [x] 4.2 Test the picker reflects the stored value on open (not a stale default), applies without a restart, and survives a restart — closing finding F23
 
 ## 5. Keymap editor
 

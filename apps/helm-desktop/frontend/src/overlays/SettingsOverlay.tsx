@@ -1,0 +1,188 @@
+/**
+ * Config UI overlay: a left section list (Appearance, Keymap, Tools,
+ * General). The shell itself and the placeholder body were group 3; group 4
+ * (F23) fills in Appearance with the real theme picker (`AppearanceSection`,
+ * logic in `./appearance.ts`). Keymap/Tools/General stay placeholders —
+ * each is a later group's own diff, and building any of them here would be
+ * exactly the "half-built" control this shell must not ship piecemeal.
+ *
+ * Same D8 / IntroOverlay dismiss path as the other shell overlays: Esc and
+ * the Close button both call `.close()`; the parent reacts to `onClose`.
+ * Unlike the picker overlays (Palette/History/Hotlist/Locations) there is no
+ * confirm/cancel distinction here — nothing at the overlay level is
+ * submitted, so every dismissal is the same "done looking" signal.
+ *
+ * Keyboard: ArrowUp/ArrowDown/Enter on the section list, the same idiom
+ * `LocationsOverlay`/`HotlistOverlay`/`HistoryOverlay`/`PaletteOverlay` use —
+ * except those overlays hold exactly one list per dialog, so attaching the
+ * handler to the `<dialog>` is enough (nothing else in the dialog is
+ * focusable). This shell holds *two* independently navigable lists at once
+ * (this section nav, and the Appearance section's theme list one level
+ * down), so each list owns its own `onKeyDown`, its own `tabIndex={0}`
+ * (making it a real Tab stop — previously the Close button was the only
+ * focusable element in the whole dialog, so a keyboard-only user could open
+ * Settings and then never reach a section at all), and its own
+ * `aria-activedescendant` naming the option the roving highlight is on. Tab
+ * cycles list → (Appearance's list, when open) → Close, same as any other
+ * native focus order; arrow keys act on whichever list has focus. This is
+ * the pattern group 5's keymap editor (its own arm-and-capture list) should
+ * extend rather than re-invent.
+ */
+import { createSignal, For, onMount, Show } from "solid-js";
+
+import { AppearanceSection } from "./AppearanceSection";
+import { closeShellDialog } from "./dialog";
+import {
+  clampSettingsIndex,
+  defaultSettingsIndex,
+  SETTINGS_SECTIONS,
+  settingsSectionLabel,
+  type SettingsSectionId,
+} from "./settings";
+
+export interface SettingsOverlayProps {
+  /** Dialog closed (Esc or the Close button) — parent clears its open signal. */
+  onDismissed: () => void;
+}
+
+export function SettingsOverlay(props: SettingsOverlayProps) {
+  // The section nav has no separate "highlighted vs applied" state — moving
+  // the highlight *is* selecting the section, same as clicking a row already
+  // did before this fix, and there is no side effect to gate behind a
+  // separate confirm step (unlike the picker overlays' Enter, which opens a
+  // location or runs a command). `sectionIndex` is the single source of
+  // truth; `activeSection()` derives the id from it so mouse and keyboard
+  // can never disagree about which section is active.
+  const [sectionIndex, setSectionIndex] = createSignal(defaultSettingsIndex());
+  let dialogRef: HTMLDialogElement | undefined;
+  let sectionListRef: HTMLUListElement | undefined;
+
+  onMount(() => {
+    dialogRef?.showModal();
+    // Explicit focus on the primary list, same as `PaletteOverlay` focusing
+    // its filter input — without this, `showModal()` (no `autofocus`
+    // descendant here) leaves the dialog itself focused and a keyboard user
+    // would need an extra Tab before ArrowDown/ArrowUp do anything.
+    sectionListRef?.focus();
+  });
+
+  function highlightIndex(): number {
+    return clampSettingsIndex(sectionIndex(), SETTINGS_SECTIONS.length);
+  }
+
+  function activeSection(): SettingsSectionId {
+    return SETTINGS_SECTIONS[highlightIndex()]!.id;
+  }
+
+  function selectIndex(index: number) {
+    setSectionIndex(clampSettingsIndex(index, SETTINGS_SECTIONS.length));
+  }
+
+  function requestClose() {
+    closeShellDialog(dialogRef);
+  }
+
+  function onDialogClose() {
+    props.onDismissed();
+  }
+
+  function onNavKeyDown(event: KeyboardEvent) {
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      selectIndex(highlightIndex() + 1);
+      return;
+    }
+    if (event.key === "ArrowUp") {
+      event.preventDefault();
+      selectIndex(highlightIndex() - 1);
+      return;
+    }
+    if (event.key === "Enter") {
+      event.preventDefault();
+      event.stopPropagation();
+      // The highlight already applied the section (see the comment on
+      // `sectionIndex` above) — Enter re-affirms the current highlight
+      // rather than doing nothing, matching the sibling overlays' idiom of
+      // handling Enter explicitly instead of silently ignoring it.
+      selectIndex(highlightIndex());
+    }
+  }
+
+  return (
+    <dialog
+      ref={dialogRef}
+      class="shell-overlay"
+      data-testid="settings-overlay"
+      aria-label="Settings"
+      onClose={onDialogClose}
+    >
+      <header class="shell-overlay__header">
+        <h2 class="shell-overlay__title">Settings</h2>
+        <p class="shell-overlay__hint">Appearance, keymap, tools, and general behavior.</p>
+      </header>
+      <div class="shell-overlay__body settings-overlay__body">
+        <nav class="settings-overlay__nav">
+          <ul
+            ref={sectionListRef}
+            class="shell-overlay__list"
+            role="listbox"
+            aria-label="Settings sections"
+            tabIndex={0}
+            aria-activedescendant={`settings-section-option-${activeSection()}`}
+            onKeyDown={onNavKeyDown}
+          >
+            <For each={SETTINGS_SECTIONS}>
+              {(section, index) => (
+                <li
+                  id={`settings-section-option-${section.id}`}
+                  class="shell-overlay__row"
+                  classList={{
+                    "shell-overlay__row--active": index() === highlightIndex(),
+                  }}
+                  role="option"
+                  aria-selected={index() === highlightIndex()}
+                  data-testid={`settings-section-tab-${section.id}`}
+                  onClick={() => selectIndex(index())}
+                >
+                  <span class="shell-overlay__row-main">
+                    <span class="shell-overlay__row-title">{section.label}</span>
+                  </span>
+                </li>
+              )}
+            </For>
+          </ul>
+        </nav>
+        <div
+          class="settings-overlay__panel"
+          data-testid={`settings-section-${activeSection()}`}
+        >
+          <Show
+            when={activeSection() === "appearance"}
+            fallback={
+              // Placeholder body for the three sections not yet built —
+              // this section's real controls are a later task's own diff
+              // (see this file's header comment); naming which section is
+              // empty is the point, a half-built control here would not be.
+              <>
+                <h3 class="settings-overlay__panel-title">
+                  {settingsSectionLabel(activeSection())}
+                </h3>
+                <p class="shell-overlay__loading">
+                  {settingsSectionLabel(activeSection())} settings are not built yet in this
+                  shell — its own task fills this section in.
+                </p>
+              </>
+            }
+          >
+            <AppearanceSection />
+          </Show>
+        </div>
+      </div>
+      <div class="shell-overlay__actions">
+        <button type="button" class="shell-overlay__btn" onClick={() => requestClose()}>
+          Close
+        </button>
+      </div>
+    </dialog>
+  );
+}

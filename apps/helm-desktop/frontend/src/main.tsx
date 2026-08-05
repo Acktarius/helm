@@ -38,6 +38,7 @@ import { loadHotlist, requiresHotlistPicker } from "./overlays/hotlist";
 import { executePaletteCommand } from "./overlays/palette";
 import { PaletteOverlay } from "./overlays/PaletteOverlay";
 import { shellOverlayForCommand } from "./overlays/routing";
+import { SettingsOverlay } from "./overlays/SettingsOverlay";
 import { shouldSuppressChords } from "./overlays/suppress";
 import { FilePanel } from "./panel/FilePanel";
 import { paneTestId } from "./panel/paneTestIds";
@@ -250,6 +251,10 @@ function App(props: AppProps) {
   const [hotlistOpen, setHotlistOpen] = createSignal(false);
   const [historyOpen, setHistoryOpen] = createSignal(false);
   const [locationsOpen, setLocationsOpen] = createSignal(false);
+  // Config UI overlay (group 3 — empty shell; sections' contents are
+  // groups 4-7's own tasks). Same mutual-exclusion / chord-suppression
+  // membership as the other discoverability overlays.
+  const [settingsOpen, setSettingsOpen] = createSignal(false);
   /** Target pane for the open locations overlay (Alt+F1 left / Alt+F2 right). */
   const [locationsPane, setLocationsPane] = createSignal<ExecutedPane>("left");
   // The dialog's own `close()`, handed up by `IntroOverlay.exposeClose` once
@@ -557,7 +562,7 @@ function App(props: AppProps) {
     return "left";
   }
 
-  /** Open palette / history / hotlist / locations for UI entry-point ids. */
+  /** Open palette / history / hotlist / locations / settings for UI entry-point ids. */
   function openShellOverlayFor(id: string, pane?: ExecutedPane) {
     const target = shellOverlayForCommand(id);
     if (target === "palette") setPaletteOpen(true);
@@ -566,7 +571,7 @@ function App(props: AppProps) {
     else if (target === "locations") {
       setLocationsPane(resolveLocationsPane(pane));
       setLocationsOpen(true);
-    }
+    } else if (target === "settings") setSettingsOpen(true);
   }
 
   /**
@@ -617,6 +622,7 @@ function App(props: AppProps) {
         hotlistOpen: hotlistOpen(),
         historyOpen: historyOpen(),
         locationsOpen: locationsOpen(),
+        settingsOpen: settingsOpen(),
       })
     ) {
       return;
@@ -888,6 +894,9 @@ function App(props: AppProps) {
           }}
           onCancel={() => setLocationsOpen(false)}
         />
+      </Show>
+      <Show when={settingsOpen()}>
+        <SettingsOverlay onDismissed={() => setSettingsOpen(false)} />
       </Show>
       <JobPanel
         open={queue.panelOpen()}

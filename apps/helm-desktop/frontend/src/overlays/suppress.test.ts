@@ -10,6 +10,7 @@ function closed(): OverlayChordState {
     hotlistOpen: false,
     historyOpen: false,
     locationsOpen: false,
+    settingsOpen: false,
   };
 }
 
@@ -25,6 +26,7 @@ describe("shouldSuppressChords", () => {
     ["hotlist", { hotlistOpen: true }],
     ["history", { historyOpen: true }],
     ["locations", { locationsOpen: true }],
+    ["settings", { settingsOpen: true }],
   ] as const)("suppresses chords while the %s owns focus", (_label, patch) => {
     expect(shouldSuppressChords({ ...closed(), ...patch })).toBe(true);
   });
@@ -43,7 +45,8 @@ describe("shouldSuppressChords", () => {
         state.namePromptOpen ||
         state.hotlistOpen ||
         state.historyOpen ||
-        state.locationsOpen,
+        state.locationsOpen ||
+        state.settingsOpen,
     ).toBe(false);
   });
 
@@ -56,7 +59,25 @@ describe("shouldSuppressChords", () => {
         state.namePromptOpen ||
         state.paletteOpen ||
         state.hotlistOpen ||
-        state.historyOpen,
+        state.historyOpen ||
+        state.settingsOpen,
+    ).toBe(false);
+  });
+
+  /** Config UI overlay (group 3) — same discriminating shape as the
+   *  locations case above: proves settingsOpen alone is sufficient, not
+   *  merely along for the ride with some other flag. */
+  it("suppresses when only the settings overlay is open", () => {
+    const state = closed();
+    state.settingsOpen = true;
+    expect(shouldSuppressChords(state)).toBe(true);
+    expect(
+      state.introOpen ||
+        state.namePromptOpen ||
+        state.paletteOpen ||
+        state.hotlistOpen ||
+        state.historyOpen ||
+        state.locationsOpen,
     ).toBe(false);
   });
 });

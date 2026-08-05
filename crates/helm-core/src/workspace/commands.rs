@@ -43,6 +43,9 @@
 //! dispatches to), `file.copy_path` (task 4.1), and `panel.toggle_hidden`
 //! (task 5.3 — flips the active pane's hidden-entry visibility predicate,
 //! `Workspace::toggle_hidden` in `navigation.rs`).
+//! Phase 7-ii (`phase-7-ii-config-ui`) task 3.3 adds `ui.settings_open` —
+//! the Config UI overlay's entry point, same UI entry-point no-op shape as
+//! `palette.open` / `nav.history_list` / `panel.drive_menu` below.
 //!
 //! # UI entry-point no-ops (wired, no workspace mutation)
 //! - `nav.history_list` — surfaces a history menu; core returns `Ok(())`
@@ -53,6 +56,11 @@
 //!   ignores the pane for mutation. Frontends open the locations overlay
 //!   after `Ok`; drive selection's product path remains
 //!   `locations.list` / `locations.open` (or later `Query::Locations`).
+//! - `ui.settings_open` — opens the Config UI overlay; same successful
+//!   no-op contract. No default binding (task 3.3 of
+//!   `phase-7-ii-config-ui`): reachable from the palette only, per that
+//!   change's design decision — see `command::catalog`'s doc comment on
+//!   this id for the reasoning.
 //!
 //! # `file.copy_path` (ADR-0051 shape, but NOT a no-op — task 4.1)
 //! Unlike the three above, `file.copy_path`'s handler can fail: it owns the
@@ -69,7 +77,7 @@
 //!
 //! 33 + 8 file + 1 queue-control + 5 locations + 4 connections + 4 find +
 //! 5 view + 1 file.edit + 1 shell.open_terminal + 1 ui.theme_cycle +
-//! 1 file.copy_path wired accounts for the catalog.
+//! 1 file.copy_path + 1 ui.settings_open wired accounts for the catalog.
 //!
 //! # `view.sort`'s direction (Task 5.10 follow-up)
 //! [`crate::SortArgs::direction`] is `Option`-al: an explicit direction is
@@ -509,6 +517,10 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
         CommandId::new("panel.drive_menu"),
         |_ws, _args: PaneArgs| Ok(()),
     )?;
+    // UI entry-point: frontend opens the Config UI overlay after Ok
+    // (ADR-0051, phase-7-ii-config-ui task 3.3).
+    registry
+        .attach_handler::<NoArgs, _>(CommandId::new("ui.settings_open"), |_ws, NoArgs| Ok(()))?;
 
     Ok(())
 }
@@ -1336,6 +1348,63 @@ mod tests {
             ws.hotlist().entries(),
             expected_hotlist.as_slice(),
             "palette.open must not mutate the hotlist"
+        );
+    }
+
+    /// `ui.settings_open` is a UI entry-point (ADR-0051, task 3.3 of
+    /// `phase-7-ii-config-ui`): dispatch succeeds and must not mutate path,
+    /// tabs, or the hotlist — the Config UI overlay it opens has no
+    /// domain effect of its own, same contract as `palette.open`.
+    #[test]
+    fn dispatching_ui_settings_open_succeeds_without_mutating_path_tabs_or_hotlist() {
+        let registry = build_registry().expect("registry must build");
+        let vfs = FakeVfs::builder().dir("/a").dir("/a/b").build();
+        let mut ws = workspace(vfs, "/a/b", "/a");
+
+        // Discriminating fixture: same shape as palette.open's own test —
+        // a seeded hotlist entry, a move that would make a re-add differ,
+        // and a second tab so a close would be visible.
+        registry
+            .dispatch(&mut ws, "hotlist.add", serde_json::Value::Null)
+            .expect("seed hotlist at /a/b");
+        registry
+            .dispatch(&mut ws, "nav.parent", serde_json::Value::Null)
+            .expect("move to /a so a second hotlist.add would differ");
+        registry
+            .dispatch(&mut ws, "tab.new", serde_json::Value::Null)
+            .expect("seed second tab");
+
+        let expected_path = ws.column(PaneSide::Left).active().path().clone();
+        let expected_tab_count = ws.column(PaneSide::Left).tabs().len();
+        let expected_hotlist: Vec<_> = ws.hotlist().entries().to_vec();
+        assert_eq!(
+            expected_hotlist.len(),
+            1,
+            "fixture assumption: one seeded hotlist entry"
+        );
+        assert!(
+            expected_tab_count >= 2,
+            "fixture assumption: at least two tabs so a close is visible"
+        );
+
+        registry
+            .dispatch(&mut ws, "ui.settings_open", serde_json::Value::Null)
+            .expect("ui.settings_open must succeed as a no-op");
+
+        assert_eq!(
+            ws.column(PaneSide::Left).active().path(),
+            &expected_path,
+            "ui.settings_open must not change the active path"
+        );
+        assert_eq!(
+            ws.column(PaneSide::Left).tabs().len(),
+            expected_tab_count,
+            "ui.settings_open must not change tab count"
+        );
+        assert_eq!(
+            ws.hotlist().entries(),
+            expected_hotlist.as_slice(),
+            "ui.settings_open must not mutate the hotlist"
         );
     }
 

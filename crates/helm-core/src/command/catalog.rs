@@ -554,6 +554,20 @@ pub fn phase2a_commands() -> Vec<CommandMeta> {
             Category::Ui,
             None,
         ),
+        // Phase 7-ii task 3.3: the Config UI overlay's entry point
+        // (ADR-0051 shape — a successful no-op; the shell opens the
+        // overlay after a successful execute, same as `palette.open` /
+        // `nav.history_list` / `panel.drive_menu`). No default binding —
+        // Total Commander has no settings chord to be compatible with, and
+        // inventing one (e.g. `Ctrl+,`) would be a modern-convention chord
+        // with no TC precedent; palette-reachable is enough for this
+        // slice, a menu affordance is a later slice's job.
+        CommandMeta::new::<NoArgs>(
+            CommandId::new("ui.settings_open"),
+            "Open Settings",
+            Category::Ui,
+            None,
+        ),
     ]
 }
 
@@ -1257,6 +1271,37 @@ mod tests {
         let no_args_schema =
             schemars::gen::SchemaGenerator::default().into_root_schema_for::<NoArgs>();
         assert_eq!(meta.args_schema, no_args_schema);
+    }
+
+    /// Phase 7-ii task 3.3 (`phase-7-ii-config-ui`): `ui.settings_open` is
+    /// the registered command id the Config UI overlay routes through
+    /// (ADR-0051 shape — a successful no-op the shell opens its overlay
+    /// after, same precedent as `palette.open`/`nav.history_list`/
+    /// `panel.drive_menu`). `NoArgs`, `Ui` category, and deliberately NO
+    /// default binding: Total Commander has no settings chord to be
+    /// compatible with, and palette-reachable is enough for this slice — a
+    /// menu affordance is a later slice's job. Dispatch behavior (succeeds,
+    /// mutates nothing) is asserted in `workspace::commands`'s tests.
+    #[test]
+    fn ui_settings_open_is_enumerable_with_no_args_and_no_default_binding() {
+        let registry = build_registry();
+        let meta = registry
+            .enumerate()
+            .into_iter()
+            .find(|m| m.id.as_str() == "ui.settings_open")
+            .expect("ui.settings_open must be registered");
+        assert_eq!(meta.title, "Open Settings");
+        assert_eq!(meta.category, Category::Ui);
+        assert_eq!(meta.default_binding, None);
+        let no_args_schema =
+            schemars::gen::SchemaGenerator::default().into_root_schema_for::<NoArgs>();
+        assert_eq!(meta.args_schema, no_args_schema);
+
+        let ranked = registry.fuzzy_match("Open Settings");
+        assert!(
+            ranked.iter().any(|m| m.id.as_str() == "ui.settings_open"),
+            "fuzzy must find ui.settings_open for a subsequence of its title"
+        );
     }
 
     /// Task 4.2 (phase-7-i-config-surface): `panel.toggle_hidden` is

@@ -62,7 +62,11 @@ surfaces already exists, is spec'd, is reviewed, and is drivable from a terminal
 - **`apps/helm-desktop/src`** — `ShellState::open` attaches the keymap store; a bridge-local
   diagnostics struct carries the four config-error reasons; a new `HELM_UI_AUTORUN` mode.
 - **`crates/helm-core`** — `TabSession` gains two persisted fields and the restore path applies
-  them. No new command, setting or capability.
+  them. No new command, setting or capability — except `ui.settings_open` (see `design.md`'s
+  Non-Goals carve-out): a fourth ADR-0051 entry-point no-op, added because the Config UI overlay
+  needs one id both a chord and the palette can open it through, and no existing command already
+  means "open Settings." It is mechanism (routing a known-empty execute to a shell overlay), not a
+  new capability — it mutates nothing and core's behavior for it is `Ok(())` unconditionally.
 - **Not touched**: `helm-api` (no wire change — the diagnostics are shell facts, not core domain
   state), and the bridge-purity guard, which stays green because the bridge still only forwards.
 - **Closes**: finding F23, and the four findings slice 7-i filed against the desktop.
