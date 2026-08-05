@@ -94,11 +94,42 @@ pub struct SortArgs {
 /// (the same movement `cursor.up`/`cursor.down` makes) is the one choice
 /// that carries no assumption about screen geometry; an arbitrary constant
 /// like `10` would be exactly that, a guess this crate has no basis for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct PageArgs {
     /// Rows to move. `0` is a legal, if degenerate, no-move page size.
     #[serde(default = "default_page_rows")]
     pub rows: u32,
+}
+
+impl Default for PageArgs {
+    fn default() -> Self {
+        Self {
+            rows: default_page_rows(),
+        }
+    }
+}
+
+/// Deserializes from JSON `null` as well as `{}`, both meaning "no viewport
+/// information" — because a keymap chord dispatches with `null` and the
+/// shipped map binds `PgUp`/`PgDn` with no fixed args. The derived impl
+/// accepted `{}` but rejected `null`, so both shipped bindings failed at
+/// keypress in every frontend (all of them forward the resolution's args
+/// verbatim). Same shape, and same reason, as [`FileEditArgs`].
+impl<'de> Deserialize<'de> for PageArgs {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct Raw {
+            #[serde(default = "default_page_rows")]
+            rows: u32,
+        }
+        let raw = Option::<Raw>::deserialize(deserializer)?;
+        Ok(match raw {
+            None => Self::default(),
+            Some(r) => Self { rows: r.rows },
+        })
+    }
 }
 
 fn default_page_rows() -> u32 {
@@ -295,6 +326,24 @@ mod tests {
     fn page_args_rows_defaults_to_one_when_omitted() {
         let args: PageArgs = serde_json::from_value(serde_json::json!({})).expect("empty object");
         assert_eq!(args.rows, 1);
+    }
+
+    /// A keymap chord dispatches with `args: null`, and `PgUp`/`PgDn` are
+    /// bound in the shipped map with no fixed args — so `null` MUST mean the
+    /// same thing `{}` already means. Before this was fixed, both shipped
+    /// bindings failed at keypress with `invalid type: null, expected struct
+    /// PageArgs`, in every frontend that forwards the resolution's args
+    /// verbatim (all of them).
+    #[test]
+    fn page_args_accept_null_as_the_omitted_row_count() {
+        let args: PageArgs =
+            serde_json::from_value(serde_json::Value::Null).expect("null means no viewport info");
+        let from_empty: PageArgs =
+            serde_json::from_value(serde_json::json!({})).expect("empty object");
+        assert_eq!(
+            args, from_empty,
+            "a bare chord (null) must deserialize exactly as an empty object does"
+        );
     }
 
     #[test]
