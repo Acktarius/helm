@@ -349,9 +349,19 @@ previous state (1 of 12 checked) had drifted badly enough to be useless as a rel
 was wrong in both directions: several items had been shipped for months, and one was checked while
 a desktop user could not perform it.
 
-The shape the audit found: **the core is largely done and the desktop chrome is not.** Six items
-are blocked on nothing but a frontend surface over capabilities that already exist headless — which
-is exactly what Phase 7 slice 7-ii builds. Two are blocked on release engineering, one on hardware.
+The shape the audit found: **the core is largely done and the desktop chrome is not.** Four items
+are blocked on nothing but a frontend surface over capabilities that already exist headless. Two
+are blocked on release engineering, one on hardware, one on a design decision never taken.
+
+**That surfaces a contradiction this plan and [V2-PLAN.md](V2-PLAN.md) have to resolve.** The
+frontend those four items need — the F3 viewer window, the Ctrl+Q quick-view overlay, the Alt+F7
+find-results panel, the Ctrl+M multi-rename dialog, the connection-manager UI — is scheduled as
+**V2-a**, and V2 decision D1 says V2 starts only once every MVP exit criterion is green. So MVP
+currently requires capabilities whose only planned UI lands after MVP. One of three things has to
+give: pull that chrome back into Phase 7 (which the Phase 5/6 deferral notes deliberately pushed
+out), reword these items to the headless bar the preamble sets, or accept that MVP ships with
+those workflows reachable only from `helm-cli`. Phase 7 slice 7-ii covers the **Config UI only** —
+it does not close any of the four.
 
 - [x] Navigate dual panes with pure TC muscle memory (full §7.1 keymap)
 - [ ] Scroll a 100k-entry directory at 60 fps; filter it as fast as I can type — **filter done**
