@@ -316,6 +316,20 @@ pub fn phase2a_commands() -> Vec<CommandMeta> {
             Category::File,
             Some("F6"),
         ),
+        // §7.2: TC's `Ctrl+P` ("copy path to command line") moved to
+        // `palette.open`; this is where the displaced behavior lives now,
+        // at its documented default (`Ctrl+Shift+C`). `default_binding`
+        // here is catalog metadata only — it is NOT wired into
+        // `default.toml` by this task (task 4.3/4.4's job); `vanilla-tc`
+        // restores TC's own `Ctrl+P` to this id instead. The command owns
+        // only the yes/no decision (ADR-0051 shape); the path text itself
+        // is `Query::CursorPath`'s job (command-registry spec).
+        CommandMeta::new::<NoArgs>(
+            CommandId::new("file.copy_path"),
+            "Copy Path to Clipboard",
+            Category::File,
+            Some("Ctrl+Shift+C"),
+        ),
         CommandMeta::new::<NameArgs>(
             CommandId::new("file.rename"),
             "Rename in Place",
@@ -1142,6 +1156,33 @@ mod tests {
             ranked.iter().any(|m| m.id.as_str() == "view.quick_toggle"),
             "fuzzy must find view.quick_toggle for its title {:?}",
             meta.title
+        );
+    }
+
+    /// command-registry spec, "file.copy_path is a registered command":
+    /// enumerable with NoArgs and its documented default binding
+    /// (`docs/ARCHITECTURE.md` §7.2 — `Ctrl+Shift+C`), NOT `Ctrl+P` (that
+    /// chord stays `palette.open`; `file.copy_path` only reclaims it under
+    /// the `vanilla-tc` preset, task 4.4).
+    #[test]
+    fn file_copy_path_is_enumerable_with_no_args_and_ctrl_shift_c_default() {
+        let registry = build_registry();
+        let meta = registry
+            .enumerate()
+            .into_iter()
+            .find(|m| m.id.as_str() == "file.copy_path")
+            .expect("file.copy_path must be in the catalog");
+        assert_eq!(meta.title, "Copy Path to Clipboard");
+        assert_eq!(meta.category, Category::File);
+        assert_eq!(meta.default_binding, Some("Ctrl+Shift+C"));
+        let no_args_schema =
+            schemars::gen::SchemaGenerator::default().into_root_schema_for::<NoArgs>();
+        assert_eq!(meta.args_schema, no_args_schema);
+
+        let ranked = registry.fuzzy_match("Copy Path");
+        assert!(
+            ranked.iter().any(|m| m.id.as_str() == "file.copy_path"),
+            "fuzzy must find file.copy_path for a subsequence of its title"
         );
     }
 

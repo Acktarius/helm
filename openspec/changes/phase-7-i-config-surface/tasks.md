@@ -15,16 +15,16 @@
 
 ## 3. Rebinding commands
 
-- [ ] 3.1 Add `Command::RebindKey`, `UnbindKey`, and `ResetKeymap` to `helm-api` with chord and command id crossing as `String`, plus the error kinds for an unparseable chord and an unknown command id
-- [ ] 3.2 Add `QueryResult::KeymapRebound { displaced }` and answer it from the rebind dispatch arm, following the `SubmitJob`/`JobQueued` precedent
-- [ ] 3.3 Implement the three dispatch arms against the user keymap store; test that rebinding an unused chord displaces nothing, that rebinding an occupied chord succeeds and reports the displaced command ids, and that both refusals write no override
-- [ ] 3.4 Implement reset for one named chord and for all overrides; test that a reset chord returns to the shipped binding and that a full reset matches the no-override-file state
-- [ ] 3.5 Update the `helm-api` schema snapshot for the three commands and the new result variant
+- [x] 3.1 Add `Command::RebindKey`, `UnbindKey`, and `ResetKeymap` to `helm-api` with chord and command id crossing as `String`, plus the error kinds for an unparseable chord and an unknown command id
+- [x] 3.2 Add `QueryResult::KeymapRebound { displaced }` and answer it from the rebind dispatch arm, following the `SubmitJob`/`JobQueued` precedent
+- [x] 3.3 Implement the three dispatch arms against the user keymap store; test that rebinding an unused chord displaces nothing, that rebinding an occupied chord succeeds and reports the displaced command ids, and that both refusals write no override
+- [x] 3.4 Implement reset for one named chord and for all overrides; test that a reset chord returns to the shipped binding and that a full reset matches the no-override-file state
+- [x] 3.5 Update the `helm-api` schema snapshot for the three commands and the new result variant
 
 ## 4. New commands
 
-- [ ] 4.1 Register `file.copy_path` in the catalog, answering with the cursor entry's path as text and refusing with a typed error when no cursor entry is available
-- [ ] 4.2 Register `panel.toggle_hidden` taking no arguments, rejecting a call that carries arguments
+- [x] 4.1 Register `file.copy_path` in the catalog, resolving the cursor entry's path (readable via `Query::CursorPath`) and refusing with a typed error when no cursor entry is available
+- [ ] 4.2 Register `panel.toggle_hidden` taking no arguments, rejecting a call that carries arguments — **reordered to land with task 5.1**: the `ListingTable` predicate it flips does not exist yet, and registering the id against a no-op handler would be a stub-with-success
 - [ ] 4.3 Bind `Ctrl+H` to `panel.toggle_hidden` in `default.toml`, update the keymap default-bindings snapshot as its own reviewed diff, and add the `Ctrl+H` row to the §7.1 table in `docs/ARCHITECTURE.md`
 - [ ] 4.4 Point `vanilla-tc` at `file.copy_path` for `Ctrl+P` and at the saved-connection command for `Ctrl+F`; test that both resolve to their Total Commander meanings under that preset
 

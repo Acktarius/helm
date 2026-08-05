@@ -39,7 +39,7 @@
 //! `shell.open_terminal` (external terminal via platform launcher).
 //! Phase 7 adds `ui.theme_cycle` (persisted-theme cycling through
 //! [`Workspace::update_settings`], the same path `Command::UpdateSettings`
-//! dispatches to).
+//! dispatches to) and `file.copy_path` (task 4.1).
 //!
 //! # UI entry-point no-ops (wired, no workspace mutation)
 //! - `nav.history_list` — surfaces a history menu; core returns `Ok(())`
@@ -51,9 +51,22 @@
 //!   after `Ok`; drive selection's product path remains
 //!   `locations.list` / `locations.open` (or later `Query::Locations`).
 //!
+//! # `file.copy_path` (ADR-0051 shape, but NOT a no-op — task 4.1)
+//! Unlike the three above, `file.copy_path`'s handler can fail: it owns the
+//! yes/no decision of whether the active pane has a cursor entry
+//! ([`CoreError::NothingChosen`] when not, the same refusal `file.rename`
+//! already uses via [`Workspace::cursor_path`]) but never mutates workspace
+//! state either way. The path TEXT a successful dispatch names is never
+//! returned from the handler (`Registry::dispatch` has no value channel) —
+//! it is read back through [`helm_api::Query::CursorPath`]
+//! (`crate::dispatch::handle_query`), which calls the exact same
+//! [`Workspace::cursor_path`] this handler calls, so the two never disagree
+//! about which entry is under the cursor. Writing the resolved path to the
+//! OS clipboard is a platform action for the shell, not core's to take.
+//!
 //! 33 + 8 file + 1 queue-control + 5 locations + 4 connections + 4 find +
-//! 5 view + 1 file.edit + 1 shell.open_terminal + 1 ui.theme_cycle wired
-//! accounts for the catalog.
+//! 5 view + 1 file.edit + 1 shell.open_terminal + 1 ui.theme_cycle +
+//! 1 file.copy_path wired accounts for the catalog.
 //!
 //! # `view.sort`'s direction (Task 5.10 follow-up)
 //! [`crate::SortArgs::direction`] is `Option`-al: an explicit direction is
@@ -128,6 +141,16 @@ fn attach_file_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
             destination: ws.other_pane_path(),
         };
         ws.submit_job(request)
+    })?;
+    // ADR-0051 shape (see module docs' "`file.copy_path`" section): this
+    // handler owns only the yes/no decision — `ws.cursor_path()?` refuses
+    // with `CoreError::NothingChosen` when the active pane has no cursor
+    // entry, the same guard `file.rename` already relies on below. No
+    // workspace state changes either way; the resolved path text crosses
+    // the wire through `Query::CursorPath`, not this handler's return value.
+    registry.attach_handler::<NoArgs, _>(CommandId::new("file.copy_path"), |ws, NoArgs| {
+        ws.cursor_path()?;
+        Ok(())
     })?;
     registry.attach_handler::<NoArgs, _>(
         CommandId::new("file.delete_permanent"),
@@ -1320,5 +1343,79 @@ mod tests {
             .filter_map(|&id| tab.session().entry(id).map(|r| r.name))
             .collect();
         assert_eq!(names, ["keep.txt".to_owned()].into());
+    }
+
+    /// command-registry spec, "Dispatching it with a cursor entry succeeds":
+    /// `file.copy_path` through the registry succeeds once the cursor is on
+    /// an entry, and — the ADR-0051-shape guard — must not mutate anything.
+    /// Discriminating fixture: differing left/right pane paths, so a buggy
+    /// handler that navigated either pane would be caught.
+    #[test]
+    fn dispatching_file_copy_path_with_a_cursor_entry_succeeds_without_mutating_anything() {
+        let registry = build_registry().expect("registry must build");
+        let vfs = FakeVfs::builder()
+            .dir("/a")
+            .file("/a/one.txt", 1)
+            .dir("/c")
+            .build();
+        let mut ws = workspace(vfs, "/a", "/c");
+        registry
+            .dispatch(&mut ws, "cursor.down", serde_json::Value::Null)
+            .expect("position the cursor on one.txt");
+        assert_eq!(cursor_row_name(&ws), Some("one.txt".to_owned()));
+
+        let expected_left = ws.column(PaneSide::Left).active().path().clone();
+        let expected_right = ws.column(PaneSide::Right).active().path().clone();
+
+        registry
+            .dispatch(&mut ws, "file.copy_path", serde_json::Value::Null)
+            .expect("file.copy_path must succeed with a cursor entry");
+
+        assert_eq!(
+            ws.column(PaneSide::Left).active().path(),
+            &expected_left,
+            "file.copy_path must not change the left path"
+        );
+        assert_eq!(
+            ws.column(PaneSide::Right).active().path(),
+            &expected_right,
+            "file.copy_path must not change the right path"
+        );
+        assert_eq!(
+            cursor_row_name(&ws),
+            Some("one.txt".to_owned()),
+            "file.copy_path must not move the cursor"
+        );
+    }
+
+    /// command-registry spec, "An empty pane is refused, not guessed": a
+    /// fresh tab's cursor starts absent even with entries present (nothing
+    /// has moved it yet), and `file.copy_path` must refuse rather than
+    /// guess — the same typed error `file.rename` already relies on for the
+    /// identical "act on the cursor entry" shape. Asserted on the typed
+    /// error AND that nothing changed, not merely that dispatch errored.
+    #[test]
+    fn dispatching_file_copy_path_without_a_cursor_entry_is_refused() {
+        let registry = build_registry().expect("registry must build");
+        let vfs = FakeVfs::builder().dir("/a").file("/a/one.txt", 1).build();
+        let mut ws = workspace(vfs, "/a", "/a");
+        assert_eq!(
+            cursor_row_name(&ws),
+            None,
+            "fixture assumption: a fresh tab has no cursor entry yet"
+        );
+
+        let err = registry
+            .dispatch(&mut ws, "file.copy_path", serde_json::Value::Null)
+            .expect_err("file.copy_path with no cursor entry must be refused");
+        assert!(
+            matches!(err, CoreError::NothingChosen),
+            "expected CoreError::NothingChosen, got {err:?}"
+        );
+        assert_eq!(
+            cursor_row_name(&ws),
+            None,
+            "a refused file.copy_path must not leave a cursor behind"
+        );
     }
 }

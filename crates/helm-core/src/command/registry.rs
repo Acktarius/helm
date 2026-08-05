@@ -60,9 +60,16 @@ use crate::error::{CoreError, Result};
 /// despite each command's argument type differing.
 type Handler<C> = Box<dyn Fn(&mut C, Value) -> Result<()> + Send + Sync>;
 
+/// The deserialization half of a [`Handler`], on its own: "would `dispatch`
+/// accept this value?", answerable without a `&mut C` and without running
+/// anything. Captured from the same `A` the handler was attached with — see
+/// [`Registry::validate_args`].
+type ArgCheck = Box<dyn Fn(&Value) -> Result<()> + Send + Sync>;
+
 struct Entry<C> {
     meta: CommandMeta,
     handler: Option<Handler<C>>,
+    arg_check: Option<ArgCheck>,
 }
 
 /// A command registry generic over its dispatch context `C`.
@@ -106,6 +113,7 @@ impl<C> Registry<C> {
             Entry {
                 meta,
                 handler: None,
+                arg_check: None,
             },
         );
         Ok(())
@@ -132,6 +140,15 @@ impl<C> Registry<C> {
             .entries
             .get_mut(&id)
             .ok_or_else(|| CoreError::UnknownCommand(id.to_string()))?;
+        let check_id = id.to_string();
+        entry.arg_check = Some(Box::new(move |value: &Value| {
+            serde_json::from_value::<A>(value.clone())
+                .map(|_| ())
+                .map_err(|e| CoreError::InvalidArguments {
+                    id: check_id.clone(),
+                    message: e.to_string(),
+                })
+        }));
         entry.handler = Some(Box::new(move |ctx, value| {
             let args: A =
                 serde_json::from_value(value).map_err(|e| CoreError::InvalidArguments {
@@ -141,6 +158,42 @@ impl<C> Registry<C> {
             handler(ctx, args)
         }));
         Ok(())
+    }
+
+    /// Whether [`Self::dispatch`] would accept `args` for `id` — the same
+    /// deserialization, against the same concrete type `A` the handler was
+    /// attached with, with **nothing executed**.
+    ///
+    /// This exists because a caller can commit to arguments long before the
+    /// keypress that dispatches them: `Command::RebindKey` writes a
+    /// `keymap.toml` binding whose `args` are fixed at rebind time, and 31
+    /// of the 66 catalog commands cannot be dispatched with the
+    /// `Value::Null` a bare chord supplies. Without this, such a binding
+    /// was accepted, persisted, loaded cleanly, and only failed when the
+    /// user pressed the key (group-3 review, REJECT 2).
+    ///
+    /// Answered by deserializing rather than by walking
+    /// [`CommandMeta::args_schema`], for the reason in this module's docs —
+    /// and because a schema shape cannot answer it: several args-taking
+    /// types (`FileEditArgs`, `ViewOpenArgs`, `MultiRenameArgs`)
+    /// deliberately deserialize from `null` so a bare `F3`/`F4`/`Ctrl+M`
+    /// chord can dispatch them, which no comparison against `NoArgs`'s
+    /// schema could tell apart from a command that truly needs a payload.
+    ///
+    /// # Errors
+    /// [`CoreError::UnknownCommand`] for an unregistered id,
+    /// [`CoreError::CommandNotWired`] when no handler is attached (there is
+    /// no argument type to check against yet, and dispatching would fail
+    /// anyway), [`CoreError::InvalidArguments`] when `args` does not fit.
+    pub fn validate_args(&self, id: &str, args: &Value) -> Result<()> {
+        let entry = self
+            .entries
+            .get(id)
+            .ok_or_else(|| CoreError::UnknownCommand(id.to_string()))?;
+        match &entry.arg_check {
+            Some(check) => check(args),
+            None => Err(CoreError::CommandNotWired(id.to_string())),
+        }
     }
 
     /// Dispatch `id` with `args` against `ctx`.

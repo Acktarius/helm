@@ -72,9 +72,12 @@ use helm_api::{
 };
 use helm_vfs::{FileType, VPath};
 
-use crate::command::{Category as CoreCategory, Registry};
+use crate::command::{phase2a_commands, Category as CoreCategory, Registry};
 use crate::error::{CoreError, Result};
-use crate::keymap::{Chord, Keymap, Resolution};
+use crate::keymap::{
+    default_keymap_from_attached_stores, display_sequence, parse_chord_sequence, Binding, Chord,
+    Keymap, KeymapSources, Resolution,
+};
 use crate::listing::{SortDirection as CoreSortDirection, SortKey as CoreSortKey};
 use crate::workspace::{PaneColumn, Tab, TaggedEvent, Workspace, WorkspaceEvent};
 
@@ -300,6 +303,149 @@ fn handle_command_core(
             workspace.flush_session().map_err(CoreError::from)?;
             Ok(None)
         }
+
+        // ------------------------------------------------------- keymap ---
+        // `handle_command` has no keymap parameter (unlike `handle_query`,
+        // whose ONE consumer of it is `Query::ResolveChord` — see the
+        // module docs' "Workspace-optional queries" section and
+        // `handle_query`'s own doc comment), so every arm below composes
+        // its own view of the keymap from `user_keymap_store(workspace)?`
+        // — the seam `crate::workspace::Workspace::set_user_keymap_store`
+        // adds. `helm-api` is snapshot-guarded (ADR-0048/group-7 review),
+        // so widening `handle_command`'s signature to smuggle a `&Keymap`
+        // through was ruled out rather than done unilaterally.
+        Command::RebindKey { chord, command } => {
+            let sequence = parse_chord_sequence(&chord)?;
+            if !registry.enumerate().iter().any(|meta| meta.id.as_str() == command) {
+                // Refused before anything is read or written: `UnknownCommand`
+                // is the same refusal `Registry::dispatch`/`Execute` raise for
+                // an unregistered id, naming it (Task 7.5's `classify` maps it
+                // to `ApiErrorKind::UnknownCommand`).
+                //
+                // Two catalogs, one invariant: this checks `registry`, while
+                // `store.load` below validates the SAME ids against
+                // `phase2a_commands()`. They agree because
+                // `workspace::commands::build_registry` is built from that
+                // catalog and asserts so
+                // (`build_registry_registers_the_whole_catalog_without_duplicates`).
+                // If they ever diverged, this arm would accept an id, write
+                // it, and make the user's own `keymap.toml` unloadable on the
+                // next read — so that assertion is load-bearing here, not
+                // just there.
+                return Err(CoreError::UnknownCommand(command));
+            }
+            // A chord carries no arguments, so this arm writes `args: Null`
+            // (below) — and 31 of the 66 catalog commands cannot be
+            // dispatched with that. Refuse now rather than persist a binding
+            // that loads cleanly and then fails at KEYPRESS time with
+            // `InvalidArguments` (group-3 review, REJECT 2): a success whose
+            // domain effect is inert by construction is exactly what Runtime
+            // Integrity forbids. `Registry::validate_args` answers with the
+            // concrete argument type the handler was attached with, so
+            // commands that deliberately deserialize from `null`
+            // (`view.open`, `file.edit`, `file.multi_rename.preview` — the
+            // shipped map binds all three from a bare chord) stay bindable.
+            registry
+                .validate_args(&command, &serde_json::Value::Null)
+                .map_err(|err| match err {
+                    CoreError::InvalidArguments { id, message } => CoreError::InvalidArguments {
+                        id,
+                        message: format!(
+                            "a key binding dispatches with no arguments, but this command \
+                             requires them ({message})"
+                        ),
+                    },
+                    other => other,
+                })?;
+            let store = user_keymap_store(workspace)?;
+
+            // The COMPOSED map (shipped default -> preset -> the user's
+            // PRIOR overrides) is what "displaced" is computed against —
+            // see `displaced_by_rebind`'s doc comment. `settings_store`
+            // is the same optional store `Query::Settings` reads; `None`
+            // is a legitimate "no preset persisted" case here, not a
+            // refusal (unlike the user store, which this arm already
+            // required above).
+            //
+            // `default_keymap_from_attached_stores`, NOT
+            // `default_keymap_with_user_overrides`: this arm answers about
+            // the stores THIS workspace holds, so an unattached settings
+            // store means "no preset layer", never "read
+            // `$XDG_DATA_HOME/helm/settings.toml`". The latter made this
+            // very call report different displaced ids depending on the
+            // developer's own config (group-3 review, Important) — the
+            // same class of bug `keymap::compose`'s module docs already
+            // record for `helm-cli`/`helm-desktop`.
+            let composed = default_keymap_from_attached_stores(KeymapSources {
+                settings: workspace.settings_store(),
+                user: Some(store),
+            })?
+            .keymap;
+
+            // Dead on arrival: `Resolver::feed` checks exact bindings before
+            // prefixes, so if any proper prefix of `sequence` already
+            // resolves outright, `sequence` can never fire — the review's
+            // `Tab, Ctrl+U` case, which previously reported plain success
+            // (and a fabricated displacement). Refused with the chord as
+            // target, naming the prefix in the way; the alternatives (write
+            // it anyway, or silently unbind the shorter chord to make room)
+            // both leave the user's file in a state they did not ask for,
+            // and `KeymapRebound` has no field to carry a warning.
+            if let Some((prefix, prefix_binding)) = shadowing_prefix(&composed, &sequence) {
+                return Err(CoreError::InvalidChord {
+                    chord,
+                    reason: format!(
+                        "`{}` is already bound to `{}`, so this longer sequence could never \
+                         fire — a chord that resolves on its own never waits for the next key",
+                        display_sequence(&prefix),
+                        prefix_binding.command
+                    ),
+                });
+            }
+
+            let displaced = displaced_by_rebind(&composed, &sequence, &command);
+
+            let mut overrides = store.load(&phase2a_commands())?;
+            overrides.set_binding(
+                sequence,
+                Binding {
+                    command,
+                    args: serde_json::Value::Null,
+                },
+            );
+            store.save(&overrides)?;
+
+            Ok(Some(QueryResult::KeymapRebound { displaced }))
+        }
+        Command::UnbindKey { chord } => {
+            let sequence = parse_chord_sequence(&chord)?;
+            let store = user_keymap_store(workspace)?;
+            let mut overrides = store.load(&phase2a_commands())?;
+            overrides.mask(sequence);
+            store.save(&overrides)?;
+            Ok(None)
+        }
+        Command::ResetKeymap { chord } => {
+            let store = user_keymap_store(workspace)?;
+            match chord {
+                Some(chord) => {
+                    let sequence = parse_chord_sequence(&chord)?;
+                    let mut overrides = store.load(&phase2a_commands())?;
+                    overrides.clear(&sequence);
+                    store.save(&overrides)?;
+                }
+                // Deliberately skips `store.load` entirely: a fresh, empty
+                // `UserOverrides::default()` is written unconditionally, so
+                // "reset everything" stays usable even when the on-disk
+                // file is malformed — the keymap-customization spec's
+                // "recovery does not require editing the file by hand"
+                // scenario, and the exact reason `UserKeymapStore::at`/
+                // `open_default` never read the file at construction (see
+                // that module's docs).
+                None => store.save(&crate::keymap::UserOverrides::default())?,
+            }
+            Ok(None)
+        }
     }
 }
 
@@ -326,6 +472,95 @@ pub(crate) fn session_store(workspace: &Workspace) -> Result<&crate::SessionStor
     workspace
         .session_store()
         .ok_or_else(|| CoreError::SessionIo("no session store configured".into()))
+}
+
+/// The user keymap overrides store a `RebindKey`/`UnbindKey`/`ResetKeymap`
+/// command is answered from.
+///
+/// [`CoreError::KeymapIo`] when the workspace holds none — the same "no
+/// store configured" refusal [`settings_store`] surfaces: a rebind that
+/// reported success while writing nowhere would be a false success, exactly
+/// the failure class Runtime Integrity forbids.
+fn user_keymap_store(workspace: &Workspace) -> Result<&crate::UserKeymapStore> {
+    workspace
+        .user_keymap_store()
+        .ok_or_else(|| CoreError::KeymapIo("no user keymap store configured".into()))
+}
+
+/// What `sequence` currently resolves to in `composed` — the COMPOSED
+/// keymap (shipped default, then preset, then the user's PRIOR overrides),
+/// never the user override layer alone. See [`Command::RebindKey`]'s doc
+/// comment for why: a first-time rebind of a chord the shipped default
+/// binds must report that shipped command as displaced, and the shipped
+/// binding is invisible if this only consulted the user's own override
+/// layer.
+///
+/// Displacement is a question about the MAP, not about feeding keystrokes.
+/// Two mechanisms take a binding away, and both are read straight off
+/// `composed`'s bindings:
+///
+/// 1. **Exact replacement** — a binding at `sequence` itself is overwritten.
+/// 2. **Prefix shadowing** — every binding whose sequence has `sequence` as
+///    a proper prefix becomes unreachable, because [`Resolver::feed`]
+///    checks exact bindings before prefixes: once `sequence` resolves on
+///    its own, the resolver never waits for the keys that would complete
+///    the longer binding.
+///
+/// Mechanism 2 is why the wire type is `Vec<String>` — one rebind can
+/// shadow several bindings at once. The previous implementation fed the
+/// sequence into a [`Resolver`] and read the last [`Resolution`], which
+/// could not tell "the whole sequence resolved" from "an intermediate chord
+/// resolved and the resolver restarted": it under-reported mechanism 2
+/// entirely, and *fabricated* displacements for multi-chord sequences whose
+/// tail happened to be bound on its own (group-3 review, REJECT 1).
+///
+/// A binding that was ALREADY unreachable (some proper prefix of its own
+/// sequence is bound) is not counted: this rebind did not take it away,
+/// something else already had. `new_command` is excluded because a chord
+/// that still reaches the very command being bound has displaced nothing a
+/// user would recognize as lost — the no-op-rebind case.
+///
+/// The result is sorted and deduplicated, so the same rebind always answers
+/// the same way regardless of `HashMap` iteration order.
+///
+/// # The terminal variant is not composed in, and cannot be
+/// `composed` is the caller's `default -> preset -> user` stack; under
+/// `helm-tui` the terminal variant layer (`Phase 3½`) sits between preset
+/// and user, so a chord that layer supplies is not reported here.
+/// `handle_command` has no way to learn the frontend's variant — see this
+/// module's docs on why its signature was not widened — so the gap is
+/// stated in [`helm_api::QueryResult::KeymapRebound`]'s doc comment rather
+/// than papered over.
+fn displaced_by_rebind(composed: &Keymap, sequence: &[Chord], new_command: &str) -> Vec<String> {
+    let mut displaced: Vec<String> = composed
+        .bindings()
+        .filter(|(bound, _)| bound.starts_with(sequence))
+        .filter(|(bound, _)| shadowing_prefix(composed, bound).is_none())
+        .map(|(_, binding)| binding.command.clone())
+        .filter(|id| id != new_command)
+        .collect();
+    displaced.sort();
+    displaced.dedup();
+    displaced
+}
+
+/// The shortest PROPER prefix of `sequence` that `keymap` binds outright,
+/// with what it is bound to — the chord that makes `sequence` unreachable.
+///
+/// [`Resolver::feed`] matches an exact binding before consulting its prefix
+/// set, so a bound prefix ends the sequence there, every time. Used both to
+/// refuse a rebind that could never fire and to exclude already-dead
+/// bindings from [`displaced_by_rebind`].
+fn shadowing_prefix<'a>(
+    keymap: &'a Keymap,
+    sequence: &[Chord],
+) -> Option<(Vec<Chord>, &'a Binding)> {
+    (1..sequence.len()).find_map(|len| {
+        keymap
+            .bindings()
+            .find(|(bound, _)| *bound == &sequence[..len])
+            .map(|(bound, binding)| (bound.to_vec(), binding))
+    })
 }
 
 /// The queue a job command or query is answered from.
@@ -473,6 +708,10 @@ fn handle_query_core(
             Ok(QueryResult::Session(to_api_session_snapshot(
                 &workspace.session_snapshot(),
             )))
+        }
+        Query::CursorPath => {
+            let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
+            Ok(QueryResult::CursorPath(cursor_path_snapshot(workspace)))
         }
     }
 }
@@ -784,6 +1023,23 @@ fn tab_history_snapshot(workspace: &Workspace) -> TabHistory {
             .map(|p| VPathRepr::from(p.display()))
             .collect(),
     }
+}
+
+/// Build the [`QueryResult::CursorPath`] answer: the active pane's active
+/// tab's cursor entry, joined into a full path exactly as
+/// [`crate::workspace::Workspace::cursor_path`] computes it for
+/// `file.copy_path`'s own dispatch — the query and the command agree on the
+/// same path because they share this one computation, not two independent
+/// ones. `None` (not an empty [`VPathRepr`]) when there is no cursor entry —
+/// [`CoreError::NothingChosen`] from the shared helper collapses to absence
+/// here rather than propagating as a query error, since "no entry" is a
+/// legitimate answer for a read, unlike for the command that must decide
+/// whether to act.
+fn cursor_path_snapshot(workspace: &Workspace) -> Option<VPathRepr> {
+    workspace
+        .cursor_path()
+        .ok()
+        .map(|path| VPathRepr::from(path.display()))
 }
 
 /// Map a wire [`JobSubmission`] onto the engine's [`helm_ops::JobRequest`].
@@ -1623,6 +1879,67 @@ mod dispatch_tests {
         );
     }
 
+    /// command-registry spec, "The cursor entry's path is readable as text":
+    /// with the cursor moved onto an entry, `Query::CursorPath` reports the
+    /// joined directory + entry path. Two entries in the fixture (not one)
+    /// so the test can tell "reports the right entry" apart from "reports
+    /// whatever the tab happens to hold" — `cursor.down` lands on the FIRST
+    /// (alphabetically), and the expected string is built from the fixture's
+    /// own directory + name, never typed in literally.
+    #[test]
+    fn query_cursor_path_reports_the_entry_under_the_cursor() {
+        let vfs = FakeVfs::builder()
+            .dir("/a")
+            .file("/a/one.txt", 1)
+            .file("/a/two.txt", 1)
+            .build();
+        let mut ws = workspace(vfs, "/a", "/a");
+        let registry = build_registry().expect("registry must build");
+        let keymap = test_keymap();
+
+        handle_command(
+            &mut ws,
+            &registry,
+            Command::Execute {
+                id: "cursor.down".into(),
+                args: serde_json::Value::Null,
+            },
+        )
+        .expect("cursor.down must succeed");
+
+        let mut expected = vp("/a");
+        expected.push(helm_vfs::VfsName::from("one.txt"));
+
+        let result = handle_query(Some(&mut ws), &registry, &keymap, Query::CursorPath)
+            .expect("query must succeed");
+        assert_eq!(
+            result,
+            QueryResult::CursorPath(Some(VPathRepr::from(expected.display()))),
+            "CursorPath must report the entry the cursor actually landed on"
+        );
+    }
+
+    /// command-registry spec, "The query reports absence rather than an
+    /// empty string": a tab with entries but NO cursor movement yet (a fresh
+    /// tab's cursor starts absent) must answer `None`, not an empty or
+    /// placeholder path — the guard this test exists to prove is exactly the
+    /// one a handler returning `Some(VPathRepr::from(""))` would slip past.
+    #[test]
+    fn query_cursor_path_reports_none_without_a_cursor_entry() {
+        let vfs = FakeVfs::builder().dir("/a").file("/a/one.txt", 1).build();
+        let mut ws = workspace(vfs, "/a", "/a");
+        let registry = build_registry().expect("registry must build");
+        let keymap = test_keymap();
+
+        let result = handle_query(Some(&mut ws), &registry, &keymap, Query::CursorPath)
+            .expect("query must succeed even with no cursor entry");
+        assert_eq!(
+            result,
+            QueryResult::CursorPath(None),
+            "no cursor entry must answer None, not an empty/placeholder path"
+        );
+    }
+
     /// Task 8's "workspace-optional" follow-up: `Query::Commands` needs no
     /// live workspace at all — dispatched here with `workspace: None`, not
     /// `Some(&ws)`, since registry metadata has nothing to do with any open
@@ -1852,8 +2169,9 @@ mod dispatch_tests {
 
     /// Workspace-scoped queries must still be REFUSED with `None` — the
     /// other half of the workspace-optional split: `ListWindow`/`Workspace`/
-    /// `Hotlist`/`Locations`/`TabHistory` are meaningless without one, so
-    /// `handle_query` must not quietly answer with empty/default data.
+    /// `Hotlist`/`Locations`/`TabHistory`/`CursorPath` are meaningless
+    /// without one, so `handle_query` must not quietly answer with
+    /// empty/default data.
     ///
     /// The three job queries joined that list in task 9.12: the queue they
     /// read hangs off the workspace, so with none there is no engine to ask —
@@ -1879,6 +2197,10 @@ mod dispatch_tests {
 
         let err = handle_query(None, &registry, &keymap, Query::TabHistory)
             .expect_err("Query::TabHistory must require a live workspace");
+        assert_eq!(err.kind, ApiErrorKind::NoWorkspace);
+
+        let err = handle_query(None, &registry, &keymap, Query::CursorPath)
+            .expect_err("Query::CursorPath must require a live workspace");
         assert_eq!(err.kind, ApiErrorKind::NoWorkspace);
 
         let err = handle_query(None, &registry, &keymap, list_window(TabId::new(0), 0, 10))
@@ -2937,5 +3259,1074 @@ mod dispatch_tests {
         assert_eq!(after_b.history_forward, before_b.history_forward);
         // Keep the tempdir alive until after reopen.
         drop(dir);
+    }
+
+    // --------------------------------------------------------- keymap ---
+
+    /// A workspace-scoped pair of EMPTY stores under one temp dir.
+    ///
+    /// The settings store is injected too, and that is not decoration: the
+    /// group-3 review found these tests reading the developer's real
+    /// `$XDG_DATA_HOME/helm/settings.toml`, so an ambient `vanilla-tc`
+    /// selection silently changed which command a shipped chord resolved
+    /// to (reproduced here at 6 failures in 200 runs of
+    /// `reset_one_chord_restores_its_shipped_binding`). Production no
+    /// longer falls back to the ambient file
+    /// (`default_keymap_from_attached_stores`); injecting an empty store as
+    /// well pins the preset layer explicitly, so neither half can regress
+    /// silently.
+    fn temp_keymap_stores() -> (
+        tempfile::TempDir,
+        crate::UserKeymapStore,
+        crate::SettingsStore,
+    ) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let user = crate::UserKeymapStore::at(dir.path().join("keymap.toml"));
+        let settings = crate::SettingsStore::at(dir.path().join("settings.toml"));
+        (dir, user, settings)
+    }
+
+    /// Attach both stores to `ws`, returning the temp dir to keep alive.
+    fn attach_keymap_stores(ws: &mut Workspace) -> tempfile::TempDir {
+        let (dir, user, settings) = temp_keymap_stores();
+        ws.set_user_keymap_store(user);
+        ws.set_settings_store(settings);
+        dir
+    }
+
+    /// The sources a test composes with to check what a dispatch arm did —
+    /// the SAME stores the workspace holds, never `None` (which would send
+    /// the composition off to the platform data dir).
+    fn sources_of(ws: &Workspace) -> KeymapSources<'_> {
+        KeymapSources {
+            settings: ws.settings_store(),
+            user: ws.user_keymap_store(),
+        }
+    }
+
+    /// Compose the way the `RebindKey` arm does, from `ws`'s own stores.
+    fn composed_for(ws: &Workspace) -> Keymap {
+        default_keymap_from_attached_stores(sources_of(ws))
+            .expect("compose must succeed")
+            .keymap
+    }
+
+    /// Resolve a whole chord sequence against `keymap`.
+    fn resolve_sequence(keymap: &Keymap, chord_text: &str) -> Resolution {
+        let seq = parse_chord_sequence(chord_text).expect("chord text must parse");
+        let mut resolver = keymap.resolver();
+        let mut resolution = Resolution::Unbound;
+        for chord in &seq {
+            resolution = resolver.feed(*chord);
+        }
+        resolution
+    }
+
+    /// Every command id whose argument type genuinely deserializes from
+    /// JSON `null`, sorted — the suite's pool of "bindable to a bare
+    /// chord" commands, and the ground truth `RebindKey`'s refusal is
+    /// measured against.
+    ///
+    /// Derived twice over, never listed: `serde` itself is asked whether
+    /// each candidate type accepts `null` (the `assert!`s below are the
+    /// measurement, not decoration), and which catalog commands carry those
+    /// types is read off the catalog's own generated schemas — so no
+    /// command id is ever matched on.
+    ///
+    /// Deliberately NOT "every command the shipped map binds without
+    /// `args`": that set is wrong. `PgUp`/`PgDn` are shipped bound to
+    /// `cursor.page_up`/`cursor.page_down` with no `args`, and `PageArgs`
+    /// does not deserialize from `null` (only from `{}`) — so those shipped
+    /// bindings already fail at keypress with `InvalidArguments`. A
+    /// pre-existing defect in the shipped map, outside this change; the
+    /// point here is that the shipped map cannot be used as evidence of
+    /// what dispatches cleanly.
+    fn commands_dispatchable_from_a_bare_chord(registry: &Registry<Workspace>) -> Vec<String> {
+        let null = serde_json::Value::Null;
+        assert!(
+            serde_json::from_value::<crate::NoArgs>(null.clone()).is_ok(),
+            "fixture ground truth: NoArgs must accept null"
+        );
+        assert!(
+            serde_json::from_value::<crate::FileEditArgs>(null.clone()).is_ok(),
+            "fixture ground truth: FileEditArgs documents that it accepts null"
+        );
+        assert!(
+            serde_json::from_value::<crate::ViewOpenArgs>(null.clone()).is_ok(),
+            "fixture ground truth: ViewOpenArgs documents that it accepts null"
+        );
+        assert!(
+            serde_json::from_value::<crate::MultiRenameArgs>(null).is_ok(),
+            "fixture ground truth: MultiRenameArgs documents that it accepts null"
+        );
+
+        let null_accepting_schemas = [
+            schemars::gen::SchemaGenerator::default().into_root_schema_for::<crate::NoArgs>(),
+            schemars::gen::SchemaGenerator::default().into_root_schema_for::<crate::FileEditArgs>(),
+            schemars::gen::SchemaGenerator::default().into_root_schema_for::<crate::ViewOpenArgs>(),
+            schemars::gen::SchemaGenerator::default()
+                .into_root_schema_for::<crate::MultiRenameArgs>(),
+        ];
+
+        let mut ids: Vec<String> = registry
+            .enumerate()
+            .iter()
+            .filter(|meta| null_accepting_schemas.contains(&meta.args_schema))
+            .map(|meta| meta.id.to_string())
+            .collect();
+        ids.sort();
+        ids.dedup();
+        assert!(
+            ids.len() > 2,
+            "fixture sanity: the catalog must hold several bare-chord-dispatchable commands"
+        );
+        ids
+    }
+
+    /// One single-chord binding from the REAL shipped default map, plus a
+    /// DIFFERENT registered command id to rebind it to — the discriminating
+    /// fixture the group brief calls for by name: rebind a chord the
+    /// SHIPPED map binds (never touched by the user), so a test that only
+    /// ever rebinds an already-user-bound chord could not catch a
+    /// displacement computation that reads the user layer alone. Both
+    /// values are read from the real map/catalog, never quoted from a
+    /// brief.
+    ///
+    /// The chord is the FIRST in chord-text order, not the first the
+    /// bindings `HashMap` happens to yield: an arbitrary pick made these
+    /// tests depend on iteration order, which is how the ambient-config
+    /// flake stayed hidden.
+    fn shipped_binding_and_a_different_command(
+        registry: &Registry<Workspace>,
+    ) -> (String, String, String) {
+        let default = crate::keymap::default_keymap().expect("shipped default must load");
+        let mut singles: Vec<(String, String)> = default
+            .bindings()
+            .filter(|(seq, _)| seq.len() == 1)
+            .map(|(seq, binding)| (seq[0].to_string(), binding.command.clone()))
+            .collect();
+        singles.sort();
+        let (chord_text, original) = singles
+            .into_iter()
+            // A chord that is a proper prefix of a longer shipped binding
+            // would displace that longer binding too, which is a different
+            // scenario (covered by its own test) — keep this fixture to the
+            // exact-replacement case it is named for.
+            .find(|(chord_text, _)| {
+                let seq = parse_chord_sequence(chord_text).expect("chord parses");
+                !default
+                    .bindings()
+                    .any(|(other, _)| other.len() > seq.len() && other.starts_with(&seq))
+            })
+            .expect("shipped default has at least one single-chord binding");
+        let replacement = some_other_command(registry, &[original.as_str()]);
+        (chord_text, original, replacement)
+    }
+
+    /// A chord string the shipped default map does NOT bind — verified
+    /// against the real map in the fixture itself (Task 3.3's "rebinding an
+    /// unused chord displaces nothing" scenario), not merely assumed.
+    fn an_unused_chord() -> String {
+        let default = crate::keymap::default_keymap().expect("shipped default must load");
+        let candidate = "Ctrl+Alt+Shift+F12";
+        let seq = crate::keymap::parse_chord_sequence(candidate).expect("candidate chord parses");
+        let mut resolver = default.resolver();
+        let mut resolution = Resolution::Unbound;
+        for chord in &seq {
+            resolution = resolver.feed(*chord);
+        }
+        assert_eq!(
+            resolution,
+            Resolution::Unbound,
+            "fixture sanity: the candidate chord must be genuinely unused in the shipped default"
+        );
+        candidate.to_string()
+    }
+
+    /// A registered command id that `RebindKey` will accept: it must take
+    /// no arguments, since the arm writes `args: Value::Null`. Drawn from
+    /// [`commands_the_shipped_map_binds_without_args`] and cross-checked
+    /// against the registry, so the fixture can never quietly pick one of
+    /// the 31 catalog commands that require arguments.
+    fn some_other_command(registry: &Registry<Workspace>, excluded: &[&str]) -> String {
+        commands_dispatchable_from_a_bare_chord(registry)
+            .into_iter()
+            .find(|id| !excluded.contains(&id.as_str()))
+            .expect("the catalog holds enough distinct bare-chord-dispatchable commands")
+    }
+
+    /// Runtime integrity: with no user keymap store attached, all three
+    /// keymap commands refuse with a typed error rather than silently
+    /// succeeding while writing nowhere — the same "no store configured"
+    /// refusal `settings_store`/`session_store` already surface.
+    #[test]
+    fn keymap_commands_without_a_configured_store_are_a_typed_error() {
+        let vfs = FakeVfs::builder().dir("/a").build();
+        let mut ws = workspace(vfs, "/a", "/a");
+        let registry = build_registry().expect("registry must build");
+
+        let err = handle_command(
+            &mut ws,
+            &registry,
+            Command::RebindKey {
+                chord: "Ctrl+Z".into(),
+                command: "nav.parent".into(),
+            },
+        )
+        .expect_err("RebindKey with no store must error");
+        assert_eq!(err.kind, ApiErrorKind::KeymapIo);
+
+        let err = handle_command(
+            &mut ws,
+            &registry,
+            Command::UnbindKey {
+                chord: "Ctrl+Z".into(),
+            },
+        )
+        .expect_err("UnbindKey with no store must error");
+        assert_eq!(err.kind, ApiErrorKind::KeymapIo);
+
+        let err = handle_command(&mut ws, &registry, Command::ResetKeymap { chord: None })
+            .expect_err("ResetKeymap with no store must error");
+        assert_eq!(err.kind, ApiErrorKind::KeymapIo);
+    }
+
+    /// keymap-customization spec scenario: rebinding a chord with no
+    /// existing binding succeeds and reports an EMPTY displaced set.
+    #[test]
+    fn rebinding_an_unused_chord_displaces_nothing() {
+        let vfs = FakeVfs::builder().dir("/a").build();
+        let mut ws = workspace(vfs, "/a", "/a");
+        let registry = build_registry().expect("registry must build");
+        let _dir = attach_keymap_stores(&mut ws);
+
+        let chord = an_unused_chord();
+        let command = some_other_command(&registry, &[]);
+
+        let result = handle_command(
+            &mut ws,
+            &registry,
+            Command::RebindKey {
+                chord: chord.clone(),
+                command: command.clone(),
+            },
+        )
+        .expect("rebinding an unused chord must succeed");
+        assert_eq!(
+            result,
+            Some(QueryResult::KeymapRebound { displaced: vec![] }),
+            "an unused chord must displace nothing"
+        );
+
+        // Genuinely wrote through: reload via the store the workspace holds
+        // and prove the chord now resolves to the new command.
+        let composed = composed_for(&ws);
+        let seq = parse_chord_sequence(&chord).expect("chord parses");
+        let mut resolver = composed.resolver();
+        let mut resolution = Resolution::Unbound;
+        for c in &seq {
+            resolution = resolver.feed(*c);
+        }
+        assert_eq!(
+            resolution,
+            Resolution::Command {
+                id: command,
+                args: serde_json::Value::Null,
+            },
+            "the rebind must genuinely reach disk, not merely report success"
+        );
+    }
+
+    /// The discriminating test the group brief calls for BY NAME: rebinding
+    /// a chord the SHIPPED map binds (never touched by the user) must
+    /// report the SHIPPED command as displaced — computed against the
+    /// COMPOSED map, not the (empty) user override layer alone. A buggy
+    /// implementation that computed displacement from the user layer only
+    /// would report an empty set here and still pass every other test in
+    /// this file.
+    #[test]
+    fn rebinding_a_chord_the_shipped_default_binds_reports_the_shipped_command_as_displaced() {
+        let vfs = FakeVfs::builder().dir("/a").build();
+        let mut ws = workspace(vfs, "/a", "/a");
+        let registry = build_registry().expect("registry must build");
+        let _dir = attach_keymap_stores(&mut ws);
+
+        let (chord, original_command, replacement) =
+            shipped_binding_and_a_different_command(&registry);
+
+        let result = handle_command(
+            &mut ws,
+            &registry,
+            Command::RebindKey {
+                chord,
+                command: replacement,
+            },
+        )
+        .expect("rebinding a shipped chord must succeed");
+        assert_eq!(
+            result,
+            Some(QueryResult::KeymapRebound {
+                displaced: vec![original_command],
+            }),
+            "the SHIPPED command must be reported as displaced, even though the user never \
+             touched this chord before — the user override layer alone has nothing to say here"
+        );
+    }
+
+    /// "Composed, not the user layer alone" cuts both ways: a SECOND rebind
+    /// of a chord the user already rebound once must report the user's OWN
+    /// prior override as displaced — that prior override is only visible
+    /// through the composed map (the shipped default never bound this
+    /// chord at all, per `an_unused_chord`'s fixture sanity check), so this
+    /// also rules out an implementation that hardcodes "read the shipped
+    /// layer".
+    #[test]
+    fn rebinding_a_chord_the_user_already_overrode_reports_the_prior_override_as_displaced() {
+        let vfs = FakeVfs::builder().dir("/a").build();
+        let mut ws = workspace(vfs, "/a", "/a");
+        let registry = build_registry().expect("registry must build");
+        let _dir = attach_keymap_stores(&mut ws);
+
+        let chord = an_unused_chord();
+        let first_command = some_other_command(&registry, &[]);
+        let second_command = some_other_command(&registry, &[first_command.as_str()]);
+        assert_ne!(first_command, second_command, "fixture sanity");
+
+        let first = handle_command(
+            &mut ws,
+            &registry,
+            Command::RebindKey {
+                chord: chord.clone(),
+                command: first_command.clone(),
+            },
+        )
+        .expect("first rebind must succeed");
+        assert_eq!(first, Some(QueryResult::KeymapRebound { displaced: vec![] }));
+
+        let second = handle_command(
+            &mut ws,
+            &registry,
+            Command::RebindKey {
+                chord,
+                command: second_command,
+            },
+        )
+        .expect("second rebind must succeed");
+        assert_eq!(
+            second,
+            Some(QueryResult::KeymapRebound {
+                displaced: vec![first_command],
+            }),
+            "the user's own prior override must be reported as displaced"
+        );
+    }
+
+    /// keymap-customization spec scenario: an unparseable chord earns a
+    /// typed refusal and writes NO override — proven here by asserting the
+    /// override file was never even created, not merely that dispatch
+    /// returned `Err`.
+    #[test]
+    fn rebind_with_an_unparseable_chord_is_refused_and_writes_no_override() {
+        let vfs = FakeVfs::builder().dir("/a").build();
+        let mut ws = workspace(vfs, "/a", "/a");
+        let registry = build_registry().expect("registry must build");
+        let (_dir, user, settings) = temp_keymap_stores();
+        let path = user.path().to_path_buf();
+        ws.set_user_keymap_store(user);
+        ws.set_settings_store(settings);
+
+        let err = handle_command(
+            &mut ws,
+            &registry,
+            Command::RebindKey {
+                chord: "NotAChord".into(),
+                command: "nav.parent".into(),
+            },
+        )
+        .expect_err("an unparseable chord must be refused");
+        assert_eq!(err.kind, ApiErrorKind::InvalidChord);
+        assert_eq!(err.target.as_deref(), Some("NotAChord"));
+        assert!(
+            !path.exists(),
+            "a refused rebind must write no override file at all, got one at {}",
+            path.display()
+        );
+    }
+
+    /// keymap-customization spec scenario: an unregistered command id earns
+    /// a typed refusal and writes NO override.
+    #[test]
+    fn rebind_with_an_unregistered_command_id_is_refused_and_writes_no_override() {
+        let vfs = FakeVfs::builder().dir("/a").build();
+        let mut ws = workspace(vfs, "/a", "/a");
+        let registry = build_registry().expect("registry must build");
+        let (_dir, user, settings) = temp_keymap_stores();
+        let path = user.path().to_path_buf();
+        ws.set_user_keymap_store(user);
+        ws.set_settings_store(settings);
+
+        let chord = an_unused_chord();
+        let err = handle_command(
+            &mut ws,
+            &registry,
+            Command::RebindKey {
+                chord,
+                command: "nope.nope".into(),
+            },
+        )
+        .expect_err("an unregistered command id must be refused");
+        assert_eq!(err.kind, ApiErrorKind::UnknownCommand);
+        assert_eq!(err.target.as_deref(), Some("nope.nope"));
+        assert!(
+            !path.exists(),
+            "a refused rebind must write no override file at all, got one at {}",
+            path.display()
+        );
+    }
+
+    /// keymap-customization spec scenario: unbinding a shipped chord masks
+    /// it — the chord resolves to no command, and no error.
+    #[test]
+    fn unbind_masks_a_shipped_binding_so_it_resolves_to_no_command() {
+        let vfs = FakeVfs::builder().dir("/a").build();
+        let mut ws = workspace(vfs, "/a", "/a");
+        let registry = build_registry().expect("registry must build");
+        let _dir = attach_keymap_stores(&mut ws);
+
+        let (chord, _original_command, _replacement) =
+            shipped_binding_and_a_different_command(&registry);
+
+        handle_command(
+            &mut ws,
+            &registry,
+            Command::UnbindKey {
+                chord: chord.clone(),
+            },
+        )
+        .expect("unbind must succeed");
+
+        let composed = composed_for(&ws);
+        let seq = parse_chord_sequence(&chord).expect("chord parses");
+        let mut resolver = composed.resolver();
+        let mut resolution = Resolution::Unbound;
+        for c in &seq {
+            resolution = resolver.feed(*c);
+        }
+        assert_eq!(
+            resolution,
+            Resolution::Unbound,
+            "an unbound chord must resolve to no command, without error, even though the \
+             shipped default binds it"
+        );
+    }
+
+    /// keymap-customization spec scenario: "a mask survives a restart" —
+    /// simulated here by reloading through a FRESH `UserKeymapStore` handle
+    /// at the same path (standing in for a new process), rather than
+    /// reusing the workspace's own in-memory store handle.
+    #[test]
+    fn an_unbind_mask_survives_a_reload_through_a_fresh_store_handle() {
+        let vfs = FakeVfs::builder().dir("/a").build();
+        let mut ws = workspace(vfs, "/a", "/a");
+        let registry = build_registry().expect("registry must build");
+        let (_dir, user, settings) = temp_keymap_stores();
+        let path = user.path().to_path_buf();
+        ws.set_user_keymap_store(user);
+        ws.set_settings_store(settings);
+
+        let (chord, _original_command, _replacement) =
+            shipped_binding_and_a_different_command(&registry);
+        handle_command(&mut ws, &registry, Command::UnbindKey { chord: chord.clone() })
+            .expect("unbind must succeed");
+
+        // A brand new store handle at the same path — no state shared with
+        // `ws`'s own store beyond the file on disk.
+        let reloaded_store = crate::UserKeymapStore::at(path);
+        let composed = default_keymap_from_attached_stores(KeymapSources {
+            settings: ws.settings_store(),
+            user: Some(&reloaded_store),
+        })
+        .expect("compose must succeed")
+        .keymap;
+        let seq = parse_chord_sequence(&chord).expect("chord parses");
+        let mut resolver = composed.resolver();
+        let mut resolution = Resolution::Unbound;
+        for c in &seq {
+            resolution = resolver.feed(*c);
+        }
+        assert_eq!(
+            resolution,
+            Resolution::Unbound,
+            "the mask must survive being reloaded through a fresh store handle"
+        );
+    }
+
+    /// keymap-customization spec scenario: resetting one rebound chord
+    /// restores its shipped binding.
+    #[test]
+    fn reset_one_chord_restores_its_shipped_binding() {
+        let vfs = FakeVfs::builder().dir("/a").build();
+        let mut ws = workspace(vfs, "/a", "/a");
+        let registry = build_registry().expect("registry must build");
+        let _dir = attach_keymap_stores(&mut ws);
+
+        let (chord, original_command, replacement) =
+            shipped_binding_and_a_different_command(&registry);
+
+        handle_command(
+            &mut ws,
+            &registry,
+            Command::RebindKey {
+                chord: chord.clone(),
+                command: replacement.clone(),
+            },
+        )
+        .expect("rebind must succeed");
+
+        // Sanity: the rebind really did change resolution before reset.
+        let composed_before = composed_for(&ws);
+        let seq = parse_chord_sequence(&chord).expect("chord parses");
+        let resolve = |keymap: &Keymap| -> Resolution {
+            let mut resolver = keymap.resolver();
+            let mut resolution = Resolution::Unbound;
+            for c in &seq {
+                resolution = resolver.feed(*c);
+            }
+            resolution
+        };
+        assert_eq!(
+            resolve(&composed_before),
+            Resolution::Command {
+                id: replacement,
+                args: serde_json::Value::Null,
+            },
+            "fixture sanity: the rebind must have taken effect before reset"
+        );
+
+        handle_command(
+            &mut ws,
+            &registry,
+            Command::ResetKeymap {
+                chord: Some(chord.clone()),
+            },
+        )
+        .expect("reset of one chord must succeed");
+
+        let composed_after = composed_for(&ws);
+        // Compared against the REAL shipped default's own resolution for
+        // this chord — not a hand-typed `Resolution::Command`, since the
+        // shipped binding may itself carry fixed `args` (e.g. an
+        // `Alt+F…`-style sort chord), which a hardcoded `args: Value::Null`
+        // would get wrong for exactly those bindings.
+        let shipped = crate::keymap::default_keymap().expect("shipped default must load");
+        assert_eq!(
+            resolve(&composed_after),
+            resolve(&shipped),
+            "resetting one chord must restore the SHIPPED binding, exactly (including args)"
+        );
+        match resolve(&composed_after) {
+            Resolution::Command { id, .. } => assert_eq!(
+                id, original_command,
+                "the restored command id must be the one this fixture read from the shipped \
+                 default"
+            ),
+            other => panic!("expected Resolution::Command, got {other:?}"),
+        }
+    }
+
+    /// keymap-customization spec scenario: resetting with no chord named
+    /// clears every override, matching the no-override-file state exactly
+    /// (bindings count AND resolution for the touched chord).
+    #[test]
+    fn reset_all_clears_every_override_matching_the_no_override_file_state() {
+        let vfs = FakeVfs::builder().dir("/a").build();
+        let mut ws = workspace(vfs, "/a", "/a");
+        let registry = build_registry().expect("registry must build");
+        let _dir = attach_keymap_stores(&mut ws);
+
+        let (chord, original_command, replacement) =
+            shipped_binding_and_a_different_command(&registry);
+        let unused_chord = an_unused_chord();
+        let some_command = some_other_command(&registry, &[]);
+
+        handle_command(
+            &mut ws,
+            &registry,
+            Command::RebindKey {
+                chord: chord.clone(),
+                command: replacement,
+            },
+        )
+        .expect("rebind must succeed");
+        handle_command(
+            &mut ws,
+            &registry,
+            Command::RebindKey {
+                chord: unused_chord.clone(),
+                command: some_command,
+            },
+        )
+        .expect("second rebind must succeed");
+        handle_command(
+            &mut ws,
+            &registry,
+            Command::UnbindKey {
+                chord: unused_chord,
+            },
+        )
+        .expect("unbind must succeed");
+
+        handle_command(&mut ws, &registry, Command::ResetKeymap { chord: None })
+            .expect("reset-all must succeed");
+
+        // "Matches the no-override-file state": bindings count equal to the
+        // bare shipped default, AND the touched chord resolves exactly as
+        // it does with no override file present.
+        let default = crate::keymap::default_keymap().expect("shipped default must load");
+        let composed_after = composed_for(&ws);
+        assert_eq!(
+            composed_after.bindings().count(),
+            default.bindings().count(),
+            "reset-all must leave exactly the shipped default's bindings, no more, no fewer"
+        );
+        let seq = parse_chord_sequence(&chord).expect("chord parses");
+        let mut resolver = composed_after.resolver();
+        let mut resolution = Resolution::Unbound;
+        for c in &seq {
+            resolution = resolver.feed(*c);
+        }
+        // Compared against the shipped default's OWN resolution, not a
+        // hand-typed `args: Value::Null` — see
+        // `reset_one_chord_restores_its_shipped_binding`'s comment on why a
+        // hardcoded `Null` is wrong for a shipped binding that itself
+        // carries fixed args.
+        let mut shipped_resolver = default.resolver();
+        let mut shipped_resolution = Resolution::Unbound;
+        for c in &seq {
+            shipped_resolution = shipped_resolver.feed(*c);
+        }
+        assert_eq!(
+            resolution, shipped_resolution,
+            "reset-all must restore the shipped binding for the previously-rebound chord, \
+             exactly (including args)"
+        );
+        match resolution {
+            Resolution::Command { id, .. } => assert_eq!(id, original_command),
+            other => panic!("expected Resolution::Command, got {other:?}"),
+        }
+    }
+
+    // ---------- group-3 REJECT 1: displacement across a chord SEQUENCE ---
+
+    /// Bind `chord` to `command` through the real dispatch arm, asserting
+    /// success and handing back the reported displaced set.
+    fn rebind(
+        ws: &mut Workspace,
+        registry: &Registry<Workspace>,
+        chord: &str,
+        command: &str,
+    ) -> Vec<String> {
+        match handle_command(
+            ws,
+            registry,
+            Command::RebindKey {
+                chord: chord.to_string(),
+                command: command.to_string(),
+            },
+        )
+        .unwrap_or_else(|e| panic!("rebinding `{chord}` to `{command}` must succeed, got {e:?}"))
+        {
+            Some(QueryResult::KeymapRebound { displaced }) => displaced,
+            other => panic!("expected KeymapRebound, got {other:?}"),
+        }
+    }
+
+    /// REJECT 1, the UNDER-report: with `P, X` and `P, Y` bound, rebinding
+    /// the bare prefix `P` makes BOTH longer bindings permanently
+    /// unreachable — `Resolver::feed` checks exact bindings before
+    /// prefixes, so `P` now resolves and the sequence can never continue.
+    /// Both command ids must be reported.
+    ///
+    /// This is also the only case that can put more than one id in
+    /// `displaced` — which is why the wire type is `Vec<String>`. The
+    /// previous implementation (feed the sequence into a `Resolver`, read
+    /// the last `Resolution`) reported `[]` here.
+    #[test]
+    fn rebinding_a_prefix_of_longer_sequences_reports_every_command_they_stop_reaching() {
+        let vfs = FakeVfs::builder().dir("/a").build();
+        let mut ws = workspace(vfs, "/a", "/a");
+        let registry = build_registry().expect("registry must build");
+        let _dir = attach_keymap_stores(&mut ws);
+
+        let prefix = an_unused_chord();
+        let (suffix_a, _, _) = shipped_binding_and_a_different_command(&registry);
+        let suffix_b = {
+            let default = crate::keymap::default_keymap().expect("shipped default must load");
+            let mut others: Vec<String> = default
+                .bindings()
+                .filter(|(seq, _)| seq.len() == 1)
+                .map(|(seq, _)| seq[0].to_string())
+                .filter(|text| *text != suffix_a)
+                .collect();
+            others.sort();
+            others.into_iter().next().expect("a second shipped chord")
+        };
+        let first = some_other_command(&registry, &[]);
+        let second = some_other_command(&registry, &[first.as_str()]);
+        let usurper = some_other_command(&registry, &[first.as_str(), second.as_str()]);
+
+        assert_eq!(
+            rebind(&mut ws, &registry, &format!("{prefix}, {suffix_a}"), &first),
+            Vec::<String>::new(),
+            "fixture sanity: an unused two-chord sequence displaces nothing"
+        );
+        assert_eq!(
+            rebind(
+                &mut ws,
+                &registry,
+                &format!("{prefix}, {suffix_b}"),
+                &second
+            ),
+            Vec::<String>::new(),
+            "fixture sanity: a second unused two-chord sequence displaces nothing"
+        );
+
+        let displaced = rebind(&mut ws, &registry, &prefix, &usurper);
+
+        let mut expected = vec![first.clone(), second.clone()];
+        expected.sort();
+        assert_eq!(
+            displaced, expected,
+            "binding the bare prefix makes BOTH longer sequences unreachable; every command id \
+             they stop reaching must be reported"
+        );
+
+        // The mechanism, asserted rather than assumed: the prefix now
+        // resolves outright, so neither longer sequence can ever complete.
+        let composed = composed_for(&ws);
+        assert_eq!(
+            resolve_sequence(&composed, &prefix),
+            Resolution::Command {
+                id: usurper,
+                args: serde_json::Value::Null,
+            },
+            "the prefix must resolve outright after the rebind — that is WHY the longer \
+             sequences are unreachable"
+        );
+    }
+
+    /// REJECT 1, the FALSE report: a multi-chord sequence whose parts are
+    /// individually meaningful displaces NOTHING when neither the whole
+    /// sequence nor any extension of it was bound. The previous
+    /// implementation fed each chord into one resolver and reported the
+    /// LAST hit — so `P, C` claimed to have displaced whatever `C` alone
+    /// resolves to, while `C` went on resolving to it. Fabricating a
+    /// displacement is worse than omitting one: a UI would tell the user it
+    /// had just taken a command away.
+    #[test]
+    fn rebinding_a_multi_chord_sequence_that_shadows_nothing_reports_an_empty_set() {
+        let vfs = FakeVfs::builder().dir("/a").build();
+        let mut ws = workspace(vfs, "/a", "/a");
+        let registry = build_registry().expect("registry must build");
+        let _dir = attach_keymap_stores(&mut ws);
+
+        let prefix = an_unused_chord();
+        let (bound_chord, bound_command, _) = shipped_binding_and_a_different_command(&registry);
+        let command = some_other_command(&registry, &[bound_command.as_str()]);
+
+        // Fixture sanity: the SUFFIX really does resolve on its own, or
+        // this test could not tell a correct empty answer from the bug.
+        let before = composed_for(&ws);
+        assert_eq!(
+            resolve_sequence(&before, &bound_chord),
+            Resolution::Command {
+                id: bound_command.clone(),
+                args: serde_json::Value::Null,
+            },
+            "fixture sanity: the suffix chord must be bound on its own"
+        );
+
+        let displaced = rebind(
+            &mut ws,
+            &registry,
+            &format!("{prefix}, {bound_chord}"),
+            &command,
+        );
+        assert_eq!(
+            displaced,
+            Vec::<String>::new(),
+            "nothing was displaced: no binding at that sequence, and none below it"
+        );
+
+        let after = composed_for(&ws);
+        assert_eq!(
+            resolve_sequence(&after, &bound_chord),
+            Resolution::Command {
+                id: bound_command,
+                args: serde_json::Value::Null,
+            },
+            "the suffix chord must still resolve to exactly what it did before — the command \
+             the buggy implementation claimed to have displaced"
+        );
+    }
+
+    /// A binding that was ALREADY unreachable must not be reported again.
+    /// Once `P` is bound, `P, X` can never fire — so a SECOND rebind of `P`
+    /// takes nothing further away from `P, X`, and naming its command would
+    /// be the same fabrication REJECT 1 is about, just one step later. Only
+    /// the binding this rebind actually replaced is reported.
+    #[test]
+    fn rebinding_a_prefix_again_does_not_re_report_what_it_already_shadowed() {
+        let vfs = FakeVfs::builder().dir("/a").build();
+        let mut ws = workspace(vfs, "/a", "/a");
+        let registry = build_registry().expect("registry must build");
+        let _dir = attach_keymap_stores(&mut ws);
+
+        let prefix = an_unused_chord();
+        let (suffix, _, _) = shipped_binding_and_a_different_command(&registry);
+        let shadowed = some_other_command(&registry, &[]);
+        let first_owner = some_other_command(&registry, &[shadowed.as_str()]);
+        let second_owner =
+            some_other_command(&registry, &[shadowed.as_str(), first_owner.as_str()]);
+
+        rebind(
+            &mut ws,
+            &registry,
+            &format!("{prefix}, {suffix}"),
+            &shadowed,
+        );
+        assert_eq!(
+            rebind(&mut ws, &registry, &prefix, &first_owner),
+            vec![shadowed.clone()],
+            "the first rebind of the prefix is what takes the longer sequence away"
+        );
+
+        assert_eq!(
+            rebind(&mut ws, &registry, &prefix, &second_owner),
+            vec![first_owner],
+            "the second rebind replaces only the prefix's own binding; `{shadowed}` was already \
+             unreachable and must not be reported a second time"
+        );
+    }
+
+    /// Rebinding a chord to the command it ALREADY reaches displaces
+    /// nothing: the user lost no way of running anything.
+    #[test]
+    fn rebinding_a_chord_to_the_command_it_already_reaches_displaces_nothing() {
+        let vfs = FakeVfs::builder().dir("/a").build();
+        let mut ws = workspace(vfs, "/a", "/a");
+        let registry = build_registry().expect("registry must build");
+        let _dir = attach_keymap_stores(&mut ws);
+
+        let (chord, shipped_command, _) = shipped_binding_and_a_different_command(&registry);
+        assert!(
+            commands_dispatchable_from_a_bare_chord(&registry).contains(&shipped_command),
+            "fixture sanity: the shipped command must itself be rebindable from a bare chord"
+        );
+
+        assert_eq!(
+            rebind(&mut ws, &registry, &chord, &shipped_command),
+            Vec::<String>::new(),
+            "re-binding a chord to what it already reaches takes nothing away"
+        );
+    }
+
+    /// REJECT 1's third case, surfaced by the review's `Tab, Ctrl+U`
+    /// example: the NEW binding is dead on arrival. `Resolver::feed` checks
+    /// exact bindings before prefixes, so once `P` is bound on its own,
+    /// `P, X` can never fire — writing it and reporting plain success is
+    /// the same false-success class as REJECT 2.
+    ///
+    /// Refused, not merely reported: the alternative shapes (write it
+    /// anyway and warn, or silently unbind the shorter chord to make room)
+    /// both leave the user's file in a state they did not ask for, and
+    /// `KeymapRebound` has no field to carry a warning. A refusal naming
+    /// the offending prefix is actionable — unbind or rebind `P` first.
+    #[test]
+    fn rebinding_a_sequence_whose_prefix_is_already_bound_is_refused_and_writes_no_override() {
+        let vfs = FakeVfs::builder().dir("/a").build();
+        let mut ws = workspace(vfs, "/a", "/a");
+        let registry = build_registry().expect("registry must build");
+        let (_dir, user, settings) = temp_keymap_stores();
+        let path = user.path().to_path_buf();
+        ws.set_user_keymap_store(user);
+        ws.set_settings_store(settings);
+
+        let (bound_chord, bound_command, _) = shipped_binding_and_a_different_command(&registry);
+        let unused = an_unused_chord();
+        let command = some_other_command(&registry, &[bound_command.as_str()]);
+        let sequence = format!("{bound_chord}, {unused}");
+
+        let err = handle_command(
+            &mut ws,
+            &registry,
+            Command::RebindKey {
+                chord: sequence.clone(),
+                command,
+            },
+        )
+        .expect_err("a sequence that can never fire must be refused");
+        assert_eq!(err.kind, ApiErrorKind::InvalidChord);
+        assert_eq!(err.target.as_deref(), Some(sequence.as_str()));
+        assert!(
+            err.reason.contains(&bound_chord),
+            "the refusal must name the prefix that shadows the sequence, got: {}",
+            err.reason
+        );
+        assert!(
+            !path.exists(),
+            "a refused rebind must write no override file at all, got one at {}",
+            path.display()
+        );
+    }
+
+    // ------- group-3 REJECT 2: bindings that fail at keypress time -------
+
+    /// A registered command that genuinely cannot be dispatched with
+    /// `args: Value::Null`, chosen from the catalog's own schemas: a
+    /// non-empty `required` list means a field must be present, which JSON
+    /// `null` can never satisfy. Deliberately NOT chosen by command id, and
+    /// deliberately not chosen with the same predicate production uses.
+    fn a_command_that_requires_arguments(registry: &Registry<Workspace>) -> String {
+        let mut ids: Vec<String> = registry
+            .enumerate()
+            .iter()
+            .filter(|meta| {
+                serde_json::to_value(&meta.args_schema)
+                    .expect("args schema serializes")
+                    .get("required")
+                    .and_then(|required| required.as_array())
+                    .is_some_and(|required| !required.is_empty())
+            })
+            .map(|meta| meta.id.to_string())
+            .collect();
+        ids.sort();
+        let id = ids
+            .into_iter()
+            .next()
+            .expect("the catalog must contain at least one command with a required argument field");
+        assert!(
+            !commands_dispatchable_from_a_bare_chord(registry).contains(&id),
+            "fixture sanity: `{id}` requires arguments, so it cannot also be in the pool of \
+             commands a bare chord can dispatch"
+        );
+        id
+    }
+
+    /// REJECT 2: `RebindKey` validated only that the id was registered and
+    /// then wrote `args: Value::Null`. 31 of the 66 catalog commands take a
+    /// non-`NoArgs` argument type, so the binding loaded cleanly and then
+    /// failed at KEYPRESS time with `InvalidArguments` — a success whose
+    /// effect is inert by construction. It must be refused at rebind time,
+    /// naming the command, and must write nothing.
+    #[test]
+    fn rebinding_to_a_command_that_requires_arguments_is_refused_and_writes_no_override() {
+        let vfs = FakeVfs::builder().dir("/a").build();
+        let mut ws = workspace(vfs, "/a", "/a");
+        let registry = build_registry().expect("registry must build");
+        let (_dir, user, settings) = temp_keymap_stores();
+        let path = user.path().to_path_buf();
+        ws.set_user_keymap_store(user);
+        ws.set_settings_store(settings);
+
+        let command = a_command_that_requires_arguments(&registry);
+        let chord = an_unused_chord();
+
+        let err = handle_command(
+            &mut ws,
+            &registry,
+            Command::RebindKey {
+                chord,
+                command: command.clone(),
+            },
+        )
+        .expect_err("binding a chord to a command that needs arguments must be refused");
+        assert_eq!(err.kind, ApiErrorKind::InvalidArguments);
+        assert_eq!(err.target.as_deref(), Some(command.as_str()));
+        assert!(
+            !path.exists(),
+            "a refused rebind must write no override file at all, got one at {}",
+            path.display()
+        );
+    }
+
+    /// REJECT 2's other edge, and the reason the refusal cannot be "does
+    /// the args schema equal `NoArgs`'s": several args-TAKING commands
+    /// deserialize from JSON `null` on purpose, precisely so a bare chord
+    /// can dispatch them without a dialog (`file.edit`'s, `view.open`'s and
+    /// `file.multi_rename.*`'s argument types all say so in their own doc
+    /// comments, and the shipped map binds `F3`/`F4`/`Ctrl+M` exactly that
+    /// way). Refusing those would take away rebinding for chords Helm
+    /// itself ships.
+    #[test]
+    fn commands_whose_arguments_accept_null_stay_rebindable() {
+        let vfs = FakeVfs::builder().dir("/a").build();
+        let mut ws = workspace(vfs, "/a", "/a");
+        let registry = build_registry().expect("registry must build");
+        let _dir = attach_keymap_stores(&mut ws);
+
+        let no_args_schema =
+            schemars::gen::SchemaGenerator::default().into_root_schema_for::<crate::NoArgs>();
+        let pool = commands_dispatchable_from_a_bare_chord(&registry);
+        assert!(
+            pool.iter().any(|id| {
+                registry
+                    .enumerate()
+                    .iter()
+                    .find(|meta| meta.id.as_str() == id)
+                    .is_some_and(|meta| meta.args_schema != no_args_schema)
+            }),
+            "fixture sanity: the pool must include a command with a non-`NoArgs` schema — \
+             otherwise this test could not catch a refusal that simply compares schemas against \
+             `NoArgs`"
+        );
+
+        let chord = an_unused_chord();
+        for command in &pool {
+            handle_command(
+                &mut ws,
+                &registry,
+                Command::RebindKey {
+                    chord: chord.clone(),
+                    command: command.clone(),
+                },
+            )
+            .unwrap_or_else(|e| {
+                panic!(
+                    "`{command}`'s argument type deserializes from `null`, so a bare chord can \
+                     dispatch it and the rebind must be accepted, got {e:?}"
+                )
+            });
+        }
+    }
+
+    /// keymap-customization spec: "recovery does not require editing the
+    /// file by hand" — reset-all must work even when `keymap.toml` is
+    /// currently malformed, because it never reads the file it is about to
+    /// overwrite (see the dispatch arm's doc comment). This is what a hand
+    /// implementation using `overrides.clear` for EVERY entry (which would
+    /// require a successful `load` first) would get wrong.
+    #[test]
+    fn reset_all_recovers_a_malformed_override_file_without_reading_it_first() {
+        let vfs = FakeVfs::builder().dir("/a").build();
+        let mut ws = workspace(vfs, "/a", "/a");
+        let registry = build_registry().expect("registry must build");
+        let (_dir, user, settings) = temp_keymap_stores();
+        let path = user.path().to_path_buf();
+        std::fs::write(&path, "this is not [ valid toml").expect("write malformed fixture");
+        ws.set_user_keymap_store(user);
+        ws.set_settings_store(settings);
+
+        handle_command(&mut ws, &registry, Command::ResetKeymap { chord: None })
+            .expect("reset-all must succeed even against a malformed file");
+
+        // The file must now be a valid, empty override document.
+        let reloaded = ws
+            .user_keymap_store()
+            .expect("store attached")
+            .load(&phase2a_commands())
+            .expect("the file reset-all wrote must itself load cleanly");
+        assert_eq!(reloaded.bindings().count(), 0);
+        assert_eq!(reloaded.masked().count(), 0);
     }
 }

@@ -56,10 +56,20 @@ mod resolve;
 mod terminal;
 mod user;
 
+/// `pub(crate)`, not `pub`: `crate::dispatch`'s `RebindKey`/`UnbindKey`/
+/// `ResetKeymap` arms are the one caller outside this module that needs to
+/// turn a wire-level chord `String` into the same `Vec<Chord>` sequence key
+/// [`resolve::Keymap`]'s bindings map uses — reusing the loader's own parser
+/// rather than a second one, per this module's "the one chord parser in the
+/// crate" rule (`chord`'s module docs). [`display_sequence`] is its inverse
+/// and travels with it: `RebindKey`'s refusal for a sequence whose prefix is
+/// already bound has to name that prefix back to the user in the same
+/// notation they typed.
+pub(crate) use chord::{display_sequence, parse_chord_sequence};
 pub use chord::{Chord, Key, Modifiers};
 pub use compose::{
-    compose, default_keymap_with_terminal_and_user_overrides, default_keymap_with_user_overrides,
-    ComposedKeymap, KeymapConfigError, KeymapSources,
+    compose, default_keymap_from_attached_stores, default_keymap_with_terminal_and_user_overrides,
+    default_keymap_with_user_overrides, ComposedKeymap, KeymapConfigError, KeymapSources,
 };
 pub use default::default_keymap;
 pub use loader::load as load_keymap;

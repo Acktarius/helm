@@ -52,12 +52,14 @@
 //! when the current on-disk file is malformed — a store that could only be
 //! built by successfully parsing its own file would make that impossible.
 
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
+use super::chord::Chord;
 use super::loader::load;
-use super::resolve::Keymap;
+use super::resolve::{Binding, Keymap};
 use crate::command::CommandMeta;
 use crate::error::{CoreError, Result};
 
@@ -102,6 +104,86 @@ impl UserOverrides {
     /// Chords this document unbinds, in unspecified order.
     pub fn masked(&self) -> impl Iterator<Item = &[super::chord::Chord]> {
         self.0.masked()
+    }
+
+    /// Rebuild [`Self::0`] from `bindings`/`masked` maps this call already
+    /// mutated — the one place every mutation method below funnels through,
+    /// since [`Keymap`]'s own fields are private outside `super::resolve`
+    /// and [`Keymap::from_bindings`] (the only constructor) always
+    /// recomputes the prefix set from what it's given (see that function's
+    /// doc comment on why a stale prefix would be a correctness hazard).
+    fn rebuild(&mut self, bindings: HashMap<Vec<Chord>, Binding>, masked: HashSet<Vec<Chord>>) {
+        self.0 = Keymap::from_bindings(bindings, masked);
+    }
+
+    /// This document's current bindings/masks, each copied into a mutable
+    /// map — the read half every mutation method starts from, since
+    /// [`Keymap`] itself exposes only borrowing iterators
+    /// ([`Self::bindings`]/[`Self::masked`]).
+    fn snapshot(&self) -> (HashMap<Vec<Chord>, Binding>, HashSet<Vec<Chord>>) {
+        let bindings = self
+            .0
+            .bindings()
+            .map(|(seq, binding)| (seq.to_vec(), binding.clone()))
+            .collect();
+        let masked = self.0.masked().map(<[_]>::to_vec).collect();
+        (bindings, masked)
+    }
+
+    /// Bind `sequence` to `binding` in this override document — the mutation
+    /// behind `Command::RebindKey` (task 3.3). Deliberately unconditional:
+    /// the keymap-customization spec is explicit that rebinding an
+    /// already-bound chord SUCCEEDS rather than being refused ("deliberately
+    /// moving a binding is the ordinary case").
+    ///
+    /// Also clears any prior MASK on `sequence` — a binding written here
+    /// supersedes an earlier unbind of the same chord within this document,
+    /// the same "later intent wins" rule `super::loader`'s within-document
+    /// `[[binding]]`/`[[unbind]]` conflict resolution already applies to a
+    /// document loaded from disk; without this, a chord the user unbound and
+    /// then rebinds would still carry a stale mask that
+    /// [`super::loader::load`] would silently re-apply on the next load
+    /// (unbind wins there too), undoing the very rebind that just ran.
+    ///
+    /// `pub(crate)`: [`UserOverrides::from_document`] is crate-private
+    /// precisely so nothing outside this crate can construct a document that
+    /// isn't genuinely an override set (see the module docs); a `pub`
+    /// mutator would reopen that hole from a different angle. The only
+    /// caller is `crate::dispatch`'s `RebindKey` arm.
+    pub(crate) fn set_binding(&mut self, sequence: Vec<Chord>, binding: Binding) {
+        let (mut bindings, mut masked) = self.snapshot();
+        masked.remove(&sequence);
+        bindings.insert(sequence, binding);
+        self.rebuild(bindings, masked);
+    }
+
+    /// Mask `sequence` in this override document — the mutation behind
+    /// `Command::UnbindKey` (task 3.3/2.4). Removes any prior BINDING for
+    /// `sequence` first, the mirror image of [`Self::set_binding`]'s mask
+    /// removal: within one document, the two sets must never disagree.
+    ///
+    /// `pub(crate)`: see [`Self::set_binding`].
+    pub(crate) fn mask(&mut self, sequence: Vec<Chord>) {
+        let (mut bindings, mut masked) = self.snapshot();
+        bindings.remove(&sequence);
+        masked.insert(sequence);
+        self.rebuild(bindings, masked);
+    }
+
+    /// Drop this document's override for `sequence` entirely — no binding,
+    /// no mask — the mutation behind `Command::ResetKeymap {chord: Some(_)}`
+    /// (task 3.4): the chord goes back to resolving through whatever lower
+    /// layer (shipped default, preset, terminal variant) would otherwise
+    /// supply it, which is a different outcome from [`Self::mask`]
+    /// (explicitly no command regardless of lower layers). A `sequence` this
+    /// document never mentioned is a harmless no-op.
+    ///
+    /// `pub(crate)`: see [`Self::set_binding`].
+    pub(crate) fn clear(&mut self, sequence: &[Chord]) {
+        let (mut bindings, mut masked) = self.snapshot();
+        bindings.remove(sequence);
+        masked.remove(sequence);
+        self.rebuild(bindings, masked);
     }
 }
 
@@ -321,6 +403,144 @@ mod tests {
             })
             .collect();
         UserOverrides::from_document(Keymap::from_bindings(map, masked))
+    }
+
+    /// `set_binding` (task 3.3's mutation seam): binding a chord this
+    /// document previously MASKED must remove the mask, not leave both a
+    /// binding and a mask for the same chord in one document — the same
+    /// "later intent wins" rule `super::loader`'s within-document conflict
+    /// resolution documents for `[[binding]]`/`[[unbind]]` naming the same
+    /// chord.
+    #[test]
+    fn set_binding_adds_a_binding_and_clears_a_prior_mask_for_the_same_chord() {
+        let mut overrides = overrides_from(vec![], vec!["Ctrl+Z"]);
+        assert_eq!(overrides.masked().count(), 1, "fixture sanity");
+
+        let seq = super::super::chord::parse_chord_sequence("Ctrl+Z").expect("parse");
+        overrides.set_binding(
+            seq,
+            super::super::resolve::Binding {
+                command: "nav.parent".to_string(),
+                args: serde_json::Value::Null,
+            },
+        );
+
+        assert_eq!(
+            overrides.masked().count(),
+            0,
+            "a new binding must clear the chord's prior mask"
+        );
+        assert_eq!(overrides.bindings().count(), 1);
+        let mut resolver = overrides.layer().resolver();
+        assert_eq!(
+            resolver.feed("Ctrl+Z".parse().expect("chord parses")),
+            Resolution::Command {
+                id: "nav.parent".to_string(),
+                args: serde_json::Value::Null,
+            }
+        );
+    }
+
+    /// `set_binding` replacing an EXISTING binding for the same chord (the
+    /// ordinary rebind case) — discriminating fixture: old and new commands
+    /// differ, so a bug that kept the old binding is caught.
+    #[test]
+    fn set_binding_replaces_an_existing_binding_for_the_same_chord() {
+        let mut overrides = overrides_from(vec![("Ctrl+Z", "nav.parent")], vec![]);
+
+        let seq = super::super::chord::parse_chord_sequence("Ctrl+Z").expect("parse");
+        overrides.set_binding(
+            seq,
+            super::super::resolve::Binding {
+                command: "nav.enter".to_string(),
+                args: serde_json::Value::Null,
+            },
+        );
+
+        assert_eq!(
+            overrides.bindings().count(),
+            1,
+            "rebinding an already-overridden chord must replace, not add a second entry"
+        );
+        let mut resolver = overrides.layer().resolver();
+        assert_eq!(
+            resolver.feed("Ctrl+Z".parse().expect("chord parses")),
+            Resolution::Command {
+                id: "nav.enter".to_string(),
+                args: serde_json::Value::Null,
+            },
+            "the NEW command must win, not the old one"
+        );
+    }
+
+    /// `mask` (task 3.4's mutation seam): masking a chord this document
+    /// previously BOUND must remove the binding — the inverse of the above.
+    #[test]
+    fn mask_removes_a_prior_binding_for_the_same_chord() {
+        let mut overrides = overrides_from(vec![("Ctrl+Z", "nav.parent")], vec![]);
+        assert_eq!(overrides.bindings().count(), 1, "fixture sanity");
+
+        let seq = super::super::chord::parse_chord_sequence("Ctrl+Z").expect("parse");
+        overrides.mask(seq);
+
+        assert_eq!(
+            overrides.bindings().count(),
+            0,
+            "masking a chord must clear its prior binding in this document"
+        );
+        assert_eq!(overrides.masked().count(), 1);
+        let mut resolver = overrides.layer().resolver();
+        assert_eq!(
+            resolver.feed("Ctrl+Z".parse().expect("chord parses")),
+            Resolution::Unbound,
+            "a masked chord resolves to nothing, without error"
+        );
+    }
+
+    /// `clear` (task 3.4's reset seam): clearing a chord that is currently
+    /// BOUND removes the override entirely, leaving neither a binding nor a
+    /// mask — this is "reset one chord back to whatever a lower layer
+    /// supplies", as distinct from `mask`, which explicitly asserts "no
+    /// command" regardless of lower layers.
+    #[test]
+    fn clear_removes_a_bound_chords_override_entirely() {
+        let mut overrides = overrides_from(vec![("Ctrl+Z", "nav.parent")], vec![]);
+        let seq = super::super::chord::parse_chord_sequence("Ctrl+Z").expect("parse");
+
+        overrides.clear(&seq);
+
+        assert_eq!(overrides.bindings().count(), 0);
+        assert_eq!(overrides.masked().count(), 0);
+    }
+
+    /// `clear` on a MASKED chord (not merely a bound one) — reset must undo
+    /// an unbind just as it undoes a rebind.
+    #[test]
+    fn clear_removes_a_masked_chords_override_entirely() {
+        let mut overrides = overrides_from(vec![], vec!["Ctrl+Z"]);
+        let seq = super::super::chord::parse_chord_sequence("Ctrl+Z").expect("parse");
+
+        overrides.clear(&seq);
+
+        assert_eq!(overrides.bindings().count(), 0);
+        assert_eq!(overrides.masked().count(), 0);
+    }
+
+    /// `clear` on a chord this document never mentions at all must be a
+    /// harmless no-op, not a panic — "reset one chord" for a chord that was
+    /// never overridden is a legitimate (if pointless) call.
+    #[test]
+    fn clear_on_an_untouched_chord_is_a_harmless_no_op() {
+        let mut overrides = overrides_from(vec![("Ctrl+Y", "nav.parent")], vec![]);
+        let seq = super::super::chord::parse_chord_sequence("Ctrl+Z").expect("parse");
+
+        overrides.clear(&seq);
+
+        assert_eq!(
+            overrides.bindings().count(),
+            1,
+            "an unrelated chord's binding must survive"
+        );
     }
 
     #[test]

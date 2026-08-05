@@ -211,6 +211,15 @@ pub struct Workspace {
     /// `Command::UpdateSettings`). `None` means no persistence — both
     /// refuse with a typed error, mirroring [`Self::connection_store`].
     settings_store: Option<crate::SettingsStore>,
+    /// Optional user keymap overrides TOML store (`Command::RebindKey` /
+    /// `UnbindKey` / `ResetKeymap`). `None` means no persistence — every one
+    /// of the three refuses with a typed error rather than silently
+    /// succeeding, mirroring [`Self::settings_store`]. `handle_command` has
+    /// no keymap parameter of its own (unlike `handle_query`), so this is
+    /// what lets those three dispatch arms compose the keymap they need to
+    /// read/write, from a store the caller resolved the same way it resolves
+    /// [`Self::settings_store`].
+    user_keymap_store: Option<crate::UserKeymapStore>,
     /// Optional session TOML writer (`Query::Session` /
     /// `Command::SessionFlush`). `None` means no persistence — flush
     /// refuses with a typed error, mirroring [`Self::settings_store`].
@@ -360,6 +369,7 @@ impl Workspace {
             discovery: Arc::new(helm_platform::discovery::MdnsDiscoveryProbe::new()),
             connection_store: None,
             settings_store: None,
+            user_keymap_store: None,
             session_writer: None,
             session_dirty: false,
             session_load_error: None,
@@ -397,6 +407,20 @@ impl Workspace {
     /// The workspace's settings store, if one was injected.
     pub fn settings_store(&self) -> Option<&crate::SettingsStore> {
         self.settings_store.as_ref()
+    }
+
+    /// Inject the user keymap overrides store (`Command::RebindKey` /
+    /// `UnbindKey` / `ResetKeymap`) — the same injection pattern
+    /// [`Self::set_settings_store`] uses: production wires the platform
+    /// data dir's `keymap.toml` (or a `--keymap-store` override); tests any
+    /// temp path.
+    pub fn set_user_keymap_store(&mut self, store: crate::UserKeymapStore) {
+        self.user_keymap_store = Some(store);
+    }
+
+    /// The workspace's user keymap overrides store, if one was injected.
+    pub fn user_keymap_store(&self) -> Option<&crate::UserKeymapStore> {
+        self.user_keymap_store.as_ref()
     }
 
     /// Borrow the workspace credential store.

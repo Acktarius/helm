@@ -226,6 +226,7 @@ impl Workspace {
             discovery: Arc::new(helm_platform::discovery::MdnsDiscoveryProbe::new()),
             connection_store: None,
             settings_store: None,
+            user_keymap_store: None,
             session_writer: Some(Arc::new(SessionWriter::new(store))),
             session_dirty: false,
             session_load_error: load_error,

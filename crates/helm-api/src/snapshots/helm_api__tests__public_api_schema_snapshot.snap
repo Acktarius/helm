@@ -1,5 +1,6 @@
 ---
 source: crates/helm-api/src/lib.rs
+assertion_line: 2915
 expression: rendered
 ---
 {
@@ -17,11 +18,13 @@ expression: rendered
     "query",
     "query_result_chord_resolution",
     "query_result_commands",
+    "query_result_cursor_path",
     "query_result_hotlist",
     "query_result_job",
     "query_result_job_errors",
     "query_result_job_queued",
     "query_result_jobs",
+    "query_result_keymap_rebound",
     "query_result_locations",
     "query_result_session",
     "query_result_settings",
@@ -59,6 +62,9 @@ expression: rendered
     "query_result_commands": {
       "$ref": "#/definitions/QueryResult"
     },
+    "query_result_cursor_path": {
+      "$ref": "#/definitions/QueryResult"
+    },
     "query_result_hotlist": {
       "$ref": "#/definitions/QueryResult"
     },
@@ -72,6 +78,9 @@ expression: rendered
       "$ref": "#/definitions/QueryResult"
     },
     "query_result_jobs": {
+      "$ref": "#/definitions/QueryResult"
+    },
+    "query_result_keymap_rebound": {
       "$ref": "#/definitions/QueryResult"
     },
     "query_result_locations": {
@@ -888,6 +897,74 @@ expression: rendered
           "enum": [
             "SessionFlush"
           ]
+        },
+        {
+          "description": "Bind `chord` to `command` in the user's keymap overrides, writing the result into `keymap.toml` (keymap-customization spec: \"rebinding is a command that reports what it displaced\"). Binding an already-bound chord SUCCEEDS rather than being refused; the answer names the command ids that chord no longer reaches — see [`QueryResult::KeymapRebound`].\n\n`chord` and `command` are plain `String`s, deliberately NOT typed (ADR-0048, the same reasoning as [`Command::UpdateSettings`]'s `theme`): an unparseable chord or an unregistered command id must survive deserialization and earn a typed [`ApiError`] ([`ApiErrorKind::InvalidChord`] / [`ApiErrorKind::UnknownCommand`]) naming it, rather than failing at the transport with no typed error at all. Either refusal leaves the user's overrides file untouched.\n\n# Two further refusals, both about bindings that could never fire A key binding carries no arguments, so a chord dispatches its command with JSON `null`. A `command` whose argument type cannot be deserialized from `null` is refused with [`ApiErrorKind::InvalidArguments`] naming the command, rather than persisted as a binding that loads cleanly and then fails at the keypress. (Commands whose argument types accept `null` on purpose — `file.edit`, `view.open`, `file.multi_rename.*` — stay bindable.)\n\nA multi-chord `chord` (comma-separated, e.g. `\"Ctrl+K, S\"`) whose own PREFIX is already bound is refused with [`ApiErrorKind::InvalidChord`] naming the prefix: chord resolution matches an exact binding before waiting for another key, so the longer sequence could never be reached. Unbind or rebind the shorter chord first.\n\nBoth refusals leave the overrides file untouched, like the two above.",
+          "type": "object",
+          "required": [
+            "RebindKey"
+          ],
+          "properties": {
+            "RebindKey": {
+              "type": "object",
+              "required": [
+                "chord",
+                "command"
+              ],
+              "properties": {
+                "chord": {
+                  "type": "string"
+                },
+                "command": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Unbind `chord`, masking whatever lower layer (shipped default, preset, terminal variant) currently supplies it — the chord resolves to no command afterward, and raises no error. Persists: the mask survives a restart, exactly like [`Command::RebindKey`]'s write.",
+          "type": "object",
+          "required": [
+            "UnbindKey"
+          ],
+          "properties": {
+            "UnbindKey": {
+              "type": "object",
+              "required": [
+                "chord"
+              ],
+              "properties": {
+                "chord": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Reset the user's keymap overrides. `chord` names one chord to drop back to whatever a lower layer supplies (or to no binding at all, if nothing else supplies it); `None` resets every override at once, leaving `keymap.toml` equivalent to a missing file. One variant, not two, per ADR-0048.",
+          "type": "object",
+          "required": [
+            "ResetKeymap"
+          ],
+          "properties": {
+            "ResetKeymap": {
+              "type": "object",
+              "properties": {
+                "chord": {
+                  "default": null,
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              }
+            }
+          },
+          "additionalProperties": false
         }
       ]
     },
@@ -1834,6 +1911,13 @@ expression: rendered
           "enum": [
             "Session"
           ]
+        },
+        {
+          "description": "The active pane's active tab cursor entry's full path as text, or `None` when no entry is under the cursor — `file.copy_path`'s \"what path would a copy right now write\" (command-registry spec, \"file.copy_path is a registered command\"). Core joins the tab's directory and the cursor row's name (ADR-0017: path arithmetic is core's job, not a frontend's); the shell owns the actual clipboard write, a platform action outside core.\n\nA dedicated query rather than a field on [`TabSnapshot`]: `Workspace` is answered on every render tick while the cursor path is read only around one keystroke/palette entry, so folding it into the frequent snapshot would grow that payload for a rarely read value — the same reasoning ADR-0052 (`Query::TabHistory`) and ADR-0056 (`Query::Locations`) already applied to similarly narrow reads.\n\nRequires a live workspace, like `Query::TabHistory`.",
+          "type": "string",
+          "enum": [
+            "CursorPath"
+          ]
         }
       ]
     },
@@ -2026,6 +2110,46 @@ expression: rendered
           "properties": {
             "Session": {
               "$ref": "#/definitions/SessionSnapshot"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Answers [`Command::RebindKey`]: the command ids the rebound chord no longer reaches, computed against the composed keymap (shipped default, then preset, then the user's prior overrides) — not against the user override layer alone, so a first-time rebind of a shipped-default chord still reports what it displaced. Empty when the chord had no existing binding.\n\nMore than one id when the rebound chord is a PREFIX of longer bindings: binding `Ctrl+K` makes every `Ctrl+K, …` sequence unreachable at once, and each one's command is named here.\n\n# The terminal-variant layer is NOT composed in A frontend that layers the terminal variant (`helm-tui`) resolves some chords differently from what this computes: dispatch is told which stores a workspace holds, never which frontend is asking, so it cannot know whether that layer applies. A chord the variant layer supplies is therefore absent from `displaced`. The layer order above is what this answer reflects, not the full order in the keymap-customization spec.",
+          "type": "object",
+          "required": [
+            "KeymapRebound"
+          ],
+          "properties": {
+            "KeymapRebound": {
+              "type": "object",
+              "required": [
+                "displaced"
+              ],
+              "properties": {
+                "displaced": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Answers [`Query::CursorPath`] — `None` when the active pane's active tab has no cursor entry. `None` is a successful answer naming absence, the same \"absence is a variant, not an empty string\" shape [`Self::Job`] already uses, so a caller cannot mistake \"nothing under the cursor\" for a path that happens to render empty.",
+          "type": "object",
+          "required": [
+            "CursorPath"
+          ],
+          "properties": {
+            "CursorPath": {
+              "type": [
+                "string",
+                "null"
+              ]
             }
           },
           "additionalProperties": false

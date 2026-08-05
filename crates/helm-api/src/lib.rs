@@ -334,6 +334,56 @@ pub enum Command {
     /// cursor/selection basenames, history). Refuses with a typed error when
     /// no session store is configured — never a false success.
     SessionFlush,
+
+    // ----------------------------------------------------------- keymap ---
+    /// Bind `chord` to `command` in the user's keymap overrides, writing the
+    /// result into `keymap.toml` (keymap-customization spec: "rebinding is a
+    /// command that reports what it displaced"). Binding an already-bound
+    /// chord SUCCEEDS rather than being refused; the answer names the
+    /// command ids that chord no longer reaches — see
+    /// [`QueryResult::KeymapRebound`].
+    ///
+    /// `chord` and `command` are plain `String`s, deliberately NOT typed
+    /// (ADR-0048, the same reasoning as [`Command::UpdateSettings`]'s
+    /// `theme`): an unparseable chord or an unregistered command id must
+    /// survive deserialization and earn a typed [`ApiError`]
+    /// ([`ApiErrorKind::InvalidChord`] / [`ApiErrorKind::UnknownCommand`])
+    /// naming it, rather than failing at the transport with no typed error
+    /// at all. Either refusal leaves the user's overrides file untouched.
+    ///
+    /// # Two further refusals, both about bindings that could never fire
+    /// A key binding carries no arguments, so a chord dispatches its
+    /// command with JSON `null`. A `command` whose argument type cannot be
+    /// deserialized from `null` is refused with
+    /// [`ApiErrorKind::InvalidArguments`] naming the command, rather than
+    /// persisted as a binding that loads cleanly and then fails at the
+    /// keypress. (Commands whose argument types accept `null` on purpose —
+    /// `file.edit`, `view.open`, `file.multi_rename.*` — stay bindable.)
+    ///
+    /// A multi-chord `chord` (comma-separated, e.g. `"Ctrl+K, S"`) whose
+    /// own PREFIX is already bound is refused with
+    /// [`ApiErrorKind::InvalidChord`] naming the prefix: chord resolution
+    /// matches an exact binding before waiting for another key, so the
+    /// longer sequence could never be reached. Unbind or rebind the shorter
+    /// chord first.
+    ///
+    /// Both refusals leave the overrides file untouched, like the two
+    /// above.
+    RebindKey { chord: String, command: String },
+    /// Unbind `chord`, masking whatever lower layer (shipped default,
+    /// preset, terminal variant) currently supplies it — the chord resolves
+    /// to no command afterward, and raises no error. Persists: the mask
+    /// survives a restart, exactly like [`Command::RebindKey`]'s write.
+    UnbindKey { chord: String },
+    /// Reset the user's keymap overrides. `chord` names one chord to drop
+    /// back to whatever a lower layer supplies (or to no binding at all, if
+    /// nothing else supplies it); `None` resets every override at once,
+    /// leaving `keymap.toml` equivalent to a missing file. One variant, not
+    /// two, per ADR-0048.
+    ResetKeymap {
+        #[serde(default)]
+        chord: Option<String>,
+    },
 }
 
 /// Synchronous-feeling reads with bounded payloads.
@@ -436,6 +486,23 @@ pub enum Query {
     /// with a typed error when either is missing (same arrangement as
     /// [`Query::Settings`]).
     Session,
+    /// The active pane's active tab cursor entry's full path as text, or
+    /// `None` when no entry is under the cursor — `file.copy_path`'s
+    /// "what path would a copy right now write" (command-registry spec,
+    /// "file.copy_path is a registered command"). Core joins the tab's
+    /// directory and the cursor row's name (ADR-0017: path arithmetic is
+    /// core's job, not a frontend's); the shell owns the actual clipboard
+    /// write, a platform action outside core.
+    ///
+    /// A dedicated query rather than a field on [`TabSnapshot`]: `Workspace`
+    /// is answered on every render tick while the cursor path is read only
+    /// around one keystroke/palette entry, so folding it into the frequent
+    /// snapshot would grow that payload for a rarely read value — the same
+    /// reasoning ADR-0052 (`Query::TabHistory`) and ADR-0056
+    /// (`Query::Locations`) already applied to similarly narrow reads.
+    ///
+    /// Requires a live workspace, like `Query::TabHistory`.
+    CursorPath,
 }
 
 /// The answer to a [`Query`] — one variant per `Query` case, so a transport
@@ -473,6 +540,32 @@ pub enum QueryResult {
     Settings(SettingsSnapshot),
     /// Answers [`Query::Session`].
     Session(SessionSnapshot),
+    /// Answers [`Command::RebindKey`]: the command ids the rebound chord no
+    /// longer reaches, computed against the composed keymap (shipped
+    /// default, then preset, then the user's prior overrides) — not against
+    /// the user override layer alone, so a first-time rebind of a
+    /// shipped-default chord still reports what it displaced. Empty when
+    /// the chord had no existing binding.
+    ///
+    /// More than one id when the rebound chord is a PREFIX of longer
+    /// bindings: binding `Ctrl+K` makes every `Ctrl+K, …` sequence
+    /// unreachable at once, and each one's command is named here.
+    ///
+    /// # The terminal-variant layer is NOT composed in
+    /// A frontend that layers the terminal variant (`helm-tui`) resolves
+    /// some chords differently from what this computes: dispatch is told
+    /// which stores a workspace holds, never which frontend is asking, so
+    /// it cannot know whether that layer applies. A chord the variant layer
+    /// supplies is therefore absent from `displaced`. The layer order
+    /// above is what this answer reflects, not the full order in the
+    /// keymap-customization spec.
+    KeymapRebound { displaced: Vec<String> },
+    /// Answers [`Query::CursorPath`] — `None` when the active pane's active
+    /// tab has no cursor entry. `None` is a successful answer naming
+    /// absence, the same "absence is a variant, not an empty string" shape
+    /// [`Self::Job`] already uses, so a caller cannot mistake "nothing under
+    /// the cursor" for a path that happens to render empty.
+    CursorPath(Option<VPathRepr>),
 }
 
 /// The outcome of resolving a chord sequence against a keymap — the wire
@@ -1342,6 +1435,8 @@ pub struct PublicApiSurface {
     pub query_result_job_queued: QueryResult,
     pub query_result_settings: QueryResult,
     pub query_result_session: QueryResult,
+    pub query_result_keymap_rebound: QueryResult,
+    pub query_result_cursor_path: QueryResult,
     pub event: Event,
     pub event_job: Event,
     pub job_submission: JobSubmission,
@@ -2106,6 +2201,12 @@ mod tests {
                     }],
                 },
             }),
+            query_result_keymap_rebound: QueryResult::KeymapRebound {
+                displaced: vec!["file.copy".into()],
+            },
+            query_result_cursor_path: QueryResult::CursorPath(Some(VPathRepr::from(
+                "/home/me/projects/readme.md",
+            ))),
             job_submission: JobSubmission::Copy {
                 sources: vec![VPathRepr::from("/a.txt")],
                 destination: VPathRepr::from("/dst"),
@@ -2159,6 +2260,75 @@ mod tests {
             round_tripped, surface,
             "every field of the public API surface must survive a JSON round trip unchanged"
         );
+    }
+
+    /// ADR-0048: `chord`/`command` cross as plain `String`, not a typed
+    /// enum — a bad value must survive deserialization (the transport must
+    /// not reject it) so core gets the chance to refuse it with a typed,
+    /// actionable error naming it.
+    #[test]
+    fn rebind_key_accepts_an_unparseable_chord_string_at_the_wire_level() {
+        let cmd: Command =
+            serde_json::from_str(r#"{"RebindKey":{"chord":"NotAChord","command":"nav.parent"}}"#)
+                .expect("an invalid chord string must still deserialize — refusal is core's job");
+        assert_eq!(
+            cmd,
+            Command::RebindKey {
+                chord: "NotAChord".into(),
+                command: "nav.parent".into(),
+            }
+        );
+    }
+
+    #[test]
+    fn unbind_key_round_trips() {
+        let cmd = Command::UnbindKey {
+            chord: "Ctrl+PgUp".into(),
+        };
+        let value = serde_json::to_value(&cmd).expect("UnbindKey should serialize");
+        assert_eq!(value.pointer("/UnbindKey/chord"), Some(&json!("Ctrl+PgUp")));
+        let round_tripped: Command = serde_json::from_value(value).expect("round trip");
+        assert_eq!(round_tripped, cmd);
+    }
+
+    /// ADR-0048: `ResetKeymap { chord: Option<String> }` is ONE variant, not
+    /// two — an omitted `chord` must deserialize to `None` ("reset
+    /// everything"), not fail as a missing field.
+    #[test]
+    fn reset_keymap_with_no_chord_named_means_reset_everything() {
+        let cmd: Command = serde_json::from_str(r#"{"ResetKeymap":{}}"#)
+            .expect("an omitted chord must default to None, not fail to deserialize");
+        assert_eq!(cmd, Command::ResetKeymap { chord: None });
+    }
+
+    #[test]
+    fn reset_keymap_with_a_named_chord_round_trips() {
+        let cmd = Command::ResetKeymap {
+            chord: Some("Ctrl+PgUp".into()),
+        };
+        let value = serde_json::to_value(&cmd).expect("ResetKeymap should serialize");
+        let round_tripped: Command = serde_json::from_value(value).expect("round trip");
+        assert_eq!(round_tripped, cmd);
+    }
+
+    /// `QueryResult::KeymapRebound` answers `Command::RebindKey` — see that
+    /// variant's doc comment for why `displaced` is computed against the
+    /// composed map. Empty displacement (an unused chord) must serialize as
+    /// an empty array, not be omitted or collapse to `null`.
+    #[test]
+    fn keymap_rebound_result_round_trips_including_an_empty_displaced_set() {
+        let empty = QueryResult::KeymapRebound { displaced: vec![] };
+        let value = serde_json::to_value(&empty).expect("serialize");
+        assert_eq!(value.pointer("/KeymapRebound/displaced"), Some(&json!([])));
+        let round_tripped: QueryResult = serde_json::from_value(value).expect("round trip");
+        assert_eq!(round_tripped, empty);
+
+        let displaced = QueryResult::KeymapRebound {
+            displaced: vec!["file.copy".into()],
+        };
+        let value = serde_json::to_value(&displaced).expect("serialize");
+        let round_tripped: QueryResult = serde_json::from_value(value).expect("round trip");
+        assert_eq!(round_tripped, displaced);
     }
 
     /// A job event carries identity and staleness, and nothing a consumer

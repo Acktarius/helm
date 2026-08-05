@@ -136,6 +136,34 @@ pub fn load(source: &str, commands: &[CommandMeta]) -> Result<Keymap> {
             });
         }
 
+        // `args` stays OPAQUE here, deliberately — including the case of a
+        // hand-written binding that names an args-taking command and
+        // supplies none.
+        //
+        // `Command::RebindKey` refuses exactly that combination at rebind
+        // time (group-3 review, REJECT 2), and the question of whether this
+        // loader should refuse it too was weighed and answered NO:
+        //
+        // - Nothing here can tell the difference. Deciding "does `null` fit
+        //   this command?" means deserializing into the concrete argument
+        //   type, which only a `Registry` with an attached handler knows
+        //   (see `command::registry`'s module docs, and
+        //   `Registry::validate_args`). This function is handed a
+        //   `&[CommandMeta]` — schemas, no types — and `keymap::compose`
+        //   builds the whole layer stack at startup without a registry
+        //   anywhere in reach.
+        // - It would reject data Helm itself ships. The shipped
+        //   `default.toml` binds `PgUp`/`PgDn` to
+        //   `cursor.page_up`/`cursor.page_down` with no `args`, and
+        //   `PageArgs` does not deserialize from `null` — so a loader-level
+        //   rule would fail the shipped map (a real defect in those two
+        //   bindings, but one to fix in the map, not by refusing to load).
+        // - The blast radius is wrong. A refusal here drops the user's
+        //   ENTIRE override layer (this module's "a bad config file must
+        //   not brick the app" contract turns the error into a skipped
+        //   layer), whereas the dispatch-time refusal costs one rebind and
+        //   can say why. A binding that mis-fires still fails loudly and
+        //   typed at the keypress, naming the command.
         let args = match raw.args {
             Some(toml_value) => serde_json::to_value(toml_value).map_err(|e| {
                 CoreError::KeymapSyntax(format!(

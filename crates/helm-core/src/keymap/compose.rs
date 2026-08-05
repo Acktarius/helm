@@ -29,6 +29,19 @@
 //! the platform default store is used for that layer. `helm-tui` does this
 //! today: it has no settings-file policy module of its own.
 //!
+//! ## …but only for callers composing *the machine's* keymap
+//! That fallback is right at startup and wrong everywhere else, and the
+//! group-3 review found the wrong half at a new seam: `dispatch`'s
+//! `RebindKey` arm composed a keymap to report what a rebind displaced,
+//! passing the workspace's `settings_store()` straight through — so a
+//! workspace with none attached answered from the developer's own
+//! `$XDG_DATA_HOME/helm/settings.toml`, and the identical call reported
+//! different displaced command ids on different machines. A caller
+//! answering *about the stores one workspace holds* must use
+//! [`default_keymap_from_attached_stores`], where `None` means "this
+//! workspace has no such layer" rather than "go find the machine's".
+//! [`Ambient`] is that choice, named.
+//!
 //! # A bad config file must not brick the app
 //! Composition reads two user-editable files, and either can be broken by
 //! hand — a typo in one of `settings.toml`'s enumerated fields, an
@@ -71,9 +84,13 @@ use crate::settings::SettingsStore;
 /// The already-resolved stores a composition reads its configured layers
 /// from. See the module docs: callers inject what they resolved.
 ///
-/// `None` means "I have no store of my own for this layer" and falls back
-/// to the platform default path — a deliberate, visible choice at the call
-/// site, not a hidden default inside the composition.
+/// `None` means "I have no store of my own for this layer" — a deliberate,
+/// visible choice at the call site, not a hidden default inside the
+/// composition. What it then *composes* depends on which entry point is
+/// called: [`default_keymap_with_user_overrides`] (and the terminal
+/// variant of it) falls back to the platform default path, while
+/// [`default_keymap_from_attached_stores`] contributes no layer at all.
+/// See [`Ambient`] and the module docs for which is right when.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct KeymapSources<'a> {
     /// Where `[keymap] preset` is read from.
@@ -157,11 +174,16 @@ pub fn compose(
 /// soft-failed here.
 fn preset_layer(
     sources: &KeymapSources<'_>,
+    ambient: Ambient,
 ) -> Result<std::result::Result<Option<Keymap>, KeymapConfigError>> {
     let owned;
-    let store = match sources.settings {
-        Some(store) => store,
-        None => match SettingsStore::open_default() {
+    let store = match (sources.settings, ambient) {
+        (Some(store), _) => store,
+        // "No store attached" means "this caller has no preset layer" —
+        // see [`Ambient`]. Not an error: nothing failed, there is simply
+        // nothing to compose here.
+        (None, Ambient::NoLayer) => return Ok(Ok(None)),
+        (None, Ambient::PlatformDefault) => match SettingsStore::open_default() {
             Ok(store) => {
                 owned = store;
                 &owned
@@ -194,11 +216,13 @@ fn preset_layer(
 /// an empty override document.
 fn user_layer(
     sources: &KeymapSources<'_>,
+    ambient: Ambient,
 ) -> std::result::Result<UserOverrides, KeymapConfigError> {
     let owned;
-    let store = match sources.user {
-        Some(store) => store,
-        None => match UserKeymapStore::open_default() {
+    let store = match (sources.user, ambient) {
+        (Some(store), _) => store,
+        (None, Ambient::NoLayer) => return Ok(UserOverrides::default()),
+        (None, Ambient::PlatformDefault) => match UserKeymapStore::open_default() {
             Ok(store) => {
                 owned = store;
                 &owned
@@ -236,7 +260,49 @@ fn user_layer(
 /// `settings.toml` or `keymap.toml` comes back on
 /// [`ComposedKeymap::errors`], not here.
 pub fn default_keymap_with_user_overrides(sources: KeymapSources<'_>) -> Result<ComposedKeymap> {
-    compose_from_sources(sources, None)
+    compose_from_sources(sources, None, Ambient::PlatformDefault)
+}
+
+/// What a `None` field on [`KeymapSources`] means for the caller at hand.
+///
+/// Both readings are legitimate, and picking the wrong one is how the
+/// "composed from the developer's real `settings.toml`" bug in this
+/// module's docs keeps coming back at new seams.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Ambient {
+    /// "I have nothing to inject; use the machine's file." Right for a
+    /// *startup* caller that genuinely has no store yet (`helm-tui`) —
+    /// there is exactly one config file on the machine and it is the one
+    /// the user means.
+    PlatformDefault,
+    /// "This layer is absent." Right for a caller answering *for a
+    /// specific set of already-resolved stores*: reading a global file the
+    /// caller was deliberately not given cannot be what it was asked for.
+    NoLayer,
+}
+
+/// The shipped default map layered with only the layers whose stores the
+/// caller actually attached — a `None` source contributes **nothing**
+/// instead of falling back to the ambient platform file.
+///
+/// This is the entry point for a caller answering *about a particular set
+/// of stores*, rather than one composing the machine's keymap at startup.
+/// [`crate::dispatch::handle_command`]'s `RebindKey` arm is the live one:
+/// it must report which command ids a rebind displaces **in the keymap
+/// that workspace resolves**, and a workspace whose settings store was
+/// deliberately left unattached has no preset layer at all. Answering it
+/// from `$XDG_DATA_HOME/helm/settings.toml` made the same call report
+/// different displaced ids on different developers' machines — the same
+/// defect this module's docs record for `helm-cli`/`helm-desktop`, one
+/// seam further in.
+///
+/// [`default_keymap_with_user_overrides`] keeps the opposite, equally
+/// deliberate policy; see [`Ambient`].
+///
+/// # Errors
+/// Same contract as [`default_keymap_with_user_overrides`].
+pub fn default_keymap_from_attached_stores(sources: KeymapSources<'_>) -> Result<ComposedKeymap> {
+    compose_from_sources(sources, None, Ambient::NoLayer)
 }
 
 /// The one place both entry points compose from, so the terminal variant
@@ -244,18 +310,19 @@ pub fn default_keymap_with_user_overrides(sources: KeymapSources<'_>) -> Result<
 fn compose_from_sources(
     sources: KeymapSources<'_>,
     variant: Option<&Keymap>,
+    ambient: Ambient,
 ) -> Result<ComposedKeymap> {
     let default = default_keymap()?;
     let mut errors = Vec::new();
 
-    let preset = match preset_layer(&sources)? {
+    let preset = match preset_layer(&sources, ambient)? {
         Ok(preset) => preset,
         Err(config_error) => {
             errors.push(config_error);
             None
         }
     };
-    let user = match user_layer(&sources) {
+    let user = match user_layer(&sources, ambient) {
         Ok(user) => user,
         Err(config_error) => {
             errors.push(config_error);
@@ -280,7 +347,7 @@ pub fn default_keymap_with_terminal_and_user_overrides(
     sources: KeymapSources<'_>,
 ) -> Result<ComposedKeymap> {
     let variant = terminal_keymap()?;
-    compose_from_sources(sources, Some(&variant))
+    compose_from_sources(sources, Some(&variant), Ambient::PlatformDefault)
 }
 
 #[cfg(test)]
@@ -398,17 +465,55 @@ mod tests {
     /// default. The overridden chord and replacement command are both
     /// derived from the loaded data, never hardcoded, per the brief's
     /// "derive expected values from the loaded map in code" rule.
+    /// One single-chord shipped binding, chosen DETERMINISTICALLY, and
+    /// preferring a chord whose text needs TOML escaping when the map has
+    /// one.
+    ///
+    /// Both matter. Picking whichever binding the bindings `HashMap`
+    /// happened to yield first made these two tests fail about 2% of runs
+    /// (measured: 3–4 failures per 200), because the shipped map binds
+    /// `Ctrl+\` — and `chord = "Ctrl+\"` is not valid TOML. The user layer
+    /// then failed to load, was soft-skipped per this module's
+    /// "a bad config file must not brick the app" contract, and the test
+    /// silently compared against the shipped default instead. Preferring
+    /// that chord turns the 2% flake into permanent coverage of the
+    /// escaping.
+    fn a_shipped_single_chord_binding() -> (Vec<super::super::chord::Chord>, String) {
+        let default = default_keymap().expect("shipped default must load");
+        let mut singles: Vec<(String, Vec<super::super::chord::Chord>, String)> = default
+            .bindings()
+            .filter(|(seq, _)| seq.len() == 1)
+            .map(|(seq, b)| {
+                (
+                    super::super::chord::display_sequence(seq),
+                    seq.to_vec(),
+                    b.command.clone(),
+                )
+            })
+            .collect();
+        singles.sort_by(|a, b| a.0.cmp(&b.0));
+        let (_, seq, command) = singles
+            .iter()
+            .find(|(text, _, _)| text.contains('\\') || text.contains('"'))
+            .or_else(|| singles.first())
+            .cloned()
+            .expect("shipped default has at least one single-chord binding");
+        (seq, command)
+    }
+
+    /// `text` as the body of a TOML basic string. See
+    /// [`a_shipped_single_chord_binding`] for what goes wrong without it.
+    fn toml_escaped(text: &str) -> String {
+        text.replace('\\', "\\\\").replace('"', "\\\"")
+    }
+
     #[test]
     fn a_saved_user_override_genuinely_changes_what_the_shipped_default_resolves_to() {
         let commands = phase2a_commands();
         let default = default_keymap().expect("shipped default must load");
 
-        let (chord_seq, original_command) = default
-            .bindings()
-            .find(|(seq, _)| seq.len() == 1)
-            .map(|(seq, b)| (seq.to_vec(), b.command.clone()))
-            .expect("shipped default has at least one single-chord binding");
-        let chord_text = super::super::chord::display_sequence(&chord_seq);
+        let (chord_seq, original_command) = a_shipped_single_chord_binding();
+        let chord_text = toml_escaped(&super::super::chord::display_sequence(&chord_seq));
 
         let replacement_command = commands
             .iter()
@@ -571,13 +676,8 @@ mod tests {
     #[test]
     fn the_production_entry_point_reads_overrides_from_the_injected_keymap_store() {
         let (_dir, settings, user) = empty_stores();
-        let base = default_keymap().expect("shipped default must load");
-        let (chord_seq, original_command) = base
-            .bindings()
-            .find(|(seq, _)| seq.len() == 1)
-            .map(|(seq, b)| (seq.to_vec(), b.command.clone()))
-            .expect("shipped default has at least one single-chord binding");
-        let chord_text = super::super::chord::display_sequence(&chord_seq);
+        let (chord_seq, original_command) = a_shipped_single_chord_binding();
+        let chord_text = toml_escaped(&super::super::chord::display_sequence(&chord_seq));
         let replacement = phase2a_commands()
             .iter()
             .map(|m| m.id.as_str().to_string())
@@ -700,6 +800,104 @@ mod tests {
         assert_eq!(composed.keymap.bindings().count(), base.bindings().count());
     }
 
+    /// Every binding in `keymap`, as sorted `(chord text, command id)`
+    /// pairs — a comparable, order-independent view. Counting bindings is
+    /// NOT enough to tell two composed maps apart: a preset overlay that
+    /// only *replaces* chords (which `vanilla-tc` largely does) leaves the
+    /// count identical while changing what half the keyboard does.
+    fn binding_pairs(keymap: &Keymap) -> Vec<(String, String)> {
+        let mut pairs: Vec<(String, String)> = keymap
+            .bindings()
+            .map(|(seq, binding)| {
+                (
+                    super::super::chord::display_sequence(seq),
+                    binding.command.clone(),
+                )
+            })
+            .collect();
+        pairs.sort();
+        pairs
+    }
+
+    /// Group-3 REJECT (Important), production half: a **workspace-scoped**
+    /// caller — `dispatch`'s keymap arms, answering for the stores one
+    /// `Workspace` was given — must never silently reach for the ambient
+    /// `$XDG_DATA_HOME/helm/settings.toml` when no settings store is
+    /// attached. A missing store there means "this workspace has no preset
+    /// layer", not "go find the machine's global one": the reviewer
+    /// demonstrated the same `RebindKey` call reporting different displaced
+    /// command ids depending on the developer's own `settings.toml`.
+    ///
+    /// `None`-means-fall-back stays right for
+    /// [`default_keymap_with_user_overrides`], whose callers are *startup*
+    /// paths that genuinely have no store yet (`helm-tui`); this entry
+    /// point is for callers that already resolved their stores and must be
+    /// answered from those alone.
+    #[test]
+    fn a_composition_from_attached_stores_applies_no_preset_layer_without_a_settings_store() {
+        let (_dir, _settings, user) = empty_stores();
+
+        let composed = default_keymap_from_attached_stores(KeymapSources {
+            settings: None,
+            user: Some(&user),
+        })
+        .expect("composition must succeed");
+
+        let base = default_keymap().expect("shipped default must load");
+        assert_eq!(
+            binding_pairs(&composed.keymap),
+            binding_pairs(&base),
+            "with no settings store attached and an empty override file, the composed map must \
+             be exactly the shipped default — any difference means an ambient settings.toml \
+             leaked a preset layer in"
+        );
+        assert!(
+            composed.errors.is_empty(),
+            "an absent settings store is not a config error, got {:?}",
+            composed.errors
+        );
+    }
+
+    /// The discriminating other half: the same entry point must still apply
+    /// a preset it IS given, so the test above cannot be satisfied by a
+    /// function that simply ignores presets altogether. Both meanings are
+    /// derived from the shipped assets, never quoted.
+    #[test]
+    fn a_composition_from_attached_stores_still_applies_an_attached_settings_stores_preset() {
+        let (_dir, settings, user) = empty_stores();
+        settings
+            .save(&crate::settings::Settings {
+                keymap: crate::settings::KeymapSettings {
+                    preset: crate::settings::KeymapPreset::VanillaTc,
+                },
+                ..crate::settings::Settings::default()
+            })
+            .expect("persist a vanilla-tc selection into the INJECTED store");
+
+        let overlay =
+            super::super::presets::preset_keymap(crate::settings::KeymapPreset::VanillaTc)
+                .expect("shipped preset must load")
+                .expect("vanilla-tc contributes an overlay");
+        let preset_meaning = command_id(&resolve_one(&overlay, "Ctrl+F")).to_string();
+        let base = default_keymap().expect("shipped default must load");
+        let default_meaning = command_id(&resolve_one(&base, "Ctrl+F")).to_string();
+        assert_ne!(
+            preset_meaning, default_meaning,
+            "fixture sanity: the preset must deviate from the default for this chord"
+        );
+
+        let composed = default_keymap_from_attached_stores(KeymapSources {
+            settings: Some(&settings),
+            user: Some(&user),
+        })
+        .expect("composition must succeed");
+        assert_eq!(
+            command_id(&resolve_one(&composed.keymap, "Ctrl+F")),
+            preset_meaning,
+            "an ATTACHED settings store's preset must still be composed in"
+        );
+    }
+
     /// keymap-customization spec, "the selection persists" scenario's other
     /// half (the round trip itself is already covered by
     /// `settings::tests::keymap_section_round_trips`; this proves the
@@ -711,10 +909,13 @@ mod tests {
     /// outer `Result` is the shipped-asset contract, the inner one the
     /// user's settings file.
     fn preset_layer_for(store: &SettingsStore) -> Option<Keymap> {
-        preset_layer(&KeymapSources {
-            settings: Some(store),
-            user: None,
-        })
+        preset_layer(
+            &KeymapSources {
+                settings: Some(store),
+                user: None,
+            },
+            Ambient::PlatformDefault,
+        )
         .expect("the shipped preset overlay must load")
         .expect("a missing or valid settings file must not fail")
     }
