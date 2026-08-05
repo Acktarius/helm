@@ -90,18 +90,33 @@ These open a directory, do one thing, print, and exit.
 | `helm-cli drives` | Enumerate mount roots (`--kind`, `--require-network`, optional `--drives-fixture`) |
 | `helm-cli discover` | Browse LAN DNS-SD for SMB/SFTP (`--discovery-fixture`, optional `--drives-fixture`, `--timeout-ms`) |
 | `helm-cli connections` | Saved remotes: `list` / `save` / `delete` / `connect` (`--store`, passwords stay in keychain) |
-| `helm-cli settings [set <FIELD> <VALUE>]` | Show settings (bare) or set one field — `ui.theme` (`system\|dark\|light\|night-helm`) or `ui.first_run_seen` (`true\|false`) — against `settings.toml` (`--store`, default `data_dir()/settings.toml`); no desktop shell required (P2) |
+| `helm-cli settings [set <FIELD> <VALUE>]` | Show settings (bare) or set one field against `settings.toml` (`--store`, default `data_dir()/settings.toml`); no desktop shell required (P2) — see § Settings fields for every field and value |
 | `helm-cli find [--root PATH] [--name PATTERN] [--content NEEDLE]` | Recursive name (+ optional UTF-8 content) find; prints a bounded hit window |
-| `helm-cli view <PATH> [--mode text\|hex\|image\|auto] [--offset N] [--len N]` | Internal viewer window (alias `viewer`); text lines, hex rows, or image meta |
-| `helm-cli edit <PATH>` | Open a local file in the external editor (`VISUAL` then `EDITOR`; does not wait for exit) |
+| `helm-cli view <PATH> [--mode text\|hex\|image\|auto] [--offset N] [--len N]` | Internal viewer window (alias `viewer`); text lines, hex rows, or image meta. **Does not** honour `[viewer] default_mode` — see the note below the table |
+| `helm-cli edit <PATH>` | Open a local file in the external editor (`VISUAL` then `EDITOR`; does not wait for exit). **Does not** honour `[tools] editor` — see the note below the table |
 | `helm-cli multi-rename <PATH>…` | Apply multi-rename rules to paths sharing a parent (`file.multi_rename.apply`; see § Multi-rename) |
 | `helm-cli keymap resolve '<CHORD>' [--settings-store PATH] [--keymap-store PATH]` | Print the command a key chord is bound to, against the full composed map (shipped default → selected preset → `keymap.toml` overrides) |
-| `helm-cli commands list [--query <q>]` | List every command with its bindings |
+| `helm-cli keymap list [--query <q>] [--settings-store PATH] [--keymap-store PATH]` | List every registered command with its LIVE chords, generated from the keymap actually in effect — doubles as the keymap reference (identical rendering to `commands list`, but composed from an injectable store pair rather than always the platform default) |
+| `helm-cli keymap set <CHORD> <COMMAND> [--settings-store PATH] [--keymap-store PATH]` | Rebind `CHORD` to `COMMAND`, persisted to `keymap.toml`; succeeds and reports what it displaced if `CHORD` was already bound |
+| `helm-cli keymap unset <CHORD> [--keymap-store PATH]` | Mask `CHORD` in `keymap.toml` so it resolves to no command regardless of the shipped default or preset beneath it (distinct from `reset`, which restores that lower layer) |
+| `helm-cli keymap reset [--chord <CHORD>] [--keymap-store PATH]` | Reset one override (named by `--chord`) or every override in `keymap.toml`; recovery path that does not require hand-editing the file |
+| `helm-cli keymap preset <helm-default\|vanilla-tc> [--settings-store PATH]` | Select a keymap preset — a thin alias for `settings set keymap.preset <PRESET>` |
+| `helm-cli commands list [--query <q>]` | List every command with its bindings, always composed from the platform default settings/keymap files (contrast with `keymap list`, which takes injectable stores) |
 | `helm-cli bench [--check]` | Run the performance budget suite |
 
 Windowing options on `ls`/`sort`/`filter`: `--offset` (default `0`) and `--len` (default `50`).
 **Nothing ever returns a whole directory** — that is an architectural rule (ADR-0002), not a
 convenience default.
+
+**`edit` and `view` (and every other one-shot command in this table — `ls`, `sort`, `filter`,
+`find`, `multi-rename`, …) attach no settings store at all.** They all open their workspace
+through `open_workspace_pair`, which passes `None` for settings. That means `helm-cli edit`
+ignores `[tools] editor` and `helm-cli view` ignores `[viewer] default_mode` — both still work
+(`VISUAL`/`EDITOR` and mode auto-detection are unaffected), they simply never consult those two
+settings fields. Only the `helm-cli workspace` exec session (§3) attaches a real settings store,
+so `[tools] editor` and `[viewer] default_mode` take effect there, and there alone, for `helm-cli`.
+`keymap resolve`/`keymap list`/`keymap set`/`keymap preset` are the exception in this table: they
+take an explicit `--settings-store`/`--keymap-store` pair for exactly this reason.
 
 ### Writing
 
@@ -111,7 +126,7 @@ convenience default.
 | `helm-cli read <PATH>` | Print `PATH`'s bytes to stdout |
 | `helm-cli mkdir <PATH>` | Create **one** directory; the parent must exist |
 | `helm-cli new-file <PATH>` | Create **one** empty file; the parent must exist; refuses if occupied |
-| `helm-cli delete <PATH> [--recursive]` | Delete a file, symlink, or directory permanently |
+| `helm-cli delete <PATH> [--recursive] --yes` | Delete a file, symlink, or directory permanently. Refused without `--yes` (see note below) |
 | `helm-cli trash <PATH>` | Move a path to the OS trash / recycle bin (recoverable) |
 | `helm-cli rename <FROM> <TO> [--overwrite]` | Move an entry within one provider |
 
@@ -121,8 +136,24 @@ helm-cli read /tmp/demo/a.txt            # hello helm
 helm-cli new-file /tmp/demo/empty.txt    # zero-byte create; fails if present
 helm-cli rename /tmp/demo/a.txt /tmp/demo/b.txt
 helm-cli trash /tmp/demo/b.txt           # recoverable via the OS trash
-helm-cli delete /tmp/demo --recursive
+helm-cli delete /tmp/demo --recursive --yes
 ```
+
+**`delete` requires `--yes`.** Permanent delete asks for explicit confirmation by default
+(`[safety] confirm_permanent_delete`, on by default — Phase 7, ADR-0058); omitting `--yes` refuses
+with a typed error and deletes nothing, *even with `--recursive`*:
+
+```bash
+$ helm-cli delete /tmp/demo --recursive
+permanent delete of `/tmp/demo` requires confirmation — pass --yes to proceed
+$ echo $?
+1
+```
+
+This CLI gate does not itself read `[safety] confirm_permanent_delete` — it always asks unless
+`--yes` is given, because this one-shot path has no way to point at a settings store at all (no
+`--settings-store` flag on `delete`). The setting is fully honoured on the path that does attach a
+store: a `helm-cli workspace` session's `exec file.delete_permanent` (§3), and the desktop/TUI.
 
 **Five of these seven now go through the operation queue.** `mkdir`, `new-file`, `delete`,
 `trash` and `rename` are submitted as jobs — same conflict policy, same journal, same recovery
@@ -268,6 +299,93 @@ whole megabytes, so `N` lands at the same point of the same item on every machin
 ./target/release/helm-cli commands list --query 'swppn'
 #   panel.swap Ctrl+U
 ```
+
+### Settings fields (Phase 7 slice 7-i — core/CLI)
+
+`helm-cli settings set <FIELD> <VALUE>` against `settings.toml` (`--store`, default
+`data_dir()/settings.toml`). Every field is optional and defaults as shown; a missing file or a
+missing field is not an error (ADR-0047). The enumerated fields are validated by core and refuse
+with a typed error naming the field on an out-of-set value; `tools.editor` is freeform; the rest
+are `true`/`false`.
+
+| Field | Values | Default | Consumer |
+| --- | --- | --- | --- |
+| `ui.theme` | `system` \| `dark` \| `light` \| `night-helm` | `system` | Desktop theme |
+| `ui.first_run_seen` | `true` \| `false` | `false` | First-run keymap intro |
+| `keymap.preset` | `helm-default` \| `vanilla-tc` | `helm-default` | Keymap composition's preset layer |
+| `tools.editor` | any non-empty program path | unset | `resolve_editor_program()`, consulted before `VISUAL`/`EDITOR` (`file.edit`'s single call site) — **not** consulted by `helm-cli edit` (see the note in §2) |
+| `viewer.default_mode` | `auto` \| `text` \| `hex` | `auto` | `view.open`'s mode, only when the command's own call omits one (an explicit mode always wins) — **not** consulted by `helm-cli view` (see the note in §2) |
+| `panel.show_hidden` | `true` \| `false` | `false` | Initial hidden-entry visibility for a newly **created** tab (`Ctrl+H` / `panel.toggle_hidden` toggles it live; a restored tab keeps its saved visibility instead) |
+| `panel.sort_key` | `name` \| `ext` \| `size` \| `mtime` | `name` | Initial sort key for a newly created tab |
+| `panel.sort_direction` | `asc` \| `desc` | `asc` | Initial sort direction for a newly created tab |
+| `safety.confirm_permanent_delete` | `true` \| `false` | `true` | Whether `file.delete_permanent` (`Shift+Delete`) requires confirmation before it proceeds (§2's "`delete` requires `--yes`" note; §4's `file.delete_permanent` row) |
+
+```bash
+helm-cli settings --store /tmp/demo-settings.toml set panel.show_hidden true
+helm-cli settings --store /tmp/demo-settings.toml set panel.sort_key size
+helm-cli settings --store /tmp/demo-settings.toml set tools.editor /usr/bin/vim
+helm-cli settings --store /tmp/demo-settings.toml
+#   settings: ui.theme=system ui.first_run_seen=false keymap.preset=helm-default
+#   tools.editor="/usr/bin/vim" viewer.default_mode=auto panel.show_hidden=true
+#   panel.sort_key=size panel.sort_direction=asc safety.confirm_permanent_delete=true
+```
+
+`panel.show_hidden`/`sort_key`/`sort_direction` apply **when a tab is created** — the two panes a
+`helm-cli workspace` session opens at startup, and any `tab.new` afterward — not retroactively to a
+tab already open, and not to a tab restored from a session file (which keeps the view it was saved
+with). See ADR-0059.
+
+### Keymap customization (Phase 7 slice 7-i — core/CLI)
+
+User keybinding overrides persist in their own file, `keymap.toml` (default
+`data_dir()/keymap.toml`, override with `--keymap-store`). Resolution composes four layers, each
+later one winning ties: the shipped default map, the selected `[keymap] preset`, the frontend's
+terminal-variant layer (`helm-cli`/`helm-desktop` have none; `helm-tui` does), and finally the
+user's own overrides — so a user binding always wins. See ADR-0057.
+
+```bash
+D=$(mktemp -d)
+
+# Rebind, resolve, see it persist
+helm-cli keymap set 'Ctrl+Z' nav.parent --settings-store "$D/settings.toml" --keymap-store "$D/keymap.toml"
+#   bound: Ctrl+Z -> nav.parent
+helm-cli keymap resolve 'Ctrl+Z' --settings-store "$D/settings.toml" --keymap-store "$D/keymap.toml"
+#   nav.parent
+
+# Unbind masks the chord — resolves to nothing, not an error, and survives a restart
+helm-cli keymap unset 'Ctrl+Z' --keymap-store "$D/keymap.toml"
+#   unbound: Ctrl+Z
+helm-cli keymap resolve 'Ctrl+Z' --settings-store "$D/settings.toml" --keymap-store "$D/keymap.toml"
+#   no binding
+
+# Reset drops the override entirely — the chord falls back through preset/default
+helm-cli keymap reset --chord 'Ctrl+Z' --keymap-store "$D/keymap.toml"
+
+# Select a preset — vanilla-tc restores TC's Ctrl+F meaning
+helm-cli keymap preset vanilla-tc --settings-store "$D/settings.toml"
+#   set: keymap.preset=vanilla-tc
+helm-cli keymap resolve 'Ctrl+F' --settings-store "$D/settings.toml" --keymap-store "$D/keymap.toml"
+#   connections.connect
+
+# The listing doubles as the generated keymap reference (Ctrl+Z is gone — reset above cleared it)
+helm-cli keymap list --query nav.parent --settings-store "$D/settings.toml" --keymap-store "$D/keymap.toml"
+#   nav.parent Backspace Ctrl+PgUp
+
+rm -rf "$D"
+```
+
+Rebinding onto an already-occupied chord **succeeds** and reports what it displaced, rather than
+being refused — deliberately moving a binding is the ordinary case. `keymap set`/`unset`/`reset`
+refuse (with an actionable, typed message) an unparseable chord, an unregistered command id, or a
+command that needs arguments a bare chord cannot supply.
+
+Product loop through the real binary:
+`openspec/changes/phase-7-i-config-surface/scripts/e2e-config-surface.sh` (`forge e2e run`).
+
+Status: **shipped** (user keymap overlay + presets + rebind/unbind/reset commands + new settings
+consumers + permanent-delete confirmation + `helm-cli` parity + fixture e2e), at core/CLI. The
+desktop Config UI (keymap editor, TC-preset picker, themes/editor/viewer settings surfaces) is
+slice 7-ii and projects this same core state rather than owning any of this behavior.
 
 ---
 
@@ -960,13 +1078,14 @@ printf 'exec file.copy\n' | ./target/release/helm-cli workspace --root /tmp/helm
 
 ## 4. Every command available today
 
-64 commands. `helm-cli commands list` prints this live; the bindings come from the shipped
+68 commands. `helm-cli commands list` prints this live; the bindings come from the shipped
 Total Commander keymap and are snapshot-guarded in CI (ADR-0009).
 
 | Command | Binding(s) | Notes |
 | --- | --- | --- |
 | `panel.switch` | `Tab` | Switch active pane |
 | `panel.swap` | `Ctrl+U` | Swap the two panes |
+| `panel.toggle_hidden` | `Ctrl+H` | Toggle hidden-entry visibility on the active pane; composes with (not replaces) quick-filter — Phase 7, TC-authentic addition to the snapshot-guarded default map |
 | `panel.drive_menu` | `Alt+F1` `Alt+F2` | UI entry-point no-op; desktop opens locations overlay (`Query::Locations`); pick → `locations.open` with bound pane |
 | `locations.list` | — | Refresh/list OS Locations (optional `{"refresh":true}`); CLI surfaces results via `query locations` |
 | `locations.open` | — | `{"id":"loc:…","pane":"left"\|"right"}` — navigate pane to that Location root |
@@ -993,6 +1112,7 @@ Total Commander keymap and are snapshot-guarded in CI (ADR-0009).
 | `shell.open_terminal` | `F9` | Open a platform terminal with cwd = active pane path (local OS only); override with `HELM_TERMINAL` || `file.copy` / `file.move` | `F5` / `F6` | Submit the chosen paths to the other pane, as a job |
 | `file.pack` | `Alt+F5` | `{"name":"…"}`; pack chosen paths into a new archive in the other pane (`.zip` / `.tar` / `.tar.gz` / `.tgz`) |
 | `file.rename` | `Shift+F6` | `{"name":"…"}`; renames the cursor entry in place |
+| `file.copy_path` | unbound by default; `Ctrl+P` under the `vanilla-tc` preset (see § Keymap customization) | Resolve the cursor entry's path (`Query::CursorPath` reads the same resolution); refuses if nothing is under the cursor. Palette-reachable; rebindable like any other command. Phase 7 — closes an `ARCHITECTURE.md` §7.2 promise |
 | `file.mkdir` | `F7` | `{"name":"…"}` |
 | `file.create` | `Shift+F4` | `{"name":"…"}`; empty file in the active pane (create-only; no editor) |
 | `file.edit` | `F4` | `{"path":"…"}?`; open local OS path in `VISUAL`/`EDITOR` (cursor file if path omitted); remotes/archives refused |

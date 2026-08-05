@@ -798,9 +798,8 @@ mod tests {
             state.session_error().is_none(),
             "resolve via env override must not surface a session_error"
         );
-        let attached = state.with_workspace(|ws, _, _| {
-            ws.session_store().map(|s| s.path().to_path_buf())
-        });
+        let attached =
+            state.with_workspace(|ws, _, _| ws.session_store().map(|s| s.path().to_path_buf()));
         assert_eq!(
             attached.as_deref(),
             Some(session_file.as_path()),
@@ -824,7 +823,10 @@ mod tests {
         std::fs::write(dir.path().join("a.txt"), b"a").expect("write");
         let session_dir = tempfile::tempdir().expect("session dir");
         let session_file = session_dir.path().join("session.toml");
-        assert!(!session_file.exists(), "fixture must start without a store file");
+        assert!(
+            !session_file.exists(),
+            "fixture must start without a store file"
+        );
         let previous = std::env::var_os(SESSION_FILE_ENV);
         std::env::set_var(SESSION_FILE_ENV, &session_file);
 

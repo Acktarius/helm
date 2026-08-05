@@ -63,8 +63,7 @@ impl Workspace {
             .and_then(|store| store.load().ok())
             .map(|settings| settings.tools.editor)
             .unwrap_or_default();
-        let editor =
-            resolve_editor_program(&configured_editor).map_err(map_editor_resolve)?;
+        let editor = resolve_editor_program(&configured_editor).map_err(map_editor_resolve)?;
         self.editor_launcher
             .launch(&editor, &os_path)
             .map_err(map_editor_launch)
@@ -281,8 +280,7 @@ mod tests {
         wait_listing(ws.column(PaneSide::Right).active().session());
 
         let settings_dir = tempfile::tempdir().expect("settings dir");
-        let settings_store =
-            crate::SettingsStore::at(settings_dir.path().join("settings.toml"));
+        let settings_store = crate::SettingsStore::at(settings_dir.path().join("settings.toml"));
         let settings = crate::Settings {
             tools: crate::ToolsSettings {
                 editor: "/opt/configured-ed".to_owned(),
@@ -338,8 +336,7 @@ mod tests {
         wait_listing(ws.column(PaneSide::Right).active().session());
 
         let settings_dir = tempfile::tempdir().expect("settings dir");
-        let settings_store =
-            crate::SettingsStore::at(settings_dir.path().join("settings.toml"));
+        let settings_store = crate::SettingsStore::at(settings_dir.path().join("settings.toml"));
         // Default settings: tools.editor == "" — an attached store with
         // nothing configured, not the absence of a store.
         settings_store

@@ -383,8 +383,7 @@ mod tests {
         let mut ws = workspace(vfs, "/", "/");
 
         let settings_dir = tempfile::tempdir().expect("settings dir");
-        let settings_store =
-            crate::SettingsStore::at(settings_dir.path().join("settings.toml"));
+        let settings_store = crate::SettingsStore::at(settings_dir.path().join("settings.toml"));
         let settings = crate::Settings {
             viewer: crate::ViewerSettings {
                 default_mode: crate::ViewerDefaultMode::Hex,
@@ -419,8 +418,7 @@ mod tests {
         let mut ws = workspace(vfs, "/", "/");
 
         let settings_dir = tempfile::tempdir().expect("settings dir");
-        let settings_store =
-            crate::SettingsStore::at(settings_dir.path().join("settings.toml"));
+        let settings_store = crate::SettingsStore::at(settings_dir.path().join("settings.toml"));
         let settings = crate::Settings {
             viewer: crate::ViewerSettings {
                 default_mode: crate::ViewerDefaultMode::Hex,

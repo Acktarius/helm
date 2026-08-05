@@ -1855,10 +1855,7 @@ mod tests {
         let result = QueryResult::Locations(entries.clone());
         let value = serde_json::to_value(&result).expect("QueryResult::Locations serializes");
         assert_eq!(value.pointer("/Locations/0/kind"), Some(&json!("System")));
-        assert_eq!(
-            value.pointer("/Locations/1/root"),
-            Some(&json!("/mnt/nas"))
-        );
+        assert_eq!(value.pointer("/Locations/1/root"), Some(&json!("/mnt/nas")));
         assert!(
             value.pointer("/Locations/0/rows").is_none(),
             "locations must not carry listing rows"

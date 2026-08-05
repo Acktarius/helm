@@ -2113,7 +2113,10 @@ fn load_drives_fixture(path: &Path) -> Result<DriveCache, CliError> {
 /// [`crate::dispatch::tab_snapshot`](helm_core) uses internally to get a
 /// cheap `total` without materializing rows), across BOTH pane columns via
 /// `Query::Workspace` — the shared read [`wait_workspace_ready`] polls.
-fn all_tab_windows(ws: &mut Workspace, ctx: &DispatchContext) -> Result<Vec<WindowResult>, CliError> {
+fn all_tab_windows(
+    ws: &mut Workspace,
+    ctx: &DispatchContext,
+) -> Result<Vec<WindowResult>, CliError> {
     let snapshot = match handle_query(Some(ws), &ctx.registry, &ctx.keymap, Query::Workspace)
         .map_err(|e| CliError::Msg(describe_api_error(&e)))?
     {
@@ -2195,7 +2198,11 @@ fn wait_workspace_ready(ws: &mut Workspace, ctx: &DispatchContext) -> Result<(),
 /// exact same directory, purely to satisfy `Workspace`'s two-column
 /// invariant — a finding about the boundary, not a bug: there is no
 /// single-pane `Workspace` constructor to ask for instead.
-fn active_tab_id(ws: &mut Workspace, ctx: &DispatchContext, pane: PaneSide) -> Result<TabId, CliError> {
+fn active_tab_id(
+    ws: &mut Workspace,
+    ctx: &DispatchContext,
+    pane: PaneSide,
+) -> Result<TabId, CliError> {
     let result = handle_query(Some(ws), &ctx.registry, &ctx.keymap, Query::Workspace)
         .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
     match result {
@@ -5254,8 +5261,13 @@ impl QueueSession {
 
     /// Answer one query, exactly as a transport would.
     fn ask(&mut self, query: Query) -> Result<QueryResult, CliError> {
-        handle_query(Some(&mut self.ws), &self.ctx.registry, &self.ctx.keymap, query)
-            .map_err(|err| CliError::Msg(describe_api_error(&err)))
+        handle_query(
+            Some(&mut self.ws),
+            &self.ctx.registry,
+            &self.ctx.keymap,
+            query,
+        )
+        .map_err(|err| CliError::Msg(describe_api_error(&err)))
     }
 
     /// One job's state, through `Query::Job`.
@@ -6631,8 +6643,8 @@ mod tests {
             "settings.toml must carry the updated flag, got: {body}"
         );
 
-        let snapshot =
-            handle_query(Some(&mut ws), &ctx.registry, &ctx.keymap, Query::Settings).expect("re-query");
+        let snapshot = handle_query(Some(&mut ws), &ctx.registry, &ctx.keymap, Query::Settings)
+            .expect("re-query");
         match snapshot {
             QueryResult::Settings(settings) => {
                 assert_eq!(settings.ui.theme, helm_api::ThemeChoice::Dark);

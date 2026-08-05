@@ -60,3 +60,6 @@ Canonical index of ADRs for this project. See [decisions.md](../decisions.md) fo
 | 0054 | Session cursor and selection restore by basename | Accepted | 2026-08-04 |
 | 0055 | Desktop UI e2e is Playwright against the real webview via a feature-gated bridge | Accepted | 2026-08-04 |
 | 0056 | Locations list via dedicated `Query::Locations` | Accepted | 2026-08-04 |
+| 0057 | Keymap overrides live in `keymap.toml`; precedence is default → preset → variant → user | Accepted | 2026-08-05 |
+| 0058 | Permanent-delete confirmation is a core policy, not a frontend courtesy | Accepted | 2026-08-05 |
+| 0059 | Configured panel defaults apply at workspace construction, not retroactively | Accepted | 2026-08-05 |

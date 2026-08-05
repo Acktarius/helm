@@ -463,10 +463,7 @@ fn keymap_preset_persists_to_settings_toml() {
     let show = run(&["settings", "--store", settings.to_str().unwrap()]);
     assert!(show.status.success());
     let shown = String::from_utf8_lossy(&show.stdout);
-    assert!(
-        shown.contains("keymap.preset=vanilla-tc"),
-        "got: {shown}"
-    );
+    assert!(shown.contains("keymap.preset=vanilla-tc"), "got: {shown}");
 }
 
 /// An unknown preset name is refused with core's typed refusal, not

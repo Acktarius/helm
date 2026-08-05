@@ -604,7 +604,10 @@ mod tests {
 
         assert_eq!(
             ws.column(PaneSide::Left).active().session().sort(),
-            (crate::listing::SortKey::Name, crate::listing::SortDirection::Asc),
+            (
+                crate::listing::SortKey::Name,
+                crate::listing::SortDirection::Asc
+            ),
             "a tab restored from the session store must keep its saved (table-default) sort, \
              not silently pick up a configured default set afterward"
         );
@@ -614,7 +617,10 @@ mod tests {
 
         assert_eq!(
             ws.column(PaneSide::Left).active().session().sort(),
-            (crate::listing::SortKey::Size, crate::listing::SortDirection::Desc),
+            (
+                crate::listing::SortKey::Size,
+                crate::listing::SortDirection::Desc
+            ),
             "a tab CREATED afterward, on the same workspace, must honour the configured default"
         );
     }
@@ -892,7 +898,10 @@ mod tests {
         assert_eq!(ws.active_side(), PaneSide::Left);
         assert_eq!(ws.column(PaneSide::Left).tabs().len(), 1);
         assert_eq!(ws.column(PaneSide::Left).active().path().display(), "/safe");
-        assert_eq!(ws.column(PaneSide::Right).active().path().display(), "/safe");
+        assert_eq!(
+            ws.column(PaneSide::Right).active().path().display(),
+            "/safe"
+        );
         let err = ws
             .session_load_error()
             .expect("corrupt load must surface a reason");

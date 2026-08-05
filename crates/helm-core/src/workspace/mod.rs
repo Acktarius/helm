@@ -160,7 +160,10 @@ fn open_session(
 /// differs from the default: this both matches the pattern already
 /// established for `show_hidden` and avoids an unnecessary generation bump
 /// / view rebuild for a no-op.
-pub(super) fn apply_configured_panel_defaults(session: &ListingSession, settings: &crate::Settings) {
+pub(super) fn apply_configured_panel_defaults(
+    session: &ListingSession,
+    settings: &crate::Settings,
+) {
     if settings.panel.show_hidden {
         session.set_show_hidden(true);
     }
@@ -769,7 +772,10 @@ mod tests {
             );
             assert_eq!(
                 ws.column(side).active().session().sort(),
-                (crate::listing::SortKey::Size, crate::listing::SortDirection::Desc),
+                (
+                    crate::listing::SortKey::Size,
+                    crate::listing::SortDirection::Desc
+                ),
                 "{side:?} initial pane must honour the configured sort default at startup"
             );
         }
@@ -789,7 +795,10 @@ mod tests {
         assert!(!ws.column(PaneSide::Left).active().session().show_hidden());
         assert_eq!(
             ws.column(PaneSide::Left).active().session().sort(),
-            (crate::listing::SortKey::Name, crate::listing::SortDirection::Asc)
+            (
+                crate::listing::SortKey::Name,
+                crate::listing::SortDirection::Asc
+            )
         );
     }
 

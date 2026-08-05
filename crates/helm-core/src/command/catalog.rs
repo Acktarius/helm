@@ -822,8 +822,8 @@ mod tests {
             .expect("file.delete_permanent must stay registered");
         let no_args_schema =
             schemars::gen::SchemaGenerator::default().into_root_schema_for::<NoArgs>();
-        let delete_permanent_schema = schemars::gen::SchemaGenerator::default()
-            .into_root_schema_for::<DeletePermanentArgs>();
+        let delete_permanent_schema =
+            schemars::gen::SchemaGenerator::default().into_root_schema_for::<DeletePermanentArgs>();
         assert_ne!(
             meta.args_schema, no_args_schema,
             "file.delete_permanent must take a confirmation argument, not NoArgs"

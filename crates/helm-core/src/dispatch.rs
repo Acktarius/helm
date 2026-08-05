@@ -316,7 +316,11 @@ fn handle_command_core(
         // through was ruled out rather than done unilaterally.
         Command::RebindKey { chord, command } => {
             let sequence = parse_chord_sequence(&chord)?;
-            if !registry.enumerate().iter().any(|meta| meta.id.as_str() == command) {
+            if !registry
+                .enumerate()
+                .iter()
+                .any(|meta| meta.id.as_str() == command)
+            {
                 // Refused before anything is read or written: `UnknownCommand`
                 // is the same refusal `Registry::dispatch`/`Execute` raise for
                 // an unregistered id, naming it (Task 7.5's `classify` maps it
@@ -1275,8 +1279,13 @@ mod dispatch_tests {
         let tab_id = ws.column(PaneSide::Left).active().id();
 
         let default_window = expect_window(
-            handle_query(Some(&mut ws), &registry, &keymap, list_window(tab_id, 0, 10))
-                .expect("query must succeed"),
+            handle_query(
+                Some(&mut ws),
+                &registry,
+                &keymap,
+                list_window(tab_id, 0, 10),
+            )
+            .expect("query must succeed"),
         );
         let default_names: Vec<&str> = default_window
             .rows
@@ -1300,8 +1309,13 @@ mod dispatch_tests {
         .expect("SetSort dispatch should succeed");
 
         let window = expect_window(
-            handle_query(Some(&mut ws), &registry, &keymap, list_window(tab_id, 0, 10))
-                .expect("query must succeed"),
+            handle_query(
+                Some(&mut ws),
+                &registry,
+                &keymap,
+                list_window(tab_id, 0, 10),
+            )
+            .expect("query must succeed"),
         );
         let names: Vec<&str> = window.rows.iter().map(|r| r.name.as_str()).collect();
         assert_eq!(
@@ -1334,8 +1348,13 @@ mod dispatch_tests {
         .expect("SetFilter dispatch should succeed");
 
         let window = expect_window(
-            handle_query(Some(&mut ws), &registry, &keymap, list_window(tab_id, 0, 10))
-                .expect("query must succeed"),
+            handle_query(
+                Some(&mut ws),
+                &registry,
+                &keymap,
+                list_window(tab_id, 0, 10),
+            )
+            .expect("query must succeed"),
         );
         assert_eq!(
             window.total, 1,
@@ -1357,8 +1376,13 @@ mod dispatch_tests {
         )
         .expect("empty SetFilter should clear, not error");
         let cleared = expect_window(
-            handle_query(Some(&mut ws), &registry, &keymap, list_window(tab_id, 0, 10))
-                .expect("query must succeed"),
+            handle_query(
+                Some(&mut ws),
+                &registry,
+                &keymap,
+                list_window(tab_id, 0, 10),
+            )
+            .expect("query must succeed"),
         );
         assert_eq!(cleared.total, 2);
     }
@@ -1392,8 +1416,13 @@ mod dispatch_tests {
         wait_complete(ws.column(PaneSide::Left).active().session());
         let tab_id = ws.column(PaneSide::Left).active().id();
         let window = expect_window(
-            handle_query(Some(&mut ws), &registry, &keymap, list_window(tab_id, 0, 10))
-                .expect("query must succeed"),
+            handle_query(
+                Some(&mut ws),
+                &registry,
+                &keymap,
+                list_window(tab_id, 0, 10),
+            )
+            .expect("query must succeed"),
         );
         assert_eq!(
             window.rows.into_iter().map(|r| r.name).collect::<Vec<_>>(),
@@ -1506,8 +1535,13 @@ mod dispatch_tests {
         assert_ne!(left_tab, right_tab);
 
         let left_window = expect_window(
-            handle_query(Some(&mut ws), &registry, &keymap, list_window(left_tab, 0, 10))
-                .expect("left query must succeed"),
+            handle_query(
+                Some(&mut ws),
+                &registry,
+                &keymap,
+                list_window(left_tab, 0, 10),
+            )
+            .expect("left query must succeed"),
         );
         assert_eq!(
             left_window
@@ -1519,8 +1553,13 @@ mod dispatch_tests {
         );
 
         let right_window = expect_window(
-            handle_query(Some(&mut ws), &registry, &keymap, list_window(right_tab, 0, 10))
-                .expect("right query must succeed — even though it is NOT the active side"),
+            handle_query(
+                Some(&mut ws),
+                &registry,
+                &keymap,
+                list_window(right_tab, 0, 10),
+            )
+            .expect("right query must succeed — even though it is NOT the active side"),
         );
         assert_eq!(
             right_window
@@ -1578,8 +1617,13 @@ mod dispatch_tests {
         }
 
         let window = expect_window(
-            handle_query(Some(&mut ws), &registry, &keymap, list_window(tab_id, 0, 10))
-                .expect("query must succeed"),
+            handle_query(
+                Some(&mut ws),
+                &registry,
+                &keymap,
+                list_window(tab_id, 0, 10),
+            )
+            .expect("query must succeed"),
         );
         assert_eq!(window.cursor_index, Some(1));
         assert!(window.rows[0].name == "aaa.txt" && !window.rows[0].selected);
@@ -1625,8 +1669,13 @@ mod dispatch_tests {
         .expect("SetFilter dispatch should succeed");
 
         let window = expect_window(
-            handle_query(Some(&mut ws), &registry, &keymap, list_window(tab_id, 0, 10))
-                .expect("query must succeed"),
+            handle_query(
+                Some(&mut ws),
+                &registry,
+                &keymap,
+                list_window(tab_id, 0, 10),
+            )
+            .expect("query must succeed"),
         );
         assert_eq!(
             window.cursor_index, None,
@@ -1714,7 +1763,9 @@ mod dispatch_tests {
     /// never from a hard-coded brief claim. Paths/metadata only.
     #[test]
     fn query_locations_reports_injected_drive_roots() {
-        use helm_platform::drives::{DriveCache, DriveEntry, DriveProbe, DriveSnapshot, VolumeKind};
+        use helm_platform::drives::{
+            DriveCache, DriveEntry, DriveProbe, DriveSnapshot, VolumeKind,
+        };
         use std::path::PathBuf;
         use std::sync::Mutex;
 
@@ -1795,11 +1846,15 @@ mod dispatch_tests {
         // Discriminating fixture: both System and Local must appear, so a
         // buggy mapper that collapsed every kind to System would fail.
         assert!(
-            infos.iter().any(|i| i.kind == helm_api::LocationKind::System),
+            infos
+                .iter()
+                .any(|i| i.kind == helm_api::LocationKind::System),
             "expected a System location from the fixture, got {infos:?}"
         );
         assert!(
-            infos.iter().any(|i| i.kind == helm_api::LocationKind::Local),
+            infos
+                .iter()
+                .any(|i| i.kind == helm_api::LocationKind::Local),
             "expected a Local location from the fixture, got {infos:?}"
         );
     }
@@ -2403,8 +2458,13 @@ mod dispatch_tests {
         // cannot carry at all (generation/total only), so this could not
         // have been satisfied by anything leaking from a missed event.
         let window = expect_window(
-            handle_query(Some(&mut ws), &registry, &keymap, list_window(tab_id, 0, 10))
-                .expect("query must succeed"),
+            handle_query(
+                Some(&mut ws),
+                &registry,
+                &keymap,
+                list_window(tab_id, 0, 10),
+            )
+            .expect("query must succeed"),
         );
         assert_eq!(
             window.total, 1,
@@ -3601,7 +3661,10 @@ mod dispatch_tests {
             },
         )
         .expect("first rebind must succeed");
-        assert_eq!(first, Some(QueryResult::KeymapRebound { displaced: vec![] }));
+        assert_eq!(
+            first,
+            Some(QueryResult::KeymapRebound { displaced: vec![] })
+        );
 
         let second = handle_command(
             &mut ws,
@@ -3736,8 +3799,14 @@ mod dispatch_tests {
 
         let (chord, _original_command, _replacement) =
             shipped_binding_and_a_different_command(&registry);
-        handle_command(&mut ws, &registry, Command::UnbindKey { chord: chord.clone() })
-            .expect("unbind must succeed");
+        handle_command(
+            &mut ws,
+            &registry,
+            Command::UnbindKey {
+                chord: chord.clone(),
+            },
+        )
+        .expect("unbind must succeed");
 
         // A brand new store handle at the same path — no state shared with
         // `ws`'s own store beyond the file on disk.

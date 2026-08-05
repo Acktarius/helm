@@ -249,10 +249,40 @@ The remaining daily-driver TC features, all VFS-generic so they work on archives
   live re-apply path is proven the same window-driven way, by driving
   `execute("ui.theme_cycle")` directly (finding F23, left open; the picker that makes it
   reachable in the desktop GUI is the Config UI bullet below).
-- Config UI (keymap editor with TC-preset overlay, themes, editor/viewer settings) — config format is versioned and human-readable from Phase 2.
+- **Shipped (`phase-7-i-config-surface`):** the configuration surface itself, at core +
+  `helm-cli` only — no desktop chrome yet; that projection is slice 7-ii, the Config UI
+  bullet below. User-owned keybindings persist in `keymap.toml`, layered
+  `default → preset → terminal variant → user` (ADR-0057), with two selectable presets
+  (`helm-default`, `vanilla-tc`) and `RebindKey`/`UnbindKey`/`ResetKeymap` commands —
+  rebinding an occupied chord succeeds and reports what it displaced, rather than refusing.
+  `Ctrl+H` → `panel.toggle_hidden` joined the snapshot-guarded default map as a reviewed,
+  TC-authentic addition, and `file.copy_path` closes a documented §7.2 promise. Seven new
+  settings fields ship, each wired to a real consumer: `[keymap] preset`, `[tools] editor`
+  (consulted before `$VISUAL`/`$EDITOR`), `[viewer] default_mode`, `[panel] show_hidden` /
+  `sort_key` / `sort_direction` (applied when a tab is *created*, not retroactively —
+  ADR-0059), and `[safety] confirm_permanent_delete`. `file.delete_permanent`
+  (`Shift+Delete`) now requires explicit confirmation by default — a typed refusal names
+  the target until a caller confirms — and `helm-cli delete` needs `--yes` for the same
+  guarantee from a script (ADR-0058). Full `helm-cli` parity: `keymap
+  list|set|unset|reset|preset` (`list` doubles as the registry-generated keymap reference
+  this phase's Docs bullet below asks for), extended `settings set`, `delete --yes`. Product
+  loop proven end to end through the real binary: rebind → resolve → restart → resolve →
+  switch preset → reset → resolve, plus a confirmed and a refused permanent delete. Two
+  gaps accepted and recorded rather than silently shipped (ADR-0058): `helm-cli delete
+  --yes` gates on the flag alone and never consults `[safety] confirm_permanent_delete`,
+  because the one-shot queue path it runs on attaches no settings store at all (same gap as
+  `helm-cli edit`/`view` not honouring `[tools] editor`/`[viewer] default_mode` — see
+  `docs/running-helm.md`); and the desktop's restored tabs (second launch onward) still
+  don't keep a configured `show_hidden`/sort, because `TabSession` doesn't persist them yet.
+- Config UI (the desktop keymap editor with TC-preset overlay, themes, editor/viewer
+  settings surfaces — slice 7-ii; the configuration surface itself already shipped headless
+  in `phase-7-i-config-surface` above) — config format is versioned and human-readable from
+  Phase 2.
 - Soak: nightly suite promoted to release gate — 1M-file tree copy, watch storms, 10k-navigation leak check, hours-long remote transfers.
 - Packaging: MSI/winget, dmg + notarization, AppImage/deb/rpm/Flatpak; auto-update channel; signing pipeline.
-- Docs: user guide, TC-migration one-pager ("your hands already know Helm"), keymap reference generated from the command registry.
+- Docs: user guide, TC-migration one-pager ("your hands already know Helm"), keymap
+  reference generated from the command registry (shipped headless as `helm-cli keymap
+  list`; a desktop-rendered reference remains 7-ii's).
 - Budget hardening pass: every §3 budget re-verified on reference hardware for all three OSes; regressions fixed, not renegotiated.
 
 **Exit — MVP ships when:** all budgets green on all platforms; coverage gates at target; zero known data-loss bugs; the §1 definition holds — a TC user can do a full day's work, including against their NAS, without switching back.

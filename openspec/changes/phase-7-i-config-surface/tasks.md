@@ -55,8 +55,8 @@
 
 ## 9. Product loop and closeout
 
-- [ ] 9.1 Write the e2e script proving the loop through the real binary: rebind a chord → resolve it → restart → resolve it again → switch preset → reset → resolve, plus a confirmed and a refused permanent delete
-- [ ] 9.2 Record the spine rows and the e2e steps, and run `forge e2e run` green
-- [ ] 9.3 Write the ADRs for overlay precedence and the confirmation policy, and update `docs/decisions.md`
-- [ ] 9.4 Update `docs/MVP-PLAN.md` Phase 7 status and `docs/running-helm.md` with the new CLI surfaces
-- [ ] 9.5 Full workspace verification: `cargo test`, `cargo fmt --check`, `cargo clippy`, and the keymap and API snapshot gates
+- [x] 9.1 Write the e2e script proving the loop through the real binary: rebind a chord → resolve it → restart → resolve it again → switch preset → reset → resolve, plus a confirmed and a refused permanent delete
+- [x] 9.2 Record the spine rows and the e2e steps, and run `forge e2e run` green
+- [x] 9.3 Write the ADRs for overlay precedence and the confirmation policy, and update `docs/decisions.md`
+- [x] 9.4 Update `docs/MVP-PLAN.md` Phase 7 status and `docs/running-helm.md` with the new CLI surfaces
+- [x] 9.5 Full workspace verification: `cargo test`, `cargo fmt --check`, `cargo clippy`, and the keymap and API snapshot gates

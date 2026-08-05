@@ -17,9 +17,7 @@ pub const fn bridge_compiled_in() -> bool {
 }
 
 #[cfg(feature = "e2e-testing")]
-pub(crate) fn attach_plugin<R: tauri::Runtime>(
-    builder: tauri::Builder<R>,
-) -> tauri::Builder<R> {
+pub(crate) fn attach_plugin<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
     builder.plugin(tauri_plugin_playwright::init_with_config(
         tauri_plugin_playwright::PluginConfig::new().socket_path(SOCKET_PATH),
     ))
@@ -63,9 +61,8 @@ mod tests {
         let default_path = format!("{dir}/default.json");
         let e2e_path = format!("{dir}/playwright-e2e.json");
 
-        let default_text = std::fs::read_to_string(&default_path).unwrap_or_else(|err| {
-            panic!("{default_path} must exist: {err}")
-        });
+        let default_text = std::fs::read_to_string(&default_path)
+            .unwrap_or_else(|err| panic!("{default_path} must exist: {err}"));
         let default_json: serde_json::Value =
             serde_json::from_str(&default_text).expect("default capability must be valid JSON");
         let default_perms = default_json["permissions"]
@@ -84,7 +81,8 @@ mod tests {
                 e2e_exists,
                 "e2e-testing builds must generate {e2e_path} via build.rs"
             );
-            let e2e_text = std::fs::read_to_string(&e2e_path).expect("playwright-e2e.json readable");
+            let e2e_text =
+                std::fs::read_to_string(&e2e_path).expect("playwright-e2e.json readable");
             let e2e_json: serde_json::Value =
                 serde_json::from_str(&e2e_text).expect("playwright-e2e.json must be valid JSON");
             let e2e_perms = e2e_json["permissions"]

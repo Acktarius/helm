@@ -221,7 +221,10 @@ fn delete_without_yes_is_refused_and_leaves_the_file_on_disk() {
     let err = run_delete(&dir.path().join("keep.txt"), false, false)
         .expect_err("a permanent delete without --yes must be refused");
     let message = err.to_string();
-    assert!(message.contains("keep.txt"), "must name the path: {message}");
+    assert!(
+        message.contains("keep.txt"),
+        "must name the path: {message}"
+    );
     assert!(
         message.contains("--yes"),
         "must name the remedy so a script author knows what to add: {message}"

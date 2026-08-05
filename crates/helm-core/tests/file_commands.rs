@@ -866,12 +866,10 @@ fn unconfirmed_permanent_delete_is_refused_by_default_and_leaves_the_target_on_d
     panel.focus(PaneSide::Left, "beta.txt");
     let expected_target = format!("{LEFT}/beta.txt");
 
-    let err = panel
-        .exec("file.delete_permanent", Value::Null)
-        .expect_err(
-            "an unconfirmed permanent delete must be refused while \
+    let err = panel.exec("file.delete_permanent", Value::Null).expect_err(
+        "an unconfirmed permanent delete must be refused while \
              confirm_permanent_delete is on",
-        );
+    );
     assert_eq!(
         err.kind,
         ApiErrorKind::ConfirmationRequired,
@@ -925,12 +923,10 @@ fn confirm_permanent_delete_setting_off_lets_unconfirmed_delete_proceed() {
     panel.set_confirm_permanent_delete(false);
     panel.focus(PaneSide::Left, "beta.txt");
 
-    panel
-        .exec("file.delete_permanent", Value::Null)
-        .expect(
-            "with the setting off, an unconfirmed permanent delete must proceed \
+    panel.exec("file.delete_permanent", Value::Null).expect(
+        "with the setting off, an unconfirmed permanent delete must proceed \
              exactly as it did before this change",
-        );
+    );
     panel.one_completed_job("delete");
 
     assert_eq!(
@@ -951,12 +947,10 @@ fn file_trash_is_unaffected_by_the_confirm_permanent_delete_setting() {
     // `file.delete_permanent` in the tests above.
     panel.focus(PaneSide::Left, "beta.txt");
 
-    panel
-        .exec("file.trash", Value::Null)
-        .expect(
-            "file.trash must proceed without confirmation regardless of \
+    panel.exec("file.trash", Value::Null).expect(
+        "file.trash must proceed without confirmation regardless of \
              confirm_permanent_delete — it is the recoverable path",
-        );
+    );
     panel.one_completed_job("trash");
 
     assert_eq!(

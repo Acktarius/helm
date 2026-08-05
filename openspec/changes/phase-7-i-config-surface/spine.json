@@ -1,0 +1,69 @@
+{
+  "change": "phase-7-i-config-surface",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "keymap-customization: user overrides persist in their own file, resolve above every shipped layer, and a malformed file fails loudly without bricking the app",
+      "library": "crates/helm-core/src/keymap/user.rs (UserKeymapStore, UserOverrides), crates/helm-core/src/keymap/compose.rs (compose, KeymapSources, ComposedKeymap)",
+      "runtimeOwner": "apps/helm-cli/src/lib.rs DispatchContext::with_stores + open_keymap_workspace; apps/helm-desktop/src/state.rs ShellState::open; apps/helm-tui/src/state.rs ShellState::open",
+      "writes": "data_dir()/keymap.toml (or --keymap-store / HELM_KEYMAP_FILE)",
+      "reads": "crates/helm-core/src/keymap/default.toml, vanilla-tc.toml, terminal.toml, and settings.toml's [keymap] preset",
+      "uiConsumer": "helm-cli keymap list|resolve; all three shells resolve every keystroke through the composed map",
+      "evidence": ".forge/sessions/20260804T151652Z-phase-7-config-ui-eeda64/tasks/04-user-keymap/test-evidence.md, tasks/05-keymap-presets/test-evidence.md, tasks/14-e2e-script/test-evidence.md"
+    },
+    {
+      "capability": "keymap-customization: rebinding, unbinding and resetting are commands that report what they displaced",
+      "library": "crates/helm-core/src/dispatch.rs (RebindKey/UnbindKey/ResetKeymap arms, displaced_by_rebind, shadowing_prefix), crates/helm-core/src/command/registry.rs (validate_args)",
+      "runtimeOwner": "apps/helm-cli/src/lib.rs run_keymap_set / run_keymap_unset / run_keymap_reset, via open_keymap_workspace which is the only production set_user_keymap_store caller in the tree",
+      "writes": "data_dir()/keymap.toml — overrides only, never a flattened effective map",
+      "reads": "the composed keymap (shipped default + preset + prior user overrides), used to compute displacement before the write",
+      "uiConsumer": "helm-cli keymap set|unset|reset; QueryResult::KeymapRebound carries the displaced ids to any frontend",
+      "evidence": ".forge/sessions/20260804T151652Z-phase-7-config-ui-eeda64/tasks/06-rebind-commands/test-evidence.md, tasks/12-cli-keymap/test-evidence.md, tasks/14-e2e-script/test-evidence.md"
+    },
+    {
+      "capability": "keymap-customization: a preset is selectable and persisted; settings-store: the v1 schema gains five sections, all additive and drivable headless",
+      "library": "crates/helm-core/src/settings.rs (KeymapSettings/ToolsSettings/ViewerSettings/PanelSettings/SafetySettings), crates/helm-core/src/keymap/presets.rs",
+      "runtimeOwner": "crates/helm-core/src/dispatch.rs Command::UpdateSettings and Query::Settings arms; apps/helm-cli/src/lib.rs run_settings_set / run_settings_show / run_keymap_preset",
+      "writes": "data_dir()/settings.toml (or --settings-store / HELM_SETTINGS_FILE), version = 1, atomic temp-then-rename",
+      "reads": "the previous settings.toml; absent fields take defaults so a pre-existing [ui]-only file keeps loading",
+      "uiConsumer": "helm-cli settings show|set; Query::Settings snapshot consumed by the desktop frontend's generated types",
+      "evidence": ".forge/sessions/20260804T151652Z-phase-7-config-ui-eeda64/tasks/01-settings-schema/test-evidence.md, tasks/02-settings-wire/test-evidence.md, tasks/03-settings-cli/test-evidence.md"
+    },
+    {
+      "capability": "listing-engine: hidden entries are governed by a predicate that composes with the substring filter; command-registry: panel.toggle_hidden is registered and bound at Ctrl+H",
+      "library": "crates/helm-core/src/listing.rs (show_hidden predicate, is_visible, rebuild_view/merge_into_view/insert_sorted guards), crates/helm-core/src/session.rs (set_show_hidden, rescan carry-over)",
+      "runtimeOwner": "crates/helm-core/src/workspace/navigation.rs Workspace::toggle_hidden, attached as the panel.toggle_hidden registry handler in workspace/commands.rs; Ctrl+H in keymap/default.toml",
+      "writes": "the active tab's listing view (and the emitted ListingUpdated generation/total)",
+      "reads": "each row's is_hidden flag; settings.toml [panel] show_hidden for newly created tabs",
+      "uiConsumer": "Query::ListWindow / Query::Workspace — every pane re-queries through the same path a sort or filter change uses",
+      "evidence": ".forge/sessions/20260804T151652Z-phase-7-config-ui-eeda64/tasks/08-hidden-files/test-evidence.md, tasks/08-hidden-files-fixes/test-evidence.md, tasks/09-keymap-data/test-evidence.md"
+    },
+    {
+      "capability": "command-registry: file.copy_path resolves the cursor entry's path for a frontend to place on the clipboard",
+      "library": "crates/helm-core/src/workspace/commands.rs (file.copy_path handler over Workspace::cursor_path), crates/helm-core/src/dispatch.rs (Query::CursorPath, cursor_path_snapshot)",
+      "runtimeOwner": "the file.copy_path registry handler; Ctrl+P under the vanilla-tc preset",
+      "writes": "no filesystem write by design — the command owns the is-there-a-cursor-entry decision and refuses typed when there is none",
+      "reads": "the active pane's cursor entry",
+      "uiConsumer": "Query::CursorPath, which reads the same Workspace::cursor_path the command does, so the two cannot disagree",
+      "evidence": ".forge/sessions/20260804T151652Z-phase-7-config-ui-eeda64/tasks/07-new-commands/test-evidence.md — plus the read-only-file-command guard in crates/helm-core/tests/file_commands.rs, which requires a typed refusal and a named observable product so a stub cannot pass"
+    },
+    {
+      "capability": "external-editor / internal-viewer / workspace-session: the configured editor, viewer default mode and panel defaults actually change behavior",
+      "library": "crates/helm-platform/src/editor.rs resolve_editor_program(configured), crates/helm-core/src/workspace/view.rs open_view(Option<ViewerMode>), crates/helm-core/src/workspace/mod.rs apply_configured_panel_defaults",
+      "runtimeOwner": "workspace/edit.rs edit_file (file.edit / F4); workspace/commands.rs view.open handler (F3); Workspace::new_with_settings and new_tab",
+      "writes": "no persisted artifact — these consume settings and change dispatch outcomes (which program is launched, which viewer mode opens, how a new tab sorts and whether it shows hidden entries)",
+      "reads": "settings.toml [tools] editor, [viewer] default_mode, [panel] show_hidden/sort_key/sort_direction, always from the workspace's ATTACHED store, never an ambient path",
+      "uiConsumer": "the external editor process itself; ViewerSession windows via Query::View; Query::ListWindow for the panel defaults",
+      "evidence": ".forge/sessions/20260804T151652Z-phase-7-config-ui-eeda64/tasks/10-settings-consumers/test-evidence.md"
+    },
+    {
+      "capability": "os-trash: permanent delete requires explicit confirmation while configured",
+      "library": "crates/helm-core/src/command/args.rs DeletePermanentArgs (null-deserializing so the shipped Shift+Delete chord still dispatches), crates/helm-core/src/workspace/commands.rs confirm_permanent_delete_required",
+      "runtimeOwner": "the file.delete_permanent registry handler (Shift+Delete); apps/helm-cli/src/lib.rs run_delete_queued with --yes",
+      "writes": "the operation queue — a job is submitted only when confirmed; an unconfirmed call submits nothing and touches no queue",
+      "reads": "settings.toml [safety] confirm_permanent_delete, defaulting to refuse when absent or unreadable",
+      "uiConsumer": "the typed ApiErrorKind::ConfirmationRequired naming the target, rendered by helm-cli and available to any frontend to turn into a prompt",
+      "evidence": ".forge/sessions/20260804T151652Z-phase-7-config-ui-eeda64/tasks/11-delete-confirmation/test-evidence.md, tasks/13-tui-settings-fix/test-evidence.md, tasks/14-e2e-script/test-evidence.md"
+    }
+  ]
+}

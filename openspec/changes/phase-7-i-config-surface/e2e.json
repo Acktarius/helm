@@ -1,0 +1,11 @@
+{
+  "change": "phase-7-i-config-surface",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "config-surface-product-loop",
+      "cmd": "bash openspec/changes/phase-7-i-config-surface/scripts/e2e-config-surface.sh",
+      "expect": "CONFIG_SURFACE_E2E_OK"
+    }
+  ]
+}

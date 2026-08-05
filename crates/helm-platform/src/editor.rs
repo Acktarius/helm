@@ -194,8 +194,9 @@ pub fn resolve_editor_program(configured: &str) -> Result<PathBuf, EditorError> 
         }
     }
     Err(EditorError::NotConfigured {
-        hint: "set the editor setting (tools.editor), or VISUAL/EDITOR, to a non-empty program path"
-            .to_string(),
+        hint:
+            "set the editor setting (tools.editor), or VISUAL/EDITOR, to a non-empty program path"
+                .to_string(),
     })
 }
 
@@ -457,8 +458,14 @@ mod tests {
                         hint.contains("tools.editor"),
                         "hint must name the configured setting key `tools.editor`, got: {hint}"
                     );
-                    assert!(hint.contains("VISUAL"), "hint must name VISUAL, got: {hint}");
-                    assert!(hint.contains("EDITOR"), "hint must name EDITOR, got: {hint}");
+                    assert!(
+                        hint.contains("VISUAL"),
+                        "hint must name VISUAL, got: {hint}"
+                    );
+                    assert!(
+                        hint.contains("EDITOR"),
+                        "hint must name EDITOR, got: {hint}"
+                    );
                 }
                 other => panic!("expected NotConfigured, got {other:?}"),
             }
