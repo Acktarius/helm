@@ -219,15 +219,12 @@ fn failed_attach_leaves_navigation_without_write_claim() {
     );
 
     // Typed unavailable-engine error — not false success.
-    let outcome = state.with_workspace_mut(|ws, reg| {
-        helm_core::handle_command(
-            ws,
-            reg,
-            helm_api::Command::Execute {
-                id: "file.mkdir".to_owned(),
-                args: serde_json::json!({ "name": "nope" }),
-            },
-        )
+    let command = helm_api::Command::Execute {
+        id: "file.mkdir".to_owned(),
+        args: serde_json::json!({ "name": "nope" }),
+    };
+    let outcome = state.with_workspace_mut(command, |ws, reg, command| {
+        helm_core::handle_command(ws, reg, command)
     });
     let Err(api) = outcome else {
         panic!("file.mkdir must not succeed without an engine, got {outcome:?}");

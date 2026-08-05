@@ -6,9 +6,9 @@
 
 ## 2. Persisted tab view state
 
-- [ ] 2.1 Add sort key/direction and hidden-entry visibility to `TabSession`, written on capture and applied on restore; keep the fields optional so a session file written before them still loads
-- [ ] 2.2 Test that a saved sort and a saved visibility both survive a restart even when the configured default differs, and that restoring does not resort a tab that is already open
-- [ ] 2.3 Verify ADR-0059 still holds: configured defaults apply to tabs being *created*, never retroactively — this task must not touch the creation path
+- [x] 2.1 Add sort key/direction and hidden-entry visibility to `TabSession`, written on capture and applied on restore; keep the fields optional so a session file written before them still loads
+- [x] 2.2 Test that a saved sort and a saved visibility both survive a restart even when the configured default differs, and that restoring does not resort a tab that is already open
+- [x] 2.3 Verify ADR-0059 still holds: configured defaults apply to tabs being *created*, never retroactively — this task must not touch the creation path
 
 ## 3. Config UI overlay shell
 

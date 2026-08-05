@@ -12,9 +12,10 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use helm_api::Command;
 use helm_core::{
     build_registry, default_keymap_with_user_overrides, EventSubscription, Keymap, KeymapSources,
-    Registry, Workspace,
+    Registry, SettingsStore, UserKeymapStore, Workspace,
 };
 use helm_vfs::{MountTable, VPath};
 
@@ -88,6 +89,16 @@ pub struct ShellState {
     /// before `tauri::Builder` was ever constructed, so a typo in one of
     /// `settings.toml`'s enumerated fields meant no window at all.
     keymap_error: Option<String>,
+    /// The settings store this shell resolved at open, retained so
+    /// [`Self::recompose_keymap`] reads the SAME store the initial
+    /// composition did — never a fresh `resolve_settings_store()` call,
+    /// and never the platform default path (the ambient-config mistake
+    /// REJECT-1 already rejected for the initial composition; see
+    /// [`Self::open`]'s doc comment).
+    keymap_settings_store: Option<SettingsStore>,
+    /// The user keymap overrides store this shell resolved at open,
+    /// retained for the same reason as [`Self::keymap_settings_store`].
+    keymap_user_store: Option<UserKeymapStore>,
 }
 
 struct Inner {
@@ -231,6 +242,14 @@ impl ShellState {
         })
         .map_err(|err| ShellError::Startup(err.to_string()))?;
 
+        // Cloned here, before `keymap_store` is moved into the workspace
+        // below (`set_user_keymap_store`) — this is the handle
+        // `Self::recompose_keymap` reuses later, so a rebind takes effect
+        // in THIS running shell without a restart (F49). Cheap: both
+        // stores are a `PathBuf` wrapper (`#[derive(Clone)]`), not a handle
+        // to an open file.
+        let keymap_user_store_for_recompose = keymap_store.as_ref().ok().cloned();
+
         // `composed.errors` mixes two layers' failures behind one
         // `Vec<KeymapConfigError>`. `KeymapConfigError::layer`
         // (`helm_core::keymap::compose`) is `&'static str`, but it only ever
@@ -313,6 +332,8 @@ impl ShellState {
             session_error,
             session_load_error,
             keymap_error,
+            keymap_settings_store: settings_store,
+            keymap_user_store: keymap_user_store_for_recompose,
         })
     }
 
@@ -365,17 +386,75 @@ impl ShellState {
     }
 
     /// Run `f` against the workspace mutably — the command path.
+    ///
+    /// Takes `command` by value (rather than leaving it to `f`'s closure
+    /// capture, as before) so this function itself can decide whether the
+    /// command that was just run needs [`Self::recompose_keymap`]
+    /// afterward (F49, phase-7-ii-config-ui) — that decision belongs here,
+    /// in the shell, not in `bridge.rs`, which stays a pure forwarder that
+    /// does not know what a keymap is.
+    ///
+    /// Runs the recompose unconditionally once `command_mutates_keymap`
+    /// says yes, whether or not `f` actually succeeded: a refused
+    /// `RebindKey`/`UnbindKey`/`ResetKeymap`/preset change wrote nothing,
+    /// so recomposing just reproduces the unchanged on-disk map — harmless,
+    /// and simpler than threading a success bound through a generic `T`.
     pub fn with_workspace_mut<T>(
         &self,
-        f: impl FnOnce(&mut Workspace, &Registry<Workspace>) -> T,
+        command: Command,
+        f: impl FnOnce(&mut Workspace, &Registry<Workspace>, Command) -> T,
     ) -> T {
-        let mut inner = lock(&self.inner);
-        let Inner {
-            workspace,
-            registry,
-            ..
-        } = &mut *inner;
-        f(workspace, registry)
+        let recompose_after = command_mutates_keymap(&command);
+        let result = {
+            let mut inner = lock(&self.inner);
+            let Inner {
+                workspace,
+                registry,
+                ..
+            } = &mut *inner;
+            f(workspace, registry, command)
+        };
+        if recompose_after {
+            self.recompose_keymap();
+        }
+        result
+    }
+
+    /// Recompose the in-memory keymap from the stores this shell resolved
+    /// at [`Self::open`] — never a fresh resolution, and never the
+    /// platform default path (REJECT-1, see [`Self::open`]'s doc comment)
+    /// — replacing `Inner::keymap` in place. Called by
+    /// [`Self::with_workspace_mut`] after a command that mutates keymap
+    /// state, so a rebind/unbind/reset/preset-change takes effect
+    /// immediately in the running shell (F49, phase-7-ii-config-ui).
+    ///
+    /// A recompose that fails outright — the shipped default itself
+    /// failing to parse, effectively unreachable in practice — leaves the
+    /// previously composed map in place rather than clearing it: a bad
+    /// edit landing between two commands must not blank out the key
+    /// bindings the user is mid-session with. A per-layer soft failure
+    /// (e.g. a `keymap.toml` a concurrent process left mid-write) behaves
+    /// exactly as it does at [`Self::open`]: that layer is skipped, the
+    /// rest of the composition still applies, and the reason goes to
+    /// stderr. This does not update [`Self::keymap_error`] /
+    /// [`Self::settings_error`] — those describe *open-time* failures
+    /// only, and a live diagnostics surface for a post-open recompose
+    /// failure is not something any task has asked for yet.
+    fn recompose_keymap(&self) {
+        match default_keymap_with_user_overrides(KeymapSources {
+            settings: self.keymap_settings_store.as_ref(),
+            user: self.keymap_user_store.as_ref(),
+        }) {
+            Ok(composed) => {
+                for error in &composed.errors {
+                    eprintln!("helm-desktop: keymap recompose: {error}");
+                }
+                lock(&self.inner).keymap = composed.keymap;
+            }
+            Err(err) => {
+                eprintln!("helm-desktop: keymap recompose failed, keeping the previous map: {err}");
+            }
+        }
     }
 
     /// Run `f` against the workspace — the query path.
@@ -446,6 +525,29 @@ fn attach_queue_engine(workspace: &mut Workspace, dir: &Path) -> Result<(), Stri
     let engine = helm_ops::Engine::open(provider, journal, sink).map_err(|err| err.to_string())?;
     workspace.attach_engine(Arc::new(engine));
     Ok(())
+}
+
+/// Whether `command`, once run, requires [`ShellState::recompose_keymap`]
+/// afterward.
+///
+/// Exactly the four commands that mutate keymap state — `RebindKey`,
+/// `UnbindKey`, `ResetKeymap`, and an `UpdateSettings` that carries a preset
+/// — not every dispatch. Recomposing re-reads and re-parses two TOML files;
+/// `with_workspace_mut` is also the path for every ordinary navigation
+/// command (`Navigate`, `SetSort`, `Execute`, job commands, ...), so paying
+/// that cost on every keystroke to catch four commands would be wasteful on
+/// what is otherwise a pure in-memory dispatch.
+fn command_mutates_keymap(command: &Command) -> bool {
+    matches!(
+        command,
+        Command::RebindKey { .. }
+            | Command::UnbindKey { .. }
+            | Command::ResetKeymap { .. }
+            | Command::UpdateSettings {
+                preset: Some(_),
+                ..
+            }
+    )
 }
 
 /// Lock, recovering from a poisoned mutex rather than propagating a panic.
@@ -1132,6 +1234,169 @@ mod tests {
                 args: serde_json::Value::Null,
             },
             "the persisted rebind must resolve to the new command on a fresh open"
+        );
+    }
+
+    /// F49 (reviewer finding, phase-7-ii-config-ui): the load-bearing test
+    /// for this fix. Before it, `Inner::keymap` was composed once in
+    /// `ShellState::open` and never recomposed, so a rebind took effect
+    /// only after a restart — the config UI's keymap editor needs the
+    /// SAME running shell to resolve the new chord immediately.
+    ///
+    /// Deliberately does NOT open a second `ShellState` (the previous
+    /// rebind test's technique, which only proves persistence across a
+    /// restart — a different property). Everything here happens against
+    /// one `state`.
+    #[test]
+    fn rebind_takes_effect_immediately_in_the_same_shell_state() {
+        use crate::settings_file::ENV_LOCK;
+
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let dir = tempfile::tempdir().expect("tempdir");
+        let state = isolated_shell(dir.path(), None, None).expect("shell must open");
+
+        // Discriminating fixture: a chord the shipped default genuinely
+        // leaves unbound, so a no-op recompose (or none at all) is caught.
+        let chord = "Ctrl+Alt+Shift+F11";
+        assert_eq!(
+            shipped_default_resolution(chord),
+            helm_api::ChordResolution::Unbound,
+            "fixture sanity: candidate chord must be genuinely unused in the shipped default"
+        );
+        assert_eq!(
+            resolve_chord(&state, chord),
+            helm_api::ChordResolution::Unbound,
+            "fixture sanity: the chord must be unbound in THIS shell before the rebind"
+        );
+
+        crate::bridge::dispatch(
+            &state,
+            helm_api::Command::RebindKey {
+                chord: chord.to_owned(),
+                command: "nav.parent".to_owned(),
+            },
+        )
+        .expect("rebind must succeed");
+
+        assert_eq!(
+            resolve_chord(&state, chord),
+            helm_api::ChordResolution::Command {
+                id: "nav.parent".to_owned(),
+                args: serde_json::Value::Null,
+            },
+            "the rebind must resolve to the new command in THIS shell, with no second \
+             ShellState opened — a restart must not be required"
+        );
+    }
+
+    /// The Config UI's keymap editor (phase-7-ii-config-ui tasks 5.1/5.4)
+    /// reads bindings from `Query::Commands`, not `Query::ResolveChord` — a
+    /// recompose that only affected the resolver and left this snapshot
+    /// stale would show the editor a list that still looks unbound.
+    #[test]
+    fn rebind_updates_the_commands_query_bindings_in_the_same_shell() {
+        use crate::settings_file::ENV_LOCK;
+
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let dir = tempfile::tempdir().expect("tempdir");
+        let state = isolated_shell(dir.path(), None, None).expect("shell must open");
+
+        let chord = "Ctrl+Alt+Shift+F10";
+        assert_eq!(
+            shipped_default_resolution(chord),
+            helm_api::ChordResolution::Unbound,
+            "fixture sanity: candidate chord must be genuinely unused in the shipped default"
+        );
+
+        let before = match crate::bridge::ask(&state, Query::Commands { query: None })
+            .expect("commands query")
+        {
+            QueryResult::Commands(commands) => commands,
+            other => panic!("expected QueryResult::Commands, got {other:?}"),
+        };
+        let nav_parent_before = before
+            .iter()
+            .find(|c| c.id == "nav.parent")
+            .expect("nav.parent must be present");
+        assert!(
+            !nav_parent_before.bindings.iter().any(|b| b == chord),
+            "fixture sanity: the chord must not already be one of nav.parent's bindings, got \
+             {:?}",
+            nav_parent_before.bindings
+        );
+
+        crate::bridge::dispatch(
+            &state,
+            helm_api::Command::RebindKey {
+                chord: chord.to_owned(),
+                command: "nav.parent".to_owned(),
+            },
+        )
+        .expect("rebind must succeed");
+
+        let after = match crate::bridge::ask(&state, Query::Commands { query: None })
+            .expect("commands query")
+        {
+            QueryResult::Commands(commands) => commands,
+            other => panic!("expected QueryResult::Commands, got {other:?}"),
+        };
+        let nav_parent_after = after
+            .iter()
+            .find(|c| c.id == "nav.parent")
+            .expect("nav.parent must be present");
+        assert!(
+            nav_parent_after.bindings.iter().any(|b| b == chord),
+            "Query::Commands must reflect the new binding in the same shell, got {:?}",
+            nav_parent_after.bindings
+        );
+    }
+
+    /// A reset must also take effect immediately, not merely a rebind — the
+    /// keymap editor's "reset to default" action needs the same liveness.
+    #[test]
+    fn resetting_a_rebound_chord_reverts_it_in_the_same_shell_state() {
+        use crate::settings_file::ENV_LOCK;
+
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let dir = tempfile::tempdir().expect("tempdir");
+        let state = isolated_shell(dir.path(), None, None).expect("shell must open");
+
+        let chord = "Ctrl+Alt+Shift+F9";
+        assert_eq!(
+            shipped_default_resolution(chord),
+            helm_api::ChordResolution::Unbound,
+            "fixture sanity: candidate chord must be genuinely unused in the shipped default"
+        );
+
+        crate::bridge::dispatch(
+            &state,
+            helm_api::Command::RebindKey {
+                chord: chord.to_owned(),
+                command: "nav.parent".to_owned(),
+            },
+        )
+        .expect("rebind must succeed");
+        assert_eq!(
+            resolve_chord(&state, chord),
+            helm_api::ChordResolution::Command {
+                id: "nav.parent".to_owned(),
+                args: serde_json::Value::Null,
+            },
+            "fixture sanity: the rebind must have taken effect before the reset"
+        );
+
+        crate::bridge::dispatch(
+            &state,
+            helm_api::Command::ResetKeymap {
+                chord: Some(chord.to_owned()),
+            },
+        )
+        .expect("reset must succeed");
+
+        assert_eq!(
+            resolve_chord(&state, chord),
+            helm_api::ChordResolution::Unbound,
+            "the reset must revert the chord in THIS shell, with no restart required"
         );
     }
 

@@ -129,7 +129,7 @@ impl ConfigDiagnostics {
 /// answers nothing. The value is forwarded rather than discarded: a bridge
 /// typed `BridgeResult<()>` would say the shell can never learn a job id.
 pub(crate) fn dispatch(state: &ShellState, command: Command) -> BridgeResult<Option<QueryResult>> {
-    state.with_workspace_mut(|workspace, registry| {
+    state.with_workspace_mut(command, |workspace, registry, command| {
         helm_core::handle_command(workspace, registry, command)
     })
 }

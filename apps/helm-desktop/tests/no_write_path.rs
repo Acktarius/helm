@@ -68,7 +68,7 @@ fn dispatch(
     state: &ShellState,
     command: Command,
 ) -> Result<Option<QueryResult>, helm_api::ApiError> {
-    state.with_workspace_mut(|workspace, registry| {
+    state.with_workspace_mut(command, |workspace, registry, command| {
         helm_core::handle_command(workspace, registry, command)
     })
 }

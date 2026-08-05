@@ -85,16 +85,13 @@ fn wait_for_listing(state: &ShellState) {
 
 /// Run a registered command by id — what a keystroke turns into.
 fn execute(state: &ShellState, id: &str) {
+    let command = Command::Execute {
+        id: id.to_owned(),
+        args: serde_json::Value::Null,
+    };
     state
-        .with_workspace_mut(|ws, reg| {
-            helm_core::handle_command(
-                ws,
-                reg,
-                Command::Execute {
-                    id: id.to_owned(),
-                    args: serde_json::Value::Null,
-                },
-            )
+        .with_workspace_mut(command, |ws, reg, command| {
+            helm_core::handle_command(ws, reg, command)
         })
         .unwrap_or_else(|err| panic!("{id} must dispatch: {err:?}"));
 }

@@ -24,6 +24,9 @@
 //! selected_names = []
 //! history_back = []
 //! history_forward = []
+//! sort_key = "name"          # name | ext | size | mtime — additive, optional on read
+//! sort_direction = "asc"     # asc | desc — additive, optional on read
+//! show_hidden = false        # additive, optional on read
 //!
 //! [right]
 //! active_tab = 0
@@ -33,6 +36,9 @@
 //! selected_names = []
 //! history_back = []
 //! history_forward = []
+//! sort_key = "name"
+//! sort_direction = "asc"
+//! show_hidden = false
 //! ```
 //!
 //! Default path: [`default_path`] (`data_dir()/session.toml` — the same
@@ -42,8 +48,12 @@
 //! one, never a partial.
 //!
 //! Cursor and selection are stored as **basenames**, not `EntryId`s —
-//! entry ids do not survive re-enumeration. Sort and filter are not part
-//! of v1.
+//! entry ids do not survive re-enumeration. Filter is not part of v1.
+//! `sort_key`/`sort_direction`/`show_hidden` were added additively (still
+//! v1 — an old file without them parses fine, those tabs take the table's
+//! own defaults) so a restored tab has something to restore its view
+//! *from*, matching what `[panel]` in `settings.toml` already persists for
+//! newly created tabs.
 
 use std::path::{Path, PathBuf};
 
@@ -110,6 +120,19 @@ pub struct TabSession {
     pub history_back: Vec<String>,
     /// Paths ahead of the current directory in history (nearest → farthest).
     pub history_forward: Vec<String>,
+    /// Sort key in effect for this tab when captured; table default (`Name`)
+    /// for a tab that never had its sort changed, or for a session file
+    /// written before this field existed (additive per ADR-0047). Reuses
+    /// `helm_api`'s wire enum rather than a fourth parallel sort type — see
+    /// `PanelSettings::sort_key`'s doc comment for why `crate::listing`'s
+    /// engine-internal enum is not used here either.
+    pub sort_key: helm_api::SortKey,
+    /// Sort direction in effect for this tab when captured — see
+    /// [`Self::sort_key`]; table default `Asc`.
+    pub sort_direction: helm_api::SortDirection,
+    /// Whether hidden entries were shown in this tab when captured; `false`
+    /// (table default) for a session file written before this field existed.
+    pub show_hidden: bool,
 }
 
 impl Default for TabSession {
@@ -120,6 +143,9 @@ impl Default for TabSession {
             selected_names: Vec::new(),
             history_back: Vec::new(),
             history_forward: Vec::new(),
+            sort_key: helm_api::SortKey::Name,
+            sort_direction: helm_api::SortDirection::Asc,
+            show_hidden: false,
         }
     }
 }
@@ -313,6 +339,12 @@ struct RawTabSession {
     history_back: Option<Vec<String>>,
     #[serde(default)]
     history_forward: Option<Vec<String>>,
+    #[serde(default)]
+    sort_key: Option<String>,
+    #[serde(default)]
+    sort_direction: Option<String>,
+    #[serde(default)]
+    show_hidden: Option<bool>,
 }
 
 /// Serialization writes every field — the file is meant to be hand-edited,
@@ -340,6 +372,9 @@ struct RawTabSessionOut<'a> {
     selected_names: &'a [String],
     history_back: &'a [String],
     history_forward: &'a [String],
+    sort_key: &'static str,
+    sort_direction: &'static str,
+    show_hidden: bool,
 }
 
 fn pane_out<'a>(pane: &'a PaneSession) -> RawPaneSessionOut<'a> {
@@ -356,6 +391,51 @@ fn tab_out<'a>(tab: &'a TabSession) -> RawTabSessionOut<'a> {
         selected_names: &tab.selected_names,
         history_back: &tab.history_back,
         history_forward: &tab.history_forward,
+        sort_key: tab_sort_key_as_str(tab.sort_key),
+        sort_direction: tab_sort_direction_as_str(tab.sort_direction),
+        show_hidden: tab.show_hidden,
+    }
+}
+
+/// TOML form of a persisted tab's sort key — lowercase, matching
+/// `settings.rs`'s `parse_sort_key`/`sort_key_as_str` spelling for the same
+/// `helm_api::SortKey` (its wire form is the plain PascalCase variant name;
+/// every TOML file in this schema family uses lowercase instead). An
+/// unrecognized string falls back to the table default (`Name`) rather than
+/// failing the whole session load — this is a per-tab view preference, not
+/// structural session data, so a stale/hand-edited value degrades quietly.
+fn parse_tab_sort_key(raw: &str) -> Option<helm_api::SortKey> {
+    match raw {
+        "name" => Some(helm_api::SortKey::Name),
+        "ext" => Some(helm_api::SortKey::Ext),
+        "size" => Some(helm_api::SortKey::Size),
+        "mtime" => Some(helm_api::SortKey::Mtime),
+        _ => None,
+    }
+}
+
+fn tab_sort_key_as_str(key: helm_api::SortKey) -> &'static str {
+    match key {
+        helm_api::SortKey::Name => "name",
+        helm_api::SortKey::Ext => "ext",
+        helm_api::SortKey::Size => "size",
+        helm_api::SortKey::Mtime => "mtime",
+    }
+}
+
+/// TOML form of a persisted tab's sort direction — see [`parse_tab_sort_key`].
+fn parse_tab_sort_direction(raw: &str) -> Option<helm_api::SortDirection> {
+    match raw {
+        "asc" => Some(helm_api::SortDirection::Asc),
+        "desc" => Some(helm_api::SortDirection::Desc),
+        _ => None,
+    }
+}
+
+fn tab_sort_direction_as_str(direction: helm_api::SortDirection) -> &'static str {
+    match direction {
+        helm_api::SortDirection::Asc => "asc",
+        helm_api::SortDirection::Desc => "desc",
     }
 }
 
@@ -408,6 +488,17 @@ fn parse_tab(raw: RawTabSession) -> TabSession {
         selected_names: raw.selected_names.unwrap_or_default(),
         history_back: raw.history_back.unwrap_or_default(),
         history_forward: raw.history_forward.unwrap_or_default(),
+        sort_key: raw
+            .sort_key
+            .as_deref()
+            .and_then(parse_tab_sort_key)
+            .unwrap_or(helm_api::SortKey::Name),
+        sort_direction: raw
+            .sort_direction
+            .as_deref()
+            .and_then(parse_tab_sort_direction)
+            .unwrap_or(helm_api::SortDirection::Asc),
+        show_hidden: raw.show_hidden.unwrap_or(false),
     }
 }
 
@@ -442,7 +533,11 @@ mod tests {
     }
 
     /// Non-trivial fixture used by round-trip and first-flush assertions.
-    /// Expected values are taken from this fixture only.
+    /// Expected values are taken from this fixture only. The first left tab
+    /// deliberately sets `sort_key`/`sort_direction`/`show_hidden` away from
+    /// the table default (`Name`/`Asc`/`false`) — a fixture that left them
+    /// at the default could round-trip a broken serializer/parser that
+    /// silently drops these fields and no assertion would notice.
     fn non_trivial_session() -> Session {
         Session {
             active_side: PaneSide::Right,
@@ -455,6 +550,9 @@ mod tests {
                         selected_names: vec!["a.rs".to_owned(), "b.rs".to_owned()],
                         history_back: vec!["/".to_owned(), "/home".to_owned()],
                         history_forward: vec!["/projects/src".to_owned()],
+                        sort_key: helm_api::SortKey::Size,
+                        sort_direction: helm_api::SortDirection::Desc,
+                        show_hidden: true,
                     },
                     TabSession {
                         path: "/tmp".to_owned(),
@@ -462,6 +560,7 @@ mod tests {
                         selected_names: vec![],
                         history_back: vec![],
                         history_forward: vec![],
+                        ..TabSession::default()
                     },
                 ],
             },
@@ -473,6 +572,7 @@ mod tests {
                     selected_names: vec!["notes.txt".to_owned()],
                     history_back: vec!["/".to_owned()],
                     history_forward: vec![],
+                    ..TabSession::default()
                 }],
             },
         }
@@ -508,6 +608,37 @@ mod tests {
             session.left.tabs[0].history_forward
         );
         assert_eq!(loaded.right.tabs[0].path, session.right.tabs[0].path);
+        assert_eq!(loaded.left.tabs[0].sort_key, session.left.tabs[0].sort_key);
+        assert_eq!(
+            loaded.left.tabs[0].sort_direction,
+            session.left.tabs[0].sort_direction
+        );
+        assert_eq!(
+            loaded.left.tabs[0].show_hidden,
+            session.left.tabs[0].show_hidden
+        );
+    }
+
+    /// workspace-session / session-store spec: "An older session file still
+    /// loads" — a file written before `sort_key`/`sort_direction`/
+    /// `show_hidden` existed must still parse, and those tabs take the
+    /// ordinary (table) defaults rather than failing to load.
+    #[test]
+    fn session_file_without_view_fields_loads_ordinary_defaults() {
+        let (_dir, store) = store_with(
+            "version = 1\nactive_side = \"left\"\n\
+             [left]\nactive_tab = 0\n[[left.tabs]]\npath = \"/a\"\n\
+             [right]\nactive_tab = 0\n[[right.tabs]]\npath = \"/b\"\n",
+        );
+        let session = store
+            .load()
+            .expect("a session file predating these fields must still load");
+        assert_eq!(session.left.tabs[0].sort_key, helm_api::SortKey::Name);
+        assert_eq!(
+            session.left.tabs[0].sort_direction,
+            helm_api::SortDirection::Asc
+        );
+        assert!(!session.left.tabs[0].show_hidden);
     }
 
     #[test]
@@ -605,6 +736,18 @@ mod tests {
         assert!(
             on_disk.contains(&session.right.tabs[0].path),
             "right tab path from fixture must appear, got:\n{on_disk}"
+        );
+        assert!(
+            on_disk.contains("sort_key = \"size\""),
+            "non-default sort_key from fixture must appear, got:\n{on_disk}"
+        );
+        assert!(
+            on_disk.contains("sort_direction = \"desc\""),
+            "non-default sort_direction from fixture must appear, got:\n{on_disk}"
+        );
+        assert!(
+            on_disk.contains("show_hidden = true"),
+            "non-default show_hidden from fixture must appear, got:\n{on_disk}"
         );
     }
 

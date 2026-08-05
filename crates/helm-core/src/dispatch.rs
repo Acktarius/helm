@@ -106,8 +106,10 @@ pub(crate) fn to_core_sort_direction(direction: ApiSortDirection) -> CoreSortDir
 
 /// The inverse of [`to_core_sort_key`] — used by [`tab_snapshot`] to render
 /// a tab's live engine-level sort state back onto the wire for
-/// `Query::Workspace`.
-fn to_api_sort_key(key: CoreSortKey) -> ApiSortKey {
+/// `Query::Workspace`. `pub(crate)`: `session_persist`'s `capture_tab` reuses
+/// this exact mapping to fill `TabSession::sort_key` rather than defining a
+/// second one.
+pub(crate) fn to_api_sort_key(key: CoreSortKey) -> ApiSortKey {
     match key {
         CoreSortKey::Name => ApiSortKey::Name,
         CoreSortKey::Ext => ApiSortKey::Ext,
@@ -117,7 +119,8 @@ fn to_api_sort_key(key: CoreSortKey) -> ApiSortKey {
 }
 
 /// The inverse of [`to_core_sort_direction`] — see [`to_api_sort_key`].
-fn to_api_sort_direction(direction: CoreSortDirection) -> ApiSortDirection {
+/// `pub(crate)` for the same reason as [`to_api_sort_key`].
+pub(crate) fn to_api_sort_direction(direction: CoreSortDirection) -> ApiSortDirection {
     match direction {
         CoreSortDirection::Asc => ApiSortDirection::Asc,
         CoreSortDirection::Desc => ApiSortDirection::Desc,

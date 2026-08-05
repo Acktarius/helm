@@ -378,15 +378,12 @@ fn a_command_runs_while_the_shell_waits_on_an_event() {
         let state = Arc::clone(&state);
         let outcome = Arc::clone(&outcome);
         std::thread::spawn(move || {
-            let result = state.with_workspace_mut(|ws, reg| {
-                helm_core::handle_command(
-                    ws,
-                    reg,
-                    Command::Execute {
-                        id: "panel.switch".to_owned(),
-                        args: serde_json::Value::Null,
-                    },
-                )
+            let command = Command::Execute {
+                id: "panel.switch".to_owned(),
+                args: serde_json::Value::Null,
+            };
+            let result = state.with_workspace_mut(command, |ws, reg, command| {
+                helm_core::handle_command(ws, reg, command)
             });
             *outcome.lock().expect("outcome lock") = Some(result);
         });
