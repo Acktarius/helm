@@ -57,7 +57,19 @@ import { applyTheme } from "./theme";
 import {
   activePanePath,
   pickLocationDifferingFrom,
+  pickRebindableCommand,
+  pickThemeDifferingFrom,
+  pickUnboundChord,
+  type ConfigUiObservation,
 } from "./overlays/autorun-proof";
+import { loadTheme, selectTheme, THEME_OPTIONS } from "./overlays/appearance";
+import { loadKeymapCommands, rebindChord } from "./overlays/keymap";
+import {
+  CONFIG_UI_CHORD_CANDIDATES,
+  configUiAutorunRequested,
+  reportConfigUiResult,
+  resolvedCommandForChord,
+} from "./config-ui-autorun";
 import { loadLocations, openLocation } from "./overlays/locations";
 import { overlaysAutorunRequested, reportOverlaysResult } from "./overlays-autorun";
 import {
@@ -560,6 +572,140 @@ function App(props: AppProps) {
     await reportLocationsMenuResult(beforePath, afterPath, picked.root);
   }
 
+  /**
+   * `HELM_UI_AUTORUN=config-ui` (task 8.1): open the Config UI through the
+   * real `ui.settings_open` execute + shell routing path, then drive the two
+   * capabilities the overlay exists to add and **re-read core for both**.
+   *
+   * What is asserted, and why each half needs its own re-read:
+   *
+   * - **Theme.** `selectTheme` is the exact function `ThemeListController`
+   *   calls when a row is picked. Afterwards a fresh `Query::Settings`
+   *   (`loadTheme`) says what the store really holds and `data-theme` says
+   *   what the DOM really shows. An `UpdateSettings` that silently failed
+   *   leaves the first unchanged; a persist that never re-applied leaves the
+   *   second stale. Neither may print the token.
+   * - **Rebind.** `rebindChord` is the exact dispatch
+   *   `KeymapEditorController.captureKeydown` makes. The chord is one the
+   *   composed keymap currently leaves free, so `Query::ResolveChord`
+   *   answering with the command afterwards can only be true if the rebind
+   *   reached the keymap file and the shell recomposed — the slice's third
+   *   live defect, where every rebind was refused for want of an attached
+   *   store.
+   *
+   * What this does NOT do, on purpose: read a row's DOM state, or assume a
+   * target theme or chord. Both would let the token pass on a shell that
+   * changed nothing. Driving the actual list rows with real key events is
+   * `e2e/config-ui-keyboard.spec.ts`'s job (task 8.2) — a webview is the only
+   * place that can be proven, and this mode is what proves the same
+   * capabilities are reachable at all when no Playwright harness is present.
+   */
+  async function runConfigUiAutorun(): Promise<void> {
+    const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+    const deadline = performance.now() + 30_000;
+    // Seeded so that every early return is a *failing* observation: equal
+    // before/after themes and an unresolved chord are exactly what
+    // `configUiAutorunSucceeded` refuses.
+    const observed: ConfigUiObservation = {
+      themeBefore: "system",
+      themeAfter: "system",
+      themeAttr: null,
+      chord: "",
+      command: "",
+      resolvedTo: null,
+    };
+
+    try {
+      await execute("ui.settings_open");
+    } catch (err) {
+      console.error("config-ui autorun: execute(\"ui.settings_open\") failed", err);
+      await reportConfigUiResult(observed);
+      return;
+    }
+    // Same post-execute routing a chord / palette confirm uses for this id.
+    handleExecutedCommand("ui.settings_open");
+
+    while (!settingsOpen() && performance.now() < deadline) {
+      await sleep(50);
+    }
+    if (!settingsOpen()) {
+      console.error("config-ui autorun: the Config UI never opened after ui.settings_open");
+      await reportConfigUiResult(observed);
+      return;
+    }
+
+    // --- Appearance: a theme picked here must reach the store and the DOM ---
+    try {
+      observed.themeBefore = await loadTheme();
+      observed.themeAfter = observed.themeBefore;
+    } catch (err) {
+      console.error("config-ui autorun: could not read the stored theme", err);
+      await reportConfigUiResult(observed);
+      return;
+    }
+    const picked = pickThemeDifferingFrom(
+      THEME_OPTIONS.map((option) => option.id),
+      observed.themeBefore,
+    );
+    if (picked === null) {
+      console.error(
+        "config-ui autorun: no explicit theme differs from the stored",
+        observed.themeBefore,
+      );
+      await reportConfigUiResult(observed);
+      return;
+    }
+    try {
+      // The picker's own round trip: UpdateSettings, re-query, applyTheme.
+      await selectTheme(picked);
+      observed.themeAfter = await loadTheme();
+      observed.themeAttr = document.documentElement.getAttribute("data-theme");
+    } catch (err) {
+      console.error("config-ui autorun: the theme pick failed", err);
+      await reportConfigUiResult(observed);
+      return;
+    }
+
+    // --- Keymap: a rebind must change what the chord reaches, live ---
+    let commands;
+    try {
+      commands = await loadKeymapCommands("");
+    } catch (err) {
+      console.error("config-ui autorun: could not query Commands", err);
+      await reportConfigUiResult(observed);
+      return;
+    }
+    const chord = pickUnboundChord(CONFIG_UI_CHORD_CANDIDATES, commands);
+    const target = pickRebindableCommand(commands);
+    if (chord === null || target === null) {
+      console.error(
+        "config-ui autorun: no free chord, or no command a bare chord can dispatch",
+        { chord, target: target?.id ?? null },
+      );
+      await reportConfigUiResult(observed);
+      return;
+    }
+    observed.chord = chord;
+    observed.command = target.id;
+    try {
+      // The keymap editor's own dispatch — `Command::RebindKey`.
+      await rebindChord(chord, target.id);
+    } catch (err) {
+      console.error("config-ui autorun: RebindKey was refused", err);
+      await reportConfigUiResult(observed);
+      return;
+    }
+    try {
+      observed.resolvedTo = await resolvedCommandForChord(chord);
+    } catch (err) {
+      console.error("config-ui autorun: could not re-resolve the rebound chord", err);
+      await reportConfigUiResult(observed);
+      return;
+    }
+
+    await reportConfigUiResult(observed);
+  }
+
   async function submitNamedCommand(commandId: string, rawName: string) {
     const args = confirmedNameArgs(rawName);
     if (args == null) {
@@ -752,6 +898,15 @@ function App(props: AppProps) {
     void locationsMenuAutorunRequested().then((wanted) => {
       if (!wanted) return;
       void runLocationsMenuAutorun();
+    });
+
+    // Task 8.1: HELM_UI_AUTORUN=config-ui opens the Config UI via
+    // ui.settings_open, picks a theme other than the stored one, rebinds a
+    // free chord, and requires a fresh Query::Settings *and* a fresh
+    // Query::ResolveChord to reflect both — see `runConfigUiAutorun`'s doc.
+    void configUiAutorunRequested().then((wanted) => {
+      if (!wanted) return;
+      void runConfigUiAutorun();
     });
 
     // An acceptance run drives this same window: same assets, same code path,

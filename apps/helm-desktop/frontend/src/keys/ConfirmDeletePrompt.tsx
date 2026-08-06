@@ -124,13 +124,24 @@ export function ConfirmDeletePrompt(props: ConfirmDeletePromptProps) {
           {confirmDeleteTargetText(props.request.target)}
         </p>
       </div>
+      {/* Both buttons carry a `data-testid` for the same reason the prompt
+          and its target do (group 7): `e2e/config-ui-delete.spec.ts` has to be
+          able to *dismiss* this prompt, and the keyboard route it would
+          otherwise use — Esc — is a native `<dialog>` cancel, i.e. a default
+          action no synthetic event can trigger (see that spec's header). */}
       <div class="shell-overlay__actions">
-        <button type="button" class="shell-overlay__btn" onClick={() => answer(false)}>
+        <button
+          type="button"
+          class="shell-overlay__btn"
+          data-testid="confirm-delete-cancel"
+          onClick={() => answer(false)}
+        >
           Cancel
         </button>
         <button
           type="button"
           class="shell-overlay__btn shell-overlay__btn--primary"
+          data-testid="confirm-delete-accept"
           onClick={() => answer(true)}
         >
           Delete

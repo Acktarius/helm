@@ -44,9 +44,9 @@
 
 ## 8. Window-driven acceptance
 
-- [ ] 8.1 Add a `HELM_UI_AUTORUN=config-ui` mode driving the overlay against a real window and reporting a machine-readable token, following the intro/overlays/locations-menu precedent
-- [ ] 8.2 Playwright coverage for the three paths that were live defects: theme selectable from the window, a rebind reported, and the permanent-delete chord prompting instead of doing nothing
-- [ ] 8.3 Confirm the autorun fails, rather than exiting green, when the Config UI cannot be opened or driven
+- [x] 8.1 Add a `HELM_UI_AUTORUN=config-ui` mode driving the overlay against a real window and reporting a machine-readable token, following the intro/overlays/locations-menu precedent
+- [x] 8.2 Playwright coverage for the three paths that were live defects: theme selectable from the window, a rebind reported, and the permanent-delete chord prompting instead of doing nothing
+- [x] 8.3 Confirm the autorun fails, rather than exiting green, when the Config UI cannot be opened or driven
 
 ## 9. Closeout
 

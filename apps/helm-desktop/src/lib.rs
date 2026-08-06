@@ -123,6 +123,14 @@ pub fn run(root: Option<PathBuf>) -> Result<(), ShellError> {
                     // `report_locations_menu_result`.
                     acceptance::spawn_watchdog();
                 }
+                acceptance::AutorunMode::ConfigUi => {
+                    // Same shape as Overlays / LocationsMenu: the Config UI
+                    // overlay's open state, the theme pick and the rebind all
+                    // live in the frontend, which re-reads core after each —
+                    // see `config_ui_autorun_requested` /
+                    // `report_config_ui_result`.
+                    acceptance::spawn_watchdog();
+                }
                 acceptance::AutorunMode::Off => {}
             }
             Ok(())
@@ -141,7 +149,9 @@ pub fn run(root: Option<PathBuf>) -> Result<(), ShellError> {
             acceptance::overlays_autorun_requested,
             acceptance::report_overlays_result,
             acceptance::locations_menu_autorun_requested,
-            acceptance::report_locations_menu_result
+            acceptance::report_locations_menu_result,
+            acceptance::config_ui_autorun_requested,
+            acceptance::report_config_ui_result
         ]);
 
     // Playwright control server — only compiled in for e2e/CI builds.
