@@ -1,0 +1,173 @@
+# desktop-config-ui Specification
+
+## Purpose
+TBD - created by archiving change phase-7-ii-config-ui. Update Purpose after archive.
+## Requirements
+### Requirement: A Config UI overlay presents settings in named sections
+
+The desktop shell SHALL provide a modal Config UI overlay presenting the user-configurable
+surface in named sections — appearance, keymap, tools, and general behavior. It SHALL follow the
+shell's established overlay contract: a native modal dialog, dismissable by the same path every
+other overlay uses, and it SHALL suppress workspace chords while open so a keystroke aimed at the
+dialog cannot also drive the panes.
+
+#### Scenario: The overlay opens and closes
+
+- **WHEN** the Config UI is opened and then dismissed
+- **THEN** it is modal while open, and after dismissal the workspace regains keyboard focus with
+  no pending chord state left behind
+
+#### Scenario: Sections are reachable
+
+- **WHEN** the Config UI is open
+- **THEN** each section can be selected, and selecting one shows that section's controls without
+  closing the overlay
+
+#### Scenario: Workspace chords do not leak while it is open
+
+- **WHEN** a chord bound to a workspace command is pressed while the Config UI is open
+- **THEN** that command does not execute
+
+### Requirement: The theme is selectable from the desktop window
+
+The Config UI SHALL let a user select among the shipped themes and apply the choice immediately,
+without a restart. The selection SHALL persist through the settings store, so it survives a
+restart, and SHALL be the same stored value any other surface reads.
+
+This closes a gap in which the theme-cycle command shipped registered but with no binding and no
+picker, leaving no desktop input able to change the theme at all.
+
+#### Scenario: Selecting a theme applies it immediately
+
+- **WHEN** a theme is selected in the Config UI
+- **THEN** the shell renders in that theme without a restart
+
+#### Scenario: The selection survives a restart
+
+- **WHEN** a theme is selected and the shell is restarted
+- **THEN** it starts in the selected theme
+
+#### Scenario: The picker reflects the stored value
+
+- **WHEN** the Config UI is opened after the theme was changed by any other means
+- **THEN** the picker shows the stored theme rather than a stale default
+
+### Requirement: The keymap editor lists every command with its live bindings
+
+The Config UI SHALL list every registered command with its title and **all** the chords it is
+currently bound at, filtered by a text query. The listing SHALL come from the keymap actually in
+effect — including the user's overrides and the selected preset — so it can never disagree with
+what the keys do.
+
+#### Scenario: The list reflects an override, not the shipped default
+
+- **WHEN** a chord has been rebound and the keymap editor is opened
+- **THEN** the listing shows the rebound chord against its command
+
+#### Scenario: A command bound at several chords shows all of them
+
+- **WHEN** a command that is bound at more than one chord is listed
+- **THEN** every one of its chords is shown, not a single representative
+
+#### Scenario: The filter narrows the list
+
+- **WHEN** a text query is entered
+- **THEN** the list narrows to matching commands
+
+### Requirement: A chord is rebound by pressing it, and the result reports what it displaced
+
+The keymap editor SHALL let a user bind a command by pressing the desired chord. Capture SHALL
+transcribe the raw key event without resolving or executing it, so an armed field cannot trigger
+the command the chord is currently bound to.
+
+On success the editor SHALL report the commands that chord no longer reaches. Reporting nothing
+when a binding was displaced hides the one fact the user needs after moving a binding.
+
+#### Scenario: Pressing a chord binds it
+
+- **WHEN** the user arms a command's binding field and presses an unused chord
+- **THEN** that command becomes bound at that chord, and the listing reflects it
+
+#### Scenario: An armed field does not execute the chord it captures
+
+- **WHEN** the user arms a binding field and presses a chord that is currently bound to some other
+  command
+- **THEN** that other command does not execute
+
+#### Scenario: Displacing an existing binding is reported
+
+- **WHEN** the user binds a command to a chord that another command currently reaches
+- **THEN** the rebind succeeds and the editor names the command that chord no longer reaches
+
+#### Scenario: A refusal is shown, not swallowed
+
+- **WHEN** a rebind is refused — because the command requires arguments a bare chord cannot supply,
+  or because a bound shorter prefix would prevent the chord from ever firing
+- **THEN** the editor shows the refusal's reason and the binding is unchanged
+
+### Requirement: Bindings can be unbound, reset, and switched by preset
+
+The keymap editor SHALL let a user unbind a chord, reset a single command's binding to the shipped
+default, reset every override at once, and switch between the shipped keymap presets. Each SHALL
+take effect on the live keymap and persist.
+
+#### Scenario: Resetting one command restores its shipped binding
+
+- **WHEN** a rebound command is reset
+- **THEN** it is bound at the chord the shipped map binds it to
+
+#### Scenario: Resetting everything clears all overrides
+
+- **WHEN** reset-all is confirmed
+- **THEN** every command is bound as it is with no overrides present
+
+#### Scenario: Switching preset changes what a deviated chord does
+
+- **WHEN** the preset is switched
+- **THEN** the chords that preset redefines resolve to their new commands, and the listing shows it
+
+### Requirement: Settings are editable and reflect what was stored
+
+The Config UI SHALL let a user edit the editor, viewer, panel and safety settings, writing each
+through the same typed update path any other surface uses. After a write the UI SHALL show the
+value the store actually holds, so a value the store refused can never be displayed as saved.
+
+#### Scenario: A setting round-trips
+
+- **WHEN** a setting is changed in the Config UI and the overlay is reopened
+- **THEN** the new value is shown, and it is the value on disk
+
+#### Scenario: A refused value is not shown as saved
+
+- **WHEN** a value the settings store refuses is submitted
+- **THEN** the refusal is surfaced and the displayed value remains the stored one
+
+### Requirement: Permanent delete is confirmable from the desktop
+
+When a permanent delete is refused for want of confirmation, the shell SHALL present a prompt
+naming what would be deleted, and on acceptance SHALL re-issue the same delete as confirmed. The
+shell renders the prompt; it does not decide the policy, which stays in core.
+
+Without this the shipped default leaves the permanent-delete chord unusable in the desktop window,
+with no in-app way to proceed.
+
+#### Scenario: An unconfirmed permanent delete prompts
+
+- **WHEN** the permanent-delete chord is pressed with the confirmation setting at its default
+- **THEN** a prompt appears naming the target, and nothing is deleted yet
+
+#### Scenario: Accepting the prompt deletes
+
+- **WHEN** the prompt is accepted
+- **THEN** the same target is permanently deleted through the ordinary queued path
+
+#### Scenario: Dismissing the prompt deletes nothing
+
+- **WHEN** the prompt is dismissed
+- **THEN** the target still exists
+
+#### Scenario: Disabling confirmation restores the direct path
+
+- **WHEN** the confirmation setting is off and the permanent-delete chord is pressed
+- **THEN** the delete proceeds without a prompt
+

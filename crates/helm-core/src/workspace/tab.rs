@@ -137,55 +137,71 @@ impl Tab {
     /// Record that this tab's ids now belong to `epoch`, clearing whatever
     /// belonged to the previous one.
     ///
-    /// The write-side counterpart of [`Self::rows_within_epoch`], **for the
-    /// basename write paths only**: the restored-session rebind
-    /// ([`Self::try_rebind_pending`]), `find.jump`
-    /// ([`Self::set_cursor_to_basename`]) and `find.feed_to_listbox`
-    /// ([`Self::select_basenames`]). Each resolves names to ids and the epoch
-    /// those ids belong to in one lock hold
-    /// ([`ListingSession::resolve_basenames`]) and files them together here.
-    /// Filing current ids under a stale epoch makes every epoch-checked
-    /// reader refuse a cursor or selection the user can see; filing stale ids
-    /// under a current epoch would be worse, blessing an alias.
+    /// The write-side counterpart of [`Self::rows_within_epoch`]. Filing
+    /// current ids under a stale epoch makes every epoch-checked reader refuse
+    /// a cursor or selection the user can see (finding F65); filing stale ids
+    /// under a current epoch would be worse, blessing an alias (finding F60).
     ///
-    /// **This is not a crate-wide rule, and the other write sites do not
-    /// follow it.** The selection commands (`workspace::selection`:
-    /// `select.toggle`, `select.pattern`, `select.pattern_deselect`,
-    /// `select.invert`, `select.all`, `select.toggle_size`) and every cursor
-    /// movement (`workspace::cursor`'s `land_cursor_at`) still reconcile via
-    /// `Workspace::active_tab_mut` and then resolve ids under a *separate*
-    /// lock acquisition, so a `Rescan` committing in between leaves a current
-    /// id under a stale epoch there too. That is tolerated deliberately: the
-    /// result is a false refusal, never an alias — the safe direction — and
-    /// it self-heals on the next cursor or selection command. Unlike
-    /// `find.jump`, which spins on the table lock for up to five seconds and
-    /// so hits the window deterministically, those are one-shot commands
-    /// whose window is nanoseconds. Filed as its own finding rather than
-    /// widened into this change.
+    /// **Every write site that resolves an id from this tab's listing comes
+    /// through here**, each pairing the ids with the epoch they belong to from
+    /// a SINGLE lock hold. Enumerated rather than asserted as an absolute,
+    /// because that is the form this area's docs have survived review in:
+    ///
+    /// - by basename — the restored-session rebind ([`Self::try_rebind_pending`]),
+    ///   `find.jump` ([`Self::set_cursor_to_basename`]) and
+    ///   `find.feed_to_listbox` ([`Self::select_basenames`]), all through
+    ///   [`ListingSession::resolve_basenames`];
+    /// - from the active view — `select.pattern`, `select.pattern_deselect`,
+    ///   `select.invert` and `select.all` (`workspace::selection`), through
+    ///   [`ListingSession::resolve_matching_view_ids`]/
+    ///   [`ListingSession::resolve_view_ids`];
+    /// - by view position — `land_cursor_at` (`workspace::cursor`), the choke
+    ///   point every relative move, absolute jump and `select.toggle` advance
+    ///   shares, through [`ListingSession::resolve_id_at`].
+    ///
+    /// A command that stores an id it did NOT resolve from the listing performs
+    /// no such read and is deliberately outside this: `select.toggle` files the
+    /// id the tab already holds as its cursor (no table lock, so there is no
+    /// second acquisition to make atomic), and `select.toggle_size` toggles that
+    /// same already-held id while resolving its WALK TARGET through the read
+    /// side ([`Self::cursor_row_within_epoch`]) instead.
     ///
     /// Clearing on a mismatch is the same reset [`Self::sync_enumeration_epoch`]
     /// performs, minus the `select.toggle_size` cancellation, which only
     /// `Workspace::active_tab_mut` can reach — that cancellation is an
     /// efficiency measure, not a correctness one (the size job's own write
     /// site compares epochs under the table lock; see
-    /// `workspace::selection`'s module docs).
+    /// `workspace::selection`'s module docs). Note that advancing the epoch
+    /// here rather than through `active_tab_mut` means a `Rescan` landing
+    /// inside a resolver's window leaves that tab's outstanding size job
+    /// uncancelled: the next `sync_enumeration_epoch` sees matching epochs and
+    /// drops nothing. The walk then runs to completion for nothing and its
+    /// result is discarded at the write site, which is the same
+    /// efficiency-not-correctness trade, now reachable from any arrow key on
+    /// the raced path rather than only from the basename ones.
     ///
-    /// **This clear is a backstop, not the common-path enforcement.** Both
-    /// find callers reach here through `Workspace::active_tab_mut`, whose
-    /// `sync_enumeration_epoch` has already cleared and adopted, so on the
-    /// ordinary path the epochs match and this is a no-op — mutation-testing
-    /// `self.selection.clear()` here alone leaves the suite green for that
-    /// reason, while removing it from `sync_enumeration_epoch` turns
-    /// `feed_to_listbox_after_a_rescan_…` red with the superseded entry
-    /// merged in. What this covers is the narrower window `sync` cannot: a
-    /// `Rescan` committing BETWEEN that reconciliation and
-    /// [`ListingSession::resolve_basenames`]'s lock, which is the same race
+    /// **This clear is a backstop, not the common-path enforcement.** Every
+    /// caller listed above reaches here through `Workspace::active_tab_mut`,
+    /// whose `sync_enumeration_epoch` has already cleared and adopted, so on
+    /// the ordinary path the epochs match and this is a no-op. It is
+    /// nonetheless mutation-covered: deleting `self.selection.clear()` turns
+    /// `select_by_pattern_survives_a_rescan_committing_inside_its_resolution`
+    /// red, with the superseded `f2.txt` merged into the post-rescan
+    /// selection. (Before the view paths were converted, this line was
+    /// reachable by no test at all and this paragraph said so — the window
+    /// below is what made it testable.) Removing the clear from
+    /// `sync_enumeration_epoch` instead turns `feed_to_listbox_after_a_rescan_…`
+    /// red, which is the common path. What this covers is the narrower window
+    /// `sync` cannot: a
+    /// `Rescan` committing BETWEEN that reconciliation and the resolver's lock,
+    /// which is the race
     /// `find_jump_leaves_the_cursor_usable_when_a_rescan_lands_during_its_wait`
-    /// demonstrates for the cursor. Merging across that window would file
-    /// ids from two enumerations under one current epoch — an alias no
-    /// reader could then refuse — so the line stays despite being
-    /// unreachable by any test that does not hold the window open.
-    fn adopt_epoch_of(&mut self, epoch: u64) {
+    /// demonstrates for the basename path and
+    /// `select_by_pattern_survives_a_rescan_committing_inside_its_resolution`
+    /// for the view path. Merging across that window would file ids from two
+    /// enumerations under one current epoch — an alias no reader could then
+    /// refuse.
+    pub(super) fn adopt_epoch_of(&mut self, epoch: u64) {
         if epoch != self.enumeration_epoch {
             self.cursor = None;
             self.selection.clear();

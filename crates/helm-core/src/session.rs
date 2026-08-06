@@ -146,6 +146,47 @@ fn lock_or_recover<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// The one-shot closure [`BEFORE_VIEW_RESOLVE`] holds — see that static.
+#[cfg(test)]
+type ViewResolveInterleave = Box<dyn FnOnce(&ListingSession)>;
+
+#[cfg(test)]
+thread_local! {
+    /// Test-only one-shot closure the CURRENT THREAD runs immediately **before**
+    /// a view-id resolver takes the table lock — the exact window finding F65 is
+    /// about, and the only way to open it deterministically.
+    ///
+    /// The window is between a caller reading the tab's cached enumeration epoch
+    /// and the resolver acquiring the table lock. For a one-shot command those two
+    /// steps are adjacent statements with no I/O, no wait and no second lock
+    /// acquisition in between, so the gated-`VfsProvider` technique that made
+    /// `find.jump`'s window deterministic (`workspace::find`'s `ListGate`, which
+    /// parks the enumeration the jump's five-second wait loop depends on) has
+    /// nothing to park here. Widening the window by contending for the table lock
+    /// from a helper thread only replaces one race with another: whether the
+    /// rescan or the command wins the mutex hand-off is not something a test can
+    /// decide.
+    ///
+    /// So the hook is a synchronisation point, not a fake: the test lands a REAL
+    /// `Rescan` through the real watch worker from inside it and waits for
+    /// [`ListingSession::enumeration_epoch`] to move before returning, which puts
+    /// the commit provably between the caller's epoch read and the resolver's
+    /// lock. Nothing about the resolution itself is stubbed.
+    ///
+    /// Thread-local and one-shot: `cargo test` gives each test its own thread, and
+    /// the hook is armed immediately before the command under test, so it can
+    /// neither leak into another test nor be consumed by a test helper.
+    static BEFORE_VIEW_RESOLVE: std::cell::RefCell<Option<ViewResolveInterleave>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Arm [`BEFORE_VIEW_RESOLVE`] for this thread. Fires once, on the next
+/// `resolve_view_ids`/`resolve_matching_view_ids`/`resolve_id_at` call.
+#[cfg(test)]
+pub(crate) fn arm_view_resolve_interleave(hook: impl FnOnce(&ListingSession) + 'static) {
+    BEFORE_VIEW_RESOLVE.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
+}
+
 /// Build the wire [`Row`] for one live [`crate::listing::RowRef`], shared by
 /// [`ListingSession::entry`] and [`ListingSession::rows_within_epoch`] so the
 /// single-id and batch paths cannot answer differently about the same entry.
@@ -703,20 +744,47 @@ impl ListingSession {
 
     /// The id of the entry at `index` in the current active view, or `None`
     /// if `index` is out of range. See [`ListingTable::id_at`].
+    ///
+    /// **No production caller.** Anything that STORES the id it gets back must
+    /// use [`Self::resolve_id_at`] instead, which also reports the enumeration
+    /// the id belongs to — see that method for why the two-step form is a
+    /// defect (F65). What is left here is test code that only needs to name an
+    /// entry it is about to look up again immediately, plus this crate's own
+    /// fixtures; kept rather than deleted for exactly that reason.
     pub fn id_at(&self, index: u64) -> Option<EntryId> {
         lock_or_recover(&self.shared.table).id_at(index as usize)
     }
 
     /// Every id in the current active view (post sort and filter). See
     /// [`ListingTable::view_ids`].
+    ///
+    /// **No production caller** — see [`Self::id_at`]'s note; the storing
+    /// callers use [`Self::resolve_view_ids`].
     pub fn view_ids(&self) -> Vec<EntryId> {
         lock_or_recover(&self.shared.table).view_ids()
     }
 
     /// Ids in the current active view matching `pattern`. See
     /// [`ListingTable::matching_view_ids`].
+    ///
+    /// **No production caller** — see [`Self::id_at`]'s note; the storing
+    /// callers use [`Self::resolve_matching_view_ids`].
     pub fn matching_view_ids(&self, pattern: &str) -> Vec<EntryId> {
         lock_or_recover(&self.shared.table).matching_view_ids(pattern)
+    }
+
+    /// Run (and disarm) this thread's [`BEFORE_VIEW_RESOLVE`] hook, if one is
+    /// armed. Compiles to nothing outside `cfg(test)`.
+    fn run_view_resolve_interleave(&self) {
+        #[cfg(test)]
+        {
+            // Taken out of the cell BEFORE the call, so a hook that itself
+            // resolves view ids re-borrows nothing.
+            let hook = BEFORE_VIEW_RESOLVE.with(|slot| slot.borrow_mut().take());
+            if let Some(hook) = hook {
+                hook(self);
+            }
+        }
     }
 
     /// The full row for `id`, independent of the active sort/filter view —
@@ -826,6 +894,69 @@ impl ListingSession {
             .map(|name| wanted.get(name.as_ref()).copied().flatten())
             .collect();
         (ids, epoch)
+    }
+
+    /// Every id in the current active view, **together with the enumeration
+    /// epoch those ids belong to**, from one acquisition of the table lock.
+    ///
+    /// The view-based twin of [`Self::resolve_basenames`], and it exists for
+    /// the same reason: `select.invert`/`select.all` file the ids they get back
+    /// as a tab's selection, so what they need is not "is my epoch still
+    /// current" (the read side's question) but "which enumeration did these ids
+    /// come from". Reading the epoch and resolving the ids as two steps lets a
+    /// `Rescan` commit in between and files CURRENT ids under a STALE epoch,
+    /// which every epoch-checked reader ([`Self::rows_within_epoch`]) then
+    /// refuses — "nothing chosen" for a selection the user can see. That is
+    /// finding F65, and it is why the pair is returned rather than left to the
+    /// caller to assemble.
+    ///
+    /// Pairing them is sound because [`rescan`] installs the fresh table and
+    /// bumps `enumeration_epoch` **while holding this same lock**, so a reader
+    /// inside the lock sees either (old table, old epoch) or (new table, new
+    /// epoch) — never a mix.
+    ///
+    /// One pass, and nothing but the copy runs under the lock:
+    /// `resolve_basenames` shipped an O(names × view) nested scan that measured
+    /// 686 ms of continuous hold on a 20k-entry restore before it was fixed,
+    /// and everything else touching this listing (every `query_window` repaint,
+    /// the enumeration worker, the watch worker) blocks for the whole call.
+    pub fn resolve_view_ids(&self) -> (Vec<EntryId>, u64) {
+        self.run_view_resolve_interleave();
+        let table = lock_or_recover(&self.shared.table);
+        let epoch = self.shared.enumeration_epoch.load(Ordering::SeqCst);
+        (table.view_ids(), epoch)
+    }
+
+    /// Ids in the current active view matching `pattern`, **together with the
+    /// enumeration epoch they belong to**, from one acquisition of the table
+    /// lock — `select.pattern`/`select.pattern_deselect`'s resolver. See
+    /// [`Self::resolve_view_ids`] for why the epoch comes back with the ids.
+    ///
+    /// Uses the one matcher this crate has for name patterns
+    /// ([`ListingTable::matching_view_ids`], shared with `nav.quick_filter`),
+    /// in a single pass over the active view.
+    pub fn resolve_matching_view_ids(&self, pattern: &str) -> (Vec<EntryId>, u64) {
+        self.run_view_resolve_interleave();
+        let table = lock_or_recover(&self.shared.table);
+        let epoch = self.shared.enumeration_epoch.load(Ordering::SeqCst);
+        (table.matching_view_ids(pattern), epoch)
+    }
+
+    /// The id at `index` in the current active view (`None` when the index is
+    /// out of range), **together with the enumeration epoch it belongs to**,
+    /// from one acquisition of the table lock — every cursor movement's
+    /// resolver (`workspace::cursor`'s `land_cursor_at`). See
+    /// [`Self::resolve_view_ids`] for why the epoch comes back with the id.
+    ///
+    /// The epoch is returned even when the index resolves to `None`: it is a
+    /// true statement about the listing this call observed, and the caller's
+    /// `Tab::adopt_epoch_of` is what turns it into "and therefore nothing from
+    /// an older enumeration survives".
+    pub fn resolve_id_at(&self, index: u64) -> (Option<EntryId>, u64) {
+        self.run_view_resolve_interleave();
+        let table = lock_or_recover(&self.shared.table);
+        let epoch = self.shared.enumeration_epoch.load(Ordering::SeqCst);
+        (table.id_at(index as usize), epoch)
     }
 
     /// Monotonically increasing counter, bumped once per landed batch and
