@@ -83,9 +83,14 @@ export async function selectTheme(theme: ThemeChoice): Promise<ThemeChoice> {
 /** Index of `theme` within `THEME_OPTIONS`, or `0` if absent/`null`
  *  (defensive — `theme` is `null` before the first `loadTheme()` resolves,
  *  and cannot otherwise be absent given `THEME_OPTIONS`'s own derivation
- *  from `EXPLICIT_THEMES`). Extracted from `AppearanceSection.tsx`'s old
- *  inline `currentIndex()` so `ThemeListController` below — and any test of
- *  it — can share the exact same lookup. */
+ *  from `EXPLICIT_THEMES`).
+ *
+ *  Used by tests, not by the shipped path: production resolves the highlight
+ *  through `SettingChoiceController`, which is handed the option list and the
+ *  stored value and does its own lookup. This exists so a test can say "the
+ *  row for `night-helm`" without hardcoding a position that a reordered
+ *  option list would silently invalidate — see `keymap.ts`'s
+ *  `keymapPresetIndex`, its twin. */
 export function themeOptionIndex(theme: ThemeChoice | null): number {
   const found = THEME_OPTIONS.findIndex((option) => option.id === theme);
   return found === -1 ? 0 : found;

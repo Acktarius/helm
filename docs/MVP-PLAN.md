@@ -288,7 +288,9 @@ The remaining daily-driver TC features, all VFS-generic so they work on archives
 - **Shipped (`phase-7-ii-config-ui`):** the desktop projection of that configuration
   surface — config format still the versioned, human-readable one from Phase 2; nothing new
   is stored, everything is now *reachable*. A Config UI overlay (native `<dialog>` +
-  `showModal()`) opens identically from a chord and from the palette, with four sections
+  `showModal()`) is reached from the command palette — and through the *same* post-execute
+  routing a chord would use, so binding `ui.settings_open` to a key (which the Keymap section
+  itself can now do) needs no new path. No chord ships bound to it by default. Four sections
   navigated by arrow keys: **Appearance** (theme picker, applies live via `data-theme` and
   persists), **Keymap** (the command list from `Query::Commands` with every live chord,
   chord capture that transcribes the key event without feeding the resolver — so arming a

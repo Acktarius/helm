@@ -171,10 +171,14 @@ export const KEYMAP_PRESET_OPTIONS: readonly KeymapPresetOption[] = [
   { id: "vanilla-tc", label: "Vanilla (Total Commander-style)" },
 ];
 
-/** Index of `preset` within `KEYMAP_PRESET_OPTIONS`, or `0` if absent —
- *  the same lookup shape as `appearance.ts`'s `themeOptionIndex`, so the
- *  preset list and its controller can never disagree about where a preset
- *  sits. */
+/** Index of `preset` within `KEYMAP_PRESET_OPTIONS`, or `0` if absent.
+ *
+ *  Used by tests, not by the shipped path: production resolves the highlight
+ *  through `SettingChoiceController`, which is handed the option list and the
+ *  stored value and does its own lookup. This exists so a test can say "the
+ *  row for `vanilla-tc`" without hardcoding a position that a reordered
+ *  option list would silently invalidate — see `appearance.ts`'s
+ *  `themeOptionIndex`, its twin. */
 export function keymapPresetIndex(preset: KeymapPreset | null): number {
   const found = KEYMAP_PRESET_OPTIONS.findIndex((option) => option.id === preset);
   return found === -1 ? 0 : found;

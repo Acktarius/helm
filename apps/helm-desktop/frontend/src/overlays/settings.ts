@@ -1,10 +1,11 @@
 /**
  * Pure helpers for the Config UI overlay's section list.
  *
- * This task (group 3) builds only the empty shell: the four named sections
- * below are placeholders their own tasks fill in (groups 4-7 — Appearance,
- * Keymap, Tools, General respectively). Nothing here queries or dispatches
- * anything yet.
+ * This module is the section list and its arithmetic only — it queries and
+ * dispatches nothing, by design. The four sections it names (Appearance,
+ * Keymap, Tools, General) are each implemented in their own `.ts`/`.tsx`
+ * pair and own their reads and writes; keeping the nav ignorant of them is
+ * what lets the section arithmetic be unit-tested without a DOM or a bridge.
  */
 
 export type SettingsSectionId = "appearance" | "keymap" | "tools" | "general";

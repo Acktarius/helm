@@ -77,9 +77,17 @@
  * pre-existing core defect, tracked as Forge finding **F60** (blocker) against
  * `phase-7-ii-config-ui`, and it is the case ADR-0011 already legislates:
  * "`EntryId` stability is scoped to one enumeration; holders reconcile by
- * epoch" — `chosen_paths` is such a holder and does not. The fix is core's
- * (`chosen_paths` needs `&mut self`, which touches every file command), not
- * this module's. Witness 3 above turns the common shapes of it into a
+ * epoch" — `chosen_paths` is such a holder and does not. The fix is core's,
+ * not this module's.
+ *
+ * **F60 is fixed on the `fix/f60-stale-entry-ids` branch** (openspec change
+ * `fix-stale-entry-id-targets`), which is not an ancestor of this one — so
+ * everything above describes core as it stands *here*. Whichever branch merges
+ * second should reduce this section to a pointer at that change: the fix is not
+ * the `&mut self` this comment predicted, but a read-only epoch comparison
+ * performed under the listing's own table lock, so the shell-side narrowing
+ * below stops being the only thing standing between a confirmed delete and an
+ * aliased target. Witness 3 above turns the common shapes of it into a
  * refusal — a rescan raises `ListingInvalidated` for the tab — but it is a
  * *narrowing*, not a proof: the shell learns of the rescan asynchronously, so
  * an invalidation still in flight when the user presses Enter is not caught.
