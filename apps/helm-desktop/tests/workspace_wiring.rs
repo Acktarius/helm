@@ -21,15 +21,17 @@ use helm_api::{Command, PaneSide, Query, QueryResult, WorkspaceSnapshot};
 use helm_desktop::ShellState;
 use tempfile::TempDir;
 
+mod support;
+
 /// A workspace over a temp tree with a few directories to navigate into.
-fn shell() -> (ShellState, TempDir) {
+fn shell() -> (support::IsolatedShell, TempDir) {
     let dir = tempfile::tempdir().expect("tempdir");
     for name in ["alpha", "beta", "gamma"] {
         std::fs::create_dir(dir.path().join(name)).expect("mkdir");
         std::fs::write(dir.path().join(name).join("inside.txt"), b"x").expect("write");
     }
     std::fs::write(dir.path().join("root.txt"), b"root").expect("write");
-    let state = ShellState::open(dir.path()).expect("workspace must open");
+    let state = support::open_isolated(dir.path());
     (state, dir)
 }
 

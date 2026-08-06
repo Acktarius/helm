@@ -5,16 +5,13 @@
 
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 
 use helm_api::{Query, QueryResult};
-use helm_desktop::queue_dir::QUEUE_DIR_ENV;
-use helm_desktop::ShellState;
 use tempfile::TempDir;
 
-/// Env mutations are process-global; serialize every test in this file.
-static ENV_LOCK: Mutex<()> = Mutex::new(());
+mod support;
 
 fn restore(key: &str, previous: Option<std::ffi::OsString>) {
     match previous {
@@ -29,31 +26,25 @@ fn workspace_fixture() -> TempDir {
     dir
 }
 
-fn open_with_queue_env(root: &Path, queue: Option<&Path>) -> ShellState {
-    let previous = std::env::var_os(QUEUE_DIR_ENV);
-    match queue {
-        Some(path) => std::env::set_var(QUEUE_DIR_ENV, path),
-        None => std::env::remove_var(QUEUE_DIR_ENV),
-    }
-    let state = ShellState::open(root).expect("shell must open for navigation");
-    restore(QUEUE_DIR_ENV, previous);
-    state
+fn open_with_queue_env(root: &Path, queue: Option<&Path>) -> support::IsolatedShell {
+    support::open_isolated_with_queue_env(root, queue.map(Path::as_os_str))
 }
 
 /// Scenario: platform default is used when `HELM_QUEUE_DIR` is unset.
 #[cfg(target_os = "linux")]
 #[test]
 fn desktop_uses_platform_queue_child_by_default() {
-    let _guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    // Held across both the `XDG_DATA_HOME` mutation and the open that reads
+    // it. `support::env_lock` is reentrant, so the helper below may take it
+    // again on this thread without deadlocking.
+    let _guard = support::env_lock();
     let fixture = workspace_fixture();
     let xdg = tempfile::tempdir().expect("xdg");
-    let previous_queue = std::env::var_os(QUEUE_DIR_ENV);
     let previous_xdg = std::env::var_os("XDG_DATA_HOME");
-    std::env::remove_var(QUEUE_DIR_ENV);
     std::env::set_var("XDG_DATA_HOME", xdg.path());
 
     let expected = helm_platform::paths::default_queue_dir().expect("default");
-    let state = ShellState::open(fixture.path()).expect("open");
+    let state = open_with_queue_env(fixture.path(), None);
 
     assert_eq!(
         state.queue_dir().map(Path::to_path_buf),
@@ -69,14 +60,13 @@ fn desktop_uses_platform_queue_child_by_default() {
         "a creatable default must not surface a queue error"
     );
 
-    restore(QUEUE_DIR_ENV, previous_queue);
     restore("XDG_DATA_HOME", previous_xdg);
 }
 
 /// Scenario: environment override wins.
 #[test]
 fn desktop_honours_helm_queue_dir_override() {
-    let _guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let _guard = support::env_lock();
     let fixture = workspace_fixture();
     let queue = tempfile::tempdir().expect("queue");
     let override_path = queue.path().to_path_buf();
@@ -103,7 +93,7 @@ fn desktop_honours_helm_queue_dir_override() {
 /// Scenario: an unusable queue directory does not crash the window.
 #[test]
 fn unusable_queue_dir_opens_shell_with_error_and_no_write_claim() {
-    let _guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let _guard = support::env_lock();
     let fixture = workspace_fixture();
     let parent = tempfile::tempdir().expect("parent");
     // A regular file cannot be a queue directory — create_dir_all fails.
@@ -145,18 +135,15 @@ fn unusable_queue_dir_opens_shell_with_error_and_no_write_claim() {
 #[cfg(target_os = "linux")]
 #[test]
 fn empty_override_falls_through_to_platform_default() {
-    let _guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let _guard = support::env_lock();
     let fixture = workspace_fixture();
     let xdg = tempfile::tempdir().expect("xdg");
-    let previous_queue = std::env::var_os(QUEUE_DIR_ENV);
     let previous_xdg = std::env::var_os("XDG_DATA_HOME");
-    std::env::set_var(QUEUE_DIR_ENV, "");
     std::env::set_var("XDG_DATA_HOME", xdg.path());
 
     let expected = xdg.path().join("helm").join("queue");
-    let state = ShellState::open(fixture.path()).expect("open");
+    let state = support::open_isolated_with_queue_env(fixture.path(), Some(OsStr::new("")));
     assert_eq!(state.queue_dir().map(PathBuf::from), Some(expected));
 
-    restore(QUEUE_DIR_ENV, previous_queue);
     restore("XDG_DATA_HOME", previous_xdg);
 }

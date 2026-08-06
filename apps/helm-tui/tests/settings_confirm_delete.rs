@@ -17,25 +17,14 @@
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 
 use std::path::Path;
-use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use helm_api::{ApiErrorKind, Command};
 use helm_core::handle_command;
-use helm_tui::queue_dir::QUEUE_DIR_ENV;
-use helm_tui::settings_file::SETTINGS_FILE_ENV;
 use helm_tui::ShellState;
 use tempfile::TempDir;
 
-/// Env mutations are process-global; serialize every test in this file.
-static ENV_LOCK: Mutex<()> = Mutex::new(());
-
-fn restore(key: &str, previous: Option<std::ffi::OsString>) {
-    match previous {
-        Some(value) => std::env::set_var(key, value),
-        None => std::env::remove_var(key),
-    }
-}
+mod support;
 
 fn workspace_fixture() -> TempDir {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -53,15 +42,8 @@ fn write_settings(path: &Path, confirm_permanent_delete: bool) {
 
 /// Open a shell with an isolated queue AND an isolated settings file, so
 /// this test never reads the real machine's `settings.toml`/queue dir.
-fn open_isolated(root: &Path, queue: &Path, settings: &Path) -> ShellState {
-    let prev_queue = std::env::var_os(QUEUE_DIR_ENV);
-    let prev_settings = std::env::var_os(SETTINGS_FILE_ENV);
-    std::env::set_var(QUEUE_DIR_ENV, queue);
-    std::env::set_var(SETTINGS_FILE_ENV, settings);
-    let state = ShellState::open(root).expect("shell must open");
-    restore(QUEUE_DIR_ENV, prev_queue);
-    restore(SETTINGS_FILE_ENV, prev_settings);
-    state
+fn open_isolated(root: &Path, queue: &Path, settings: &Path) -> support::IsolatedShell {
+    support::open_isolated_with(root, Some(queue), Some(settings))
 }
 
 /// Put the cursor on the fixture's only entry — `chosen_paths()` falls back
@@ -115,7 +97,6 @@ fn wait_gone(path: &Path) {
 /// because the workspace never got a settings store at all.
 #[test]
 fn confirm_permanent_delete_false_lets_unconfirmed_delete_proceed() {
-    let _guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
     let fixture = workspace_fixture();
     let target = fixture.path().join("target.txt");
     let queue = tempfile::tempdir().expect("queue");
@@ -145,7 +126,6 @@ fn confirm_permanent_delete_false_lets_unconfirmed_delete_proceed() {
 /// together prove the setting is actually READ, not merely attached.
 #[test]
 fn confirm_permanent_delete_true_still_refuses_with_store_attached() {
-    let _guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
     let fixture = workspace_fixture();
     let target = fixture.path().join("target.txt");
     let queue = tempfile::tempdir().expect("queue");

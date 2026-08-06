@@ -29,11 +29,6 @@ pub fn resolve_settings_store() -> Result<SettingsStore, String> {
     }
 }
 
-/// Env mutations are process-global; `state`'s settings test touches the
-/// same variable, so the lock lives here for both modules to share.
-#[cfg(test)]
-pub(crate) static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -47,7 +42,7 @@ mod tests {
 
     #[test]
     fn env_override_replaces_the_complete_default() {
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let _guard = helm_testkit::env::env_lock();
         let dir = tempfile::tempdir().expect("tempdir");
         let override_file = dir.path().join("custom-settings.toml");
         let previous = std::env::var_os(SETTINGS_FILE_ENV);
@@ -68,7 +63,7 @@ mod tests {
 
     #[test]
     fn without_override_uses_the_platform_default() {
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let _guard = helm_testkit::env::env_lock();
         let previous = std::env::var_os(SETTINGS_FILE_ENV);
         std::env::remove_var(SETTINGS_FILE_ENV);
 

@@ -67,9 +67,6 @@ pub fn prepare_queue_dir() -> Result<PathBuf, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Mutex;
-
-    static ENV_LOCK: Mutex<()> = Mutex::new(());
 
     fn restore(key: &str, previous: Option<std::ffi::OsString>) {
         match previous {
@@ -80,7 +77,7 @@ mod tests {
 
     #[test]
     fn env_override_replaces_the_complete_default() {
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let _guard = helm_testkit::env::env_lock();
         let dir = tempfile::tempdir().expect("tempdir");
         let override_dir = dir.path().join("custom-queue");
         let previous = std::env::var_os(QUEUE_DIR_ENV);
@@ -100,7 +97,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn without_override_uses_platform_queue_child() {
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let _guard = helm_testkit::env::env_lock();
         let dir = tempfile::tempdir().expect("tempdir");
         let xdg = dir.path().join("xdg-data");
         let previous_queue = std::env::var_os(QUEUE_DIR_ENV);

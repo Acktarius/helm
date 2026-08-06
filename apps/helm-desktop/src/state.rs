@@ -566,42 +566,36 @@ mod tests {
     use super::*;
     use helm_api::{Query, QueryResult};
 
-    fn workspace_at(dir: &Path) -> ShellState {
-        use crate::session_file::{ENV_LOCK, SESSION_FILE_ENV};
-
-        // Isolate from the developer's real data_dir/session.toml so unrelated
-        // tests keep both panes on the launch root. `try_lock`: settings tests
-        // already hold ENV_LOCK when they call this helper — re-locking would
-        // deadlock.
-        let owned_guard = match ENV_LOCK.try_lock() {
-            Ok(guard) => Some(guard),
-            Err(std::sync::TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner()),
-            Err(std::sync::TryLockError::WouldBlock) => None,
-        };
-        let previous = std::env::var_os(SESSION_FILE_ENV);
-        let isolated = if previous.is_none() {
-            let path = std::env::temp_dir().join(format!(
-                "helm-desktop-session-{}-{}.toml",
-                std::process::id(),
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_nanos())
-                    .unwrap_or(0)
-            ));
-            std::env::set_var(SESSION_FILE_ENV, &path);
-            true
-        } else {
-            false
-        };
+    /// Open a shell on `dir` with every store path the caller did not choose
+    /// pinned inside a tempdir of its own.
+    ///
+    /// All four, not just the session file. Pinning only the session store
+    /// left settings, keymap and queue resolving to the platform data
+    /// directory, so a bare `cargo test -p helm-desktop --lib` created and
+    /// deleted a write probe inside the developer's real
+    /// `~/.local/share/helm/queue` and replayed their real `queue.jsonl`
+    /// (review finding 4).
+    ///
+    /// Only the *unset* ones: several tests below set `HELM_SETTINGS_FILE`
+    /// themselves and then open through here, and overriding their choice
+    /// would quietly test something other than what they wrote.
+    ///
+    /// The tempdir comes back with the shell because the shell keeps using it
+    /// — the queue journal for as long as the engine is attached, the session
+    /// file at `Drop`. Callers bind `let (state, _stores) = …`, so the shell
+    /// is declared first and therefore dropped first.
+    fn workspace_at(dir: &Path) -> (ShellState, tempfile::TempDir) {
+        // Reentrant (`helm_testkit::env`): tests that hold the lock across
+        // their own environment change call this inside that bracket, and a
+        // plain `Mutex` would deadlock there. The previous code used
+        // `try_lock` to dodge exactly that, which silently proceeded
+        // *unlocked* whenever the contention came from another thread rather
+        // than this one — which is the race it existed to prevent.
+        let _guard = helm_testkit::env::env_lock();
+        let stores = tempfile::tempdir().expect("store tempdir");
+        let _pinned = crate::test_support::fill_unset_stores_in(stores.path());
         let state = ShellState::open(dir).expect("workspace must open");
-        if isolated {
-            match previous {
-                Some(value) => std::env::set_var(SESSION_FILE_ENV, value),
-                None => std::env::remove_var(SESSION_FILE_ENV),
-            }
-        }
-        drop(owned_guard);
-        state
+        (state, stores)
     }
 
     /// The shell opens against a real directory and both panes see it.
@@ -609,7 +603,7 @@ mod tests {
     fn opening_gives_two_panes_over_the_requested_root() {
         let dir = tempfile::tempdir().expect("tempdir");
         std::fs::write(dir.path().join("a.txt"), b"a").expect("write");
-        let state = workspace_at(dir.path());
+        let (state, _stores) = workspace_at(dir.path());
 
         let snapshot = state.with_workspace(|ws, reg, km| {
             helm_core::handle_query(Some(ws), reg, km, Query::Workspace).expect("query")
@@ -653,9 +647,9 @@ mod tests {
     /// effect lands in the override file, never the real data dir.
     #[test]
     fn settings_round_trip_through_the_shell_state() {
-        use crate::settings_file::{ENV_LOCK, SETTINGS_FILE_ENV};
+        use crate::settings_file::SETTINGS_FILE_ENV;
 
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let _guard = helm_testkit::env::env_lock();
         let dir = tempfile::tempdir().expect("tempdir");
         std::fs::write(dir.path().join("a.txt"), b"a").expect("write");
         let settings_dir = tempfile::tempdir().expect("settings dir");
@@ -663,7 +657,7 @@ mod tests {
         let previous = std::env::var_os(SETTINGS_FILE_ENV);
         std::env::set_var(SETTINGS_FILE_ENV, &settings_file);
 
-        let state = workspace_at(dir.path());
+        let (state, _stores) = workspace_at(dir.path());
 
         let snapshot = crate::bridge::ask(&state, Query::Settings)
             .expect("settings query must succeed once the shell wires the store");
@@ -713,28 +707,33 @@ mod tests {
     }
 
     /// Open a shell with every store path pinned inside `dir`, so the test
-    /// never reads the developer's or CI machine's real config. Returns the
-    /// two config paths so the caller can seed them first.
+    /// never reads the developer's or CI machine's real config.
+    ///
+    /// "Every" now means the queue directory too. It used to pin settings,
+    /// keymap and session and leave `HELM_QUEUE_DIR` alone, so each call still
+    /// wrote a probe file into the developer's real
+    /// `~/.local/share/helm/queue` and replayed their real journal (review
+    /// finding 4).
+    ///
+    /// The three variables were also set and never put back, under no lock:
+    /// in a test binary that is one process, so whichever test ran next
+    /// inherited this one's paths. Both halves are fixed by taking the shared
+    /// reentrant lock (callers already hold it — that is what reentrancy is
+    /// for) and returning a guard that restores the previous values.
     fn isolated_shell(
         dir: &Path,
         settings_body: Option<&str>,
         keymap_body: Option<&str>,
     ) -> Result<ShellState, ShellError> {
-        use crate::keymap_file::KEYMAP_FILE_ENV;
-        use crate::session_file::SESSION_FILE_ENV;
-        use crate::settings_file::SETTINGS_FILE_ENV;
-
-        let settings_file = dir.join("settings.toml");
-        let keymap_file = dir.join("keymap.toml");
         if let Some(body) = settings_body {
-            std::fs::write(&settings_file, body).expect("seed settings.toml");
+            std::fs::write(dir.join("settings.toml"), body).expect("seed settings.toml");
         }
         if let Some(body) = keymap_body {
-            std::fs::write(&keymap_file, body).expect("seed keymap.toml");
+            std::fs::write(dir.join("keymap.toml"), body).expect("seed keymap.toml");
         }
-        std::env::set_var(SETTINGS_FILE_ENV, &settings_file);
-        std::env::set_var(KEYMAP_FILE_ENV, &keymap_file);
-        std::env::set_var(SESSION_FILE_ENV, dir.join("session.toml"));
+
+        let _guard = helm_testkit::env::env_lock();
+        let _pinned = crate::test_support::pin_stores_in(dir);
 
         let root = dir.join("root");
         std::fs::create_dir_all(&root).expect("root");
@@ -760,9 +759,9 @@ mod tests {
     fn startup_applies_configured_panel_defaults_to_the_initial_panes() {
         use crate::keymap_file::KEYMAP_FILE_ENV;
         use crate::session_file::SESSION_FILE_ENV;
-        use crate::settings_file::{ENV_LOCK, SETTINGS_FILE_ENV};
+        use crate::settings_file::SETTINGS_FILE_ENV;
 
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let _guard = helm_testkit::env::env_lock();
         let dir = tempfile::tempdir().expect("tempdir");
         let settings_file = dir.path().join("settings.toml");
         std::fs::write(
@@ -784,6 +783,11 @@ mod tests {
         std::fs::write(root.join("b-large.txt"), b"bbbbbbbbbb").expect("seed");
         std::fs::write(root.join(".secret"), b"hidden").expect("seed hidden");
 
+        // Pins whatever this test did not set itself — the queue directory
+        // above all, which otherwise resolves to the developer's real
+        // ~/.local/share/helm/queue and is written and replayed there
+        // (review finding 4).
+        let _pinned = crate::test_support::fill_unset_stores_in(dir.path());
         let state = ShellState::open(&root).expect("shell must open");
 
         let snapshot = crate::bridge::ask(&state, Query::Workspace).expect("workspace query");
@@ -864,9 +868,7 @@ mod tests {
     /// run keyed off the real machine's `~/.local/share/helm/settings.toml`.
     #[test]
     fn shell_composes_its_keymap_from_the_env_resolved_settings_file() {
-        use crate::settings_file::ENV_LOCK;
-
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let _guard = helm_testkit::env::env_lock();
         let dir = tempfile::tempdir().expect("tempdir");
         let state = isolated_shell(
             dir.path(),
@@ -929,9 +931,7 @@ mod tests {
     /// would pass for the wrong reason (that field would be `None`).
     #[test]
     fn a_settings_file_a_user_broke_by_hand_still_opens_the_shell_on_default_keys() {
-        use crate::settings_file::ENV_LOCK;
-
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let _guard = helm_testkit::env::env_lock();
         let dir = tempfile::tempdir().expect("tempdir");
         let state = isolated_shell(
             dir.path(),
@@ -964,9 +964,7 @@ mod tests {
     /// names the offending chord — but loud must not mean unusable.
     #[test]
     fn a_malformed_keymap_file_still_opens_the_shell_and_names_the_bad_chord() {
-        use crate::settings_file::ENV_LOCK;
-
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let _guard = helm_testkit::env::env_lock();
         let dir = tempfile::tempdir().expect("tempdir");
         let state = isolated_shell(
             dir.path(),
@@ -993,9 +991,9 @@ mod tests {
     /// store at open (same injection shape as settings).
     #[test]
     fn session_env_override_attaches_the_store_at_open() {
-        use crate::session_file::{ENV_LOCK, SESSION_FILE_ENV};
+        use crate::session_file::SESSION_FILE_ENV;
 
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let _guard = helm_testkit::env::env_lock();
         let dir = tempfile::tempdir().expect("tempdir");
         std::fs::write(dir.path().join("a.txt"), b"a").expect("write");
         let session_dir = tempfile::tempdir().expect("session dir");
@@ -1003,6 +1001,11 @@ mod tests {
         let previous = std::env::var_os(SESSION_FILE_ENV);
         std::env::set_var(SESSION_FILE_ENV, &session_file);
 
+        // Pins whatever this test did not set itself — the queue directory
+        // above all, which otherwise resolves to the developer's real
+        // ~/.local/share/helm/queue and is written and replayed there
+        // (review finding 4).
+        let _pinned = crate::test_support::fill_unset_stores_in(dir.path());
         let state = ShellState::open(dir.path()).expect("workspace must open");
         assert!(
             state.session_error().is_none(),
@@ -1025,10 +1028,10 @@ mod tests {
     /// Missing session.toml keeps both panes on the launch root (not VFS `/`).
     #[test]
     fn missing_session_file_opens_both_panes_on_launch_root() {
-        use crate::session_file::{ENV_LOCK, SESSION_FILE_ENV};
+        use crate::session_file::SESSION_FILE_ENV;
         use helm_vfs::VPath;
 
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let _guard = helm_testkit::env::env_lock();
         let dir = tempfile::tempdir().expect("tempdir");
         std::fs::write(dir.path().join("a.txt"), b"a").expect("write");
         let session_dir = tempfile::tempdir().expect("session dir");
@@ -1040,6 +1043,11 @@ mod tests {
         let previous = std::env::var_os(SESSION_FILE_ENV);
         std::env::set_var(SESSION_FILE_ENV, &session_file);
 
+        // Pins whatever this test did not set itself — the queue directory
+        // above all, which otherwise resolves to the developer's real
+        // ~/.local/share/helm/queue and is written and replayed there
+        // (review finding 4).
+        let _pinned = crate::test_support::fill_unset_stores_in(dir.path());
         let state = ShellState::open(dir.path()).expect("workspace must open");
         let root = VPath::from_os_path(
             &std::fs::canonicalize(dir.path()).expect("canonicalize launch root"),
@@ -1071,11 +1079,11 @@ mod tests {
     /// Existing session.toml restores distinct left/right paths through ShellState::open.
     #[test]
     fn existing_session_file_restores_pane_paths_at_open() {
-        use crate::session_file::{ENV_LOCK, SESSION_FILE_ENV};
+        use crate::session_file::SESSION_FILE_ENV;
         use helm_core::{PaneSession, Session, SessionStore, TabSession};
         use helm_vfs::VPath;
 
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let _guard = helm_testkit::env::env_lock();
         let fixture = tempfile::tempdir().expect("fixture");
         let left_dir = fixture.path().join("left-pane");
         let right_dir = fixture.path().join("right-pane");
@@ -1119,6 +1127,11 @@ mod tests {
         std::env::set_var(SESSION_FILE_ENV, &session_file);
 
         // Launch root is the fixture parent — restore must ignore it for reachable tabs.
+        // Pins whatever this test did not set itself — the queue directory
+        // above all, which otherwise resolves to the developer's real
+        // ~/.local/share/helm/queue and is written and replayed there
+        // (review finding 4).
+        let _pinned = crate::test_support::fill_unset_stores_in(session_dir.path());
         let state = ShellState::open(fixture.path()).expect("workspace must open");
         let (left, right, active) = state.with_workspace(|ws, _, _| {
             (
@@ -1169,9 +1182,7 @@ mod tests {
     /// `helm-core`'s `dispatch.rs` uses at the core level).
     #[test]
     fn rebind_dispatched_through_the_shell_reaches_the_resolved_keymap_file() {
-        use crate::settings_file::ENV_LOCK;
-
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let _guard = helm_testkit::env::env_lock();
         let dir = tempfile::tempdir().expect("tempdir");
         let state = isolated_shell(dir.path(), None, None).expect("shell must open");
 
@@ -1249,9 +1260,7 @@ mod tests {
     /// one `state`.
     #[test]
     fn rebind_takes_effect_immediately_in_the_same_shell_state() {
-        use crate::settings_file::ENV_LOCK;
-
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let _guard = helm_testkit::env::env_lock();
         let dir = tempfile::tempdir().expect("tempdir");
         let state = isolated_shell(dir.path(), None, None).expect("shell must open");
 
@@ -1295,9 +1304,7 @@ mod tests {
     /// stale would show the editor a list that still looks unbound.
     #[test]
     fn rebind_updates_the_commands_query_bindings_in_the_same_shell() {
-        use crate::settings_file::ENV_LOCK;
-
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let _guard = helm_testkit::env::env_lock();
         let dir = tempfile::tempdir().expect("tempdir");
         let state = isolated_shell(dir.path(), None, None).expect("shell must open");
 
@@ -1355,9 +1362,7 @@ mod tests {
     /// keymap editor's "reset to default" action needs the same liveness.
     #[test]
     fn resetting_a_rebound_chord_reverts_it_in_the_same_shell_state() {
-        use crate::settings_file::ENV_LOCK;
-
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let _guard = helm_testkit::env::env_lock();
         let dir = tempfile::tempdir().expect("tempdir");
         let state = isolated_shell(dir.path(), None, None).expect("shell must open");
 
@@ -1418,9 +1423,7 @@ mod tests {
     /// what it's about, not by which code path happened to produce it.
     #[test]
     fn config_diagnostics_names_a_malformed_settings_file_while_the_shell_still_opens() {
-        use crate::settings_file::ENV_LOCK;
-
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let _guard = helm_testkit::env::env_lock();
         let dir = tempfile::tempdir().expect("tempdir");
         let state = isolated_shell(
             dir.path(),
@@ -1460,9 +1463,7 @@ mod tests {
     /// malformed store at all.
     #[test]
     fn config_diagnostics_reports_no_reason_on_a_healthy_start() {
-        use crate::settings_file::ENV_LOCK;
-
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let _guard = helm_testkit::env::env_lock();
         let dir = tempfile::tempdir().expect("tempdir");
         let state = isolated_shell(dir.path(), None, None).expect("a healthy fixture must open");
 
@@ -1491,9 +1492,9 @@ mod tests {
     /// (the accessor) now forwards whichever of the two is set.
     #[test]
     fn a_session_file_with_an_unsupported_version_is_explained_through_session_error() {
-        use crate::session_file::{ENV_LOCK, SESSION_FILE_ENV};
+        use crate::session_file::SESSION_FILE_ENV;
 
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let _guard = helm_testkit::env::env_lock();
         let dir = tempfile::tempdir().expect("tempdir");
         std::fs::write(dir.path().join("a.txt"), b"a").expect("write");
         let session_dir = tempfile::tempdir().expect("session dir");
@@ -1511,6 +1512,11 @@ mod tests {
         let previous = std::env::var_os(SESSION_FILE_ENV);
         std::env::set_var(SESSION_FILE_ENV, &session_file);
 
+        // Pins whatever this test did not set itself — the queue directory
+        // above all, which otherwise resolves to the developer's real
+        // ~/.local/share/helm/queue and is written and replayed there
+        // (review finding 4).
+        let _pinned = crate::test_support::fill_unset_stores_in(dir.path());
         let state = ShellState::open(dir.path())
             .expect("an unsupported-version session.toml must not stop the shell from opening");
 

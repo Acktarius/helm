@@ -7,27 +7,17 @@
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 
 use std::path::Path;
-use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use std::ffi::OsStr;
 use std::sync::Arc;
 
 use helm_api::{JobState, Query, QueryResult};
-use helm_desktop::queue_dir::QUEUE_DIR_ENV;
 use helm_desktop::ShellState;
 use helm_vfs::{LocalProvider, VPath, VfsName, VfsProvider};
 use tempfile::TempDir;
 
-/// Env mutations are process-global; serialize every test in this file.
-static ENV_LOCK: Mutex<()> = Mutex::new(());
-
-fn restore(key: &str, previous: Option<std::ffi::OsString>) {
-    match previous {
-        Some(value) => std::env::set_var(key, value),
-        None => std::env::remove_var(key),
-    }
-}
+mod support;
 
 fn workspace_fixture() -> TempDir {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -35,12 +25,8 @@ fn workspace_fixture() -> TempDir {
     dir
 }
 
-fn open_with_queue(root: &Path, queue: &Path) -> ShellState {
-    let previous = std::env::var_os(QUEUE_DIR_ENV);
-    std::env::set_var(QUEUE_DIR_ENV, queue);
-    let state = ShellState::open(root).expect("shell must open");
-    restore(QUEUE_DIR_ENV, previous);
-    state
+fn open_with_queue(root: &Path, queue: &Path) -> support::IsolatedShell {
+    support::open_isolated_with_queue(root, queue)
 }
 
 fn vpath_segments(path: &Path) -> Vec<String> {
@@ -99,7 +85,6 @@ fn jobs(state: &ShellState) -> Vec<helm_api::JobInfo> {
 /// Scenario: a writable queue directory yields an attached engine and write claim.
 #[test]
 fn open_attaches_engine_and_claims_writes() {
-    let _guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
     let fixture = workspace_fixture();
     let queue = tempfile::tempdir().expect("queue");
 
@@ -131,7 +116,6 @@ fn open_attaches_engine_and_claims_writes() {
 /// Scenario: recovered jobs are visible and idle — never auto-resumed at open.
 #[test]
 fn open_recovers_journal_without_auto_resume() {
-    let _guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
     let fixture = workspace_fixture();
     let queue = tempfile::tempdir().expect("queue");
     let mkdir_target = fixture.path().join("should-not-appear-yet");
@@ -175,7 +159,6 @@ fn open_recovers_journal_without_auto_resume() {
 /// Scenario: journal open failure leaves navigation up and does not claim writes.
 #[test]
 fn failed_attach_leaves_navigation_without_write_claim() {
-    let _guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
     let fixture = workspace_fixture();
     let queue = tempfile::tempdir().expect("queue");
     // prepare_queue_dir succeeds; Journal::open fails because queue.jsonl is a directory.
@@ -239,7 +222,6 @@ fn failed_attach_leaves_navigation_without_write_claim() {
 /// Task 1.4: attached engine must share the workspace mount table.
 #[test]
 fn attached_engine_sees_workspace_dynamic_mounts() {
-    let _guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
     let fixture = workspace_fixture();
     let queue = tempfile::tempdir().expect("queue");
     let archive_root = tempfile::tempdir().expect("archive content");

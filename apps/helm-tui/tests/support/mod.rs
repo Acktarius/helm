@@ -1,0 +1,108 @@
+//! Per-test isolation for integration tests that open a real [`ShellState`].
+//!
+//! `ShellState::open` reads `HELM_QUEUE_DIR` and `HELM_SETTINGS_FILE`, falling
+//! back to the platform data directory for whichever is unset. Each of this
+//! package's three test binaries used to roll its own helper and its own
+//! `static ENV_LOCK`, and one of them (`settings_keymap_reuse.rs`) pinned only
+//! the settings file — so every run created and deleted a write probe inside
+//! the developer's real `~/.local/share/helm/queue` and replayed their real
+//! `queue.jsonl`.
+//!
+//! This is the same shape `helm-desktop`'s `tests/support/mod.rs` has, and it
+//! takes the same lock, from [`helm_testkit::env`]: one process-wide claim on
+//! `std::env` instead of one static per file. Per-call tempdirs mean no two
+//! shells in a binary can see each other's queue, and the lock is held only
+//! across the open, so the suite is not serialised.
+
+#![allow(dead_code)]
+#![allow(clippy::expect_used)]
+
+use std::ops::Deref;
+use std::path::Path;
+
+use helm_testkit::env::scoped_var;
+use helm_tui::queue_dir::QUEUE_DIR_ENV;
+use helm_tui::settings_file::SETTINGS_FILE_ENV;
+use helm_tui::ShellState;
+use tempfile::TempDir;
+
+pub use helm_testkit::env::env_lock;
+
+/// A shell whose ambient stores live in a tempdir it owns.
+///
+/// Derefs to [`ShellState`] so it stands in wherever one stood before. Field
+/// order is load-bearing: Rust drops struct fields in declaration order, so
+/// the shell (and the queue engine inside it) is gone before the directory its
+/// journal lives in is removed.
+pub struct IsolatedShell {
+    shell: ShellState,
+    _stores: TempDir,
+}
+
+impl Deref for IsolatedShell {
+    type Target = ShellState;
+
+    fn deref(&self) -> &ShellState {
+        &self.shell
+    }
+}
+
+/// Open a shell on `root` with a private queue directory and settings file.
+pub fn open_isolated(root: &Path) -> IsolatedShell {
+    open_inner(root, None, None).expect("shell must open")
+}
+
+/// Open a shell on `root` against caller-supplied stores.
+///
+/// `None` for either means a private path under this shell's own tempdir —
+/// never the platform default, which is the whole point.
+pub fn open_isolated_with(
+    root: &Path,
+    queue: Option<&Path>,
+    settings: Option<&Path>,
+) -> IsolatedShell {
+    open_inner(root, queue, settings).expect("shell must open")
+}
+
+/// As [`open_isolated_with`], but hands back the open result.
+///
+/// For the tests that assert a shell still opens when its queue directory is
+/// unusable — the failure is the subject, so it must not be an `expect`.
+pub fn try_open_isolated_with(
+    root: &Path,
+    queue: Option<&Path>,
+    settings: Option<&Path>,
+) -> Result<IsolatedShell, helm_tui::ShellError> {
+    open_inner(root, queue, settings)
+}
+
+fn open_inner(
+    root: &Path,
+    queue: Option<&Path>,
+    settings: Option<&Path>,
+) -> Result<IsolatedShell, helm_tui::ShellError> {
+    let stores = tempfile::tempdir().expect("store tempdir");
+    let private_queue = stores.path().join("queue");
+    // A settings path that does not exist: the shipped defaults, which is what
+    // a clean checkout gives on every machine.
+    let private_settings = stores.path().join("settings.toml");
+
+    let guard = env_lock();
+    let _queue_var = scoped_var(
+        QUEUE_DIR_ENV,
+        Some(queue.unwrap_or(&private_queue).as_os_str()),
+    );
+    let _settings_var = scoped_var(
+        SETTINGS_FILE_ENV,
+        Some(settings.unwrap_or(&private_settings).as_os_str()),
+    );
+    let opened = ShellState::open(root);
+    drop(_settings_var);
+    drop(_queue_var);
+    drop(guard);
+
+    opened.map(|shell| IsolatedShell {
+        shell,
+        _stores: stores,
+    })
+}

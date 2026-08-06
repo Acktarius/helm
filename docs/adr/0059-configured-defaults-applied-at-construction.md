@@ -62,6 +62,11 @@ the two panes that exist at startup — only tabs opened afterward (`tab.new`) p
   visibly holds on one launch and on brand-new tabs — is worth naming rather than leaving
   implicit. A follow-up would persist sort/`show_hidden` in `TabSession`, or apply configured
   defaults to a restored tab that carries no saved value for that field.
+  **Closed by `phase-7-ii-config-ui` task 2.1**: `TabSession` now persists `sort_key`,
+  `sort_direction` and `show_hidden` (all optional, so a session file written before them still
+  loads), so a restored pane keeps the view state it was saved with. The exclusion above still
+  stands and is still deliberate — a restored tab keeps what it was saved with rather than adopting
+  the configured default — but the residual gap this paragraph named is gone.
 - Two nearly-identical `SettingsStore` values can end up constructed for one logical path (a
   caller resolves once for construction and again, separately, for keymap composition); harmless,
   but worth collapsing to one resolution if this area is touched again.

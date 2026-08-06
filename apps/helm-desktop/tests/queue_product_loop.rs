@@ -7,26 +7,17 @@
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use helm_api::{
     Command, ConflictDecision, ConflictPolicy, ErrorPolicy, JobId, JobState, JobSubmission, Query,
     QueryResult, VPathRepr,
 };
-use helm_desktop::queue_dir::QUEUE_DIR_ENV;
 use helm_desktop::ShellState;
 use helm_vfs::VPath;
 use tempfile::TempDir;
 
-static ENV_LOCK: Mutex<()> = Mutex::new(());
-
-fn restore(key: &str, previous: Option<std::ffi::OsString>) {
-    match previous {
-        Some(value) => std::env::set_var(key, value),
-        None => std::env::remove_var(key),
-    }
-}
+mod support;
 
 fn fixture() -> (TempDir, PathBuf, PathBuf, PathBuf) {
     let root = tempfile::tempdir().expect("root");
@@ -40,12 +31,8 @@ fn fixture() -> (TempDir, PathBuf, PathBuf, PathBuf) {
     (root, src, dst, queue)
 }
 
-fn open_shell(src: &Path, queue: &Path) -> ShellState {
-    let previous = std::env::var_os(QUEUE_DIR_ENV);
-    std::env::set_var(QUEUE_DIR_ENV, queue);
-    let state = ShellState::open(src).expect("open");
-    restore(QUEUE_DIR_ENV, previous);
-    state
+fn open_shell(src: &Path, queue: &Path) -> support::IsolatedShell {
+    support::open_isolated_with_queue(src, queue)
 }
 
 fn dispatch(
@@ -119,7 +106,6 @@ fn submit_copy(
 
 #[test]
 fn copy_settles_and_conflict_parks_then_resolves() {
-    let _guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
     let (_root, src, dst, queue) = fixture();
     let state = open_shell(&src, &queue);
     assert!(state.writes_available());
@@ -158,7 +144,6 @@ fn copy_settles_and_conflict_parks_then_resolves() {
 
 #[test]
 fn restart_shows_parked_work_without_auto_resume() {
-    let _guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
     let (_root, src, dst, queue) = fixture();
 
     {

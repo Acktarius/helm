@@ -18,21 +18,12 @@
 
 use std::path::Path;
 use std::str::FromStr;
-use std::sync::Mutex;
 
 use helm_core::Chord;
-use helm_tui::settings_file::SETTINGS_FILE_ENV;
 use helm_tui::ShellState;
 use tempfile::TempDir;
 
-static ENV_LOCK: Mutex<()> = Mutex::new(());
-
-fn restore(key: &str, previous: Option<std::ffi::OsString>) {
-    match previous {
-        Some(value) => std::env::set_var(key, value),
-        None => std::env::remove_var(key),
-    }
-}
+mod support;
 
 fn workspace_fixture() -> TempDir {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -40,12 +31,11 @@ fn workspace_fixture() -> TempDir {
     dir
 }
 
-fn open_with_settings(root: &Path, settings: &Path) -> ShellState {
-    let previous = std::env::var_os(SETTINGS_FILE_ENV);
-    std::env::set_var(SETTINGS_FILE_ENV, settings);
-    let state = ShellState::open(root).expect("shell must open");
-    restore(SETTINGS_FILE_ENV, previous);
-    state
+/// Pins the queue directory too, not just the settings file. Leaving
+/// `HELM_QUEUE_DIR` alone meant every run of this file wrote a probe into the
+/// developer's real `~/.local/share/helm/queue` and replayed their journal.
+fn open_with_settings(root: &Path, settings: &Path) -> support::IsolatedShell {
+    support::open_isolated_with(root, None, Some(settings))
 }
 
 fn resolved_command_id(state: &ShellState, chord_text: &str) -> String {
@@ -58,7 +48,6 @@ fn resolved_command_id(state: &ShellState, chord_text: &str) -> String {
 
 #[test]
 fn vanilla_tc_preset_from_the_env_overridden_settings_file_changes_the_composed_keymap() {
-    let _guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
     let fixture = workspace_fixture();
     let settings_dir = tempfile::tempdir().expect("settings dir");
     let settings_path = settings_dir.path().join("settings.toml");

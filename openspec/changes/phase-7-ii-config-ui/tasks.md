@@ -50,8 +50,8 @@
 
 ## 9. Closeout
 
-- [ ] 9.1 Record the spine rows and e2e steps; `forge e2e run` green
-- [ ] 9.2 Resolve the findings this slice closes (F23 and the four slice-7-i desktop findings) with evidence, and re-check whether `Query::CursorPath`'s missing reader should be adopted here or stay filed
-- [ ] 9.3 ADR for the diagnostics-surface decision if it proves architectural; update `docs/decisions.md`/ADR index
-- [ ] 9.4 Update `docs/MVP-PLAN.md` Phase 7 status and `docs/running-helm.md`; re-check the §5 checklist items this slice moves
-- [ ] 9.5 Full verification: `cargo test --workspace`, `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -D warnings`, frontend `npm run typecheck` and `npm test`, Playwright, and the keymap/API snapshot gates
+- [x] 9.1 Record the spine rows and e2e steps; `forge e2e run` green
+- [x] 9.2 Resolve the findings this slice closes (F23 and the four slice-7-i desktop findings) with evidence, and re-check whether `Query::CursorPath`'s missing reader should be adopted here or stay filed
+- [x] 9.3 ADR for the diagnostics-surface decision if it proves architectural; update `docs/decisions.md`/ADR index
+- [x] 9.4 Update `docs/MVP-PLAN.md` Phase 7 status and `docs/running-helm.md`; re-check the §5 checklist items this slice moves
+- [x] 9.5 Full verification: `cargo test --workspace`, `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -D warnings`, frontend `npm run typecheck` and `npm test`, Playwright, and the keymap/API snapshot gates

@@ -69,4 +69,15 @@ surfaces already exists, is spec'd, is reviewed, and is drivable from a terminal
   new capability — it mutates nothing and core's behavior for it is `Ok(())` unconditionally.
 - **Not touched**: `helm-api` (no wire change — the diagnostics are shell facts, not core domain
   state), and the bridge-purity guard, which stays green because the bridge still only forwards.
-- **Closes**: finding F23, and the four findings slice 7-i filed against the desktop.
+- **Closes**: finding F23, and the four findings slice 7-i filed against the desktop —
+  **resolved with evidence as F23, F33, F41, F43** (plus **F56**, filed against this slice and
+  fixed in group 6). **F44** (`Query::CursorPath` has no production caller) was re-checked in
+  closeout and **stays filed**: this slice's surface is settings, and the reader that finding wants
+  is a headless `helm-cli` one, not a Config UI section — adopting it here would have satisfied the
+  finding's letter while leaving P2 exactly as unmet.
+- **Decision record**: **ADR-0060** — config-load failures are shown where the user already is
+  (the statusbar), not only in the settings screen. The other decisions this slice made were
+  applications of existing ADRs (0048 optional-field `UpdateSettings`, 0049 `data-theme`,
+  0051 UI entry-point no-ops, 0055 Playwright-against-the-real-webview, 0057 keymap precedence,
+  0058 delete confirmation as core policy, 0059 construction-time defaults — whose one open
+  negative consequence task 2.1 closed).

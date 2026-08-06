@@ -154,12 +154,17 @@ This CLI gate does not itself read `[safety] confirm_permanent_delete` — it al
 `--yes` is given, because this one-shot path has no way to point at a settings store at all (no
 `--settings-store` flag on `delete`). The setting *is* read on the path that does attach a store: a
 `helm-cli workspace` session's `exec file.delete_permanent` (§3), and both the desktop and
-`helm-tui`. But there, "honoured" means "refuses you": neither the desktop nor `helm-tui` has a
-confirmation dialog, a way to send `confirmed: true`, or a `[safety]` settings surface (the desktop's
-is slice 7-ii), so at the shipped default `Shift+Delete` simply does nothing in either GUI, with no
-in-app escape (ADR-0058). The workaround is the CLI: `helm-cli settings set
-safety.confirm_permanent_delete false` writes to the same settings file the desktop and `helm-tui`
-read, which turns the refusal off everywhere at once — a user just has to know to reach for it.
+`helm-tui`. In the **desktop** that is now a real conversation rather than a dead key: since slice
+7-ii, `Shift+Delete` raises a prompt naming exactly what would be deleted, and accepting re-issues
+the same command with `confirmed: true` (the shell renders the prompt; core still owns the policy —
+the frontend never reads the setting to decide whether to ask). The desktop also has a `[safety]`
+toggle now, in the Config UI's General section.
+
+In **`helm-tui`**, "honoured" still means "refuses you": it has no confirmation dialog and no way to
+send `confirmed: true`, so at the shipped default `Shift+Delete` does nothing there, with no in-app
+escape (ADR-0058, finding F39). The workaround remains the CLI: `helm-cli settings set
+safety.confirm_permanent_delete false` writes to the same settings file all three read, which turns
+the refusal off everywhere at once — a `helm-tui` user just has to know to reach for it.
 
 **Five of these seven now go through the operation queue.** `mkdir`, `new-file`, `delete`,
 `trash` and `rename` are submitted as jobs — same conflict policy, same journal, same recovery
@@ -389,9 +394,20 @@ Product loop through the real binary:
 `openspec/changes/phase-7-i-config-surface/scripts/e2e-config-surface.sh` (`forge e2e run`).
 
 Status: **shipped** (user keymap overlay + presets + rebind/unbind/reset commands + new settings
-consumers + permanent-delete confirmation + `helm-cli` parity + fixture e2e), at core/CLI. The
-desktop Config UI (keymap editor, TC-preset picker, themes/editor/viewer settings surfaces) is
-slice 7-ii and projects this same core state rather than owning any of this behavior.
+consumers + permanent-delete confirmation + `helm-cli` parity + fixture e2e), at core/CLI.
+
+The desktop **Config UI is now shipped too** (slice 7-ii) and projects this same core state rather
+than owning any of it: `Ctrl+P` → *Open Settings* (or any chord you bind to `ui.settings_open`)
+opens a four-section overlay — **Appearance** (theme picker, applies live and persists),
+**Keymap** (the command list with every live chord, filter, chord capture, rebind/unbind/
+reset-one/reset-all/preset, with what a rebind displaced reported inline), **Tools** (`[tools]
+editor`, `[viewer] default_mode`) and **General** (`[panel] show_hidden`/`sort_key`/
+`sort_direction`, `[safety] confirm_permanent_delete`, plus any config-load failure reasons).
+Every control re-reads the store after its write, so a value the store refused is never shown as
+saved. It is operable from the keyboard alone. Its own product loop is
+`openspec/changes/phase-7-ii-config-ui/scripts/e2e-config-ui.sh` (`CONFIG_UI_OK`), and the three
+paths that used to be broken in the window — theme, rebind, `Shift+Delete` — are additionally
+covered by Playwright against the real webview.
 
 ---
 
@@ -1242,11 +1258,16 @@ loop: `openspec/changes/archive/2026-08-04-phase-2b-ii-session-restore/scripts/e
   `Shift+F4` creates an empty file (`file.create`, Fail on collide). Progress strip, expandable
   job panel (pause / resume / cancel / ResumeRecovered), and a focused conflict card for parked
   jobs
+- **A confirmation prompt for `Shift+Delete`**, naming the target in full; dismissing deletes
+  nothing
+- **The Config UI** (§2): theme, keymap editing, tools/viewer and panel/safety settings — all
+  keyboard-operable, all writing to the same `settings.toml`/`keymap.toml` the CLI uses
+- Your tabs' sort order and hidden-file visibility survive a restart, along with the panes,
+  cursor, selection and history
 
 ### What does not
 
-- Finished light/dark theme polish beyond the live `ui.theme_cycle` path, and an
-  in-Helm trash pane — recoverability is the OS trash / recycle bin. Command
+- An in-Helm trash pane — recoverability is the OS trash / recycle bin. Command
   palette (`Ctrl+P`), hotlist picker (`Ctrl+D`), and per-pane history UI
   (`Alt+Down`) are wired on desktop; see the command table above.
 
