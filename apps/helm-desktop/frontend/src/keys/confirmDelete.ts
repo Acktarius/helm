@@ -55,47 +55,34 @@
  *    background pane make the chord unusable again, which is the defect this
  *    group exists to fix.
  *
- * ## The hazard these witnesses only narrow — they do not close it
+ * ## The hazard these witnesses narrow — now closed in core
  *
- * Core's listing ids alias across a rescan, and nothing in this shell can
- * detect that directly:
+ * `helm_core::listing::EntryId` is a bare slot index with no generation tag,
+ * and `Session::rescan` rebuilds the table without preserving ids. A rescan
+ * landing under an open prompt could therefore leave stale ids pointing at
+ * unrelated rows, and a confirmed delete would remove *those* — the case
+ * ADR-0011 legislates ("`EntryId` stability is scoped to one enumeration;
+ * holders reconcile by epoch") and which `Workspace::chosen_paths` violated by
+ * reading an unreconciled tab.
  *
- * - `helm_core::listing::EntryId` (`crates/helm-core/src/listing.rs:52`) is a
- *   bare slot index with no generation tag.
- * - `Session::rescan` (`crates/helm-core/src/session.rs:1305`) rebuilds the
- *   table without preserving ids; `session.rs:740` documents the aliasing
- *   hazard verbatim.
- * - The reconciliation that clears a stale cursor/selection,
- *   `Tab::sync_enumeration_epoch` (`workspace/tab.rs:283`), is **lazy** —
- *   reached only via `Workspace::active_tab_mut` (`workspace/cursor.rs:79`),
- *   i.e. from cursor/selection/navigation command bodies — while
- *   `Workspace::chosen_paths` (`workspace/commands.rs:547`) takes `&self` and
- *   reads the unreconciled tab.
+ * **Fixed in core** by the `fix-stale-entry-id-targets` change (finding
+ * **F60**, resolved): target resolution now compares the tab's cached
+ * enumeration epoch against its listing session's *under the same table-lock
+ * acquisition that resolves the ids*, so a superseded id resolves to nothing
+ * and the command is refused with `NothingChosen` rather than acting on an
+ * alias. Note the fix is **not** the `&mut self` an earlier revision of this
+ * comment predicted — it is a read-only comparison, which is why
+ * `Query::CursorPath` is covered by the same mechanism rather than a second
+ * one.
  *
- * So a rescan landing under an open prompt can leave stale ids pointing at
- * unrelated rows, and a confirmed delete would then remove those. This is a
- * pre-existing core defect, tracked as Forge finding **F60** (blocker) against
- * `phase-7-ii-config-ui`, and it is the case ADR-0011 already legislates:
- * "`EntryId` stability is scoped to one enumeration; holders reconcile by
- * epoch" — `chosen_paths` is such a holder and does not. The fix is core's,
- * not this module's.
- *
- * **F60 is fixed on the `fix/f60-stale-entry-ids` branch** (openspec change
- * `fix-stale-entry-id-targets`), which is not an ancestor of this one — so
- * everything above describes core as it stands *here*. Whichever branch merges
- * second should reduce this section to a pointer at that change: the fix is not
- * the `&mut self` this comment predicted, but a read-only epoch comparison
- * performed under the listing's own table lock, so the shell-side narrowing
- * below stops being the only thing standing between a confirmed delete and an
- * aliased target. Witness 3 above turns the common shapes of it into a
- * refusal — a rescan raises `ListingInvalidated` for the tab — but it is a
- * *narrowing*, not a proof: the shell learns of the rescan asynchronously, so
- * an invalidation still in flight when the user presses Enter is not caught.
- * Do not read this file as a guarantee that the confirmed delete can only ever
- * remove what the prompt named. Ordinary patches are safe by construction:
- * non-rescan batches preserve surviving ids (`session.rs:1258`), so an
- * externally deleted target simply drops out of the chosen set — a subset of
- * what was named, never a substitute.
+ * The witnesses below are therefore no longer the only thing between a
+ * confirmed delete and an aliased target — but keep them. Witness 3 turns the
+ * common shapes into a refusal at the shell (`ListingInvalidated` for the tab),
+ * which is a better user experience than a core refusal arriving after Enter,
+ * and it is the layer that would notice if core's guard ever regressed.
+ * Ordinary patches remain safe by construction: non-rescan batches preserve
+ * surviving ids, so an externally deleted target simply drops out of the chosen
+ * set — a subset of what was named, never a substitute.
  */
 import type { ApiError } from "../generated/api";
 
