@@ -40,9 +40,16 @@ fn parent_of(path: &VPath) -> Option<VPath> {
 /// Directory navigation only — archives are handled separately by
 /// [`cursor_archive_path`] so plain non-allowlisted files stay a silent
 /// no-op (same shape as parent-at-root).
+///
+/// Resolves through [`Tab::cursor_row_within_epoch`], not `session().entry()`
+/// — a cursor id held across a watch `Rescan` names whatever entry now
+/// occupies that slot, so reading it raw walks the user into a directory
+/// they did not pick (ADR-0011 / finding F60). The guard lives on `Tab`
+/// rather than on a `Workspace::active_*` helper precisely so it also covers
+/// [`Workspace::open_in_other_pane`], which reads the **inactive** pane's
+/// cursor.
 fn cursor_target(tab: &Tab) -> Option<VPath> {
-    let id = tab.cursor()?;
-    let row = tab.session().entry(id)?;
+    let row = tab.cursor_row_within_epoch()?;
     if !row.is_dir {
         return None;
     }
@@ -54,9 +61,12 @@ fn cursor_target(tab: &Tab) -> Option<VPath> {
 /// Absolute `VPath` of an allowlisted archive under the cursor, or `None`
 /// when there is no cursor / the row is a directory / the name is not on
 /// the archive extension allowlist.
+///
+/// Epoch-guarded for the same reason as [`cursor_target`]: mounting an
+/// archive the user never picked is the archive-shaped form of the same
+/// aliasing bug.
 fn cursor_archive_path(tab: &Tab) -> Option<VPath> {
-    let id = tab.cursor()?;
-    let row = tab.session().entry(id)?;
+    let row = tab.cursor_row_within_epoch()?;
     if row.is_dir || !is_archive_extension(&row.name) {
         return None;
     }
@@ -182,6 +192,17 @@ impl Workspace {
     /// directory under its cursor, or mount+enter an allowlisted archive.
     /// A no-op when there's no cursor, or the cursor is on a plain
     /// non-allowlisted file.
+    ///
+    /// **A cursor id superseded by a `Rescan` is also a silent no-op**, not a
+    /// typed refusal — deliberately, and unlike the file commands, which
+    /// raise `NothingChosen` for the same condition. Both resolvers return
+    /// `None` (see [`cursor_target`]), which lands on the SAME
+    /// no-cursor/wrong-kind path Enter has always taken silently; raising
+    /// here instead would make Enter the one navigation command that errors
+    /// on a cursor state every other one ignores. The cost is that Enter can
+    /// appear to do nothing for one keystroke after a rescan, which is also
+    /// what it does today when the cursor is on a plain file. Any cursor
+    /// movement reconciles the tab and Enter works again.
     pub fn enter(&mut self) -> Result<()> {
         let side = self.active_side;
         let index = self.column(side).active_index();

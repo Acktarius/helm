@@ -384,15 +384,36 @@ fn capture_pane(column: &PaneColumn) -> PaneSession {
     }
 }
 
+/// Snapshot one tab's restorable state.
+///
+/// Cursor and selection resolve through [`Tab::cursor_row_within_epoch`] /
+/// [`Tab::rows_within_epoch`], the same ADR-0011 guard target resolution
+/// uses — **not** `session().entry()`. This is not merely consistency: it is
+/// the one reader where a superseded id does lasting harm.
+///
+/// A tab whose ids belong to an enumeration a `Rescan` superseded resolves
+/// them to whatever now occupies those slots. Writing those basenames to the
+/// session store would persist the alias: on the next launch
+/// [`Tab::try_rebind_pending`] binds them by name to **live ids in a current
+/// epoch**, so nothing is left for the epoch guard to refuse, `chosen_paths`
+/// resolves them happily, and a `file.delete_permanent` acts on files the
+/// user never selected. That converts a transient, one-keystroke window into
+/// a persisted one that survives a restart — defeating the mechanism rather
+/// than leaking past it. The window is easy to hit: `mark_session_dirty`
+/// fires from `navigate_tab`, and this captures BOTH columns, so navigating
+/// the *other* pane is enough.
+///
+/// Recording `None` / `[]` is the right refusal: a superseded id has no
+/// basename worth writing, and a restored tab with no cursor is exactly the
+/// state a freshly opened tab has.
 fn capture_tab(tab: &Tab) -> TabSession {
-    let cursor_name = tab
-        .cursor()
-        .and_then(|id| tab.session().entry(id))
-        .map(|row| row.name);
+    let cursor_name = tab.cursor_row_within_epoch().map(|row| row.name);
+    let selection: Vec<_> = tab.selection().iter().copied().collect();
     let mut selected_names: Vec<String> = tab
-        .selection()
-        .iter()
-        .filter_map(|id| tab.session().entry(*id).map(|row| row.name))
+        .rows_within_epoch(&selection)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|row| row.name)
         .collect();
     selected_names.sort();
     TabSession {
@@ -803,6 +824,30 @@ mod tests {
             2,
             "only present fixture names should remain selected"
         );
+
+        // The rebind files these ids under the enumeration they were
+        // resolved from (`Tab::adopt_epoch_of`), so a file command must be
+        // able to act on them. Without that bookkeeping a restored tab can
+        // come up holding current ids under a stale epoch and refuse
+        // everything the user restored — the selection-model spec's
+        // "A restored session's cursor and selection are usable".
+        let mut chosen: Vec<String> = ws
+            .chosen_paths()
+            .expect("a restored selection must be actionable")
+            .iter()
+            .map(|path| {
+                path.segments()
+                    .last()
+                    .map(|name| name.display())
+                    .unwrap_or_default()
+            })
+            .collect();
+        chosen.sort();
+        assert_eq!(
+            chosen,
+            vec![selected_a.to_owned(), selected_b.to_owned()],
+            "the restored selection is what a file command must act on"
+        );
     }
 
     #[test]
@@ -908,6 +953,102 @@ mod tests {
         assert!(
             err.contains("session.toml") || err.contains("parse"),
             "load error should name the problem, got: {err}"
+        );
+    }
+
+    /// F60, persistence half (found by review): capturing the session in the
+    /// window after a `Rescan` used to resolve cursor and selection ids with
+    /// `session().entry()`, which does not check the epoch — so the snapshot
+    /// recorded the ALIASED basenames.
+    ///
+    /// That is worse than leaking past the guard. On the next launch
+    /// `try_rebind_pending` binds those names to live ids in a current
+    /// epoch, leaving nothing for the epoch check to refuse: `chosen_paths`
+    /// then resolves them and a destructive command acts on files the user
+    /// never chose. The transient window becomes a persisted one.
+    ///
+    /// The fixture discriminates the same way the rest of this change's do —
+    /// `aaa` sorts first in enumeration order, so the id the cursor and the
+    /// selection hold names `b.txt` after the rescan, while the user chose
+    /// `c.txt`. The assertion is on what LANDS IN THE SNAPSHOT, and it fails
+    /// on the aliased name specifically, not merely on "something changed".
+    #[test]
+    fn a_session_snapshot_after_a_rescan_persists_no_aliased_names() {
+        let vfs = Arc::new(
+            FakeVfs::builder()
+                .dir("/a")
+                .file("/a/b.txt", 1)
+                .file("/a/c.txt", 1)
+                .build(),
+        );
+        let script = vfs.watch_script(&vp("/a"));
+        let mut table = MountTable::new();
+        table.mount(
+            VPath::from_segments(Vec::new()),
+            Arc::clone(&vfs) as Arc<dyn helm_vfs::VfsProvider + Send + Sync>,
+        );
+        let mut ws = Workspace::new(table, vp("/a"), vp("/a")).expect("workspace must open");
+        wait_workspace(&ws);
+
+        // Cursor and selection on c.txt — what the user actually chose.
+        let tab = ws.column(PaneSide::Left).active();
+        let total = tab.session().query_window(0, u32::MAX).total;
+        let chosen = (0..total)
+            .filter_map(|i| tab.session().id_at(i))
+            .find(|id| tab.session().entry(*id).map(|row| row.name).as_deref() == Some("c.txt"))
+            .expect("c.txt must be listed");
+        {
+            let tab = ws.column_mut(PaneSide::Left).active_mut();
+            tab.set_cursor(Some(chosen));
+            tab.selection_mut().insert(chosen);
+        }
+        assert_eq!(
+            ws.session_snapshot().left.tabs[0].cursor_name.as_deref(),
+            Some("c.txt"),
+            "fixture assumption: the snapshot names the chosen entry before the rescan"
+        );
+
+        helm_vfs::VfsProvider::mkdir(&*vfs, &vp("/a/aaa")).expect("mkdir must succeed");
+        script.emit(helm_vfs::WatchEvent {
+            path: vp("/a"),
+            kind: helm_vfs::WatchEventKind::Rescan,
+        });
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while ws
+            .column(PaneSide::Left)
+            .active()
+            .session()
+            .enumeration_epoch()
+            == 0
+        {
+            assert!(Instant::now() < deadline, "the rescan never landed");
+            std::thread::yield_now();
+        }
+        assert_eq!(
+            ws.column(PaneSide::Left)
+                .active()
+                .session()
+                .entry(chosen)
+                .map(|row| row.name)
+                .as_deref(),
+            Some("b.txt"),
+            "fixture must discriminate: the held id must name a different file \
+             after the rescan"
+        );
+
+        let snapshot = ws.session_snapshot();
+        let tab = &snapshot.left.tabs[0];
+        assert_eq!(
+            tab.cursor_name, None,
+            "a cursor id from a superseded enumeration must persist as no \
+             cursor at all — persisting `b.txt` would rebind it to a live id \
+             on the next launch, past every epoch check"
+        );
+        assert!(
+            tab.selected_names.is_empty(),
+            "a selection from a superseded enumeration must persist as empty, \
+             got {:?}",
+            tab.selected_names
         );
     }
 }

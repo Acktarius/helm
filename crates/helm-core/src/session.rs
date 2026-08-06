@@ -146,6 +146,24 @@ fn lock_or_recover<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Build the wire [`Row`] for one live [`crate::listing::RowRef`], shared by
+/// [`ListingSession::entry`] and [`ListingSession::rows_within_epoch`] so the
+/// single-id and batch paths cannot answer differently about the same entry.
+fn row_from(row_ref: crate::listing::RowRef<'_>) -> Row {
+    Row {
+        name: row_ref.name().to_owned(),
+        size: row_ref.size(),
+        is_dir: row_ref.is_dir(),
+        is_symlink: row_ref.is_symlink(),
+        is_hidden: row_ref.is_hidden(),
+        mtime: row_ref.mtime(),
+        // A session has no tab/selection context of its own — see
+        // `ListingTable::row_for`'s matching note. Callers that need a
+        // selection-decorated row go through `workspace::Tab::query_window`.
+        selected: false,
+    }
+}
+
 /// Error bookkeeping for per-entry stream errors: a running count plus the
 /// first error seen, so a mid-stream failure never aborts the rest of the
 /// enumeration.
@@ -712,19 +730,102 @@ impl ListingSession {
     /// current filtered view at all.
     pub fn entry(&self, id: EntryId) -> Option<Row> {
         let table = lock_or_recover(&self.shared.table);
-        let row_ref = table.get(id)?;
-        Some(Row {
-            name: row_ref.name().to_owned(),
-            size: row_ref.size(),
-            is_dir: row_ref.is_dir(),
-            is_symlink: row_ref.is_symlink(),
-            is_hidden: row_ref.is_hidden(),
-            mtime: row_ref.mtime(),
-            // A session has no tab/selection context of its own — see
-            // `ListingTable::row_for`'s matching note. Callers that need a
-            // selection-decorated row go through `workspace::Tab::query_window`.
-            selected: false,
-        })
+        table.get(id).map(row_from)
+    }
+
+    /// Resolve every id in `ids` **under one acquisition of the table lock**,
+    /// and only while `expected_epoch` still matches this session's
+    /// [`Self::enumeration_epoch`] — `None` the moment it does not.
+    ///
+    /// This is the read-side twin of [`DirectorySizeHandle::apply`], and it
+    /// exists for the same reason that one compares under the lock rather
+    /// than around it. ADR-0011 requires a holder to re-check the epoch
+    /// "under the same lock acquisition as the write **or read** that uses
+    /// it", and [`rescan`] is what makes that wording load-bearing: it
+    /// installs the fresh table and bumps `enumeration_epoch` **while still
+    /// holding this lock**, so a reader that takes the lock sees either
+    /// (old table, old epoch) or (new table, new epoch) — never a mix.
+    ///
+    /// Comparing the epoch first and resolving afterwards would leave a real
+    /// window, not a theoretical one: [`Self::entry`] takes the lock
+    /// separately, once per id, so a `Rescan` landing mid-loop could return
+    /// a set of rows drawn from **two different enumerations**. Resolving
+    /// the whole id set inside one lock hold is what closes it.
+    ///
+    /// `None` means every id in `ids` belongs to a superseded enumeration:
+    /// [`EntryId`] is a bare slot index with no generation tag, so those ids
+    /// would not fail on resolution — they would silently name whatever
+    /// entries now occupy those slots (finding F60). Ids that no longer name
+    /// a live entry *within the same epoch* are skipped, the same "gone"
+    /// semantics [`Self::entry`] has, so the returned `Vec` may be shorter
+    /// than `ids` (and is empty for an empty `ids`, which is still a
+    /// meaningful answer: "the epoch is current, you asked for nothing").
+    pub fn rows_within_epoch(&self, expected_epoch: u64, ids: &[EntryId]) -> Option<Vec<Row>> {
+        let table = lock_or_recover(&self.shared.table);
+        // Under the lock, so this cannot be overtaken by `rescan` between
+        // the comparison and the reads below.
+        if self.shared.enumeration_epoch.load(Ordering::SeqCst) != expected_epoch {
+            return None;
+        }
+        Some(
+            ids.iter()
+                .filter_map(|id| table.get(*id).map(row_from))
+                .collect(),
+        )
+    }
+
+    /// Resolve `names` to the ids currently naming them in the active view,
+    /// **together with the enumeration epoch those ids belong to**, all under
+    /// one acquisition of the table lock.
+    ///
+    /// The epoch is returned rather than checked because this is the *write*
+    /// side: a caller resolving a basename is choosing a NEW id (a restored
+    /// session rebinding by name, `find.jump` landing the cursor on a hit,
+    /// `find.feed_to_listbox` ticking hits), so there is no prior epoch to
+    /// compare against — what it needs is to record which enumeration the id
+    /// it just obtained came from.
+    ///
+    /// Returning them together is the whole point. Reading the epoch and
+    /// resolving the name in two steps lets a `Rescan` commit in between, and
+    /// the caller then files a CURRENT id under a STALE epoch — which every
+    /// epoch-checked reader ([`Self::rows_within_epoch`]) refuses, producing a
+    /// "nothing chosen" for a cursor or selection the user can see. That is
+    /// not hypothetical: it is reproducible whenever a rescan lands while an
+    /// enumeration is still streaming (see `workspace::find`'s
+    /// `find_jump_leaves_the_cursor_usable_when_a_rescan_lands_during_its_wait`).
+    ///
+    /// The result is **aligned with `names`** — `None` where the name is not
+    /// in the view — so a caller resolving a cursor name and a selection in
+    /// one call can tell them apart without a second lookup. First match wins
+    /// on duplicates (both on repeated view entries and on repeated inputs).
+    ///
+    /// One pass over the view, indexed by the *requested* names — O(view +
+    /// names), not O(view × names). The difference is a lock-hold, not a
+    /// micro-optimisation: everything else that touches this listing (every
+    /// `query_window` repaint, the enumeration worker, the watch worker)
+    /// blocks for the whole call, and a nested scan measured 686 ms for a
+    /// 20k-entry `select.all` restore. The map keys borrow from `names`
+    /// rather than from the table, because [`crate::listing::RowRef::name`]
+    /// borrows from the `RowRef` and cannot outlive it.
+    pub fn resolve_basenames<S: AsRef<str>>(&self, names: &[S]) -> (Vec<Option<EntryId>>, u64) {
+        let mut wanted: HashMap<&str, Option<EntryId>> =
+            names.iter().map(|name| (name.as_ref(), None)).collect();
+
+        let table = lock_or_recover(&self.shared.table);
+        let epoch = self.shared.enumeration_epoch.load(Ordering::SeqCst);
+        for id in table.view_ids() {
+            let Some(row) = table.get(id) else { continue };
+            if let Some(slot) = wanted.get_mut(row.name()) {
+                slot.get_or_insert(id);
+            }
+        }
+        drop(table);
+
+        let ids = names
+            .iter()
+            .map(|name| wanted.get(name.as_ref()).copied().flatten())
+            .collect();
+        (ids, epoch)
     }
 
     /// Monotonically increasing counter, bumped once per landed batch and
@@ -2564,6 +2665,138 @@ mod tests {
                 session.len(),
                 1,
                 "modified entry must update in place, not duplicate"
+            );
+        }
+
+        /// The write-side resolver's contract, pinned because its matching
+        /// internals were rewritten for lock-hold reasons (one indexed pass
+        /// over the view instead of a scan per name): results stay **aligned
+        /// with the input**, a name that is not in the view yields `None` in
+        /// its own slot rather than shifting its neighbours, a repeated
+        /// input resolves to the same id, and the reported epoch is the
+        /// session's own.
+        #[test]
+        fn resolve_basenames_answers_aligned_with_its_input() {
+            let vfs = FakeVfs::builder()
+                .dir("/")
+                .file("/aaa.txt", 1)
+                .file("/bbb.txt", 1)
+                .build();
+            let session = ListingSession::open(Arc::new(vfs), root()).expect("open must succeed");
+            assert!(
+                wait_for(|| session.len() == 2, POLL_TIMEOUT),
+                "enumeration never landed both entries"
+            );
+            let aaa = session.id_at(0).expect("aaa.txt at index 0");
+            let bbb = session.id_at(1).expect("bbb.txt at index 1");
+
+            let names = [
+                "bbb.txt".to_owned(),
+                "nope.txt".to_owned(),
+                "aaa.txt".to_owned(),
+                "bbb.txt".to_owned(),
+            ];
+            let (ids, epoch) = session.resolve_basenames(&names);
+            assert_eq!(
+                ids,
+                vec![Some(bbb), None, Some(aaa), Some(bbb)],
+                "each slot must answer for its OWN name — a miss must not \
+                 shift the names after it"
+            );
+            assert_eq!(
+                epoch,
+                session.enumeration_epoch(),
+                "the epoch reported must be the one the ids belong to"
+            );
+
+            assert_eq!(
+                session.resolve_basenames::<String>(&[]).0,
+                Vec::<Option<EntryId>>::new(),
+                "no names is not an error, it is an empty answer"
+            );
+        }
+
+        /// F60 / ADR-0011, read side: [`ListingSession::rows_within_epoch`]
+        /// must refuse ids captured before a `Rescan` outright, rather than
+        /// resolving them against the rebuilt table where they alias.
+        ///
+        /// The fixture discriminates by construction — the two enumerations
+        /// share no names at all, so the id captured from `old.txt` cannot
+        /// coincidentally still name `old.txt` afterwards. The negative
+        /// control is the same call with the CURRENT epoch, which resolves
+        /// the rebuilt table's own id normally: without it, a method that
+        /// simply always returned `None` would pass.
+        #[test]
+        fn rows_within_epoch_refuses_ids_from_a_superseded_enumeration() {
+            let path = VPath::parse("/docs").expect("path");
+            let initial = FakeVfs::builder()
+                .dir("/docs")
+                .file("/docs/old.txt", 1)
+                .build();
+            let current = FakeVfs::builder()
+                .dir("/docs")
+                .file("/docs/fresh_a.txt", 1)
+                .file("/docs/fresh_b.txt", 1)
+                .build();
+            let (provider, script) = two_phase(initial, current, &path);
+            let clock = LocalTestClock::new();
+
+            let session =
+                ListingSession::open_with_watch(provider, path.clone(), Arc::new(clock.clone()))
+                    .expect("open_with_watch must succeed");
+            assert!(
+                wait_for(|| session.is_complete(), POLL_TIMEOUT),
+                "initial enumeration never completed"
+            );
+            let epoch_before = session.enumeration_epoch();
+            let id = session.id_at(0).expect("old.txt at index 0");
+            assert_eq!(
+                session
+                    .rows_within_epoch(epoch_before, &[id])
+                    .expect("the epoch is current before the rescan")
+                    .into_iter()
+                    .map(|row| row.name)
+                    .collect::<Vec<_>>(),
+                vec!["old.txt".to_owned()],
+                "fixture assumption: the id resolves to old.txt before the rescan"
+            );
+
+            script.emit(WatchEvent {
+                path: path.clone(),
+                kind: WatchEventKind::Rescan,
+            });
+            settle_then_advance_past_debounce(&clock);
+            assert!(
+                wait_for(|| session.len() == 2, POLL_TIMEOUT),
+                "rescan never landed the fresh directory contents"
+            );
+
+            // The id still resolves — that is exactly the hazard. It now
+            // names one of the fresh entries, which nobody asked for.
+            let aliased = session.entry(id).map(|row| row.name);
+            assert!(
+                matches!(aliased.as_deref(), Some(name) if name != "old.txt"),
+                "fixture must discriminate: the superseded id must now name a \
+                 DIFFERENT entry, got {aliased:?}"
+            );
+
+            assert_eq!(
+                session.rows_within_epoch(epoch_before, &[id]),
+                None,
+                "an id from the superseded enumeration must resolve to nothing \
+                 at all, not to `{aliased:?}`"
+            );
+            // Negative control: the same call under the CURRENT epoch still
+            // resolves, so the refusal is the epoch check and not a method
+            // that never answers.
+            let fresh_id = session.id_at(0).expect("an entry at index 0");
+            assert_eq!(
+                session
+                    .rows_within_epoch(session.enumeration_epoch(), &[fresh_id])
+                    .expect("the current epoch must resolve")
+                    .len(),
+                1,
+                "ids of the CURRENT enumeration must still resolve normally"
             );
         }
 

@@ -532,22 +532,33 @@ impl Workspace {
     /// command dispatched with neither is refused rather than treated as
     /// "everything", because "copy" with an empty selection meaning "copy the
     /// whole directory" is a mistake nobody recovers from.
+    ///
+    /// A tab whose ids belong to an enumeration a `Rescan` has superseded is
+    /// refused the same way, with the same error — see
+    /// [`super::Tab::rows_within_epoch`], which is where that ADR-0011 rule
+    /// lives and which resolves the whole id set under one table lock.
+    ///
+    /// The selection and the cursor are resolved by two separate calls, but
+    /// a result can only ever come from ONE of them (the cursor is consulted
+    /// only when the selection produced nothing), so the two-enumeration mix
+    /// that batching exists to prevent cannot re-enter through the fallback.
     pub(crate) fn chosen_paths(&self) -> Result<Vec<VPath>> {
         let tab = self.column(self.active_side()).active();
-        let session = tab.session();
-        let mut names: Vec<VfsName> = tab
-            .selection()
-            .iter()
-            .filter_map(|id| session.entry(*id))
+        let selection: Vec<crate::listing::EntryId> = tab.selection().iter().copied().collect();
+        let mut rows = tab
+            .rows_within_epoch(&selection)
+            .ok_or(CoreError::NothingChosen)?;
+        if rows.is_empty() {
+            if let Some(cursor) = tab.cursor() {
+                rows = tab
+                    .rows_within_epoch(&[cursor])
+                    .ok_or(CoreError::NothingChosen)?;
+            }
+        }
+        let mut names: Vec<VfsName> = rows
+            .into_iter()
             .map(|row| VfsName::from(row.name.as_str()))
             .collect();
-        if names.is_empty() {
-            names.extend(
-                tab.cursor()
-                    .and_then(|id| session.entry(id))
-                    .map(|row| VfsName::from(row.name.as_str())),
-            );
-        }
         if names.is_empty() {
             return Err(CoreError::NothingChosen);
         }
@@ -565,11 +576,17 @@ impl Workspace {
     }
 
     /// The entry under the cursor, for the operations that act on exactly one.
+    ///
+    /// Refuses a superseded enumeration the same way [`Self::chosen_paths`]
+    /// does, through the same [`super::Tab::cursor_row_within_epoch`] —
+    /// including for `Query::CursorPath`, which resolves through here
+    /// (`dispatch::cursor_path_snapshot`) and collapses the refusal to
+    /// `None`. That shared computation is the reason a read and a command
+    /// cannot disagree about which entry the cursor is on.
     pub(crate) fn cursor_path(&self) -> Result<VPath> {
         let tab = self.column(self.active_side()).active();
         let row = tab
-            .cursor()
-            .and_then(|id| tab.session().entry(id))
+            .cursor_row_within_epoch()
             .ok_or(CoreError::NothingChosen)?;
         let mut path = tab.path().clone();
         path.push(VfsName::from(row.name.as_str()));
@@ -755,7 +772,7 @@ mod tests {
     use crate::command::PaneSide;
     use crate::error::CoreError;
     use helm_testkit::FakeVfs;
-    use helm_vfs::{MountTable, VPath};
+    use helm_vfs::{MountTable, VPath, VfsProvider};
     use serde_json::json;
     use std::sync::Arc;
     use std::time::{Duration, Instant};
@@ -1542,5 +1559,334 @@ mod tests {
             None,
             "a refused file.copy_path must not leave a cursor behind"
         );
+    }
+
+    // ------------------------------- F60: superseded enumeration ids ---
+
+    /// Mount `vfs` at the root, keeping the caller's handle on the concrete
+    /// [`FakeVfs`] so a test can change the tree *behind the workspace's
+    /// back* (the whole point of a `Rescan` fixture) and drive its watch
+    /// script.
+    fn mounts_shared(vfs: &Arc<FakeVfs>) -> MountTable {
+        let mut table = MountTable::new();
+        table.mount(
+            VPath::from_segments(Vec::new()),
+            Arc::clone(vfs) as Arc<dyn helm_vfs::VfsProvider + Send + Sync>,
+        );
+        table
+    }
+
+    /// Poll `predicate` until it holds, failing (rather than hanging) at the
+    /// deadline. Waits on WORK — the epoch actually advancing — not on a
+    /// fixed sleep (`AGENTS.md`).
+    fn until(what: &str, mut predicate: impl FnMut() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !predicate() {
+            assert!(Instant::now() < deadline, "timed out waiting for {what}");
+            std::thread::yield_now();
+        }
+    }
+
+    /// F60 / ADR-0011, at the resolvers themselves: between a `Rescan`
+    /// landing and the next cursor/selection command, the tab still holds
+    /// ids from the superseded enumeration — and `EntryId` is a bare slot
+    /// index, so those ids do not fail, they ALIAS.
+    ///
+    /// The fixture is built to discriminate: `aaa` is created directly
+    /// through the provider so it sorts FIRST in enumeration order, which
+    /// shifts every subsequent id by one. The id the cursor and the
+    /// selection held (`c.txt`) therefore names `b.txt` after the rescan —
+    /// asserted below, so a future edit that makes the aliased entry
+    /// coincidentally the same file fails here instead of quietly turning
+    /// the rest of this test into a tautology.
+    #[test]
+    fn target_resolution_refuses_ids_from_a_superseded_enumeration() {
+        let vfs = Arc::new(
+            FakeVfs::builder()
+                .dir("/a")
+                .file("/a/b.txt", 1)
+                .file("/a/c.txt", 1)
+                .build(),
+        );
+        let script = vfs.watch_script(&vp("/a"));
+        let mut ws =
+            Workspace::new(mounts_shared(&vfs), vp("/a"), vp("/a")).expect("workspace must open");
+        wait_complete(ws.column(PaneSide::Left).active().session());
+        wait_complete(ws.column(PaneSide::Right).active().session());
+
+        cursor_to_name(&mut ws, "c.txt");
+        ws.toggle_selection().expect("select c.txt");
+        let stale = ws
+            .column(PaneSide::Left)
+            .active()
+            .cursor()
+            .expect("the cursor must be on c.txt");
+        assert_eq!(
+            ws.chosen_paths().expect("c.txt resolves before the rescan"),
+            vec![vp("/a/c.txt")],
+            "fixture assumption: the chosen entry is c.txt before the rescan"
+        );
+
+        // Behind the workspace's back — the entry sorts before both files,
+        // so the rebuilt table hands every later entry a lower-by-one id.
+        vfs.mkdir(&vp("/a/aaa")).expect("mkdir must succeed");
+        script.emit(helm_vfs::WatchEvent {
+            path: vp("/a"),
+            kind: helm_vfs::WatchEventKind::Rescan,
+        });
+        until("the rescan to re-enumerate the tab", || {
+            ws.column(PaneSide::Left)
+                .active()
+                .session()
+                .enumeration_epoch()
+                > 0
+        });
+
+        // The fixture discriminates: the id survives, and it now names a
+        // DIFFERENT file. A resolver that reads it gets b.txt — a file the
+        // user never chose.
+        assert_eq!(
+            ws.column(PaneSide::Left)
+                .active()
+                .session()
+                .entry(stale)
+                .map(|row| row.name),
+            Some("b.txt".to_owned()),
+            "fixture must discriminate: the id the cursor held must name a \
+             different file after the rescan, or this test would pass against \
+             the aliasing bug"
+        );
+
+        let chosen = ws.chosen_paths();
+        assert!(
+            matches!(chosen, Err(CoreError::NothingChosen)),
+            "chosen_paths must refuse ids from a superseded enumeration, got \
+             {chosen:?} — resolving them names b.txt, which nobody chose"
+        );
+        let cursor = ws.cursor_path();
+        assert!(
+            matches!(cursor, Err(CoreError::NothingChosen)),
+            "cursor_path must refuse ids from a superseded enumeration, got \
+             {cursor:?}"
+        );
+
+        // The refusal is a read-only comparison: clearing stays lazy, on the
+        // next command that takes the mutable path (`active_tab_mut`).
+        assert_eq!(
+            ws.column(PaneSide::Left).active().cursor(),
+            Some(stale),
+            "the resolvers must refuse WITHOUT mutating — the lazy clear is \
+             still what clears"
+        );
+    }
+
+    /// Review finding: `nav.enter` resolves its target through
+    /// `navigation.rs`'s `cursor_target`, which read the cursor id raw. The
+    /// same aliasing, one command over: the user presses Enter on `zzz` and
+    /// Helm walks into a directory they never picked.
+    ///
+    /// Both directories exist in both enumerations, so "it did not navigate"
+    /// cannot be an artifact of the target having vanished — the aliased
+    /// target `mmm` is right there and reachable, which is precisely why
+    /// resolving the stale id would succeed.
+    #[test]
+    fn nav_enter_refuses_a_cursor_id_from_a_superseded_enumeration() {
+        let vfs = Arc::new(
+            FakeVfs::builder()
+                .dir("/a")
+                .dir("/a/mmm")
+                .dir("/a/zzz")
+                .build(),
+        );
+        let script = vfs.watch_script(&vp("/a"));
+        let mut ws =
+            Workspace::new(mounts_shared(&vfs), vp("/a"), vp("/a")).expect("workspace must open");
+        wait_complete(ws.column(PaneSide::Left).active().session());
+        wait_complete(ws.column(PaneSide::Right).active().session());
+
+        cursor_to_name(&mut ws, "zzz");
+        let stale = ws
+            .column(PaneSide::Left)
+            .active()
+            .cursor()
+            .expect("the cursor must be on zzz");
+
+        vfs.mkdir(&vp("/a/aaa")).expect("mkdir must succeed");
+        script.emit(helm_vfs::WatchEvent {
+            path: vp("/a"),
+            kind: helm_vfs::WatchEventKind::Rescan,
+        });
+        until("the rescan to re-enumerate the tab", || {
+            ws.column(PaneSide::Left)
+                .active()
+                .session()
+                .enumeration_epoch()
+                > 0
+        });
+        let aliased = ws
+            .column(PaneSide::Left)
+            .active()
+            .session()
+            .entry(stale)
+            .map(|row| row.name);
+        assert_eq!(
+            aliased.as_deref(),
+            Some("mmm"),
+            "fixture must discriminate: the stale cursor id must name a \
+             different directory after the rescan"
+        );
+
+        ws.enter().expect("nav.enter must not error");
+
+        assert_eq!(
+            ws.column(PaneSide::Left).active().path(),
+            &vp("/a"),
+            "nav.enter must be a no-op on a superseded cursor id, not a walk \
+             into `/a/mmm` — the directory the stale id now names"
+        );
+    }
+
+    /// The shape the review flagged: `nav.open_in_other_pane` reads the
+    /// **inactive** pane's cursor, so a guard scoped to
+    /// `Workspace::active_side()` could not have covered it. This pins that
+    /// the check lives on `Tab` — pass it by making the stale tab the one
+    /// that is NOT active.
+    #[test]
+    fn nav_open_in_other_pane_refuses_a_superseded_cursor_in_the_inactive_pane() {
+        let vfs = Arc::new(
+            FakeVfs::builder()
+                .dir("/a")
+                .dir("/a/mmm")
+                .dir("/a/zzz")
+                .dir("/b")
+                .build(),
+        );
+        let script = vfs.watch_script(&vp("/a"));
+        let mut ws =
+            Workspace::new(mounts_shared(&vfs), vp("/a"), vp("/b")).expect("workspace must open");
+        wait_complete(ws.column(PaneSide::Left).active().session());
+        wait_complete(ws.column(PaneSide::Right).active().session());
+
+        // Cursor into the LEFT pane, then make RIGHT active: left is now the
+        // source `open_in_other_pane` reads, and it is not the active side.
+        cursor_to_name(&mut ws, "zzz");
+        ws.set_active_side(PaneSide::Right);
+        assert_eq!(ws.active_side(), PaneSide::Right);
+
+        vfs.mkdir(&vp("/a/aaa")).expect("mkdir must succeed");
+        script.emit(helm_vfs::WatchEvent {
+            path: vp("/a"),
+            kind: helm_vfs::WatchEventKind::Rescan,
+        });
+        until("the rescan to re-enumerate the left tab", || {
+            ws.column(PaneSide::Left)
+                .active()
+                .session()
+                .enumeration_epoch()
+                > 0
+        });
+
+        ws.open_in_other_pane(PaneSide::Right)
+            .expect("nav.open_in_other_pane must not error");
+
+        assert_eq!(
+            ws.column(PaneSide::Right).active().path(),
+            &vp("/b"),
+            "the target pane must not be walked into a directory resolved \
+             from the INACTIVE pane's superseded cursor id"
+        );
+    }
+
+    /// The other half of the same rule: once a cursor command has run, the
+    /// tab has reconciled and resolution works normally again. The refusal
+    /// must be transient — a pane that stayed dead until navigation would be
+    /// a worse bug than the one being fixed.
+    #[test]
+    fn resolution_recovers_once_a_cursor_command_reconciles_the_tab() {
+        let vfs = Arc::new(
+            FakeVfs::builder()
+                .dir("/a")
+                .file("/a/b.txt", 1)
+                .file("/a/c.txt", 1)
+                .build(),
+        );
+        let script = vfs.watch_script(&vp("/a"));
+        let mut ws =
+            Workspace::new(mounts_shared(&vfs), vp("/a"), vp("/a")).expect("workspace must open");
+        wait_complete(ws.column(PaneSide::Left).active().session());
+        wait_complete(ws.column(PaneSide::Right).active().session());
+
+        cursor_to_name(&mut ws, "c.txt");
+        vfs.mkdir(&vp("/a/aaa")).expect("mkdir must succeed");
+        script.emit(helm_vfs::WatchEvent {
+            path: vp("/a"),
+            kind: helm_vfs::WatchEventKind::Rescan,
+        });
+        until("the rescan to re-enumerate the tab", || {
+            ws.column(PaneSide::Left)
+                .active()
+                .session()
+                .enumeration_epoch()
+                > 0
+        });
+        // Not a mere precondition — half the subject. "The refusal is
+        // transient" is only a claim about anything if the refusal happened,
+        // and with the guard removed this is the line that fails: recovery
+        // itself passes trivially when nothing ever refused, so this test
+        // cannot be tightened to fail later instead.
+        assert!(
+            ws.cursor_path().is_err(),
+            "the guard must engage before recovery means anything — a passing \
+             recovery with no refusal proves nothing"
+        );
+
+        cursor_to_name_through_commands(&mut ws, "c.txt");
+
+        assert_eq!(
+            ws.cursor_path()
+                .expect("a landed cursor must resolve again"),
+            vp("/a/c.txt"),
+            "after a cursor command reconciles the tab, resolution must name \
+             the entry the cursor is actually on"
+        );
+    }
+
+    /// Put the cursor on `name` the way a keystroke does — through
+    /// `Workspace::cursor_to`, which takes the mutable path and therefore
+    /// reconciles the tab. Deliberately NOT `cursor_to_name` below, which
+    /// writes the cursor field directly and would skip reconciliation.
+    fn cursor_to_name_through_commands(ws: &mut Workspace, name: &str) {
+        let tab = ws.column(PaneSide::Left).active();
+        let total = tab.session().query_window(0, u32::MAX).total;
+        let index = (0..total)
+            .find(|i| {
+                tab.session()
+                    .id_at(*i)
+                    .and_then(|id| tab.session().entry(id))
+                    .map(|row| row.name)
+                    .as_deref()
+                    == Some(name)
+            })
+            .unwrap_or_else(|| panic!("`{name}` must be in the view"));
+        ws.cursor_to(index).expect("cursor.to must succeed");
+    }
+
+    /// Set the cursor onto the entry called `name` directly (no
+    /// reconciliation) — the fixture step, so the state under test is
+    /// "ids held across a rescan", not "ids a command just landed".
+    fn cursor_to_name(ws: &mut Workspace, name: &str) {
+        let tab = ws.column(PaneSide::Left).active();
+        let total = tab.session().query_window(0, u32::MAX).total;
+        for i in 0..total {
+            if let Some(id) = tab.session().id_at(i) {
+                if tab.session().entry(id).map(|r| r.name).as_deref() == Some(name) {
+                    ws.column_mut(PaneSide::Left)
+                        .active_mut()
+                        .set_cursor(Some(id));
+                    return;
+                }
+            }
+        }
+        panic!("`{name}` must be in the view");
     }
 }
