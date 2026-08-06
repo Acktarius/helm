@@ -175,7 +175,18 @@ impl Workspace {
             };
             sel::toggle(tab.selection_mut(), id);
 
-            let target = match tab.session().entry(id) {
+            // `cursor_row_within_epoch`, not `session().entry(id)`: this
+            // resolution becomes a `VPath` that a background thread WALKS
+            // RECURSIVELY, so a cursor id superseded between
+            // `active_tab_mut`'s reconciliation and this read would size a
+            // directory the user never pointed at — an alias, not a refusal,
+            // and the one place in this module where that direction was
+            // reachable (ADR-0011 / F60). A stale id now yields `None`, which
+            // lands on the same "cursor is not a directory" path that already
+            // starts no job. The toggle above stays: it files `id` under the
+            // tab's cached epoch, so if that epoch is stale every reader
+            // refuses it rather than resolving it.
+            let target = match tab.cursor_row_within_epoch() {
                 Some(row) if row.is_dir => {
                     let mut target = tab.path().clone();
                     target.push(VfsName::from(row.name.as_str()));

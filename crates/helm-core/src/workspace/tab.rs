@@ -5,7 +5,7 @@
 
 use std::collections::HashSet;
 
-use helm_api::WindowResult;
+use helm_api::{Row, WindowResult};
 use helm_vfs::VPath;
 
 use crate::listing::EntryId;
@@ -13,13 +13,12 @@ use crate::session::ListingSession;
 
 use super::history::{History, HistoryMode};
 
-/// Resolve the first view entry whose basename equals `name`.
-fn find_id_by_basename(session: &ListingSession, name: &str) -> Option<EntryId> {
-    session
-        .view_ids()
-        .into_iter()
-        .find(|id| session.entry(*id).is_some_and(|row| row.name == name))
-}
+// `find_id_by_basename` used to live here: a per-row locked scan that
+// resolved a basename without reporting which enumeration the id belonged
+// to. Restore-rebind and both find paths now go through
+// `ListingSession::resolve_basenames`, which returns the ids and their epoch
+// from one lock hold, so a caller can file them under the right enumeration
+// (ADR-0011).
 
 /// Stable identity for one [`Tab`] within its pane column, independent of
 /// its position in the column's tab strip.
@@ -110,18 +109,121 @@ impl Tab {
         if !self.session.is_complete() {
             return;
         }
-        if let Some(name) = self.pending_cursor_name.take() {
-            self.cursor = find_id_by_basename(&self.session, &name);
+        let cursor_name = self.pending_cursor_name.take();
+        let selected_names = self.pending_selected_names.take();
+        // One resolution for both, so cursor and selection cannot be filed
+        // under different enumerations, and so the epoch recorded is the one
+        // the ids actually came from (see [`Self::adopt_epoch_of`]). The
+        // cursor name goes first and the result is aligned with the input, so
+        // a cursor name that is missing from the view yields `None` in its
+        // own slot rather than shifting the selection.
+        let mut names: Vec<String> = Vec::new();
+        names.extend(cursor_name.clone());
+        if let Some(selected) = selected_names.clone() {
+            names.extend(selected);
         }
-        if let Some(names) = self.pending_selected_names.take() {
-            let mut selection = HashSet::new();
-            for name in names {
-                if let Some(id) = find_id_by_basename(&self.session, &name) {
-                    selection.insert(id);
-                }
+        let (ids, epoch) = self.session.resolve_basenames(&names);
+        self.adopt_epoch_of(epoch);
+
+        let mut ids = ids.into_iter();
+        if cursor_name.is_some() {
+            self.cursor = ids.next().flatten();
+        }
+        if selected_names.is_some() {
+            self.selection = ids.flatten().collect();
+        }
+    }
+
+    /// Record that this tab's ids now belong to `epoch`, clearing whatever
+    /// belonged to the previous one.
+    ///
+    /// The write-side counterpart of [`Self::rows_within_epoch`], **for the
+    /// basename write paths only**: the restored-session rebind
+    /// ([`Self::try_rebind_pending`]), `find.jump`
+    /// ([`Self::set_cursor_to_basename`]) and `find.feed_to_listbox`
+    /// ([`Self::select_basenames`]). Each resolves names to ids and the epoch
+    /// those ids belong to in one lock hold
+    /// ([`ListingSession::resolve_basenames`]) and files them together here.
+    /// Filing current ids under a stale epoch makes every epoch-checked
+    /// reader refuse a cursor or selection the user can see; filing stale ids
+    /// under a current epoch would be worse, blessing an alias.
+    ///
+    /// **This is not a crate-wide rule, and the other write sites do not
+    /// follow it.** The selection commands (`workspace::selection`:
+    /// `select.toggle`, `select.pattern`, `select.pattern_deselect`,
+    /// `select.invert`, `select.all`, `select.toggle_size`) and every cursor
+    /// movement (`workspace::cursor`'s `land_cursor_at`) still reconcile via
+    /// `Workspace::active_tab_mut` and then resolve ids under a *separate*
+    /// lock acquisition, so a `Rescan` committing in between leaves a current
+    /// id under a stale epoch there too. That is tolerated deliberately: the
+    /// result is a false refusal, never an alias — the safe direction — and
+    /// it self-heals on the next cursor or selection command. Unlike
+    /// `find.jump`, which spins on the table lock for up to five seconds and
+    /// so hits the window deterministically, those are one-shot commands
+    /// whose window is nanoseconds. Filed as its own finding rather than
+    /// widened into this change.
+    ///
+    /// Clearing on a mismatch is the same reset [`Self::sync_enumeration_epoch`]
+    /// performs, minus the `select.toggle_size` cancellation, which only
+    /// `Workspace::active_tab_mut` can reach — that cancellation is an
+    /// efficiency measure, not a correctness one (the size job's own write
+    /// site compares epochs under the table lock; see
+    /// `workspace::selection`'s module docs).
+    ///
+    /// **This clear is a backstop, not the common-path enforcement.** Both
+    /// find callers reach here through `Workspace::active_tab_mut`, whose
+    /// `sync_enumeration_epoch` has already cleared and adopted, so on the
+    /// ordinary path the epochs match and this is a no-op — mutation-testing
+    /// `self.selection.clear()` here alone leaves the suite green for that
+    /// reason, while removing it from `sync_enumeration_epoch` turns
+    /// `feed_to_listbox_after_a_rescan_…` red with the superseded entry
+    /// merged in. What this covers is the narrower window `sync` cannot: a
+    /// `Rescan` committing BETWEEN that reconciliation and
+    /// [`ListingSession::resolve_basenames`]'s lock, which is the same race
+    /// `find_jump_leaves_the_cursor_usable_when_a_rescan_lands_during_its_wait`
+    /// demonstrates for the cursor. Merging across that window would file
+    /// ids from two enumerations under one current epoch — an alias no
+    /// reader could then refuse — so the line stays despite being
+    /// unreachable by any test that does not hold the window open.
+    fn adopt_epoch_of(&mut self, epoch: u64) {
+        if epoch != self.enumeration_epoch {
+            self.cursor = None;
+            self.selection.clear();
+            self.enumeration_epoch = epoch;
+        }
+    }
+
+    /// Put the cursor on the entry named `name`, recording the enumeration
+    /// the resolved id came from. `false` when the name is not in the view.
+    ///
+    /// `find.jump`'s landing step: it resolves a name it got from a find hit
+    /// against a listing that may still be streaming, so a `Rescan` can land
+    /// between the resolution and the write unless both come from one lock
+    /// hold — see [`Self::adopt_epoch_of`].
+    pub(super) fn set_cursor_to_basename(&mut self, name: &str) -> bool {
+        let (ids, epoch) = self.session.resolve_basenames(std::slice::from_ref(&name));
+        self.adopt_epoch_of(epoch);
+        match ids.first().copied().flatten() {
+            Some(id) => {
+                self.cursor = Some(id);
+                true
             }
-            self.selection = selection;
+            None => false,
         }
+    }
+
+    /// Add the entries named `names` to the selection, recording the
+    /// enumeration the resolved ids came from — `find.feed_to_listbox`'s
+    /// write step. See [`Self::adopt_epoch_of`].
+    ///
+    /// Additive, except when the resolution's epoch differs from the one this
+    /// tab was on: then the previous selection belonged to a superseded
+    /// enumeration and is dropped rather than merged, since merging would
+    /// mix two id spaces.
+    pub(super) fn select_basenames(&mut self, names: &[String]) {
+        let (ids, epoch) = self.session.resolve_basenames(names);
+        self.adopt_epoch_of(epoch);
+        self.selection.extend(ids.into_iter().flatten());
     }
 
     /// This tab's stable identity (Task 5.8).
@@ -290,6 +392,64 @@ impl Tab {
         } else {
             false
         }
+    }
+
+    /// Resolve `ids` against this tab's session, but only while the ids
+    /// still belong to the enumeration the session is showing — `None` the
+    /// moment they do not.
+    ///
+    /// **This is the one place the ADR-0011 read-side rule lives. Every
+    /// reader that turns this tab's `cursor()` or `selection()` into a
+    /// TARGET — a path acted on, walked, or persisted — MUST come through
+    /// here** (or through [`Self::cursor_row_within_epoch`], which is this
+    /// with one id). Today that is: `Workspace::chosen_paths` and
+    /// `cursor_path` (every file command and `Query::CursorPath`),
+    /// `navigation`'s `cursor_target`/`cursor_archive_path`,
+    /// `selection`'s `toggle_selection_and_size` (whose target is walked
+    /// recursively), and `session_persist`'s `capture_tab`.
+    ///
+    /// Readers that turn an id into a *view position* or into tab
+    /// bookkeeping are deliberately NOT covered and must not be assumed to
+    /// be: `cursor`'s `view_index` (which decorates `WindowResult`) and
+    /// `navigation`'s `panel.toggle_hidden` cursor drop both read the id
+    /// without acting on a file. Those are display concerns that repaint
+    /// from the rebuilt listing — the boundary `design.md`'s risk section
+    /// draws. Stating it here because the absolute version of this sentence
+    /// was wrong three times running.
+    ///
+    /// A watch `Rescan` rebuilds the listing table from scratch and
+    /// reassigns every id, and an [`EntryId`] is a bare slot index with no
+    /// generation tag — so an id held across a rescan does NOT fail when it
+    /// is resolved, it silently names whatever entry now occupies that slot.
+    /// Resolving one hands a caller something the user never picked: a file
+    /// command targets the wrong file (`file.delete_permanent` is recursive
+    /// and unrecoverable), and `nav.enter` walks into the wrong directory.
+    /// That is finding F60.
+    ///
+    /// The comparison happens **under the table lock**, inside
+    /// [`ListingSession::rows_within_epoch`] — not here, and not around this
+    /// call. See that method for why comparing outside the lock leaves a
+    /// real window rather than a theoretical one.
+    ///
+    /// Deliberately a read, not a mutation. The clear that removes these ids
+    /// stays lazy in [`Self::sync_enumeration_epoch`], reached from
+    /// `Workspace::active_tab_mut` on the next cursor/selection/navigation
+    /// command — which is also what makes this refusal transient rather than
+    /// a pane that stays dead. Living on `Tab` rather than on a
+    /// `Workspace::active_*` helper is what lets it cover a read of the
+    /// **inactive** pane's cursor, which `nav.open_in_other_pane` performs.
+    pub(super) fn rows_within_epoch(&self, ids: &[EntryId]) -> Option<Vec<Row>> {
+        self.session.rows_within_epoch(self.enumeration_epoch, ids)
+    }
+
+    /// The row under this tab's cursor — `None` when there is no cursor,
+    /// when its entry is gone, or when the cursor id belongs to an
+    /// enumeration a `Rescan` has superseded (see
+    /// [`Self::rows_within_epoch`] for that last one, which is the whole
+    /// point).
+    pub(super) fn cursor_row_within_epoch(&self) -> Option<Row> {
+        let id = self.cursor?;
+        self.rows_within_epoch(&[id])?.into_iter().next()
     }
 }
 
