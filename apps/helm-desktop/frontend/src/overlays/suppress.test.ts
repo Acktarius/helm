@@ -11,6 +11,7 @@ function closed(): OverlayChordState {
     historyOpen: false,
     locationsOpen: false,
     settingsOpen: false,
+    confirmDeleteOpen: false,
   };
 }
 
@@ -27,6 +28,7 @@ describe("shouldSuppressChords", () => {
     ["history", { historyOpen: true }],
     ["locations", { locationsOpen: true }],
     ["settings", { settingsOpen: true }],
+    ["permanent-delete confirmation", { confirmDeleteOpen: true }],
   ] as const)("suppresses chords while the %s owns focus", (_label, patch) => {
     expect(shouldSuppressChords({ ...closed(), ...patch })).toBe(true);
   });
@@ -78,6 +80,30 @@ describe("shouldSuppressChords", () => {
         state.hotlistOpen ||
         state.historyOpen ||
         state.locationsOpen,
+    ).toBe(false);
+  });
+
+  /**
+   * The permanent-delete prompt (group 7) is the one overlay that is raised
+   * *by* a workspace chord, which makes the leak concrete rather than
+   * theoretical: a second press of the same chord while the prompt is open
+   * would queue a second refusal behind the first, and any cursor/selection
+   * chord would move what a confirmed delete then resolves to. Same
+   * discriminating shape as the settings case — this one flag alone must be
+   * enough.
+   */
+  it("suppresses when only the permanent-delete confirmation is open", () => {
+    const state = closed();
+    state.confirmDeleteOpen = true;
+    expect(shouldSuppressChords(state)).toBe(true);
+    expect(
+      state.introOpen ||
+        state.namePromptOpen ||
+        state.paletteOpen ||
+        state.hotlistOpen ||
+        state.historyOpen ||
+        state.locationsOpen ||
+        state.settingsOpen,
     ).toBe(false);
   });
 });

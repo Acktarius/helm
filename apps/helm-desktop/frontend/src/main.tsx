@@ -27,6 +27,9 @@ import {
   introAutorunSucceeded,
   shouldShowIntro,
 } from "./intro/registry";
+import { ConfirmDeletePrompt } from "./keys/ConfirmDeletePrompt";
+import { ConfirmDeleteGate, type ConfirmDeleteRequest } from "./keys/confirmDelete";
+import { routeKeyDown } from "./keys/keyboardRoute";
 import { NamePrompt } from "./keys/NamePrompt";
 import { confirmedNameArgs } from "./keys/namePrompt";
 import { isCursorOrSelectionOnly } from "./refreshClass";
@@ -44,7 +47,6 @@ import {
 } from "./overlays/diagnostics";
 import { shellOverlayForCommand } from "./overlays/routing";
 import { SettingsOverlay } from "./overlays/SettingsOverlay";
-import { shouldSuppressChords } from "./overlays/suppress";
 import { FilePanel } from "./panel/FilePanel";
 import { paneTestId } from "./panel/paneTestIds";
 import { ConflictCard } from "./queue/ConflictCard";
@@ -268,6 +270,10 @@ function App(props: AppProps) {
   // groups 4-7's own tasks). Same mutual-exclusion / chord-suppression
   // membership as the other discoverability overlays.
   const [settingsOpen, setSettingsOpen] = createSignal(false);
+  // The permanent-delete confirmation core asked for (group 7); null = no
+  // prompt. Written only by `confirmDeleteGate` below, never directly — the
+  // gate is what keeps "one prompt, one answer" true.
+  const [confirmDelete, setConfirmDelete] = createSignal<ConfirmDeleteRequest | null>(null);
   /** Target pane for the open locations overlay (Alt+F1 left / Alt+F2 right). */
   const [locationsPane, setLocationsPane] = createSignal<ExecutedPane>("left");
   // The dialog's own `close()`, handed up by `IntroOverlay.exposeClose` once
@@ -280,6 +286,15 @@ function App(props: AppProps) {
   // slow network share would be a real cost, not a theoretical one.
   const [revisions, setRevisions] = createStore<Record<number, number>>({});
   const resolver = new ChordResolver();
+  // Raised by core's typed `ConfirmationRequired` refusal of a permanent
+  // delete, and the only thing that re-issues one confirmed. `onDeleted`
+  // runs the same post-execute routing every other command gets, so a
+  // confirmed delete refreshes the panes by the ordinary path.
+  const confirmDeleteGate = new ConfirmDeleteGate(execute, {
+    onPromptChange: setConfirmDelete,
+    onError: (text) => setMessage(text),
+    onDeleted: (id) => handleExecutedCommand(id),
+  });
   const queue = createQueueStore({ query, dispatch });
 
   const focusedConflictJob = () => {
@@ -593,6 +608,13 @@ function App(props: AppProps) {
    */
   function handleExecutedCommand(id: string, pane?: ExecutedPane) {
     setMessage(null);
+    // Any executed command may have moved the cursor or the selection, and so
+    // what a permanent delete would resolve to. The chord path witnesses this
+    // in `keyboardRoute.ts` (where it is under test); this call covers the
+    // callers that do not go through a chord — palette confirm, the overlay
+    // pickers, the autoruns. Counting a chord execution on both paths is
+    // harmless: the gate compares marks for *change*, never for magnitude.
+    confirmDeleteGate.noteExecution();
     // Cursor / selection only change marks inside an unchanged directory —
     // re-query the active tab window instead of remounting both panes via
     // a full Workspace reload (that was the Up/Down flicker).
@@ -620,15 +642,28 @@ function App(props: AppProps) {
     openShellOverlayFor(id, pane);
   }
 
+  /**
+   * The tab a file command would resolve in — core's active tab as the shell
+   * last saw it, or `null` when the snapshot cannot say (still loading, or in
+   * a terminal error state). Only ever a *refinement* of the delete prompt's
+   * staleness guard: `null` makes it count every listing invalidation instead
+   * of just this tab's, which fails safe.
+   */
+  function activeTabId(): number | null {
+    if (workspace.error != null) return null;
+    const ws = workspace();
+    if (!ws) return null;
+    return ws.active_side === "left" ? ws.left.active_tab : ws.right.active_tab;
+  }
+
+  /**
+   * Sequencing lives in `keys/keyboardRoute.ts` — the mark placement and the
+   * confirm-prompt's chord suppression are decisions a `.tsx` cannot have
+   * tests for. What stays here is only the shell's own effects.
+   */
   async function onKeyDown(event: KeyboardEvent) {
-    // While any modal chrome owns focus, do not feed chords (Esc/Enter belong
-    // to the dialog — cancel must never dispatch a workspace command). This
-    // has to come before `resolver.feed` below — feeding the resolver mutates
-    // its pending-chord state even when the outcome is then discarded, and a
-    // half-consumed prefix chord would survive the dialog and change what the
-    // user's next keypress does.
-    if (
-      shouldSuppressChords({
+    await routeKeyDown(event, {
+      overlays: () => ({
         introOpen: introOpen(),
         namePromptOpen: namePromptId() != null,
         paletteOpen: paletteOpen(),
@@ -636,44 +671,23 @@ function App(props: AppProps) {
         historyOpen: historyOpen(),
         locationsOpen: locationsOpen(),
         settingsOpen: settingsOpen(),
-      })
-    ) {
-      return;
-    }
-
-    const outcome = await resolver.feed(event);
-    if (outcome.kind === "ignored") {
-      return;
-    }
-    // Only once core has claimed the key: a chord that resolved to nothing
-    // must still reach the browser, or a user loses Ctrl+C and every
-    // accessibility shortcut to a window that swallows everything.
-    if (outcome.kind !== "unbound") {
-      event.preventDefault();
-    }
-
-    setPending(outcome.kind === "pending" ? outcome.sequence : []);
-    switch (outcome.kind) {
-      case "executed":
-        handleExecutedCommand(outcome.id, outcome.pane);
-        break;
-      case "needsName":
+      }),
+      activeTab: activeTabId,
+      gate: confirmDeleteGate,
+      feed: (keyEvent) => resolver.feed(keyEvent),
+      setPending,
+      onExecuted: handleExecutedCommand,
+      onNeedsName: (id) => {
         setMessage(null);
-        setNamePromptId(outcome.id);
-        break;
-      case "needsHotlist":
+        setNamePromptId(id);
+      },
+      onNeedsHotlist: () => {
         setMessage(null);
         openShellOverlayFor("hotlist.go");
-        break;
-      case "failed":
-        setMessage(outcome.message);
-        break;
-      case "unbound":
-        setMessage(null);
-        break;
-      default:
-        break;
-    }
+      },
+      onFailed: setMessage,
+      onUnbound: () => setMessage(null),
+    });
   }
 
   onMount(() => {
@@ -781,6 +795,12 @@ function App(props: AppProps) {
     void onListingInvalidated((tab) => {
       recordEvent();
       setStale(tab, (n) => n + 1);
+      // The only witness the shell has of a rescan, which can re-point a
+      // tab's chosen set with no command executing at all — so an open
+      // permanent-delete confirmation for this tab must stop being
+      // confirmable (`keys/confirmDelete.ts`, "the hazard these witnesses
+      // only narrow").
+      confirmDeleteGate.noteListingInvalidated(tab);
       // The pane/tab structure can change too (a tab's `total` moves as a
       // directory grows), so the snapshot is re-read alongside.
       void refetch();
@@ -870,6 +890,15 @@ function App(props: AppProps) {
               void submitNamedCommand(id(), name);
             }}
             onCancel={() => setNamePromptId(null)}
+          />
+        )}
+      </Show>
+      <Show when={confirmDelete()}>
+        {(request) => (
+          <ConfirmDeletePrompt
+            request={request()}
+            onAccept={() => void confirmDeleteGate.accept()}
+            onDismiss={() => confirmDeleteGate.dismiss()}
           />
         )}
       </Show>

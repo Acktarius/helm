@@ -38,9 +38,9 @@
 
 ## 7. Permanent-delete confirmation
 
-- [ ] 7.1 Render core's typed `ConfirmationRequired` as a prompt naming the target, following the `ConflictCard`/`NamePrompt` precedent; the shell renders, core keeps the policy
-- [ ] 7.2 Re-issue the same delete with `confirmed: true` on acceptance; test that dismissing leaves the target on disk and that accepting deletes through the ordinary queued path
-- [ ] 7.3 Test that with the confirmation setting off the chord deletes directly, with no prompt
+- [x] 7.1 Render core's typed `ConfirmationRequired` as a prompt naming the target, following the `ConflictCard`/`NamePrompt` precedent; the shell renders, core keeps the policy
+- [x] 7.2 Re-issue the same delete with `confirmed: true` on acceptance; test that dismissing leaves the target on disk and that accepting deletes through the ordinary queued path
+- [x] 7.3 Test that with the confirmation setting off the chord deletes directly, with no prompt
 
 ## 8. Window-driven acceptance
 

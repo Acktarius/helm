@@ -1,0 +1,141 @@
+/**
+ * The permanent-delete confirmation prompt — DOM glue only.
+ *
+ * Every decision this prompt makes lives in `keys/confirmDelete.ts` (which
+ * `vitest` can test — this file it cannot: the suite is `environment: "node"`).
+ * What is here is the dialog itself and its keyboard wiring.
+ *
+ * # Keyboard-first, because that is how the user got here
+ *
+ * The chord that raises this prompt is a keyboard chord, so a prompt that
+ * could only be clicked would be worse than the dead chord it replaces. A
+ * native `<dialog>` opened with `showModal()` gives Esc, a focus trap and
+ * top-layer stacking without hand-rolling any of them (same D8 reasoning as
+ * `IntroOverlay` / the other shell overlays), and:
+ *
+ * - **Enter** confirms, **Esc** (native `cancel` → `close`) dismisses, and the
+ *   dialog takes focus on mount so both work with no pointer and no Tab.
+ * - Focus lands on the dialog element itself, not on a button: a focused
+ *   button would make Enter *also* fire that button's native activation, so
+ *   "Enter" would mean two different things depending on where focus had got
+ *   to. For the same reason the Enter handler steps aside when a button really
+ *   is focused (a Tab-and-Enter user), leaving the native activation to speak.
+ * - The scrolling target region is a Tab stop, so the arrow keys can reach the
+ *   rest of a long list. Chords are suppressed while this is open
+ *   (`overlays/suppress.ts`), so those arrows cannot also drive the panes.
+ *
+ * # What it shows
+ *
+ * `target` is core's own display form — one or more paths, comma-joined — and
+ * it is rendered **whole**, never abridged. A destructive prompt that elides
+ * part of what it is about to delete is showing the user something that is not
+ * true, and a count derived by splitting the joined string would be a second
+ * such claim: a file name may itself contain ", ", so the wire form cannot be
+ * counted reliably. Long lists scroll instead.
+ */
+import { onMount } from "solid-js";
+
+import { closeShellDialog } from "../overlays/dialog";
+import {
+  confirmDeleteTargetText,
+  openConfirmDeletePrompt,
+  type ConfirmDeleteRequest,
+} from "./confirmDelete";
+
+export interface ConfirmDeletePromptProps {
+  request: ConfirmDeleteRequest;
+  /** Confirmed — the shell re-issues the same delete (`ConfirmDeleteGate`). */
+  onAccept: () => void;
+  /** Dismissed — nothing is dispatched at all. */
+  onDismiss: () => void;
+}
+
+export function ConfirmDeletePrompt(props: ConfirmDeletePromptProps) {
+  let dialogRef: HTMLDialogElement | undefined;
+  /** Set before `.close()` so the single `onClose` path can tell an
+   *  acceptance from a dismissal — same idiom as `LocationsOverlay`. */
+  let accepted = false;
+  /** True from the first Enter/click onward: `close()` fires its `close`
+   *  event asynchronously, so a second Enter can still reach this handler
+   *  after the first has decided. One prompt, one answer. */
+  let answered = false;
+
+  onMount(() => {
+    // Modal *and* focused, as one tested decision (`confirmDelete.ts`) rather
+    // than two lines here that `environment: "node"` cannot see. Focus is
+    // explicit, not left to the UA's "first focusable descendant" rule — that
+    // would put it on a button and give Enter two meanings.
+    openConfirmDeletePrompt(dialogRef);
+  });
+
+  function answer(accept: boolean) {
+    if (answered) return;
+    answered = true;
+    accepted = accept;
+    closeShellDialog(dialogRef);
+  }
+
+  function onDialogClose() {
+    // Esc closes the dialog without going through `answer` — the native
+    // cancel path is a dismissal, and must dispatch nothing.
+    if (accepted) {
+      props.onAccept();
+    } else {
+      props.onDismiss();
+    }
+  }
+
+  function onKeyDown(event: KeyboardEvent) {
+    if (event.key !== "Enter") {
+      return;
+    }
+    // A focused button owns its own Enter (native activation) — see header.
+    if (event.target instanceof HTMLButtonElement) {
+      return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    answer(true);
+  }
+
+  return (
+    <dialog
+      ref={dialogRef}
+      class="shell-overlay"
+      data-testid="confirm-delete-prompt"
+      tabIndex={-1}
+      aria-label="Confirm permanent delete"
+      onClose={onDialogClose}
+      onKeyDown={onKeyDown}
+    >
+      <header class="shell-overlay__header">
+        <h2 class="shell-overlay__title">Delete permanently?</h2>
+        <p class="confirm-delete__warning">
+          This does not go to the trash and cannot be undone.
+        </p>
+        <p class="shell-overlay__hint">Enter to delete, Esc to cancel.</p>
+      </header>
+      <div
+        class="shell-overlay__body"
+        tabIndex={0}
+        aria-label="What would be deleted"
+      >
+        <p class="confirm-delete__targets" data-testid="confirm-delete-target">
+          {confirmDeleteTargetText(props.request.target)}
+        </p>
+      </div>
+      <div class="shell-overlay__actions">
+        <button type="button" class="shell-overlay__btn" onClick={() => answer(false)}>
+          Cancel
+        </button>
+        <button
+          type="button"
+          class="shell-overlay__btn shell-overlay__btn--primary"
+          onClick={() => answer(true)}
+        >
+          Delete
+        </button>
+      </div>
+    </dialog>
+  );
+}

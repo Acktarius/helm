@@ -1186,6 +1186,41 @@ body {
   cursor: not-allowed;
 }
 
+/* ---- permanent-delete confirmation (tasks 7.1-7.3) ----
+   Reuses `.shell-overlay`'s dialog chrome wholesale; only the two things
+   this prompt has that no other overlay does get rules of their own — the
+   irreversibility warning and the target list, which is rendered whole and
+   scrolls (inside `.shell-overlay__body`) rather than being truncated. */
+
+.confirm-delete__warning {
+  margin: 0;
+  color: var(--danger);
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+
+.confirm-delete__targets {
+  margin: 0;
+  padding: var(--space-2);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--surface-base);
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  /* Every named path stays legible and none is elided: long ones wrap
+     mid-path rather than overflowing the dialog. */
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* The target region is a Tab stop so its scroll can be driven from the
+   keyboard; it needs the same focus ring every other focusable does. */
+.shell-overlay__body:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 3px var(--focus-ring);
+}
+
 /* ---- reduced motion ----
    State motion degrades to instant; the pulsing streaming dot and the
    indeterminate bar freeze into static indicators that still say "busy". */

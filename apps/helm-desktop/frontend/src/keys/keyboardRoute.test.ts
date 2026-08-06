@@ -1,0 +1,282 @@
+import { describe, expect, it } from "vitest";
+
+import type { OverlayChordState } from "../overlays/suppress";
+import type { ChosenSetMark, ConfirmDeleteRequest } from "./confirmDelete";
+import { routeKeyDown, type KeyboardRouteDeps } from "./keyboardRoute";
+import type { FeedOutcome } from "./resolver";
+
+/**
+ * A stand-in for `ConfirmDeleteGate` that records what the route asked it,
+ * and counts the same way the real gate does — so "which mark was taken" is
+ * observable as a number rather than as a call order.
+ */
+class FakeGate {
+  executions = 0;
+  invalidations = 0;
+  pendingRequest: ConfirmDeleteRequest | null = null;
+  readonly requested: { request: ConfirmDeleteRequest; mark: ChosenSetMark }[] = [];
+
+  mark(tab: number | null): ChosenSetMark {
+    return { tab, executions: this.executions, invalidations: this.invalidations };
+  }
+
+  noteExecution(): void {
+    this.executions += 1;
+  }
+
+  pending(): ConfirmDeleteRequest | null {
+    return this.pendingRequest;
+  }
+
+  request(request: ConfirmDeleteRequest, mark: ChosenSetMark): boolean {
+    this.requested.push({ request, mark });
+    return true;
+  }
+}
+
+interface Harness {
+  deps: KeyboardRouteDeps;
+  gate: FakeGate;
+  fed: unknown[];
+  prevented: number;
+  pending: (readonly string[])[];
+  executed: { id: string; pane?: "left" | "right" }[];
+  named: string[];
+  hotlists: number;
+  failures: string[];
+  unbounds: number;
+  overlays: Omit<OverlayChordState, "confirmDeleteOpen">;
+}
+
+function closedOverlays(): Omit<OverlayChordState, "confirmDeleteOpen"> {
+  return {
+    introOpen: false,
+    namePromptOpen: false,
+    paletteOpen: false,
+    hotlistOpen: false,
+    historyOpen: false,
+    locationsOpen: false,
+    settingsOpen: false,
+  };
+}
+
+function harness(
+  feed: (event: unknown, gate: FakeGate) => Promise<FeedOutcome>,
+  activeTab: number | null = 7,
+): Harness {
+  const gate = new FakeGate();
+  const h: Harness = {
+    gate,
+    fed: [],
+    prevented: 0,
+    pending: [],
+    executed: [],
+    named: [],
+    hotlists: 0,
+    failures: [],
+    unbounds: 0,
+    overlays: closedOverlays(),
+    deps: undefined as unknown as KeyboardRouteDeps,
+  };
+  h.deps = {
+    overlays: () => h.overlays,
+    activeTab: () => activeTab,
+    gate,
+    feed: (event) => {
+      h.fed.push(event);
+      return feed(event, gate);
+    },
+    setPending: (sequence) => h.pending.push(sequence),
+    onExecuted: (id, pane) => h.executed.push(pane === undefined ? { id } : { id, pane }),
+    onNeedsName: (id) => h.named.push(id),
+    onNeedsHotlist: () => {
+      h.hotlists += 1;
+    },
+    onFailed: (message) => h.failures.push(message),
+    onUnbound: () => {
+      h.unbounds += 1;
+    },
+  };
+  return h;
+}
+
+function press(key = "Delete", mods: Record<string, boolean> = { shiftKey: true }) {
+  return { key, ctrlKey: false, altKey: false, shiftKey: false, ...mods };
+}
+
+function event(h: Harness, key = "Delete") {
+  return { ...press(key), preventDefault: () => (h.prevented += 1) };
+}
+
+const CONFIRMATION: FeedOutcome = {
+  kind: "needsConfirmation",
+  id: "file.delete_permanent",
+  target: "/w/left/beta.txt",
+};
+
+describe("chord suppression while modal chrome owns focus", () => {
+  it("does not feed the resolver while an overlay is open", async () => {
+    const h = harness(() => Promise.resolve({ kind: "executed", id: "nav.parent" }));
+    h.overlays.settingsOpen = true;
+
+    await routeKeyDown(event(h), h.deps);
+
+    expect(h.fed).toEqual([]);
+    expect(h.prevented).toBe(0);
+  });
+
+  /**
+   * The permanent-delete prompt's own membership, and the reason it is
+   * derived here rather than passed in: the gate is the single source of
+   * truth for "is that prompt open", so the caller has no separate flag it
+   * could wire up wrong (or hard-wire to `false`).
+   */
+  it("does not feed the resolver while the delete confirmation is open", async () => {
+    const h = harness(() => Promise.resolve({ kind: "executed", id: "nav.parent" }));
+    h.gate.pendingRequest = { commandId: "file.delete_permanent", target: "/w/left/beta.txt" };
+
+    await routeKeyDown(event(h), h.deps);
+
+    expect(h.fed).toEqual([]);
+    // Discriminating: every other overlay is closed, so this one flag is
+    // what suppressed the chord.
+    expect(Object.values(h.overlays).some(Boolean)).toBe(false);
+  });
+
+  it("feeds the resolver when nothing owns focus", async () => {
+    const h = harness(() => Promise.resolve({ kind: "executed", id: "nav.parent" }));
+
+    await routeKeyDown(event(h), h.deps);
+
+    expect(h.fed).toHaveLength(1);
+    expect(h.executed).toEqual([{ id: "nav.parent" }]);
+  });
+});
+
+describe("witnessing what may move the chosen set", () => {
+  /** Every executed chord may have moved the cursor or the selection. */
+  it("notes an executed command against the gate", async () => {
+    const h = harness(() => Promise.resolve({ kind: "executed", id: "nav.down" }));
+
+    await routeKeyDown(event(h), h.deps);
+
+    expect(h.gate.executions).toBe(1);
+    expect(h.executed).toEqual([{ id: "nav.down" }]);
+  });
+
+  it("does not note anything for a chord that resolved to nothing", async () => {
+    const h = harness(() => Promise.resolve({ kind: "unbound", sequence: ["Q"] }));
+
+    await routeKeyDown(event(h), h.deps);
+
+    expect(h.gate.executions).toBe(0);
+    expect(h.unbounds).toBe(1);
+  });
+});
+
+describe("the mark a confirmation is judged against", () => {
+  /**
+   * The whole soundness argument for re-issuing a confirmed delete against
+   * whatever core resolves *then* rests on this one placement: the mark must
+   * be taken **before** the delete is dispatched, not when the refusal comes
+   * back. A command dispatched earlier can land while core is answering
+   * this one — this fixture makes it do exactly that — and a mark taken
+   * afterwards would record the moved state as if it were the named one, so
+   * the gate would confirm a delete of something the prompt never showed.
+   */
+  it("takes the mark before dispatching, so a command landing mid-flight is caught", async () => {
+    const h = harness((_event, gate) => {
+      // An ArrowDown issued a moment earlier completes while core is
+      // resolving this delete.
+      gate.noteExecution();
+      return Promise.resolve(CONFIRMATION);
+    });
+
+    await routeKeyDown(event(h), h.deps);
+
+    expect(h.gate.requested).toHaveLength(1);
+    expect(h.gate.requested[0]?.mark.executions).toBe(0);
+    // …which is not what the gate would see now: the request is therefore
+    // judged stale by the real gate.
+    expect(h.gate.mark(7).executions).toBe(1);
+  });
+
+  it("marks against the tab the delete would resolve in", async () => {
+    const h = harness(() => Promise.resolve(CONFIRMATION), 42);
+
+    await routeKeyDown(event(h), h.deps);
+
+    expect(h.gate.requested[0]?.mark.tab).toBe(42);
+  });
+
+  it("marks with an unknown tab when the shell cannot say which is active", async () => {
+    const h = harness(() => Promise.resolve(CONFIRMATION), null);
+
+    await routeKeyDown(event(h), h.deps);
+
+    expect(h.gate.requested[0]?.mark.tab).toBeNull();
+  });
+
+  it("asks the gate for exactly what core named", async () => {
+    const h = harness(() => Promise.resolve(CONFIRMATION));
+
+    await routeKeyDown(event(h), h.deps);
+
+    expect(h.gate.requested[0]?.request).toEqual({
+      commandId: "file.delete_permanent",
+      target: "/w/left/beta.txt",
+    });
+    // The prompt is the whole response — nothing was reported as a failure.
+    expect(h.failures).toEqual([]);
+  });
+});
+
+describe("the remaining outcomes", () => {
+  it("claims the key for every outcome but an unbound one", async () => {
+    const executed = harness(() => Promise.resolve({ kind: "executed", id: "nav.down" }));
+    await routeKeyDown(event(executed), executed.deps);
+    expect(executed.prevented).toBe(1);
+
+    const unbound = harness(() => Promise.resolve({ kind: "unbound", sequence: ["Q"] }));
+    await routeKeyDown(event(unbound), unbound.deps);
+    expect(unbound.prevented).toBe(0);
+
+    const ignored = harness(() => Promise.resolve({ kind: "ignored" }));
+    await routeKeyDown(event(ignored), ignored.deps);
+    expect(ignored.prevented).toBe(0);
+  });
+
+  it("shows a pending prefix and clears it on the next outcome", async () => {
+    const pending = harness(() => Promise.resolve({ kind: "pending", sequence: ["Ctrl+K"] }));
+    await routeKeyDown(event(pending), pending.deps);
+    expect(pending.pending).toEqual([["Ctrl+K"]]);
+
+    const done = harness(() => Promise.resolve({ kind: "executed", id: "some.command" }));
+    await routeKeyDown(event(done), done.deps);
+    expect(done.pending).toEqual([[]]);
+  });
+
+  it("routes needsName, needsHotlist and failures to their handlers", async () => {
+    const named = harness(() => Promise.resolve({ kind: "needsName", id: "file.mkdir" }));
+    await routeKeyDown(event(named), named.deps);
+    expect(named.named).toEqual(["file.mkdir"]);
+
+    const hotlist = harness(() => Promise.resolve({ kind: "needsHotlist" }));
+    await routeKeyDown(event(hotlist), hotlist.deps);
+    expect(hotlist.hotlists).toBe(1);
+
+    const failed = harness(() => Promise.resolve({ kind: "failed", message: "no such tab" }));
+    await routeKeyDown(event(failed), failed.deps);
+    expect(failed.failures).toEqual(["no such tab"]);
+  });
+
+  it("carries the executed pane through", async () => {
+    const h = harness(() =>
+      Promise.resolve({ kind: "executed", id: "panel.drive_menu", pane: "right" }),
+    );
+
+    await routeKeyDown(event(h), h.deps);
+
+    expect(h.executed).toEqual([{ id: "panel.drive_menu", pane: "right" }]);
+  });
+});

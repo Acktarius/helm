@@ -17,6 +17,12 @@ export interface OverlayChordState {
   /** The Config UI overlay (group 3) — a keystroke aimed at its section
    *  list or a placeholder section must never also drive the panes. */
   settingsOpen: boolean;
+  /** The permanent-delete confirmation (group 7). The only overlay raised
+   *  *by* a workspace chord, which makes the leak concrete: a second press
+   *  of that chord would queue a second refusal behind the open prompt, and
+   *  a cursor/selection chord would move what the confirmed delete then
+   *  resolves to — see `keys/confirmDelete.ts`. */
+  confirmDeleteOpen: boolean;
 }
 
 /** True when workspace chords must not reach the resolver. */
@@ -28,6 +34,7 @@ export function shouldSuppressChords(state: OverlayChordState): boolean {
     state.hotlistOpen ||
     state.historyOpen ||
     state.locationsOpen ||
-    state.settingsOpen
+    state.settingsOpen ||
+    state.confirmDeleteOpen
   );
 }
