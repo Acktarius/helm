@@ -58,3 +58,8 @@ apps/helm-desktop/frontend/src/generated/
 # accidental forge session copies at repo root
 /[0-9]*T*-*/
 openspec/target/
+
+# Agent worktrees — a concurrent session may create one here; it is a git
+# worktree, not part of the tree, and staging it records a meaningless
+# submodule pointer (this happened once and reached master).
+.claude/worktrees/
