@@ -1,0 +1,33 @@
+{
+  "change": "single-lock-view-id-resolution",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "selection-model: a selection built from the active view is filed against the enumeration its ids came from, so no reader can mistake it for stale",
+      "library": "crates/helm-core/src/session.rs (ListingSession::resolve_view_ids, resolve_matching_view_ids — lock once, load the epoch inside the hold, resolve, release), crates/helm-core/src/workspace/tab.rs (Tab::adopt_epoch_of, now pub(super))",
+      "runtimeOwner": "workspace/selection.rs — select.all (Ctrl+A), select.invert (Num *), select.pattern (Num +), select.pattern_deselect (Num -)",
+      "writes": "the active tab's selection, together with the epoch those ids belong to",
+      "reads": "the active view under the table lock. rescan installs the fresh table and bumps the epoch under the same guard, so a reader holding the lock sees (old table, old epoch) or (new table, new epoch) and never a mix",
+      "uiConsumer": "every shell, unchanged: the selection these commands build is what chosen_paths resolves for file.copy/move/trash/delete_permanent/pack and multi-rename. Before this change a Rescan committing inside the command's own window filed current ids under a stale epoch, and those readers refused a selection the user could see",
+      "evidence": ".forge/sessions/20260806T193049Z-single-lock-view-id-resolution-640c9e/verify-evidence.md — select_all_survives_a_rescan_committing_inside_its_resolution and select_by_pattern_survives_…, both RED with CoreError::NothingChosen when adopt_epoch_of is dropped, both asserting on an entry that exists only in the post-rescan enumeration so a run that missed the window fails loudly"
+    },
+    {
+      "capability": "selection-model: a cursor landed from a view position is filed the same way",
+      "library": "crates/helm-core/src/session.rs (ListingSession::resolve_id_at)",
+      "runtimeOwner": "workspace/cursor.rs land_cursor_at — the choke point every relative move, absolute jump and select.toggle advance already shares, so one conversion covers all of them",
+      "writes": "the active tab's cursor, with the epoch its id came from. Adopts the epoch even when the index no longer resolves: adopt_epoch_of clears on a moved epoch, so adopting can only ever discard ids from the superseded enumeration",
+      "reads": "the view position under the table lock",
+      "uiConsumer": "cursor_path and chosen_paths' cursor fallback — i.e. file.rename, file.copy_path, view.open, file.edit, quick view, Query::CursorPath, and any file command dispatched with nothing selected",
+      "evidence": "same file — a_landed_cursor_survives_a_rescan_committing_inside_its_resolution, RED with NothingChosen via cursor_path when adopt_epoch_of is dropped. The reviewer attempted and failed to construct a sequence where adopt-always blesses a stale id"
+    },
+    {
+      "capability": "selection-model: the write-side rule is now uniform, and says so",
+      "library": "crates/helm-core/src/workspace/tab.rs (adopt_epoch_of's doc), workspace/selection.rs and selection/mod.rs and workspace/cursor.rs module docs",
+      "runtimeOwner": "documentation — the carve-out naming these sites as deliberately uncovered is removed from the code docs and from the selection-model spec together with the exemption itself",
+      "writes": "nothing",
+      "reads": "nothing",
+      "uiConsumer": "the next contributor. This area has needed four separate corrections for docs that outran the code, so the replacement ENUMERATES what is covered (basename paths, view paths, view-position path) and names what is deliberately outside it (select.toggle resolves nothing; select.toggle_size routes its walk target through the read side) rather than asserting an absolute",
+      "evidence": "the final review checked every clause of the rewritten doc against reality and found one claim the change itself had falsified — that adopt_epoch_of's selection.clear() is untestable — which is now corrected with the mutation that reaches it"
+    }
+  ]
+}
