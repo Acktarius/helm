@@ -1,0 +1,33 @@
+{
+  "change": "fix-stale-entry-id-targets",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "selection-model / command-registry: a file command never resolves its targets from an enumeration a Rescan has superseded — it refuses instead",
+      "library": "crates/helm-core/src/session.rs (ListingSession::rows_within_epoch — lock, compare epoch, resolve the whole id set, release), crates/helm-core/src/workspace/tab.rs (Tab::rows_within_epoch / cursor_row_within_epoch)",
+      "runtimeOwner": "Workspace::chosen_paths and Workspace::cursor_path (workspace/commands.rs), which every file command's registry handler resolves through before submit_job",
+      "writes": "nothing — the point of the change is that a superseded id produces NO job. The refusal reuses the existing CoreError::NothingChosen, so no wire shape moved and the helm-api snapshot is untouched",
+      "reads": "the tab's cached enumeration epoch against ListingSession::enumeration_epoch, compared under the same table-lock acquisition that resolves the ids — ADR-0011's 'the write or read that uses it', and the read-side twin of DirectorySizeHandle::apply",
+      "uiConsumer": "every shell, unchanged: file.copy / move / trash / delete_permanent / pack / rename / copy_path, multi-rename preview and apply, view.open, file.edit, quick view, and Query::CursorPath (which collapses the refusal to None, since 'no entry' is a legitimate answer for a read). nav.enter and nav.open_in_other_pane reach the same guard — the check lives on Tab rather than Workspace::active_* precisely because open_in_other_pane reads the INACTIVE pane",
+      "evidence": ".forge/sessions/20260806T161858Z-fix-stale-entry-id-targets-b555a6/tasks/01-refuse-superseded-ids/test-evidence.md. Proven by reversion, not argued: before the fix, with the cursor on gamma.log and a Rescan landed, file.delete_permanent DELETED beta.txt off disk. Fixture discrimination is asserted in-test against the provider's own enumeration order, so an edit that made the aliased entry coincidentally the same file would fail loudly rather than become a tautology"
+    },
+    {
+      "capability": "selection-model: an id resolved by basename is recorded against the enumeration it was resolved from, so it can be neither falsely refused nor blessed as an alias",
+      "library": "crates/helm-core/src/session.rs (ListingSession::resolve_basenames — returns the ids AND their epoch from one lock hold), crates/helm-core/src/workspace/tab.rs (adopt_epoch_of, set_cursor_to_basename, select_basenames)",
+      "runtimeOwner": "Tab::try_rebind_pending on session restore (workspace/tab.rs), and both find paths — jump_find and feed_find_to_listbox (workspace/find.rs)",
+      "writes": "the tab's cursor and selection, filed together with the epoch those ids came from",
+      "reads": "the listing's view under the table lock; entry_id_named and find_id_by_basename are DELETED, so no basename→id resolution outside the single-lock path remains",
+      "uiConsumer": "session restore on every launch, and the find commands in all three shells. The two failure directions are asymmetric and both are closed: a current id under a superseded epoch is a false refusal (the user is told nothing is chosen for a selection they can see), while a superseded id under a current epoch leaves nothing for any reader to refuse — the alias is blessed and acted on",
+      "evidence": "same evidence file. The gated-provider test (a VfsProvider wrapper parking exactly one list call while an emitter thread lands the rescan) fails 15/15 against the reconcile-then-resolve shape, deterministically, by mutex handoff. A reviewer stress-drove restore against continuous rescans with a shifting id→name mapping: 771,189 rebinds across 43 landed rescans, 0 aliases, 30 transient refusals"
+    },
+    {
+      "capability": "session-store: a captured session never persists the basenames of entries the user did not choose",
+      "library": "crates/helm-core/src/workspace/session_persist.rs (capture_tab)",
+      "runtimeOwner": "Workspace::capture_session / flush_session / session_snapshot — reached by mark_session_dirty (which navigate_tab fires), by the shutdown flush, and by the wire Query::Session",
+      "writes": "session.toml — and specifically writes NO cursor name and NO selected names when the tab's epoch is stale, which restores as an ordinary cursor-less tab",
+      "reads": "the tab's cursor and selection through the same epoch-checked accessors as every other reader",
+      "uiConsumer": "the desktop and TUI on the next launch. This row is the one that made the change more than a transient fix: a capture during the window persisted ALIASED basenames, and try_rebind_pending then bound them to live ids in a current epoch — where the guard has nothing left to refuse. It converted a one-keystroke window into one that survives a restart and defeats the mechanism this change adds",
+      "evidence": "same evidence file. Mutation proof: reverting capture_tab to a raw session().entry() lookup makes a_session_snapshot_after_a_rescan_persists_no_aliased_names fail with the aliased b.txt in the snapshot, for a user who chose c.txt"
+    }
+  ]
+}
