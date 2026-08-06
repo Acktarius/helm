@@ -45,6 +45,16 @@ slice below; changing one requires amending this plan.
 | D12 | Chrome verdicts: **function-key bar ships, on by default, hideable** (TC precedent; renders the command registry). **No permanent app bar** — menu access (Settings/Help/Themes) lives at the right end of the fn-bar, in the palette, and on F1. **In-app DnD committed; drag-out-to-OS best-effort** per risk R3 | Always-on app bar + hamburger; guaranteed OS drag-out |
 | D13 | **Explicitly OUT of V2** (scope-creep guard, R7): Ask Helm, Helm Index, Rules, Helm Send, cloud providers, sync/compare, tags & collections, drag-out-to-OS guarantees, plugin API, internal editor, any new core subsystem | — |
 
+**Amendment A1 (2026-08-06): D6 reversed.** The 2026-08-05 checklist reconciliation
+([MVP-PLAN §5](MVP-PLAN.md)) surfaced the circularity D6 created: four MVP checklist items
+require exactly the V2-a chrome, while D1 blocks V2 until every MVP exit criterion is green.
+Resolution: the deferred desktop chrome moves back into MVP as **Phase 7 slice 7-iii**
+(MVP-PLAN §2 Phase 7). V2-a is subsumed — its scope and exit criteria transfer verbatim, and
+§4 below is retained as the spec seed for 7-iii. Slice order (D9) becomes **b → c → d**.
+D10 extends backwards to cover 7-iii: the chrome is perf-gated *relatively* against the
+recorded VM baseline during MVP, and closing R9 on real hardware remains a release-blocking
+gate exactly as stated.
+
 ---
 
 ## 3. Scope
@@ -53,7 +63,7 @@ slice below; changing one requires amending this plan.
 
 | Slice | Contents |
 |---|---|
-| **V2-a — Deferred chrome (desktop)** | F3 viewer window; Ctrl+Q quick-view overlay; Alt+F7 find-results panel; Ctrl+M multi-rename dialog; connection manager UI |
+| **V2-a — Deferred chrome (desktop)** — *moved to MVP as Phase 7 slice 7-iii (amendment A1)* | F3 viewer window; Ctrl+Q quick-view overlay; Alt+F7 find-results panel; Ctrl+M multi-rename dialog; connection manager UI |
 | **V2-b — Discoverability layer (desktop)** | Mouse completeness (click/double-click/Ctrl-Shift select rows, clickable + closable tabs, draggable splitter); function-key bar (D12); column headers with click-to-sort; breadcrumb path bar; location strip (Locations made visible); quick-filter bar; context menu from the command registry; in-app drag & drop; help overlay generated from the live keymap (F1) |
 | **V2-c — helm-tui v1** | Viewer, search UI, connection manager, quick filter, theming within terminal constraints, job panel / progress strip; packaged as a single static binary |
 | **V2-d — Visual identity + polish** | Timeboxed design exploration (2–3 candidates incl. Night Helm; icon-set style; density; motion) → implement the winner on both frontends; motion/micro-interaction pass within the no-motion-on-rows rule; soak |
@@ -71,6 +81,10 @@ Slices are sequential internal gates (D11). Each follows the repo's OpenSpec wor
 ADRs land per archived change per `docs/decisions.md`.
 
 ### V2-a — Deferred chrome (desktop)
+
+> **Moved to MVP (amendment A1, 2026-08-06).** This slice now ships as MVP Phase 7
+> slice 7-iii; the section is retained as its spec seed — scope and exit criteria
+> transfer verbatim. V2 proper begins at V2-b.
 
 Pure frontend work against proven core APIs (Phase 5/6 shipped core + CLI for all of
 it). The cheapest possible start, and it exercises the bridge before V2-b leans on it.

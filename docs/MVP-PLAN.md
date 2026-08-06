@@ -282,6 +282,19 @@ The remaining daily-driver TC features, all VFS-generic so they work on archives
   settings surfaces — slice 7-ii; the configuration surface itself already shipped headless
   in `phase-7-i-config-surface` above) — config format is versioned and human-readable from
   Phase 2.
+- **Slice 7-iii — deferred desktop chrome** (pulled back from V2-a on 2026-08-06;
+  V2-PLAN §2 amendment A1 reverses decision D6): the four frontend surfaces the §5
+  reconciliation found blocked on nothing but chrome. F3 viewer window (text/hex/image)
+  over `ViewerSession`, with the Ctrl+Q quick-view overlay in the inactive pane; Alt+F7
+  find-results panel over the `FindSession` virtual listing; Ctrl+M multi-rename dialog
+  with live before→after preview and undo; connection manager UI over `connections.*`
+  (list/save/delete/connect, keychain status, TOFU prompt surface). Pure frontend
+  projection — core + CLI for all of it shipped in Phases 5/6; no product logic above
+  `bridge.rs` (the bridge-purity test stays green). Scope and exit criteria transfer
+  verbatim from V2-PLAN §4 V2-a, which is retained there as this slice's spec seed. UI
+  perf on the new chrome is gated *relatively* against the recorded VM baseline (the
+  V2 D10 precedent, extended backwards) — R9 remains the separate hardware item it
+  already is (§4) and is not this slice's exit criterion. Starts after slice 7-ii.
 - Soak: nightly suite promoted to release gate — 1M-file tree copy, watch storms, 10k-navigation leak check, hours-long remote transfers.
 - Packaging: MSI/winget, dmg + notarization, AppImage/deb/rpm/Flatpak; auto-update channel; signing pipeline.
 - Docs: user guide, TC-migration one-pager ("your hands already know Helm"), keymap
@@ -353,15 +366,14 @@ The shape the audit found: **the core is largely done and the desktop chrome is 
 are blocked on nothing but a frontend surface over capabilities that already exist headless. Two
 are blocked on release engineering, one on hardware, one on a design decision never taken.
 
-**That surfaces a contradiction this plan and [V2-PLAN.md](V2-PLAN.md) have to resolve.** The
+**That surfaced a contradiction this plan and [V2-PLAN.md](V2-PLAN.md) had to resolve.** The
 frontend those four items need — the F3 viewer window, the Ctrl+Q quick-view overlay, the Alt+F7
-find-results panel, the Ctrl+M multi-rename dialog, the connection-manager UI — is scheduled as
+find-results panel, the Ctrl+M multi-rename dialog, the connection-manager UI — was scheduled as
 **V2-a**, and V2 decision D1 says V2 starts only once every MVP exit criterion is green. So MVP
-currently requires capabilities whose only planned UI lands after MVP. One of three things has to
-give: pull that chrome back into Phase 7 (which the Phase 5/6 deferral notes deliberately pushed
-out), reword these items to the headless bar the preamble sets, or accept that MVP ships with
-those workflows reachable only from `helm-cli`. Phase 7 slice 7-ii covers the **Config UI only** —
-it does not close any of the four.
+required capabilities whose only planned UI landed after MVP. **Resolved 2026-08-06: the chrome
+is pulled back into this plan as Phase 7 slice 7-iii** (§2), reversing V2 decision D6 — recorded
+as amendment A1 in V2-PLAN §2. The four items below stay unchecked until 7-iii ships them; slice
+7-ii covers the **Config UI only** and closes none of them.
 
 - [x] Navigate dual panes with pure TC muscle memory (full §7.1 keymap)
 - [ ] Scroll a 100k-entry directory at 60 fps; filter it as fast as I can type — **filter done**
