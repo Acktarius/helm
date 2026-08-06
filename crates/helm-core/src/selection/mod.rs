@@ -18,8 +18,8 @@
 //! # Why scoped to the view, not the table (design note from the group brief)
 //! Every set-mutating function here takes the CALLER-supplied view ids —
 //! already the post-sort, post-filter set (see
-//! [`crate::session::ListingSession::view_ids`]/
-//! [`crate::session::ListingSession::matching_view_ids`], which reuse
+//! [`crate::session::ListingSession::resolve_view_ids`]/
+//! [`crate::session::ListingSession::resolve_matching_view_ids`], which reuse
 //! `listing.rs`'s own filter matcher) — rather than reaching into a table
 //! itself, so it is structurally impossible for one of these functions to
 //! accidentally operate on a filtered-out entry: it never sees one.

@@ -11,7 +11,8 @@
 //! # Movement semantics (deliberate, not incidental — pinned here because
 //! nothing in the spec settled them)
 //! - **View order, not insertion/table order.** Every movement here goes
-//!   through [`crate::ListingSession::position_of`]/[`crate::ListingSession::id_at`],
+//!   through [`crate::ListingSession::position_of`]/
+//!   [`crate::ListingSession::resolve_id_at`],
 //!   which read the current sorted-and-filtered view — never a raw
 //!   [`crate::EntryId`] increment/decrement. A filtered-out entry is
 //!   therefore never reachable by stepping, and a re-sort is transparent
@@ -95,10 +96,32 @@ impl Workspace {
     /// enabled (and clears any leftover when disabled — see
     /// [`Self::sync_quick_view`]). Relative moves, absolute jumps, and
     /// `select.toggle`'s advance all share this choke point.
+    ///
+    /// The id and the enumeration epoch it belongs to come from ONE lock hold
+    /// ([`crate::session::ListingSession::resolve_id_at`]) and are filed
+    /// together through [`Tab::adopt_epoch_of`]. Reading the tab's cached epoch
+    /// (which [`Self::active_tab_mut`] does, unlocked) and resolving the index
+    /// under a *separate* lock let a `Rescan` commit in between, filing a
+    /// CURRENT id under a STALE epoch — after which `cursor_path` refused a
+    /// cursor the user had just watched move (finding F65).
+    ///
+    /// **The epoch is adopted even when the index no longer resolves.** It is a
+    /// true statement — the tab did observe that enumeration — and `Rescan`ing
+    /// the view out from under a landing is precisely when the old cursor must
+    /// not survive. `adopt_epoch_of` is not "mark this tab current": on a moved
+    /// epoch it CLEARS cursor and selection first, so adopting can only ever
+    /// discard ids from the superseded enumeration, never bless one. The
+    /// alternative — leave the tab as it was — would keep a cursor whose id
+    /// belongs to an enumeration the tab has now provably passed, readable only
+    /// as a refusal until the next command reconciles: the false refusal this
+    /// change exists to remove. Either way the documented contract holds, since
+    /// no stale cursor survives and nothing panics.
     fn land_cursor_at(&mut self, target: u64) {
         {
             let tab = self.active_tab_mut();
-            if let Some(id) = tab.session().id_at(target) {
+            let (id, epoch) = tab.session().resolve_id_at(target);
+            tab.adopt_epoch_of(epoch);
+            if let Some(id) = id {
                 tab.set_cursor(Some(id));
             }
         }
@@ -511,5 +534,116 @@ mod tests {
             err,
             CoreError::CursorIndexOutOfRange { index: 0, total: 0 }
         ));
+    }
+
+    // --- F65: a rescan committing inside a cursor landing -----------------
+
+    use crate::clock::test_support::LocalTestClock;
+    use helm_vfs::VfsProvider;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    fn wait_for(mut predicate: impl FnMut() -> bool, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        loop {
+            if predicate() {
+                return true;
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::yield_now();
+        }
+    }
+
+    /// Give the watch worker a real-time head start to drain the just-emitted
+    /// scripted event under the CURRENT clock value, then move simulated time
+    /// past the (session-private) 50ms debounce. Mirrors `session.rs`'s own
+    /// `settle_then_advance_past_debounce`.
+    fn settle_then_advance_past_debounce(clock: &LocalTestClock) {
+        std::thread::sleep(Duration::from_millis(100));
+        clock.advance(Duration::from_millis(100));
+    }
+
+    /// The cursor twin of
+    /// `workspace::selection::tests::select_all_survives_a_rescan_committing_inside_its_resolution`
+    /// — same F65 defect at the other shape.
+    ///
+    /// `land_cursor_at` is the choke point every relative move, absolute jump
+    /// and `select.toggle` advance funnels through. It used to read the tab's
+    /// cached enumeration epoch (`active_tab_mut`, an unlocked atomic load) and
+    /// then take the table lock SEPARATELY to turn the view index into an id, so
+    /// a `Rescan` committing in between left a CURRENT id filed under a STALE
+    /// epoch — and `cursor_path` (every one-target file command, and
+    /// `Query::CursorPath`) then refused a cursor the user can see move.
+    ///
+    /// See that test for why the window is opened with
+    /// `session::arm_view_resolve_interleave` rather than with `find.rs`'s
+    /// gated provider. `newdir` is again the interleaving proof: it exists only
+    /// in the post-rescan enumeration, and it sorts ahead of every file, so a
+    /// cursor landing on view index 0 names it if and only if the index was
+    /// resolved after the commit.
+    #[test]
+    fn a_landed_cursor_survives_a_rescan_committing_inside_its_resolution() {
+        let vfs = Arc::new(
+            FakeVfs::builder()
+                .dir("/")
+                .dir("/a")
+                .file("/a/f1.txt", 1)
+                .file("/a/f2.txt", 1)
+                .build(),
+        );
+        let script = vfs.watch_script(&vp("/a"));
+        let clock = LocalTestClock::new();
+        let vfs_for_hook = Arc::clone(&vfs);
+
+        let mut table = MountTable::new();
+        table.mount(
+            VPath::from_segments(Vec::new()),
+            vfs as Arc<dyn VfsProvider + Send + Sync>,
+        );
+        let mut ws = Workspace::new_with_clock(table, vp("/a"), vp("/"), Arc::new(clock.clone()))
+            .expect("workspace must open");
+        wait_complete(ws.column(PaneSide::Left).active().session());
+        wait_complete(ws.column(PaneSide::Right).active().session());
+
+        let fired = Arc::new(AtomicBool::new(false));
+        let fired_in_hook = Arc::clone(&fired);
+        crate::session::arm_view_resolve_interleave(move |session| {
+            fired_in_hook.store(true, Ordering::SeqCst);
+            vfs_for_hook.mkdir(&vp("/a/newdir")).expect("mkdir");
+            script.emit(helm_vfs::WatchEvent {
+                path: vp("/a"),
+                kind: helm_vfs::WatchEventKind::Rescan,
+            });
+            settle_then_advance_past_debounce(&clock);
+            assert!(
+                wait_for(|| session.enumeration_epoch() > 0, Duration::from_secs(30)),
+                "the rescan must commit before the resolution takes the table lock \
+                 — without that this test proves nothing about the window"
+            );
+        });
+
+        ws.cursor_first().expect("cursor.first");
+
+        assert!(
+            fired.load(Ordering::SeqCst),
+            "the interleave hook never ran"
+        );
+        assert!(
+            ws.column(PaneSide::Left)
+                .active()
+                .session()
+                .enumeration_epoch()
+                > 0,
+            "the rescan never landed"
+        );
+        assert_eq!(
+            ws.cursor_path()
+                .expect("a cursor the user can see must be actionable"),
+            vp("/a/newdir"),
+            "a landed cursor must be recorded against the enumeration its id was \
+             resolved from — and that enumeration is the post-rescan one, which \
+             is what `newdir` proves"
+        );
     }
 }

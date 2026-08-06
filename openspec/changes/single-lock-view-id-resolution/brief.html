@@ -1,0 +1,124 @@
+<!-- forge-brief-specs-hash:d24c48ed7255aff1 -->
+<meta charset="utf-8">
+<title>Helm — "nothing chosen" for a selection you can see</title>
+<style>
+  :root { color-scheme: light dark; }
+  body {
+    max-width: 48rem; margin: 3rem auto; padding: 0 1.25rem;
+    font: 16px/1.65 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    color: #1a1a1a; background: #fff;
+  }
+  h1 { font-size: 1.6rem; line-height: 1.25; margin-bottom: .25rem; }
+  h2 { font-size: 1.15rem; margin-top: 2.25rem; border-bottom: 1px solid #e3e3e3; padding-bottom: .3rem; }
+  .sub { color: #666; margin-top: 0; }
+  .note { background: #f4f7fb; border-left: 4px solid #3a6ea5; padding: .85rem 1rem; margin: 1.25rem 0; }
+  code { background: #f4f4f4; padding: .1em .35em; border-radius: 3px; font-size: .9em; }
+  li { margin: .35rem 0; }
+  .small { color: #666; font-size: .9rem; }
+  pre.mermaid { background: transparent; text-align: center; }
+  @media (prefers-color-scheme: dark) {
+    body { color: #e8e8e8; background: #17181a; }
+    h2 { border-bottom-color: #333; }
+    code { background: #26282b; }
+    .note { background: #1c2530; border-left-color: #5b8fc9; }
+    .sub, .small { color: #a0a0a0; }
+  }
+</style>
+
+<h1>Stop telling you "nothing chosen" for a selection you can see</h1>
+<p class="sub">Change: <code>single-lock-view-id-resolution</code> — closes finding F65. Finishes the
+job the F60 data-loss fix deliberately left half-done.</p>
+
+<div class="note">
+  <strong>This one is an annoyance, not a hazard.</strong> The previous change made Helm refuse to act
+  on files you did not choose. This one stops it refusing files you <em>did</em> choose. Nothing here
+  can delete the wrong thing — that direction was already impossible.
+</div>
+
+<h2>TL;DR</h2>
+<p>
+  Helm identifies entries by their position in a directory listing, and re-reads directories in the
+  background. A command like <kbd>Ctrl+A</kbd> checked which version of the listing it was working
+  against, and then — a moment later — asked for the positions. If the directory was re-read in that
+  gap, it recorded perfectly good positions under the wrong version number, and everything downstream
+  treated them as expired. This change asks both questions at the same instant, so they cannot
+  disagree.
+</p>
+
+<h2>What you'll get</h2>
+<ul>
+  <li>Select-all, invert, and the pattern select/deselect keys no longer produce a selection that the
+      next <kbd>F5</kbd> or <kbd>Shift+Del</kbd> refuses.</li>
+  <li>Neither does moving the cursor — the fix covers every arrow key, page key and jump, because they
+      all funnel through one place.</li>
+  <li>Nothing else changes: no new keys, no new settings, no new messages.</li>
+</ul>
+
+<h2>How it works</h2>
+<p>
+  Each listing carries a version counter. The old code read the counter, then took the lock and read
+  the positions — two separate moments. The new code takes the lock once and reads both inside it,
+  which is exactly what the previous change already did for the paths that look entries up by name.
+</p>
+
+<pre class="mermaid">
+sequenceDiagram
+    participant U as You
+    participant C as Command
+    participant L as Directory listing
+    U->>C: Ctrl+A
+    C->>L: which version are you? (v1)
+    Note over L: background re-read → v2
+    C->>L: give me the positions
+    L-->>C: positions (from v2)
+    Note over C: BEFORE — files v2 positions under v1<br/>every later check says "expired"
+    U->>C: Shift+Del
+    C-->>U: nothing chosen
+</pre>
+
+<h2>What changes for you</h2>
+<ul>
+  <li>Nothing to learn. A rare and confusing failure stops happening.</li>
+  <li>One behaviour worth knowing: if a directory <em>is</em> re-read at the exact moment you press
+      one of these keys, your previous selection is dropped rather than merged with the new one —
+      because the old selection refers to a listing that no longer exists. A raced invert therefore
+      behaves like select-all. Press the key again and you get what you expect.</li>
+</ul>
+
+<h2>Risks and open questions</h2>
+<ul>
+  <li><strong>The test needed a hook in the shipped source.</strong> The technique used to prove the
+      previous fix does not work here: it relied on a command that waits, and these commands do not
+      wait for anything, so there is no moment to interrupt. The change adds a test-only hook —
+      compiled out of real builds, verified absent from the release library — that lets the test land
+      a genuine background re-read at the exact instant. It fakes nothing; it only decides
+      <em>when</em>. This is the part of the change most worth a second opinion, and it got one.</li>
+  <li><strong>A background folder-size calculation can now be left running for nothing</strong> on that
+      same raced path. Its result is discarded correctly; the cost is wasted work, not a wrong number.</li>
+</ul>
+
+<h2>Out of scope</h2>
+<ul>
+  <li>The two commands that need no fix: toggling the selection of the entry already under the cursor
+      reads nothing from the listing, and the folder-size toggle was already fixed.</li>
+  <li>Anything about the previous change's data-loss guard, which is untouched.</li>
+</ul>
+
+<h2>Work overview</h2>
+<ul>
+  <li><strong>Prove the defect</strong> (2 tasks) — tests that force the exact interleaving, at both
+      the selection and the cursor shape.</li>
+  <li><strong>Resolve together</strong> (5 tasks) — three lock-holding lookups, five call sites
+      converted, two confirmed as needing nothing.</li>
+  <li><strong>Make the docs true</strong> (3 tasks) — the previous change wrote down that these sites
+      were deliberately excluded; that sentence has to go with the exclusion.</li>
+  <li><strong>Verify and close</strong> (3 tasks).</li>
+</ul>
+
+<p class="small">Reviewed once, thoroughly. The reviewer accepted the code and found four things
+wrong in the prose — including a claim this change itself had made false. That is the fourth
+doc-versus-code correction in this area, which is why the work now enumerates what it covers instead
+of asserting that it covers everything.</p>
+
+<script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+<script>mermaid.initialize({ startOnLoad: true });</script>

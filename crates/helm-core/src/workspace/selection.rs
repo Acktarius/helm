@@ -5,12 +5,24 @@
 //!
 //! # Scoped to the active view, always
 //! `select_by_pattern`/`deselect_by_pattern`/`invert_selection`/`select_all`
-//! all read [`crate::session::ListingSession::view_ids`]/
-//! [`crate::session::ListingSession::matching_view_ids`] — the post-sort,
-//! post-filter set — and hand that straight to [`crate::selection`]'s pure
-//! functions, which never see anything outside it. A filtered-out entry is
-//! therefore never selected, deselected, or inverted (see the group brief's
-//! design notes and this module's own filter-scoping tests).
+//! all read [`crate::session::ListingSession::resolve_view_ids`]/
+//! [`crate::session::ListingSession::resolve_matching_view_ids`] — the
+//! post-sort, post-filter set — and hand that straight to
+//! [`crate::selection`]'s pure functions, which never see anything outside it.
+//! A filtered-out entry is therefore never selected, deselected, or inverted
+//! (see the group brief's design notes and this module's own filter-scoping
+//! tests).
+//!
+//! # Filed against the enumeration they came from (F65 / ADR-0011)
+//! Those four resolvers return the ids **and the enumeration epoch those ids
+//! belong to**, from one hold of the table lock, and each command files the
+//! pair through [`super::Tab::adopt_epoch_of`] before touching the selection.
+//! Reading the tab's cached epoch (which `super::cursor::Workspace::active_tab_mut`
+//! does, unlocked) and resolving the ids under a *separate* lock let a `Rescan`
+//! commit in between, filing CURRENT ids under a STALE epoch — which every
+//! epoch-checked reader then refuses, telling the user nothing is chosen for a
+//! selection they can see. `select.toggle` is outside this by construction: it
+//! stores an id the tab already holds and consults no listing at all.
 //!
 //! # The directory-size job (Task 6.6/6.7, re-founded on queryable state by
 //! the group-7 fix round)
@@ -111,7 +123,8 @@ impl Workspace {
     /// and the two commands can never disagree about what a pattern means.
     pub fn select_by_pattern(&mut self, pattern: &str) -> Result<()> {
         let tab = self.active_tab_mut();
-        let ids = tab.session().matching_view_ids(pattern);
+        let (ids, epoch) = tab.session().resolve_matching_view_ids(pattern);
+        tab.adopt_epoch_of(epoch);
         sel::select(tab.selection_mut(), ids);
         self.mark_session_dirty();
         Ok(())
@@ -119,9 +132,18 @@ impl Workspace {
 
     /// `select.pattern_deselect` (`Num -`): the deselecting mirror of
     /// [`Self::select_by_pattern`].
+    ///
+    /// On the raced path — a `Rescan` committing between this tab's
+    /// reconciliation and the resolver's lock — [`Tab::adopt_epoch_of`] clears
+    /// the whole selection before the deselect runs, so the result is an empty
+    /// selection rather than "everything except the pattern". That follows from
+    /// the spec's drop-rather-than-merge rule (merging would file ids from two
+    /// enumerations under one epoch), and the outcome is the same one the user
+    /// would reach by pressing this key again.
     pub fn deselect_by_pattern(&mut self, pattern: &str) -> Result<()> {
         let tab = self.active_tab_mut();
-        let ids = tab.session().matching_view_ids(pattern);
+        let (ids, epoch) = tab.session().resolve_matching_view_ids(pattern);
+        tab.adopt_epoch_of(epoch);
         sel::deselect(tab.selection_mut(), ids);
         self.mark_session_dirty();
         Ok(())
@@ -130,9 +152,16 @@ impl Workspace {
     /// `select.invert` (`Num *`): flip every entry in the active view. An
     /// entry hidden by the active filter is neither read nor written, so a
     /// hidden-but-selected entry survives an invert untouched.
+    ///
+    /// On the raced path (see [`Self::deselect_by_pattern`]) the prior
+    /// selection is dropped before the flip, so an invert degenerates to a
+    /// select-all of the rebuilt view. Deliberate for the same reason: the
+    /// selection being inverted belonged to an enumeration that no longer
+    /// exists, and inverting against it would mix two id spaces.
     pub fn invert_selection(&mut self) -> Result<()> {
         let tab = self.active_tab_mut();
-        let ids = tab.session().view_ids();
+        let (ids, epoch) = tab.session().resolve_view_ids();
+        tab.adopt_epoch_of(epoch);
         sel::invert(tab.selection_mut(), &ids);
         self.mark_session_dirty();
         Ok(())
@@ -144,7 +173,8 @@ impl Workspace {
     /// applied, is left exactly as it was.
     pub fn select_all(&mut self) -> Result<()> {
         let tab = self.active_tab_mut();
-        let ids = tab.session().view_ids();
+        let (ids, epoch) = tab.session().resolve_view_ids();
+        tab.adopt_epoch_of(epoch);
         sel::select(tab.selection_mut(), ids);
         self.mark_session_dirty();
         Ok(())
@@ -867,6 +897,28 @@ mod tests {
         ws
     }
 
+    /// Like [`workspace_with_clock`], but keeps the caller's `Arc<FakeVfs>`
+    /// alive and usable — a test that mutates the fixture mid-command (F65's
+    /// interleave tests) needs a handle to the very provider the workspace is
+    /// mounted on, not a moved-in copy.
+    fn workspace_on_shared_vfs(
+        vfs: Arc<FakeVfs>,
+        left: &str,
+        right: &str,
+        clock: LocalTestClock,
+    ) -> Workspace {
+        let mut table = MountTable::new();
+        table.mount(
+            VPath::from_segments(Vec::new()),
+            vfs as Arc<dyn VfsProvider + Send + Sync>,
+        );
+        let ws = Workspace::new_with_clock(table, vp(left), vp(right), Arc::new(clock))
+            .expect("workspace must open");
+        wait_complete(ws.column(PaneSide::Left).active().session());
+        wait_complete(ws.column(PaneSide::Right).active().session());
+        ws
+    }
+
     fn wait_for(mut predicate: impl FnMut() -> bool, timeout: Duration) -> bool {
         let deadline = Instant::now() + timeout;
         loop {
@@ -976,6 +1028,250 @@ mod tests {
         assert!(
             selected_names(&ws).is_empty(),
             "selection must be cleared once the live tab reconciles after a rescan"
+        );
+    }
+
+    /// F65 / ADR-0011, write side: `select.all` resolves the active view's
+    /// ids, but used to read the tab's cached enumeration epoch
+    /// (`active_tab_mut`, an unlocked atomic load) and take the table lock
+    /// SEPARATELY to get those ids. A `Rescan` committing between the two
+    /// files CURRENT ids under a STALE epoch, and every epoch-checked reader
+    /// then refuses them — "nothing chosen" for a selection the user can see.
+    ///
+    /// The window is opened deterministically by
+    /// `session::arm_view_resolve_interleave`, which runs its closure on this
+    /// thread immediately before the resolver takes the table lock. The
+    /// `Rescan` itself is real — emitted through the fixture's watch script and
+    /// applied by the session's own watch worker — and the closure does not
+    /// return until the session's epoch has actually moved, so the commit is
+    /// provably inside the window rather than argued to be.
+    ///
+    /// The discriminating assertion is `chosen_paths`, not `selected_names`:
+    /// the selection *displays* correctly either way (`selected_names`
+    /// resolves against the live table, which is why the bug is maddening
+    /// rather than visible), so only asking a file command to act on it tells
+    /// the two states apart. `newdir` in the expected list is the second half
+    /// of the proof: it exists only in the post-rescan enumeration, so its
+    /// presence shows the ids really were resolved after the commit — the
+    /// window was exercised, not skipped.
+    #[test]
+    fn select_all_survives_a_rescan_committing_inside_its_resolution() {
+        let vfs = Arc::new(
+            FakeVfs::builder()
+                .dir("/")
+                .dir("/a")
+                .file("/a/f1.txt", 1)
+                .file("/a/f2.txt", 1)
+                .file("/a/f3.txt", 1)
+                .build(),
+        );
+        let script = vfs.watch_script(&vp("/a"));
+        let clock = LocalTestClock::new();
+        let vfs_for_hook = Arc::clone(&vfs);
+        let mut ws = workspace_on_shared_vfs(vfs, "/a", "/", clock.clone());
+
+        let fired = Arc::new(AtomicBool::new(false));
+        let fired_in_hook = Arc::clone(&fired);
+        crate::session::arm_view_resolve_interleave(move |session| {
+            fired_in_hook.store(true, Ordering::SeqCst);
+            // A directory sorts ahead of every file, so the post-rescan view
+            // both differs in content and reassigns every id.
+            vfs_for_hook.mkdir(&vp("/a/newdir")).expect("mkdir");
+            script.emit(helm_vfs::WatchEvent {
+                path: vp("/a"),
+                kind: helm_vfs::WatchEventKind::Rescan,
+            });
+            settle_then_advance_past_debounce(&clock);
+            assert!(
+                wait_for(|| session.enumeration_epoch() > 0, Duration::from_secs(30)),
+                "the rescan must commit before the resolution takes the table lock \
+                 — without that this test proves nothing about the window"
+            );
+        });
+
+        ws.select_all().expect("select all");
+
+        assert!(
+            fired.load(Ordering::SeqCst),
+            "the interleave hook never ran"
+        );
+        assert!(
+            ws.column(PaneSide::Left)
+                .active()
+                .session()
+                .enumeration_epoch()
+                > 0,
+            "the rescan never landed"
+        );
+        assert_eq!(
+            ws.chosen_paths()
+                .expect("a selection the user can see must be actionable"),
+            vec![
+                vp("/a/f1.txt"),
+                vp("/a/f2.txt"),
+                vp("/a/f3.txt"),
+                vp("/a/newdir"),
+            ],
+            "select.all must record its ids against the enumeration it resolved \
+             them from — and that enumeration is the post-rescan one, which is \
+             what `newdir` proves"
+        );
+    }
+
+    /// F65 asked whether `select.toggle` is one of the sites that files a
+    /// resolved id, and it is not — checked here mechanically rather than
+    /// asserted from reading the body.
+    ///
+    /// The command stores the id the tab ALREADY holds as its cursor
+    /// (`Tab::cursor`, filed under the tab's own epoch by whichever
+    /// `land_cursor_at` put it there) and hands it to a pure `HashSet`
+    /// operation. It touches `ListingSession` nowhere, so there is no second
+    /// lock acquisition to make atomic and nothing for `adopt_epoch_of` to
+    /// record; converting it would add an epoch adoption on a path that never
+    /// consulted the table.
+    ///
+    /// Isolating the toggle from the advance it is defined to include is what
+    /// the empty view buys: a filter that matches nothing leaves the cursor set
+    /// (a filtered-out id is a legal "reported absent" cursor) while making
+    /// `cursor_down` a no-op before it reaches `land_cursor_at`. Arming the
+    /// interleave hook — which fires from every view-id resolver — and finding
+    /// it unfired is therefore proof that the toggle path resolves nothing,
+    /// and the guard is shown to work by the three tests above, where the same
+    /// hook does fire.
+    #[test]
+    fn toggle_selection_resolves_nothing_from_the_view() {
+        let vfs = FakeVfs::builder()
+            .dir("/a")
+            .file("/a/f1.txt", 1)
+            .file("/a/f2.txt", 1)
+            .build();
+        let mut ws = workspace(vfs, "/a", "/a");
+        cursor_to_name(&mut ws, "f1.txt");
+        ws.quick_filter("no-such-entry-zzz")
+            .expect("filter to an empty view");
+        assert_eq!(
+            ws.column(PaneSide::Left)
+                .active()
+                .session()
+                .query_window(0, 10)
+                .total,
+            0,
+            "fixture assumption: the advance must have no row to move to"
+        );
+        let cursor = ws
+            .column(PaneSide::Left)
+            .active()
+            .cursor()
+            .expect("a filtered-out cursor stays set");
+
+        let fired = Arc::new(AtomicBool::new(false));
+        let fired_in_hook = Arc::clone(&fired);
+        crate::session::arm_view_resolve_interleave(move |_| {
+            fired_in_hook.store(true, Ordering::SeqCst);
+        });
+
+        ws.toggle_selection().expect("toggle must succeed");
+
+        assert!(
+            !fired.load(Ordering::SeqCst),
+            "select.toggle must resolve no id from the listing — it stores one \
+             the tab already holds"
+        );
+        assert!(
+            ws.column(PaneSide::Left)
+                .active()
+                .selection()
+                .contains(&cursor),
+            "the cursor entry must still have been toggled into the selection"
+        );
+    }
+
+    /// The pattern shape of the same F65 defect — `select.pattern` resolves
+    /// through a different session method than `select.all`, so it gets its own
+    /// exercise of the window rather than riding on the one above.
+    ///
+    /// It also covers the selection-model spec's "drop rather than merge"
+    /// clause, the way `find.rs`'s `feed_to_listbox_after_a_rescan_…` does: a
+    /// selection seeded BEFORE the rescan belongs to the superseded
+    /// enumeration, and merging it would file two id spaces under one current
+    /// epoch — an alias no reader could refuse. The fixture is discriminating
+    /// because the added directory shifts every later slot down one, so the
+    /// seeded id comes back naming a file the pattern does NOT match; a merge
+    /// is therefore visible in `chosen_paths` instead of hidden by an overlap.
+    #[test]
+    fn select_by_pattern_survives_a_rescan_committing_inside_its_resolution() {
+        let vfs = Arc::new(
+            FakeVfs::builder()
+                .dir("/")
+                .dir("/a")
+                .file("/a/f1.txt", 1)
+                .file("/a/f2.txt", 1)
+                .file("/a/f3.txt", 1)
+                .build(),
+        );
+        let script = vfs.watch_script(&vp("/a"));
+        let clock = LocalTestClock::new();
+        let vfs_for_hook = Arc::clone(&vfs);
+        let mut ws = workspace_on_shared_vfs(vfs, "/a", "/", clock.clone());
+
+        // A selection made BEFORE the rescan — the state the "drop rather than
+        // merge" clause exists for.
+        let seeded = {
+            let tab = ws.column(PaneSide::Left).active();
+            let total = tab.session().query_window(0, u32::MAX).total;
+            let id = (0..total)
+                .filter_map(|i| tab.session().id_at(i))
+                .find(|id| {
+                    tab.session().entry(*id).map(|row| row.name).as_deref() == Some("f3.txt")
+                })
+                .expect("f3.txt must be listed");
+            ws.column_mut(PaneSide::Left)
+                .active_mut()
+                .selection_mut()
+                .insert(id);
+            id
+        };
+
+        let fired = Arc::new(AtomicBool::new(false));
+        let fired_in_hook = Arc::clone(&fired);
+        crate::session::arm_view_resolve_interleave(move |session| {
+            fired_in_hook.store(true, Ordering::SeqCst);
+            vfs_for_hook.mkdir(&vp("/a/newdir")).expect("mkdir");
+            script.emit(helm_vfs::WatchEvent {
+                path: vp("/a"),
+                kind: helm_vfs::WatchEventKind::Rescan,
+            });
+            settle_then_advance_past_debounce(&clock);
+            assert!(
+                wait_for(|| session.enumeration_epoch() > 0, Duration::from_secs(30)),
+                "the rescan must commit before the resolution takes the table lock \
+                 — without that this test proves nothing about the window"
+            );
+        });
+
+        ws.select_by_pattern("f1*").expect("select by pattern");
+
+        assert!(
+            fired.load(Ordering::SeqCst),
+            "the interleave hook never ran"
+        );
+        assert_eq!(
+            ws.column(PaneSide::Left)
+                .active()
+                .session()
+                .entry(seeded)
+                .map(|row| row.name)
+                .as_deref(),
+            Some("f2.txt"),
+            "fixture must discriminate: the pre-rescan selection's id must now \
+             name a file the pattern does not match"
+        );
+        assert_eq!(
+            ws.chosen_paths()
+                .expect("a selection the user can see must be actionable"),
+            vec![vp("/a/f1.txt")],
+            "the pattern selection must be actionable, and the pre-rescan \
+             selection must be dropped rather than merged"
         );
     }
 
