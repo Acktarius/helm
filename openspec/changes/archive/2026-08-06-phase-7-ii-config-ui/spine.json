@@ -1,0 +1,87 @@
+{
+  "change": "phase-7-ii-config-ui",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "desktop-shell: the desktop attaches a user keymap store, so rebind/unbind/reset are no longer refused for want of one",
+      "library": "crates/helm-core/src/keymap/user.rs (UserKeymapStore), crates/helm-core/src/keymap/compose.rs",
+      "runtimeOwner": "apps/helm-desktop/src/state.rs ShellState::open -> workspace.set_user_keymap_store(store) (state.rs:309), reusing the shell's existing keymap-path resolution (HELM_KEYMAP_FILE or data_dir()/keymap.toml)",
+      "writes": "data_dir()/keymap.toml — overrides only, written by Command::RebindKey/UnbindKey/ResetKeymap",
+      "reads": "the composed keymap (shipped default + preset + prior user overrides)",
+      "uiConsumer": "the Config UI's Keymap section, and every keystroke the shell resolves afterwards — ShellState::with_workspace_mut recomposes after a keymap-mutating command, so a rebind takes effect with no restart",
+      "evidence": ".forge/sessions/20260805T150747Z-phase-7-ii-config-ui-39e7ff/tasks/01-shell-wiring/test-evidence.md; apps/helm-desktop/frontend/e2e/config-ui-rebind.spec.ts (binds a chord in the window, closes Settings, presses it, and the pane flips); openspec/changes/phase-7-ii-config-ui/scripts/e2e-config-ui.sh greps the written keymap.toml. Closes finding F41."
+    },
+    {
+      "capability": "desktop-shell: config-load failures are reported to the frontend — all four reasons, not just the queue's",
+      "library": "apps/helm-desktop/src/bridge.rs (ConfigDiagnostics: queue_error/settings_error/session_error/keymap_error, bridge.rs:91-114), apps/helm-desktop/src/state.rs (population at open)",
+      "runtimeOwner": "the config_diagnostics #[tauri::command], registered in apps/helm-desktop/src/lib.rs generate_handler!",
+      "writes": "none — a read-only forwarder that derives, formats and decides nothing (the bridge-purity guard covers it)",
+      "reads": "ShellState's four soft-fail reasons, each recorded at open",
+      "uiConsumer": "apps/helm-desktop/frontend/src/overlays/diagnostics.ts — statusbar for settings/session/keymap (the queue's own QueueStatus already renders the fourth) and the Config UI's General section in full",
+      "evidence": ".forge/sessions/20260805T150747Z-phase-7-ii-config-ui-39e7ff/tasks/01-shell-wiring/test-evidence.md and tasks/08-tools-and-general/test-evidence.md; apps/helm-desktop/frontend/src/overlays/diagnostics.test.ts. Closes finding F33."
+    },
+    {
+      "capability": "session-store: a tab's sort key, sort direction and hidden-entry visibility survive a restart",
+      "library": "crates/helm-core/src/session.rs TabSession (fields optional, so a session file written before them still loads)",
+      "runtimeOwner": "Workspace capture on flush / Workspace::open_from_session on restore; apps/helm-desktop/src/state.rs ShellState::open and its Drop flush",
+      "writes": "data_dir()/session.toml (or HELM_SESSION_FILE)",
+      "reads": "the previous session.toml; settings.toml [panel] defaults apply only to tabs being CREATED, never retroactively (ADR-0059)",
+      "uiConsumer": "every pane on restart — the restored view state is what Query::ListWindow answers with",
+      "evidence": ".forge/sessions/20260805T150747Z-phase-7-ii-config-ui-39e7ff/tasks/02-tab-view-state/test-evidence.md — includes a discriminating restart test where the saved value differs from the configured default"
+    },
+    {
+      "capability": "desktop-config-ui: a Config UI overlay opens the same way from a chord and from the palette, and is fully operable from the keyboard",
+      "library": "apps/helm-desktop/frontend/src/overlays/SettingsOverlay.tsx + settings.ts (clampSettingsIndex), overlays/routing.ts (shellOverlayForCommand), overlays/suppress.ts (shouldSuppressChords)",
+      "runtimeOwner": "Execute(ui.settings_open) — a UI entry-point no-op per ADR-0051 — then the shell's shared post-execute overlay routing, identical for the chord path and the palette confirm path",
+      "writes": "none by itself; the sections below own the writes",
+      "reads": "Query::Settings, Query::Commands",
+      "uiConsumer": "the desktop user: native <dialog> + showModal(), section list navigated by arrows, and workspace chords suppressed while it is open",
+      "evidence": ".forge/sessions/20260805T150747Z-phase-7-ii-config-ui-39e7ff/tasks/04-overlay-shell/test-evidence.md; apps/helm-desktop/frontend/e2e/config-ui-keyboard.spec.ts drives Ctrl+P -> 'Open Settings' -> section arrows in a real window"
+    },
+    {
+      "capability": "desktop-theming: the theme is selectable from inside the window, applies live, and persists",
+      "library": "apps/helm-desktop/frontend/src/overlays/appearance.ts (ThemeListController over the shared setting controllers), src/theme.ts (themeAttribute, ADR-0049)",
+      "runtimeOwner": "Command::UpdateSettings { ui.theme } followed by a re-query of Query::Settings, then applyTheme on the root element",
+      "writes": "settings.toml [ui] theme",
+      "reads": "Query::Settings at open, so the picker reflects the stored value rather than a stale default",
+      "uiConsumer": "the desktop user, via a listbox with tabIndex=0 and aria-activedescendant; the highlight is a private synchronous index, never derived from the async round trip",
+      "evidence": ".forge/sessions/20260805T150747Z-phase-7-ii-config-ui-39e7ff/tasks/05-theme-picker/test-evidence.md; e2e/config-ui-keyboard.spec.ts asserts <html data-theme> changed and STAYED changed; HELM_UI_AUTORUN=config-ui requires a fresh Query::Settings AND the live data-theme to agree before printing CONFIG_UI_OK. Closes finding F23."
+    },
+    {
+      "capability": "desktop-config-ui: chords are rebindable from the GUI, with what was displaced reported and every typed refusal surfaced",
+      "library": "apps/helm-desktop/frontend/src/overlays/keymap.ts (+ KeymapSection.tsx), src/keys/chord.ts for transcription",
+      "runtimeOwner": "Command::RebindKey / UnbindKey / ResetKeymap / the preset switch, all through ShellState::with_workspace_mut, which recomposes the live keymap afterwards",
+      "writes": "data_dir()/keymap.toml, and settings.toml [keymap] preset for a preset change",
+      "reads": "Query::Commands (every live chord per command) and QueryResult::KeymapRebound.displaced, including the multi-victim shadowing case",
+      "uiConsumer": "the desktop user. Capture transcribes the raw key event via keys/chord.ts and never feeds ChordResolver, so arming a field cannot execute the command the pressed chord is currently bound to — proven behaviourally (no Execute, no ResolveChord in any dispatch) and structurally (a source scan), and a reviewer confirmed the two guards bite independently",
+      "evidence": ".forge/sessions/20260805T150747Z-phase-7-ii-config-ui-39e7ff/tasks/07-keymap-editor/test-evidence.md; e2e/config-ui-rebind.spec.ts proves the rebind is reported, listed, and live"
+    },
+    {
+      "capability": "desktop-config-ui: settings are editable and the UI shows what the store actually holds, never a value it refused",
+      "library": "apps/helm-desktop/frontend/src/overlays/setting-controls.ts (SettingChoiceController / SettingToggleController / SettingTextController + WriteLedger), overlays/tools.ts, overlays/general.ts",
+      "runtimeOwner": "one Command::UpdateSettings per control carrying only its own field (ADR-0048), each followed by a re-query of Query::Settings",
+      "writes": "settings.toml — [tools] editor, [viewer] default_mode, [panel] show_hidden/sort_key/sort_direction, [safety] confirm_permanent_delete",
+      "reads": "Query::Settings after every write, so a refusal reverts the displayed value to the stored one. Note the wire asymmetry recorded as F59: Query::Settings answers sort key/direction as serde variant names ('Name','Asc') while UpdateSettings demands the settings file's lowercase vocabulary ('name','asc'); overlays/general.ts translates (sortKeyWire/sortDirectionWire)",
+      "uiConsumer": "the desktop user, through native form controls that are tab stops for free; live control state is synchronous and a settle never overwrites keystrokes typed since submit",
+      "evidence": ".forge/sessions/20260805T150747Z-phase-7-ii-config-ui-39e7ff/tasks/08-tools-and-general/test-evidence.md — three review rounds on the write-ordering ledger, each closing a defect the original tests did not catch. Closes finding F56"
+    },
+    {
+      "capability": "os-trash / desktop-config-ui: a permanent delete refused for want of confirmation is answerable from the window",
+      "library": "apps/helm-desktop/frontend/src/keys/confirmDelete.ts (ConfirmDeleteGate) + ConfirmDeletePrompt.tsx + keys/keyboardRoute.ts",
+      "runtimeOwner": "the chord dispatches file.delete_permanent; core refuses with CoreError::ConfirmationRequired { target } and submits nothing (crates/helm-core/src/workspace/commands.rs:177-193); acceptance re-issues the SAME command id with {\"confirmed\": true}",
+      "writes": "nothing until accepted — then the ordinary queued delete path every other file op uses",
+      "reads": "the typed ApiErrorKind::ConfirmationRequired (matched on the kind, never on message text) and the target it names",
+      "uiConsumer": "the desktop user. The shell renders, core keeps the policy: the frontend never reads [safety] confirm_permanent_delete to decide whether to prompt, so 'no prompt when the setting is off' holds because core stopped refusing. The target is rendered whole and never truncated",
+      "evidence": ".forge/sessions/20260805T150747Z-phase-7-ii-config-ui-39e7ff/tasks/09-delete-confirmation/test-evidence.md; e2e/config-ui-delete.spec.ts runs against core's own default (the fixture writes no [safety] section) and asserts the prompt names the file the cursor is actually on, and that dismissal leaves every fixture file on disk. Closes finding F43"
+    },
+    {
+      "capability": "shell-acceptance: the Config UI is drivable against a real window, and the autorun fails rather than exiting green",
+      "library": "apps/helm-desktop/src/acceptance.rs (AutorunMode::ConfigUi, CONFIG_UI_OK, report_config_ui_result), frontend/src/config-ui-autorun.ts, frontend/src/overlays/autorun-proof.ts (configUiAutorunSucceeded)",
+      "runtimeOwner": "HELM_UI_AUTORUN=config-ui -> autorun_mode() -> config_ui_autorun_requested -> runConfigUiAutorun (main.tsx) -> report_config_ui_result -> token + process exit",
+      "writes": "settings.toml (the theme it picks) and keymap.toml (the chord it rebinds), both under the script's temp WORKDIR",
+      "reads": "a FRESH Query::Settings and a FRESH Query::ResolveChord after each act — never the value that was asked for. Every field of the observation is seeded to a failing value, so each early return reports failure rather than nothing",
+      "uiConsumer": "CI and the product loop. The rendered surface is Playwright's half: the mode proves the capabilities are reachable when no Playwright harness is present (see F63 for the boundary)",
+      "evidence": ".forge/sessions/20260805T150747Z-phase-7-ii-config-ui-39e7ff/tasks/10-window-acceptance/test-evidence.md — the loop printed CONFIG_UI_OK theme_before=dark theme_after=light data_theme=light chord=Ctrl+Alt+F9 command=connections.list resolves_to=connections.list, and task 8.3 was DEMONSTRATED: with ui.settings_open routed nowhere the same script exited 1 with zero occurrences of the token"
+    }
+  ]
+}

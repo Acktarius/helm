@@ -1,0 +1,138 @@
+<!-- forge-brief-specs-hash:45df1d622b190afe -->
+<meta charset="utf-8">
+<title>Helm — stop file commands acting on the wrong files</title>
+<style>
+  :root { color-scheme: light dark; }
+  body {
+    max-width: 48rem; margin: 3rem auto; padding: 0 1.25rem;
+    font: 16px/1.65 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    color: #1a1a1a; background: #fff;
+  }
+  h1 { font-size: 1.6rem; line-height: 1.25; margin-bottom: .25rem; }
+  h2 { font-size: 1.15rem; margin-top: 2.25rem; border-bottom: 1px solid #e3e3e3; padding-bottom: .3rem; }
+  .sub { color: #666; margin-top: 0; }
+  .flag { background: #fff4f4; border-left: 4px solid #c0392b; padding: .85rem 1rem; margin: 1.25rem 0; }
+  code { background: #f4f4f4; padding: .1em .35em; border-radius: 3px; font-size: .9em; }
+  li { margin: .35rem 0; }
+  .small { color: #666; font-size: .9rem; }
+  pre.mermaid { background: transparent; text-align: center; }
+  @media (prefers-color-scheme: dark) {
+    body { color: #e8e8e8; background: #17181a; }
+    h2 { border-bottom-color: #333; }
+    code { background: #26282b; }
+    .flag { background: #2a1c1c; border-left-color: #e05a4a; }
+    .sub, .small { color: #a0a0a0; }
+  }
+</style>
+
+<h1>Stop file commands acting on files you never chose</h1>
+<p class="sub">Change: <code>fix-stale-entry-id-targets</code> — closes finding F60, severity <strong>blocker</strong>.</p>
+
+<div class="flag">
+  <strong>This is a data-loss fix, not a feature.</strong> On today's <code>master</code>, there is a
+  window in which pressing <kbd>Shift+Del</kbd> can permanently delete a <em>different file</em> than
+  the one under your cursor. It is reachable in ordinary use — no unusual input required.
+</div>
+
+<h2>TL;DR</h2>
+<p>
+  Helm identifies the entries in a directory by their position in a list. When the directory is
+  re-read from scratch — which happens on its own, in the background — those positions are handed out
+  again from zero, so a position remembered a moment ago now points at a different file. Nothing
+  currently notices. After this change, any command that would act on a remembered position checks
+  whether that list has been rebuilt underneath it, and refuses rather than guessing.
+</p>
+
+<h2>What you'll get</h2>
+<ul>
+  <li>A copy, move, trash, pack, rename or permanent delete can no longer act on a file you did not
+      choose. In the risky window it says <em>nothing chosen</em> and does nothing.</li>
+  <li>Pressing <kbd>Enter</kbd> can no longer walk you into a directory you did not pick, and can no
+      longer mount an archive you did not pick.</li>
+  <li>Your saved session can no longer record the <em>wrong</em> filenames — which mattered more than
+      it sounds, because those names come back on the next launch looking perfectly valid.</li>
+  <li>Recovery is one keystroke: move the cursor and everything works normally again.</li>
+</ul>
+
+<h2>How it works</h2>
+<p>
+  Every directory listing carries a counter that ticks each time the listing is rebuilt. A pane
+  remembers which version of the listing its cursor and selection belong to. Before a command turns
+  that cursor or selection into actual file paths, it compares the two counters <em>while holding the
+  listing's lock</em>, so the answer cannot go stale between checking and using it. If they disagree,
+  the remembered positions are treated as gone.
+</p>
+
+<pre class="mermaid">
+sequenceDiagram
+    participant U as You
+    participant P as Pane
+    participant L as Directory listing
+    U->>P: cursor onto notes.txt (position 3)
+    Note over L: background rebuild —<br/>position 3 is now report.pdf
+    U->>P: Shift+Del
+    P->>L: is position 3 still from my version?
+    L-->>P: no — the listing was rebuilt
+    P-->>U: nothing chosen (deletes nothing)
+    U->>P: press ↓ then ↑
+    P->>L: reconcile to the current version
+    U->>P: Shift+Del
+    P-->>U: deletes notes.txt
+</pre>
+
+<h2>What changes for you</h2>
+<ul>
+  <li>No new commands, no new settings, no new error type, and nothing changes in how Helm is driven.</li>
+  <li>Occasionally — right after a directory changes underneath you — a file command will report
+      <em>nothing chosen</em> for a cursor you can plainly see. Any arrow key clears it. That is the
+      deliberate trade: refusing is the only safe direction for a destructive command.</li>
+  <li>A restored session may occasionally come back without its cursor, if the directory was being
+      rebuilt at the moment the session was saved. Previously it came back with a cursor that could be
+      on the wrong file.</li>
+</ul>
+
+<h2>Risks and open questions</h2>
+<ul>
+  <li><strong>The refusal is visible.</strong> Told "nothing chosen" while looking at a highlighted
+      row is confusing. Judged better than the alternative, but worth watching for reports.</li>
+  <li><strong>Seven places still check in two steps rather than one</strong> (the selection commands
+      and cursor movement). Those can produce the same harmless refusal, never a wrong file. Filed
+      as <strong>F65</strong> and deliberately left out, to keep a blocker fix small enough to review.</li>
+  <li><strong>A separate restore hazard remains</strong>: if a saved directory can no longer be opened,
+      Helm falls back to a safe folder but still applies the saved filenames — so a same-named file
+      there can end up under the cursor. Pre-existing and unrelated to this mechanism; filed as
+      <strong>F66</strong>.</li>
+  <li>The full test suite is red on this branch for one unrelated, already-fixed-elsewhere reason
+      (F62, test isolation on the desktop shell). Everything this change touches is green.</li>
+</ul>
+
+<h2>Out of scope</h2>
+<ul>
+  <li>Giving entry positions a version tag so a stale one fails loudly on its own. That is the bigger
+      alternative; the project already chose the counter approach (ADR-0011), and this change makes
+      the code match that decision rather than reopening it.</li>
+  <li>Keeping your cursor and selection <em>across</em> a rebuild, by remembering filenames. That is a
+      convenience feature; the safety requirement is only that Helm must not act on the wrong file.</li>
+  <li>Clearing the selection the instant a rebuild happens. It is still cleared lazily, on your next
+      cursor move — which is now safe, because nothing can use it in the meantime.</li>
+</ul>
+
+<h2>Work overview</h2>
+<ul>
+  <li><strong>Prove the defect</strong> (2 tasks) — a test that shows a real file being deleted, with a
+      fixture built so the aliased position genuinely names a different file.</li>
+  <li><strong>Refuse superseded positions</strong> (4 tasks) — the check itself, inside the listing's
+      lock so it cannot go stale.</li>
+  <li><strong>Cover every consumer</strong> (7 tasks) — the file commands, the cursor-path query,
+      navigation, find, and session save/restore all reach the one check. Started at three; each
+      review round found another consumer that did not.</li>
+  <li><strong>Verify and close out</strong> (3 tasks) — full suite, no change to the wire format,
+      finding resolved with evidence.</li>
+</ul>
+
+<p class="small">Reviewed in four rounds. Each round found something the previous one missed — the
+last and worst being that saving your session could write the wrong filenames to disk, where they
+came back looking valid and defeated the very check this change adds.</p>
+
+<script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+<script>mermaid.initialize({ startOnLoad: true });</script>
