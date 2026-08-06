@@ -10,17 +10,8 @@
  */
 import { dispatch, query } from "../api";
 import { applyTheme, EXPLICIT_THEMES } from "../theme";
+import { SettingChoiceController } from "./setting-controls";
 import type { QueryResult, ThemeChoice } from "../generated/api";
-
-/** Keep the highlighted index inside `[0, count)` (or `0` when empty) — same
- *  clamp shape as `clampPaletteIndex`/`clampLocationsIndex`, for the theme
- *  list's ArrowUp/ArrowDown. */
-export function clampThemeIndex(index: number, count: number): number {
-  if (count <= 0) return 0;
-  if (index < 0) return 0;
-  if (index >= count) return count - 1;
-  return index;
-}
 
 export interface ThemeOption {
   id: ThemeChoice;
@@ -132,34 +123,54 @@ export interface ThemeListCallbacks {
  * of `night-helm` (index 3), and a second reviewer found Enter fired right
  * after ArrowDown can revert to the *previous* theme for the same reason.
  *
- * The fix: `#highlightIndex` is a private field this class alone advances,
+ * The fix: the highlight is a private field the controller alone advances,
  * synchronously, on every `move`/`select` call — never derived from
  * `onThemeApplied`'s (async) value. `confirmHighlighted` (Enter) re-affirms
- * `#highlightIndex` for the same reason, so it can never read back a value
- * older than the arrow press that just moved it.
+ * it for the same reason, so it can never read back a value older than the
+ * arrow press that just moved it.
+ *
+ * # The second defect, fixed in task 6.1
+ *
+ * `select` used to leave the highlight on a theme `selectTheme` *refused*:
+ * an error line appeared, but the refused row kept its `--active` class and
+ * `aria-selected={true}`, so the picker showed a value the program had not
+ * accepted. Every settings control in this shell now settles its displayed
+ * value onto what the store actually holds — the shared rule and its
+ * write-generation guard live in `./setting-controls.ts`, and this class is
+ * now a thin adapter over `SettingChoiceController` so the theme list, the
+ * keymap preset list and the Tools/General controls cannot drift apart.
  */
 export class ThemeListController {
-  #highlightIndex = 0;
+  readonly #choice: SettingChoiceController<ThemeChoice>;
 
-  constructor(private readonly callbacks: ThemeListCallbacks) {}
+  constructor(callbacks: ThemeListCallbacks) {
+    // Assigned here rather than as a field initializer: with native class
+    // fields the initializers run before the constructor body, so a field
+    // initializer referencing `callbacks` would read it before it is set.
+    this.#choice = new SettingChoiceController<ThemeChoice>(THEME_OPTIONS, selectTheme, {
+      onHighlightChange: (index) => callbacks.onHighlightChange(index),
+      onApplied: (theme) => callbacks.onThemeApplied(theme),
+      onError: (message) => callbacks.onError(message),
+    });
+  }
 
   /** Seed the local highlight from the persisted theme — called once, after
-   *  `loadTheme()` resolves (mirrors `AppearanceSection.tsx`'s `onMount`). */
+   *  `loadTheme()` resolves (mirrors `AppearanceSection.tsx`'s `onMount`).
+   *  Also records it as the value a refusal reverts to. */
   initialize(theme: ThemeChoice): void {
-    this.#highlightIndex = themeOptionIndex(theme);
-    this.callbacks.onHighlightChange(this.#highlightIndex);
+    this.#choice.initialize(theme);
   }
 
   /** The local highlight's current index — synchronous, always up to date
    *  the instant `move`/`select` returns, regardless of any in-flight
    *  `selectTheme` round trip. */
   highlightIndex(): number {
-    return this.#highlightIndex;
+    return this.#choice.highlightIndex();
   }
 
   /** ArrowDown (`delta = 1`) / ArrowUp (`delta = -1`). */
   move(delta: number): void {
-    this.select(this.#highlightIndex + delta);
+    this.#choice.move(delta);
   }
 
   /** A specific row was clicked, or (via `confirmHighlighted`) Enter
@@ -167,26 +178,16 @@ export class ThemeListController {
    *  "arrow keys apply immediately, same as a click" idiom (see
    *  `AppearanceSection.tsx`'s header comment) — there is no separate
    *  highlight-then-confirm state, just a highlight that is always also the
-   *  one being persisted. */
-  select(index: number): void {
-    this.#highlightIndex = clampThemeIndex(index, THEME_OPTIONS.length);
-    this.callbacks.onHighlightChange(this.#highlightIndex);
-    const option = THEME_OPTIONS[this.#highlightIndex];
-    if (!option) return;
-    this.callbacks.onError(null);
-    selectTheme(option.id)
-      .then((persisted) => {
-        this.callbacks.onThemeApplied(persisted);
-      })
-      .catch((err: unknown) => {
-        this.callbacks.onError(err instanceof Error ? err.message : String(err));
-      });
+   *  one being persisted. The returned promise settles once the round trip
+   *  has, which is what tests await; call sites fire and forget. */
+  select(index: number): Promise<void> {
+    return this.#choice.select(index);
   }
 
   /** Enter: re-affirm whatever is currently highlighted — no index change,
    *  same "reaffirm rather than ignore" idiom as `SettingsOverlay.tsx`'s
    *  section nav. */
-  confirmHighlighted(): void {
-    this.select(this.#highlightIndex);
+  confirmHighlighted(): Promise<void> {
+    return this.#choice.confirmHighlighted();
   }
 }

@@ -56,6 +56,7 @@ import { dispatch, query } from "../api";
 import { formatBindingsForIntro } from "../intro/registry";
 import { chordFromEvent, type KeyEventLike } from "../keys/chord";
 import { loadPaletteCommands } from "./palette";
+import { SettingChoiceController } from "./setting-controls";
 import type { CommandInfo, KeymapPreset, QueryResult } from "../generated/api";
 
 /**
@@ -67,7 +68,7 @@ import type { CommandInfo, KeymapPreset, QueryResult } from "../generated/api";
 export const CAPTURE_EXCLUDED_KEYS: ReadonlySet<string> = new Set(["Escape"]);
 
 /** Keep the highlighted index inside `[0, count)` (or `0` when empty) — same
- *  clamp shape as `clampThemeIndex`/`clampPaletteIndex`/`clampSettingsIndex`. */
+ *  clamp shape as `clampChoiceIndex`/`clampPaletteIndex`/`clampSettingsIndex`. */
 export function clampKeymapIndex(index: number, count: number): number {
   if (count <= 0) return 0;
   if (index < 0) return 0;
@@ -246,13 +247,38 @@ export class KeymapEditorController {
   #armed = false;
   #resetAllArmed = false;
   #query = "";
-  // The preset list's own synchronous highlight — same private-field rule as
-  // `#highlightIndex` above, for the same reason: `selectPreset` below is a
-  // dispatch → re-query → reload round trip, and a highlight derived from it
-  // would drop presses made while it is in flight.
-  #presetIndex = 0;
+  /**
+   * The preset list's own state machine.
+   *
+   * Its highlight follows the same private-field rule as `#highlightIndex`
+   * above, for the same reason: `selectPreset` is a dispatch → re-query →
+   * reload round trip, and a highlight derived from it would drop presses
+   * made while it is in flight. It is `./setting-controls.ts`'s shared
+   * `SettingChoiceController` rather than a fourth hand-rolled copy — which
+   * is also what fixed this list's filed refusal-display defect (task 6.1):
+   * a refused preset used to leave the highlight, and therefore
+   * `aria-selected`, on the option the store had rejected, while the
+   * `Preset:` line above it still read the stored one.
+   */
+  readonly #preset: SettingChoiceController<KeymapPreset>;
 
-  constructor(private readonly callbacks: KeymapListCallbacks) {}
+  constructor(private readonly callbacks: KeymapListCallbacks) {
+    // Constructed here, not as a field initializer: native class fields
+    // initialize before the constructor body, where `callbacks` is assigned.
+    this.#preset = new SettingChoiceController<KeymapPreset>(
+      KEYMAP_PRESET_OPTIONS,
+      selectKeymapPreset,
+      {
+        onHighlightChange: (index) => callbacks.onPresetHighlightChange(index),
+        onApplied: (preset) => callbacks.onPresetApplied(preset),
+        onError: (message) => callbacks.onError(message),
+      },
+      // The reload is the point, not a courtesy: a preset redefines what
+      // chords resolve to, so a listing left as it was would disagree with
+      // the keys. It runs only for a write that actually landed.
+      () => this.#reload(),
+    );
+  }
 
   /** The currently loaded, filtered list. */
   commands(): readonly CommandInfo[] {
@@ -393,44 +419,33 @@ export class KeymapEditorController {
 
   /** Seed the preset highlight from the persisted preset — called once,
    *  after `loadKeymapPreset()` resolves (mirrors `ThemeListController`'s
-   *  `initialize`). */
+   *  `initialize`). Also records the value a refused write reverts to. */
   initializePreset(preset: KeymapPreset): void {
-    this.#presetIndex = keymapPresetIndex(preset);
-    this.callbacks.onPresetHighlightChange(this.#presetIndex);
+    this.#preset.initialize(preset);
   }
 
   /** The preset highlight's current index — synchronous, current the instant
    *  `movePreset`/`selectPreset` returns. */
   presetIndex(): number {
-    return this.#presetIndex;
+    return this.#preset.highlightIndex();
   }
 
   /** ArrowDown (`delta = 1`) / ArrowUp (`delta = -1`) on the preset list. */
   movePreset(delta: number): void {
-    void this.selectPreset(this.#presetIndex + delta);
+    this.#preset.move(delta);
   }
 
   /**
-   * Persist the preset at `index` and reload the listing it produces.
+   * Persist the preset at `index`, reload the listing it produces, and settle
+   * the highlight onto what the store actually ended up holding.
    *
-   * The reload is the point, not a courtesy: a preset redefines what chords
-   * resolve to, so a listing left as it was would disagree with the keys.
-   * `selectKeymapPreset` re-queries after the write, so what is reported is
-   * what the store holds rather than what was asked for.
+   * `selectKeymapPreset` re-queries after the write, so what is reported —
+   * and highlighted — is the stored preset rather than the requested one; a
+   * refused write leaves both the `Preset:` line and the highlighted row on
+   * the preset that is really in effect, plus the refusal's reason.
    */
-  async selectPreset(index: number): Promise<void> {
-    this.#presetIndex = clampKeymapIndex(index, KEYMAP_PRESET_OPTIONS.length);
-    this.callbacks.onPresetHighlightChange(this.#presetIndex);
-    const option = KEYMAP_PRESET_OPTIONS[this.#presetIndex];
-    if (!option) return;
-    try {
-      const persisted = await selectKeymapPreset(option.id);
-      this.callbacks.onError(null);
-      this.callbacks.onPresetApplied(persisted);
-      await this.#reload();
-    } catch (err) {
-      this.callbacks.onError(err instanceof Error ? err.message : String(err));
-    }
+  selectPreset(index: number): Promise<void> {
+    return this.#preset.select(index);
   }
 
   /** Arm the reset-all confirm step (a destructive action gets a two-step

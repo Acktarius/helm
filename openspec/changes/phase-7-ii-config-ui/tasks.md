@@ -32,9 +32,9 @@
 
 ## 6. Tools and General sections
 
-- [ ] 6.1 Editor and viewer settings forms over `UpdateSettings`, re-querying `Query::Settings` after each write so a value the store refused is never displayed as saved
-- [ ] 6.2 Panel and safety settings forms on the same path, including hidden-file visibility and the permanent-delete confirmation toggle
-- [ ] 6.3 Surface the config-load reasons from task 1.2 where a user will see them, so a malformed settings or keymap file is explained rather than silent
+- [x] 6.1 Editor and viewer settings forms over `UpdateSettings`, re-querying `Query::Settings` after each write so a value the store refused is never displayed as saved
+- [x] 6.2 Panel and safety settings forms on the same path, including hidden-file visibility and the permanent-delete confirmation toggle
+- [x] 6.3 Surface the config-load reasons from task 1.2 where a user will see them, so a malformed settings or keymap file is explained rather than silent
 
 ## 7. Permanent-delete confirmation
 

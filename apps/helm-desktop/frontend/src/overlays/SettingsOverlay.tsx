@@ -1,11 +1,13 @@
 /**
  * Config UI overlay: a left section list (Appearance, Keymap, Tools,
- * General). The shell itself and the placeholder body were group 3; group 4
- * (F23) fills in Appearance with the real theme picker (`AppearanceSection`,
- * logic in `./appearance.ts`); group 5 fills in Keymap with the real editor
- * (`KeymapSection`, logic in `./keymap.ts`). Tools/General stay placeholders
- * — each is a later group's own diff, and building either here would be
- * exactly the "half-built" control this shell must not ship piecemeal.
+ * General). The shell itself was group 3; group 4 (F23) filled in Appearance
+ * with the theme picker (`AppearanceSection`, logic in `./appearance.ts`),
+ * group 5 the Keymap editor (`KeymapSection`, logic in `./keymap.ts`), and
+ * group 6 the last two: `ToolsSection` (`./tools.ts` — editor command and
+ * viewer default mode) and `GeneralSection` (`./general.ts` — panel sort and
+ * hidden entries, the permanent-delete confirmation, plus the shell's
+ * config-load diagnostics from `./diagnostics.ts`). Every section is now
+ * real; there is no placeholder body left.
  *
  * Same D8 / IntroOverlay dismiss path as the other shell overlays: Esc and
  * the Close button both call `.close()`; the parent reacts to `onClose`.
@@ -29,11 +31,13 @@
  * the pattern group 5's keymap editor (its own arm-and-capture list) should
  * extend rather than re-invent.
  */
-import { createSignal, For, onMount, Show } from "solid-js";
+import { createSignal, For, Match, onMount, Switch } from "solid-js";
 
 import { AppearanceSection } from "./AppearanceSection";
 import { closeShellDialog } from "./dialog";
+import { GeneralSection } from "./GeneralSection";
 import { KeymapSection } from "./KeymapSection";
+import { ToolsSection } from "./ToolsSection";
 import {
   clampSettingsIndex,
   defaultSettingsIndex,
@@ -157,29 +161,32 @@ export function SettingsOverlay(props: SettingsOverlayProps) {
         <div
           class="settings-overlay__panel"
           data-testid={`settings-section-${activeSection()}`}
+          // Named after the section it holds: the panel's contents swap when
+          // the nav highlight moves, and a region a screen reader can name is
+          // what tells the user the swap happened.
+          role="group"
+          aria-label={settingsSectionLabel(activeSection())}
         >
-          <Show
-            when={activeSection() === "appearance" || activeSection() === "keymap"}
-            fallback={
-              // Placeholder body for the two sections not yet built —
-              // this section's real controls are a later task's own diff
-              // (see this file's header comment); naming which section is
-              // empty is the point, a half-built control here would not be.
-              <>
-                <h3 class="settings-overlay__panel-title">
-                  {settingsSectionLabel(activeSection())}
-                </h3>
-                <p class="shell-overlay__loading">
-                  {settingsSectionLabel(activeSection())} settings are not built yet in this
-                  shell — its own task fills this section in.
-                </p>
-              </>
-            }
-          >
-            <Show when={activeSection() === "keymap"} fallback={<AppearanceSection />}>
+          {/* One live component per section id. `Switch`/`Match` rather than
+              nested `Show`s now that all four are real: each `Match` names
+              exactly one section, so adding a fifth cannot accidentally fall
+              through to another section's controls. Only the active section
+              is mounted, so only it queries — a section nobody opened does
+              not read settings. */}
+          <Switch>
+            <Match when={activeSection() === "appearance"}>
+              <AppearanceSection />
+            </Match>
+            <Match when={activeSection() === "keymap"}>
               <KeymapSection />
-            </Show>
-          </Show>
+            </Match>
+            <Match when={activeSection() === "tools"}>
+              <ToolsSection />
+            </Match>
+            <Match when={activeSection() === "general"}>
+              <GeneralSection />
+            </Match>
+          </Switch>
         </div>
       </div>
       <div class="shell-overlay__actions">

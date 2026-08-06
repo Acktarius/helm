@@ -1124,6 +1124,63 @@ body {
   color: var(--text-primary);
 }
 
+/* ---- Config UI settings controls (group 6) ----
+   Layout only, and only what a label-above-a-control needs; every colour is
+   an existing role token, so no per-component colour is introduced (ADR-0049,
+   guarded by `src/styles/no-color-literals.test.ts`). The lists, inputs and
+   buttons themselves reuse `.shell-overlay__list`/`__filter`/`__btn`. */
+.settings-overlay__field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin-bottom: var(--space-3);
+}
+
+.settings-overlay__field-actions {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.settings-overlay__label {
+  margin: var(--space-3) 0 var(--space-1);
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+}
+
+.settings-overlay__toggle {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) 0;
+  color: var(--text-primary);
+  font-size: var(--text-sm);
+  cursor: pointer;
+}
+
+.settings-overlay__problems {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.settings-overlay__problem {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  color: var(--danger);
+  font-size: var(--text-sm);
+}
+
+.settings-overlay__problem-reason {
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  overflow-wrap: anywhere;
+}
+
 .shell-overlay__btn:disabled {
   opacity: 0.55;
   cursor: not-allowed;

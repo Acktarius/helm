@@ -654,6 +654,78 @@ describe("KeymapEditorController", () => {
     expect(recorder.error()).toBe("`nope` is not a known keymap preset");
     expect(recorder.presetApplied()).toBeNull();
   });
+
+  it("Enter on the preset list persists the row the arrows just moved to, not the stored one", async () => {
+    // `KeymapSection.tsx` binds Enter to `selectPreset(presetIndex())`, so
+    // `presetIndex()` must be the *live* highlight. A version answering the
+    // last-stored index instead would re-persist the preset already in
+    // effect and silently discard the ArrowDown — the same stale-read defect
+    // as the theme picker's, one adapter over.
+    const fixture = [command("a", [])];
+    queryMock.mockResolvedValueOnce({ Commands: fixture });
+    const recorder = recordCallbacks();
+    const controller = new KeymapEditorController(recorder.callbacks);
+    await controller.setQuery("");
+    controller.initializePreset("helm-default");
+
+    // A dispatch that never settles: nothing can update the stored value
+    // behind the highlight while these assertions run.
+    dispatchMock.mockReturnValue(new Promise(() => {}));
+    controller.movePreset(1);
+    void controller.selectPreset(controller.presetIndex());
+
+    // Discriminating: "vanilla-tc" is the moved-to row, "helm-default" the
+    // stored one, and they are different rows.
+    expect(dispatchMock).toHaveBeenLastCalledWith({
+      UpdateSettings: { preset: "vanilla-tc" },
+    });
+    expect(controller.presetIndex()).toBe(keymapPresetIndex("vanilla-tc"));
+  });
+
+  it("a refused preset write moves the highlight back off the refused row", async () => {
+    // The filed defect (task 6.1's own scope): the reason was shown but
+    // `#presetIndex` stayed on the refused option, so its row kept
+    // `aria-selected={true}` while the `Preset:` line still showed the stored
+    // preset — the screen said two different things at once.
+    const fixture = [command("a", [])];
+    queryMock.mockResolvedValueOnce({ Commands: fixture });
+    const recorder = recordCallbacks();
+    const controller = new KeymapEditorController(recorder.callbacks);
+    await controller.setQuery("");
+    controller.initializePreset("helm-default");
+    const stored = keymapPresetIndex("helm-default");
+    const refused = keymapPresetIndex("vanilla-tc");
+    // Discriminating: the refused option is a different row from the stored
+    // one, so "stayed put" and "reverted" have distinguishable outcomes.
+    expect(refused).not.toBe(stored);
+
+    dispatchMock.mockRejectedValueOnce(new Error("`nope` is not a known keymap preset"));
+    await controller.selectPreset(refused);
+
+    expect(controller.presetIndex()).toBe(stored);
+    expect(recorder.presetHighlightIndex()).toBe(stored);
+  });
+
+  it("settles the preset highlight onto what the store holds, even when that is not what was picked", async () => {
+    const fixture = [command("a", [])];
+    queryMock.mockResolvedValueOnce({ Commands: fixture });
+    const recorder = recordCallbacks();
+    const controller = new KeymapEditorController(recorder.callbacks);
+    await controller.setQuery("");
+    controller.initializePreset("helm-default");
+
+    dispatchMock.mockResolvedValueOnce(null);
+    // The store accepted the command but kept the old preset — the write
+    // "succeeded" and still did not change anything.
+    queryMock.mockResolvedValueOnce({ Settings: settingsFixture("helm-default") });
+    queryMock.mockResolvedValueOnce({ Commands: fixture });
+
+    await controller.selectPreset(keymapPresetIndex("vanilla-tc"));
+
+    expect(controller.presetIndex()).toBe(keymapPresetIndex("helm-default"));
+    expect(recorder.presetHighlightIndex()).toBe(keymapPresetIndex("helm-default"));
+    expect(recorder.presetApplied()).toBe("helm-default");
+  });
 });
 
 /**

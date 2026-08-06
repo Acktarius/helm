@@ -37,6 +37,11 @@ import { LocationsOverlay } from "./overlays/LocationsOverlay";
 import { loadHotlist, requiresHotlistPicker } from "./overlays/hotlist";
 import { executePaletteCommand } from "./overlays/palette";
 import { PaletteOverlay } from "./overlays/PaletteOverlay";
+import {
+  loadConfigDiagnostics,
+  statusbarConfigProblems,
+  type ConfigProblem,
+} from "./overlays/diagnostics";
 import { shellOverlayForCommand } from "./overlays/routing";
 import { SettingsOverlay } from "./overlays/SettingsOverlay";
 import { shouldSuppressChords } from "./overlays/suppress";
@@ -239,6 +244,14 @@ function App(props: AppProps) {
   // Shell queue attach status — surface prepare/attach failures in the statusbar.
   const [queueError, setQueueError] = createSignal<string | null>(null);
   const [writesAvailable, setWritesAvailable] = createSignal(true);
+  // Config-load failures (task 6.3). The queue's reason keeps its own line
+  // just above; these are the other three stores, which until now failed
+  // completely silently — see `overlays/diagnostics.ts` for why the statusbar
+  // and not only the Config UI.
+  const [configProblems, setConfigProblems] = createSignal<ConfigProblem[]>([]);
+  // The diagnostics *read* failing is its own fact, distinct from any store
+  // having failed to load — see the catch in `onMount`.
+  const [diagnosticsError, setDiagnosticsError] = createSignal<string | null>(null);
   // Pending mkdir/rename command id while the name modal is open; null = closed.
   const [namePromptId, setNamePromptId] = createSignal<string | null>(null);
   // First-run intro visibility. Closed by `IntroOverlay`'s own dismissal
@@ -682,6 +695,20 @@ function App(props: AppProps) {
         setWritesAvailable(false);
       });
 
+    // Task 6.3: the shell's own config-load diagnostics. Read once at mount,
+    // like `queueStatus` above — these are startup facts about which files
+    // this process resolved, not live state to poll. A failure to *read* them
+    // is itself reported rather than swallowed, since silence is the exact
+    // problem this closes.
+    void loadConfigDiagnostics()
+      .then((diagnostics) => setConfigProblems(statusbarConfigProblems(diagnostics)))
+      .catch((err: unknown) => {
+        // Reported on its own line, not dressed up as one of the four store
+        // failures: this is the bridge call itself failing, and claiming
+        // `settings.toml` was malformed would send the user to the wrong file.
+        setDiagnosticsError(err instanceof Error ? err.message : String(err));
+      });
+
     // Task 8.3: HELM_UI_AUTORUN=intro drives the intro's own dismissal path
     // (via `introDismiss`, exposed once `IntroOverlay` mounts) rather than
     // writing the settings flag directly — see `runIntroAutorun`'s doc.
@@ -926,6 +953,26 @@ function App(props: AppProps) {
           {(text) => (
             <span class="statusbar__error" data-queue-status="error">
               Queue: {text()}
+            </span>
+          )}
+        </Show>
+        {/* Task 6.3. Same treatment the queue reason already got, for the
+            three stores that had none: a malformed settings or keymap file is
+            explained here at startup rather than only inside a settings
+            screen the user had no reason to open. Nothing renders when every
+            store loaded cleanly, and the text is the shell's own reason —
+            naming the file and the problem — never a composed one. */}
+        <For each={configProblems()}>
+          {(problem) => (
+            <span class="statusbar__error" data-config-status={problem.id}>
+              {problem.label}: {problem.reason}
+            </span>
+          )}
+        </For>
+        <Show when={diagnosticsError()}>
+          {(text) => (
+            <span class="statusbar__error" data-config-status="unavailable">
+              Config diagnostics unavailable: {text()}
             </span>
           )}
         </Show>

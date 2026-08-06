@@ -10,7 +10,6 @@ vi.mock("../api", () => ({
 }));
 
 const {
-  clampThemeIndex,
   loadTheme,
   selectTheme,
   THEME_OPTIONS,
@@ -83,19 +82,31 @@ describe("THEME_OPTIONS", () => {
   });
 });
 
-describe("clampThemeIndex", () => {
+// The theme list's clamp used to be its own `clampThemeIndex` helper; it is
+// now `SettingChoiceController`'s (see `setting-controls.ts`), so the bound is
+// asserted here through the controller that actually applies it — a stronger
+// check than the helper's, since it also proves the controller was handed
+// THEME_OPTIONS rather than some other list.
+describe("the theme list's roving highlight stays inside THEME_OPTIONS", () => {
   it("clamps against THEME_OPTIONS' own length, not a stand-in number", () => {
-    // Discriminating: derived from the real option count so a clamp bound
-    // tied to the wrong constant fails here.
-    const count = THEME_OPTIONS.length;
-    expect(clampThemeIndex(99, count)).toBe(count - 1);
-    expect(clampThemeIndex(-1, count)).toBe(0);
-    expect(clampThemeIndex(0, 0)).toBe(0);
+    const recorder = recordThemeListCallbacks();
+    const controller = new ThemeListController(recorder.callbacks);
+    controller.initialize("system");
+
+    controller.move(99);
+    expect(controller.highlightIndex()).toBe(THEME_OPTIONS.length - 1);
+    controller.move(-99);
+    expect(controller.highlightIndex()).toBe(0);
   });
 
-  it("passes an in-range index through unchanged", () => {
+  it("passes an in-range move through unchanged", () => {
     // Discriminating: an off-by-one clamp would shift this to 0 or 2.
-    expect(clampThemeIndex(1, THEME_OPTIONS.length)).toBe(1);
+    const recorder = recordThemeListCallbacks();
+    const controller = new ThemeListController(recorder.callbacks);
+    controller.initialize("system");
+
+    controller.move(1);
+    expect(controller.highlightIndex()).toBe(1);
   });
 });
 
@@ -243,5 +254,44 @@ describe("ThemeListController", () => {
     // 0 (system) because Enter's stale re-affirm read the pre-ArrowDown
     // theme.
     expect(recorder.highlightIndex()).toBe(1);
+  });
+
+  it("moves the highlight back off a theme the store refused", async () => {
+    // The filed defect (in task 6.1's scope): `select` left the highlight —
+    // and therefore `aria-selected` — on the refused theme while only an
+    // error line said otherwise. A picker that shows a value the program did
+    // not accept is worse than no picker at all.
+    const recorder = recordThemeListCallbacks();
+    const controller = new ThemeListController(recorder.callbacks);
+    controller.initialize("system");
+    const stored = themeOptionIndex("system");
+    const refused = themeOptionIndex("night-helm");
+    // Discriminating: the refused row differs from the stored one.
+    expect(refused).not.toBe(stored);
+
+    dispatchMock.mockRejectedValueOnce(new Error("invalid theme `night-helm`"));
+    await controller.select(refused);
+
+    expect(controller.highlightIndex()).toBe(stored);
+    expect(recorder.highlightIndex()).toBe(stored);
+    expect(recorder.errorMessage()).toMatch(/invalid theme/);
+    expect(recorder.appliedTheme()).toBeNull();
+  });
+
+  it("settles the highlight onto the stored theme when the store keeps a different one", async () => {
+    const recorder = recordThemeListCallbacks();
+    const controller = new ThemeListController(recorder.callbacks);
+    controller.initialize("system");
+    // The write "succeeds" but the store still holds `light`, not the picked
+    // `night-helm` — discriminating: three distinct values.
+    dispatchMock.mockResolvedValueOnce(null);
+    queryMock.mockResolvedValueOnce({ Settings: settingsFixture("light") });
+
+    await controller.select(themeOptionIndex("night-helm"));
+
+    expect(controller.highlightIndex()).toBe(themeOptionIndex("light"));
+    expect(recorder.highlightIndex()).toBe(themeOptionIndex("light"));
+    expect(recorder.appliedTheme()).toBe("light");
+    expect(root.getAttribute("data-theme")).toBe("light");
   });
 });

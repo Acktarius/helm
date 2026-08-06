@@ -7,7 +7,7 @@
  * `tabIndex`, and `aria-activedescendant` wiring, but no automated test ever
  * drove that wiring through a real webview — `vitest` here is
  * `environment: "node"` and only unit-tests the pure keyboard arithmetic
- * (`clampSettingsIndex`, `clampThemeIndex`, …), never the DOM glue. This spec
+ * (`clampSettingsIndex`, `clampChoiceIndex`, …), never the DOM glue. This spec
  * drives the packaged WebKitGTK webview to check that a keyboard-only user
  * can:
  *
