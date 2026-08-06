@@ -1,0 +1,236 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+import type { SettingsSnapshot, SortDirection, SortKey } from "../generated/api";
+
+const queryMock = vi.fn();
+const dispatchMock = vi.fn();
+vi.mock("../api", () => ({
+  query: (...args: unknown[]) => queryMock(...args),
+  dispatch: (...args: unknown[]) => dispatchMock(...args),
+}));
+
+const {
+  createConfirmDeleteController,
+  createShowHiddenController,
+  createSortKeyController,
+  loadGeneralSettings,
+  SORT_DIRECTION_OPTIONS,
+  SORT_KEY_OPTIONS,
+  sortDirectionWire,
+  sortKeyWire,
+  writeConfirmPermanentDelete,
+  writeShowHidden,
+  writeSortDirection,
+  writeSortKey,
+} = await import("./general");
+
+function settingsFixture(overrides: Partial<SettingsSnapshot> = {}): SettingsSnapshot {
+  return {
+    ui: { first_run_seen: true, theme: "system" },
+    keymap: { preset: "helm-default" },
+    tools: { editor: "" },
+    viewer: { default_mode: "auto" },
+    panel: { show_hidden: false, sort_key: "Name", sort_direction: "Asc" },
+    safety: { confirm_permanent_delete: true },
+    ...overrides,
+  };
+}
+
+beforeEach(() => {
+  queryMock.mockReset();
+  dispatchMock.mockReset();
+  dispatchMock.mockResolvedValue(null);
+});
+
+describe("the sort wire spellings differ between reading and writing", () => {
+  // `Query::Settings` answers the typed `SortKey`/`SortDirection` enums,
+  // whose serde form is the variant name (`"Name"`, `"Asc"`).
+  // `Command::UpdateSettings` carries the same fields as plain `String`s in
+  // the settings file's own lowercase vocabulary (`"name"`, `"asc"`) — see
+  // `helm_core::settings::parse_sort_key`. A control that echoed the value it
+  // read back would send `"Name"` and earn `SettingsInvalidChoice`.
+  it("maps every read-side SortKey to its lowercase settings-file spelling", () => {
+    const keys: SortKey[] = ["Name", "Ext", "Size", "Mtime"];
+    expect(SORT_KEY_OPTIONS.map((option) => option.id)).toEqual(keys);
+    expect(keys.map(sortKeyWire)).toEqual(["name", "ext", "size", "mtime"]);
+    for (const key of keys) {
+      expect(sortKeyWire(key)).not.toBe(key);
+    }
+  });
+
+  it("maps every read-side SortDirection to its lowercase settings-file spelling", () => {
+    const directions: SortDirection[] = ["Asc", "Desc"];
+    expect(SORT_DIRECTION_OPTIONS.map((option) => option.id)).toEqual(directions);
+    expect(directions.map(sortDirectionWire)).toEqual(["asc", "desc"]);
+    for (const direction of directions) {
+      expect(sortDirectionWire(direction)).not.toBe(direction);
+    }
+  });
+
+  it("gives every option a label", () => {
+    for (const option of [...SORT_KEY_OPTIONS, ...SORT_DIRECTION_OPTIONS]) {
+      expect(option.label.length).toBeGreaterThan(0);
+    }
+  });
+});
+
+describe("loadGeneralSettings", () => {
+  it("reads all four fields out of the stored snapshot, not their defaults", async () => {
+    // Discriminating: every value differs from its schema default
+    // (false / Name / Asc / true).
+    const fixture = settingsFixture({
+      panel: { show_hidden: true, sort_key: "Size", sort_direction: "Desc" },
+      safety: { confirm_permanent_delete: false },
+    });
+    queryMock.mockResolvedValueOnce({ Settings: fixture });
+
+    const loaded = await loadGeneralSettings();
+
+    expect(queryMock).toHaveBeenCalledWith("Settings");
+    expect(loaded).toEqual({
+      showHidden: true,
+      sortKey: "Size",
+      sortDirection: "Desc",
+      confirmPermanentDelete: false,
+    });
+  });
+});
+
+describe("writeShowHidden", () => {
+  it("sends only `show_hidden` and answers what the store holds", async () => {
+    // Store refuses the flip and keeps `false`.
+    queryMock.mockResolvedValueOnce({
+      Settings: settingsFixture({
+        panel: { show_hidden: false, sort_key: "Name", sort_direction: "Asc" },
+      }),
+    });
+
+    const stored = await writeShowHidden(true);
+
+    expect(dispatchMock).toHaveBeenCalledWith({ UpdateSettings: { show_hidden: true } });
+    expect(stored).toBe(false);
+  });
+});
+
+describe("writeSortKey", () => {
+  it("sends the lowercase settings-file spelling, not the read-side variant name", async () => {
+    queryMock.mockResolvedValueOnce({
+      Settings: settingsFixture({
+        panel: { show_hidden: false, sort_key: "Mtime", sort_direction: "Asc" },
+      }),
+    });
+
+    const stored = await writeSortKey("Size");
+
+    // The whole point of this test: `"size"`, never `"Size"`.
+    expect(dispatchMock).toHaveBeenCalledWith({ UpdateSettings: { sort_key: "size" } });
+    // Discriminating: the store kept Mtime, so an echo of the argument fails.
+    expect(stored).toBe("Mtime");
+    expect(stored).not.toBe("Size");
+  });
+});
+
+describe("writeSortDirection", () => {
+  it("sends the lowercase settings-file spelling and re-reads the store", async () => {
+    queryMock.mockResolvedValueOnce({
+      Settings: settingsFixture({
+        panel: { show_hidden: false, sort_key: "Name", sort_direction: "Asc" },
+      }),
+    });
+
+    const stored = await writeSortDirection("Desc");
+
+    expect(dispatchMock).toHaveBeenCalledWith({ UpdateSettings: { sort_direction: "desc" } });
+    expect(stored).toBe("Asc");
+    expect(stored).not.toBe("Desc");
+  });
+});
+
+describe("writeConfirmPermanentDelete", () => {
+  it("sends only `confirm_permanent_delete` and answers what the store holds", async () => {
+    queryMock.mockResolvedValueOnce({
+      Settings: settingsFixture({ safety: { confirm_permanent_delete: true } }),
+    });
+
+    const stored = await writeConfirmPermanentDelete(false);
+
+    expect(dispatchMock).toHaveBeenCalledWith({
+      UpdateSettings: { confirm_permanent_delete: false },
+    });
+    expect(stored).toBe(true);
+  });
+});
+
+/**
+ * The section's own wiring of the spec rule — "a refused value is not shown
+ * as saved" — as `GeneralSection.tsx` actually builds it.
+ */
+describe("the General controls never display a value the store refused", () => {
+  it("the sort-key list moves its highlight back to the stored key", async () => {
+    let highlightIndex = -1;
+    let errorMessage: string | null = null;
+    const controller = createSortKeyController({
+      onHighlightChange: (index) => {
+        highlightIndex = index;
+      },
+      onApplied: () => {},
+      onError: (message) => {
+        errorMessage = message;
+      },
+    });
+    controller.initialize("Name");
+    const storedIndex = SORT_KEY_OPTIONS.findIndex((option) => option.id === "Name");
+    const refusedIndex = SORT_KEY_OPTIONS.findIndex((option) => option.id === "Mtime");
+    expect(refusedIndex).not.toBe(storedIndex);
+
+    dispatchMock.mockRejectedValueOnce(
+      new Error("invalid value `mtime` for key `panel.sort_key`"),
+    );
+    await controller.select(refusedIndex);
+
+    expect(controller.highlightIndex()).toBe(storedIndex);
+    expect(highlightIndex).toBe(storedIndex);
+    expect(errorMessage).toMatch(/panel.sort_key/);
+  });
+
+  it("a refused toggle snaps the checkbox back to the stored value", async () => {
+    let value: boolean | null = null;
+    let errorMessage: string | null = null;
+    const controller = createShowHiddenController({
+      onValueChange: (next) => {
+        value = next;
+      },
+      onError: (message) => {
+        errorMessage = message;
+      },
+    });
+    controller.initialize(false);
+
+    dispatchMock.mockRejectedValueOnce(new Error("settings store I/O error"));
+    await controller.set(true);
+
+    // Discriminating: the refused value (true) differs from the stored one.
+    expect(controller.value()).toBe(false);
+    expect(value).toBe(false);
+    expect(errorMessage).toMatch(/I\/O error/);
+  });
+
+  it("the permanent-delete confirmation is the setting this section owns, and reverts the same way", async () => {
+    let value: boolean | null = null;
+    const controller = createConfirmDeleteController({
+      onValueChange: (next) => {
+        value = next;
+      },
+      onError: () => {},
+    });
+    controller.initialize(true);
+
+    dispatchMock.mockRejectedValueOnce(new Error("settings store I/O error"));
+    await controller.set(false);
+
+    // A safety prompt that appears disabled but is not would be the worst
+    // version of this defect.
+    expect(controller.value()).toBe(true);
+    expect(value).toBe(true);
+  });
+});

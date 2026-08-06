@@ -84,6 +84,27 @@ export async function queueStatus(): Promise<QueueStatus> {
 }
 
 /**
+ * Shell config-load diagnostics — not a helm-api query either.
+ *
+ * The reason (if any) each of the shell's four configuration stores failed to
+ * load. These are shell facts — which file *this process* resolved and why it
+ * failed — so they ride the shell's own bridge surface rather than the core
+ * API (`bridge.rs`'s `ConfigDiagnostics`, a sibling of {@link QueueStatus}).
+ * Without a reader here a malformed `settings.toml` is completely silent: the
+ * window opens on working defaults and never says why.
+ */
+export interface ConfigDiagnostics {
+  queueError: string | null;
+  settingsError: string | null;
+  sessionError: string | null;
+  keymapError: string | null;
+}
+
+export async function configDiagnostics(): Promise<ConfigDiagnostics> {
+  return invoke<ConfigDiagnostics>("config_diagnostics");
+}
+
+/**
  * Run a registered command by id — the shape the 33 §7.1 bindings use.
  *
  * `Command::Execute` is how core exposes its registry; the frontend never

@@ -7,23 +7,13 @@
 
 use std::ffi::OsStr;
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use helm_api::{Query, QueryResult};
-use helm_tui::queue_dir::QUEUE_DIR_ENV;
-use helm_tui::ShellState;
 use helm_vfs::{LocalProvider, VPath, VfsName, VfsProvider};
 use tempfile::TempDir;
 
-/// Env mutations are process-global; serialize every test in this file.
-static ENV_LOCK: Mutex<()> = Mutex::new(());
-
-fn restore(key: &str, previous: Option<std::ffi::OsString>) {
-    match previous {
-        Some(value) => std::env::set_var(key, value),
-        None => std::env::remove_var(key),
-    }
-}
+mod support;
 
 fn workspace_fixture() -> TempDir {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -31,18 +21,13 @@ fn workspace_fixture() -> TempDir {
     dir
 }
 
-fn open_with_queue(root: &Path, queue: &Path) -> ShellState {
-    let previous = std::env::var_os(QUEUE_DIR_ENV);
-    std::env::set_var(QUEUE_DIR_ENV, queue);
-    let state = ShellState::open(root).expect("shell must open");
-    restore(QUEUE_DIR_ENV, previous);
-    state
+fn open_with_queue(root: &Path, queue: &Path) -> support::IsolatedShell {
+    support::open_isolated_with(root, Some(queue), None)
 }
 
 /// Scenario: open against a fixture dir — both panes live, writes when queue works.
 #[test]
 fn open_gives_dual_pane_workspace_and_claims_writes() {
-    let _guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
     let fixture = workspace_fixture();
     let queue = tempfile::tempdir().expect("queue");
 
@@ -88,7 +73,6 @@ fn open_gives_dual_pane_workspace_and_claims_writes() {
 /// Scenario: journal open failure leaves navigation up and does not claim writes.
 #[test]
 fn failed_attach_leaves_navigation_without_write_claim() {
-    let _guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
     let fixture = workspace_fixture();
     let queue = tempfile::tempdir().expect("queue");
     let blocking = queue.path().join("queue.jsonl");
@@ -127,16 +111,13 @@ fn failed_attach_leaves_navigation_without_write_claim() {
 /// Scenario: an unusable `HELM_QUEUE_DIR` still opens for browse with writes off.
 #[test]
 fn bad_queue_dir_still_opens_for_browse() {
-    let _guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
     let fixture = workspace_fixture();
     let dir = tempfile::tempdir().expect("tempdir");
     let bad_queue = dir.path().join("not-a-directory");
     std::fs::write(&bad_queue, b"x").expect("write file");
 
-    let previous = std::env::var_os(QUEUE_DIR_ENV);
-    std::env::set_var(QUEUE_DIR_ENV, &bad_queue);
-    let state = ShellState::open(fixture.path()).expect("shell must open despite queue failure");
-    restore(QUEUE_DIR_ENV, previous);
+    let state = support::try_open_isolated_with(fixture.path(), Some(&bad_queue), None)
+        .expect("shell must open despite queue failure");
 
     assert!(
         state.queue_error().is_some(),
@@ -166,7 +147,6 @@ fn bad_queue_dir_still_opens_for_browse() {
 /// Task 1.4: attached engine must share the workspace mount table.
 #[test]
 fn attached_engine_sees_workspace_dynamic_mounts() {
-    let _guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
     let fixture = workspace_fixture();
     let queue = tempfile::tempdir().expect("queue");
     let archive_root = tempfile::tempdir().expect("archive content");

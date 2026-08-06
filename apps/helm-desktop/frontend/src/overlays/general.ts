@@ -1,0 +1,155 @@
+/**
+ * Pure logic for the General section of the Config UI (task 6.2): how the
+ * panel lists a directory (`[panel]`) and how careful a destructive command
+ * is (`[safety]`).
+ *
+ * Both go through `./setting-controls.ts`'s dispatch → re-query write path
+ * and its control state machines — see that file's header for the rule they
+ * enforce.
+ *
+ * # The one place the wire spellings differ in each direction
+ *
+ * `Query::Settings` answers `panel.sort_key` / `panel.sort_direction` as the
+ * typed wire enums `SortKey` / `SortDirection`, whose serde form is the
+ * *variant name* (`"Name"`, `"Asc"`). `Command::UpdateSettings` deliberately
+ * carries the same two fields as plain `String`s (ADR-0048: an out-of-set
+ * value must survive deserialization and earn a typed
+ * `SettingsInvalidChoice` refusal instead of failing at the transport), and
+ * the vocabulary it is parsed against is the *settings file's* lowercase one
+ * — `helm_core::settings::parse_sort_key` accepts `name | ext | size |
+ * mtime`, not `Name`.
+ *
+ * So a control that echoed back the value it read would send `"Name"` and be
+ * refused. {@link sortKeyWire} / {@link sortDirectionWire} are that
+ * translation, in one place, with `general.test.ts` asserting the two
+ * spellings genuinely differ rather than assuming they match.
+ *
+ * `viewer.default_mode`, `ui.theme` and `keymap.preset` have no such
+ * divergence — their wire enums already use the settings file's own
+ * lowercase spelling.
+ */
+import type { SettingsSnapshot, SortDirection, SortKey } from "../generated/api";
+import {
+  SettingChoiceController,
+  SettingToggleController,
+  loadSettingsSnapshot,
+  updateSettings,
+  type SettingChoiceCallbacks,
+  type SettingChoiceOption,
+  type SettingToggleCallbacks,
+} from "./setting-controls";
+
+/**
+ * Read-side `SortKey` → the settings file's own lowercase spelling, plus the
+ * picker's label. `Record<SortKey, …>` so the compiler catches a key added to
+ * the wire enum without a spelling here — the same derive-don't-retype rule
+ * `THEME_OPTIONS` follows.
+ */
+const SORT_KEYS: Record<SortKey, { wire: string; label: string }> = {
+  Name: { wire: "name", label: "Name" },
+  Ext: { wire: "ext", label: "Extension" },
+  Size: { wire: "size", label: "Size" },
+  Mtime: { wire: "mtime", label: "Modified time" },
+};
+
+const SORT_DIRECTIONS: Record<SortDirection, { wire: string; label: string }> = {
+  Asc: { wire: "asc", label: "Ascending" },
+  Desc: { wire: "desc", label: "Descending" },
+};
+
+/** The sort-key picker's rows, derived from {@link SORT_KEYS}. */
+export const SORT_KEY_OPTIONS: readonly SettingChoiceOption<SortKey>[] = (
+  Object.keys(SORT_KEYS) as SortKey[]
+).map((id) => ({ id, label: SORT_KEYS[id].label }));
+
+/** The sort-direction picker's rows. */
+export const SORT_DIRECTION_OPTIONS: readonly SettingChoiceOption<SortDirection>[] = (
+  Object.keys(SORT_DIRECTIONS) as SortDirection[]
+).map((id) => ({ id, label: SORT_DIRECTIONS[id].label }));
+
+/** `panel.sort_key`'s settings-file spelling — see this file's header. */
+export function sortKeyWire(key: SortKey): string {
+  return SORT_KEYS[key].wire;
+}
+
+/** `panel.sort_direction`'s settings-file spelling — see this file's header. */
+export function sortDirectionWire(direction: SortDirection): string {
+  return SORT_DIRECTIONS[direction].wire;
+}
+
+/** The General section's four settings, as the store holds them. */
+export interface GeneralSettings {
+  showHidden: boolean;
+  sortKey: SortKey;
+  sortDirection: SortDirection;
+  confirmPermanentDelete: boolean;
+}
+
+/** Project the General fields out of a settings snapshot. */
+export function generalSettingsFrom(snapshot: SettingsSnapshot): GeneralSettings {
+  return {
+    showHidden: snapshot.panel.show_hidden,
+    sortKey: snapshot.panel.sort_key,
+    sortDirection: snapshot.panel.sort_direction,
+    confirmPermanentDelete: snapshot.safety.confirm_permanent_delete,
+  };
+}
+
+/** Read all four General settings fresh from core. */
+export async function loadGeneralSettings(): Promise<GeneralSettings> {
+  return generalSettingsFrom(await loadSettingsSnapshot());
+}
+
+/** Persist `panel.show_hidden`; answers what the store holds afterwards. */
+export async function writeShowHidden(showHidden: boolean): Promise<boolean> {
+  const snapshot = await updateSettings({ show_hidden: showHidden });
+  return snapshot.panel.show_hidden;
+}
+
+/** Persist `panel.sort_key`; answers what the store holds afterwards. */
+export async function writeSortKey(key: SortKey): Promise<SortKey> {
+  const snapshot = await updateSettings({ sort_key: sortKeyWire(key) });
+  return snapshot.panel.sort_key;
+}
+
+/** Persist `panel.sort_direction`; answers what the store holds afterwards. */
+export async function writeSortDirection(direction: SortDirection): Promise<SortDirection> {
+  const snapshot = await updateSettings({ sort_direction: sortDirectionWire(direction) });
+  return snapshot.panel.sort_direction;
+}
+
+/**
+ * Persist `safety.confirm_permanent_delete`; answers what the store holds.
+ *
+ * This section owns the *setting*; the prompt it governs is group 7's
+ * (`ConfirmationRequired` rendered by the shell, policy staying in core).
+ */
+export async function writeConfirmPermanentDelete(confirm: boolean): Promise<boolean> {
+  const snapshot = await updateSettings({ confirm_permanent_delete: confirm });
+  return snapshot.safety.confirm_permanent_delete;
+}
+
+/** `GeneralSection.tsx`'s runtime callers — one controller per control. */
+export function createShowHiddenController(
+  callbacks: SettingToggleCallbacks,
+): SettingToggleController {
+  return new SettingToggleController(writeShowHidden, callbacks);
+}
+
+export function createSortKeyController(
+  callbacks: SettingChoiceCallbacks<SortKey>,
+): SettingChoiceController<SortKey> {
+  return new SettingChoiceController(SORT_KEY_OPTIONS, writeSortKey, callbacks);
+}
+
+export function createSortDirectionController(
+  callbacks: SettingChoiceCallbacks<SortDirection>,
+): SettingChoiceController<SortDirection> {
+  return new SettingChoiceController(SORT_DIRECTION_OPTIONS, writeSortDirection, callbacks);
+}
+
+export function createConfirmDeleteController(
+  callbacks: SettingToggleCallbacks,
+): SettingToggleController {
+  return new SettingToggleController(writeConfirmPermanentDelete, callbacks);
+}

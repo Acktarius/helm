@@ -247,8 +247,10 @@ The remaining daily-driver TC features, all VFS-generic so they work on archives
   headless via the P2 surface (`helm-cli settings set ui.theme` / `exec ui.theme_cycle` in a
   `helm-cli workspace` session), and the persisted theme still applies correctly on boot; the
   live re-apply path is proven the same window-driven way, by driving
-  `execute("ui.theme_cycle")` directly (finding F23, left open; the picker that makes it
-  reachable in the desktop GUI is the Config UI bullet below).
+  `execute("ui.theme_cycle")` directly. **That gap is now closed** by slice 7-ii's theme
+  picker (finding F23 resolved): the theme is selectable from inside the window via
+  `Ctrl+P` → *Open Settings* → Appearance, and `ui.theme_cycle` is additionally bindable to
+  a key now that the desktop attaches a user keymap store.
 - **Shipped (`phase-7-i-config-surface`):** the configuration surface itself, at core +
   `helm-cli` only — no desktop chrome yet; that projection is slice 7-ii, the Config UI
   bullet below. User-owned keybindings persist in `keymap.toml`, layered
@@ -278,10 +280,37 @@ The remaining daily-driver TC features, all VFS-generic so they work on archives
   is `helm-cli settings set safety.confirm_permanent_delete false`, which both read; and the
   desktop's restored tabs (second launch onward) still don't keep a configured
   `show_hidden`/sort, because `TabSession` doesn't persist them yet.
-- Config UI (the desktop keymap editor with TC-preset overlay, themes, editor/viewer
-  settings surfaces — slice 7-ii; the configuration surface itself already shipped headless
-  in `phase-7-i-config-surface` above) — config format is versioned and human-readable from
-  Phase 2.
+  **Two of those three are closed by slice 7-ii** (bullet below): the desktop now prompts
+  and re-issues with `confirmed: true` (F43 resolved), and `TabSession` now persists
+  `sort_key`/`sort_direction`/`show_hidden`. The **TUI** still has no confirmation path and
+  still needs the CLI workaround (finding F39, open) — and `helm-cli delete --yes` still
+  gates on the flag alone.
+- **Shipped (`phase-7-ii-config-ui`):** the desktop projection of that configuration
+  surface — config format still the versioned, human-readable one from Phase 2; nothing new
+  is stored, everything is now *reachable*. A Config UI overlay (native `<dialog>` +
+  `showModal()`) is reached from the command palette — and through the *same* post-execute
+  routing a chord would use, so binding `ui.settings_open` to a key (which the Keymap section
+  itself can now do) needs no new path. No chord ships bound to it by default. Four sections
+  navigated by arrow keys: **Appearance** (theme picker, applies live via `data-theme` and
+  persists), **Keymap** (the command list from `Query::Commands` with every live chord,
+  chord capture that transcribes the key event without feeding the resolver — so arming a
+  field cannot fire the command that chord is currently bound to — rebind/unbind/reset-one/
+  reset-all/preset, with what a rebind displaced reported inline and all four typed refusals
+  surfaced), **Tools** (`[tools] editor`, `[viewer] default_mode`) and **General**
+  (`[panel] show_hidden`/`sort_key`/`sort_direction`, `[safety] confirm_permanent_delete`).
+  Every control re-queries `Query::Settings` after its write, so a value the store refused is
+  never displayed as saved. `Shift+Delete` is alive in the desktop: core's typed
+  `ConfirmationRequired` becomes a prompt naming the target whole, and accepting re-issues
+  the same command with `confirmed: true` — the shell renders, core keeps the policy.
+  Config-load failures for all four stores (queue, settings, session, keymap) now reach the
+  window instead of stderr (ADR-0060). Tab view state persists across restart. Three paths
+  that were live defects are proven **in a real window**, not just headless:
+  `HELM_UI_AUTORUN=config-ui` requires a fresh `Query::Settings` *and* a fresh
+  `Query::ResolveChord` to reflect a theme pick and a rebind before printing `CONFIG_UI_OK`,
+  and Playwright drives the theme, the rebind (chord pressed with Settings closed → the pane
+  flips) and the delete prompt. Keyboard-first throughout — P3 is why two groups were
+  rejected in review for shipping mouse-only lists. Findings closed: **F23, F33, F41, F43,
+  F56**.
 - **Slice 7-iii — deferred desktop chrome** (pulled back from V2-a on 2026-08-06;
   V2-PLAN §2 amendment A1 reverses decision D6): the four frontend surfaces the §5
   reconciliation found blocked on nothing but chrome. F3 viewer window (text/hex/image)
@@ -413,7 +442,10 @@ as amendment A1 in V2-PLAN §2. The four items below stay unchecked until 7-iii 
 - [ ] Restore my exact panes, tabs, and connections on restart — **panes, tabs, cursor, selection
       and history restore**, proven by an e2e script; **connections do not**: remote
       auto-reconnect-on-restore was scoped out, so a tab on an SFTP path falls back to a safe local
-      root. Restored tabs also do not adopt configured sort or hidden-file visibility.
+      root. **Sort and hidden-file visibility now restore too** (slice 7-ii task 2.1 added them to
+      `TabSession`, optional so an older session file still loads) — a restored tab keeps the view
+      state it was saved with, which is the contract ADR-0059 draws; connections remain the only
+      reason this item is unchecked.
 - [ ] Do all of the above on Linux, Windows, and macOS with signed, installable builds — not
       started. `tauri.conf.json` has `bundle.active = false`, there is no release workflow, and no
       signing or notarization config exists. Today the app runs only from a dev build.

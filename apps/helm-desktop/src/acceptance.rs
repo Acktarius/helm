@@ -81,6 +81,28 @@ pub(crate) const OVERLAYS_UI_OK: &str = "OVERLAYS_UI_OK";
 /// opened. See `report_locations_menu_result`.
 pub(crate) const LOCATIONS_MENU_UI_OK: &str = "LOCATIONS_MENU_UI_OK";
 
+/// Machine-readable success token for `HELM_UI_AUTORUN=config-ui`
+/// (phase-7-ii-config-ui, task 8.1): the Config UI overlay opened through
+/// `execute("ui.settings_open")` and the shell's ordinary overlay routing,
+/// and then **both** of the capabilities it exists to add were driven and
+/// re-read from core:
+///
+/// - a theme picked from inside the window changed what a fresh
+///   `Query::Settings` answers *and* what `data-theme` resolves to, live;
+/// - a chord rebound through the editor's own `Command::RebindKey` path is
+///   what a fresh `Query::ResolveChord` now answers with — the same
+///   resolution a keypress goes through.
+///
+/// The dialog merely opening must never print this, for the reason
+/// [`INTRO_UI_OK`]'s comment records: that mode once exited 0 on a settings
+/// write that never landed, because it asserted on the dialog's own `open`
+/// attribute rather than on a re-read of what core stored. Every field here
+/// is therefore a value read back *after* the act, and the verdict is
+/// `configUiAutorunSucceeded` in `frontend/src/overlays/autorun-proof.ts`
+/// (unit-tested there against each way a broken shell could still look
+/// green). See [`report_config_ui_result`].
+pub(crate) const CONFIG_UI_OK: &str = "CONFIG_UI_OK";
+
 /// Set to `1` on a host whose graphics can be trusted to time a frame — bare
 /// metal with real acceleration. Absent means "measure and report, do not
 /// enforce".
@@ -121,6 +143,15 @@ pub(crate) enum AutorunMode {
     /// with a different root, and require the target pane path to equal
     /// that root before printing [`LOCATIONS_MENU_UI_OK`].
     LocationsMenu,
+    /// phase-7-ii-config-ui task 8.1 (`HELM_UI_AUTORUN=config-ui`): open the
+    /// Config UI overlay via `ui.settings_open`, pick a theme other than the
+    /// stored one, rebind a free chord, and require a fresh `Query::Settings`
+    /// *and* a fresh `Query::ResolveChord` to reflect both before printing
+    /// [`CONFIG_UI_OK`]. Distinct from [`AutorunMode::ThemeCycle`], which
+    /// drives `ui.theme_cycle` — a command with no binding and no picker —
+    /// and so proves nothing about whether a person at the window can reach
+    /// the theme.
+    ConfigUi,
 }
 
 /// How long the shell waits for the frontend's report before giving up.
@@ -200,6 +231,7 @@ pub(crate) fn autorun_mode() -> AutorunMode {
         Ok(value) if value == "theme-cycle" => AutorunMode::ThemeCycle,
         Ok(value) if value == "overlays" => AutorunMode::Overlays,
         Ok(value) if value == "locations-menu" => AutorunMode::LocationsMenu,
+        Ok(value) if value == "config-ui" => AutorunMode::ConfigUi,
         _ => AutorunMode::Off,
     }
 }
@@ -527,6 +559,66 @@ pub(crate) fn report_locations_menu_result(
     std::process::exit(i32::from(!ok));
 }
 
+/// Is this a Config UI product-loop autorun (`HELM_UI_AUTORUN=config-ui`)?
+///
+/// Separate from every other `*_autorun_requested` query for the reason they
+/// are all separate from each other: each contract is "run exactly this
+/// scenario", and a frontend answered `true` by the wrong one would drive the
+/// wrong script against a window set up for something else.
+#[tauri::command]
+pub(crate) fn config_ui_autorun_requested() -> bool {
+    matches!(autorun_mode(), AutorunMode::ConfigUi)
+}
+
+/// Receive what the frontend's Config UI autorun observed — the persisted
+/// theme before and after a pick made *inside the overlay*, the `data-theme`
+/// that pick resolved to, and what a fresh `Query::ResolveChord` answers for
+/// the chord the keymap editor rebound — print the machine-readable token,
+/// and exit.
+///
+/// `ok` is decided by the frontend (`configUiAutorunSucceeded` in
+/// `frontend/src/overlays/autorun-proof.ts`, unit-tested there); this module
+/// does not re-derive it. The wire carries the verdict plus every value a
+/// human or a script needs in order to see *why* — an overlay that opened
+/// but changed nothing, a settings write that never landed, a re-apply that
+/// never ran, or a `RebindKey` the shell accepted without the keymap file
+/// ever being written all arrive here as `ok = false` with the failing
+/// value visible on the diagnostic line.
+#[tauri::command]
+pub(crate) fn report_config_ui_result(
+    ok: bool,
+    theme_before: String,
+    theme_after: String,
+    theme_attr: Option<String>,
+    chord: String,
+    command: String,
+    resolved_to: Option<String>,
+) {
+    // Same `None` → `"none"` rendering as the theme-cycle token, and for the
+    // same reason: a script grepping this line needs a fixed marker rather
+    // than an ambiguous gap. Reused rather than re-spelled.
+    let attr = format_theme_attr(&theme_attr);
+    let resolved = format_theme_attr(&resolved_to);
+    if ok {
+        println!(
+            "{CONFIG_UI_OK} theme_before={theme_before} theme_after={theme_after} \
+             data_theme={attr} chord={chord} command={command} resolves_to={resolved}"
+        );
+    } else {
+        eprintln!(
+            "helm-desktop config-ui autorun: the Config UI was not driven to a proven change \
+             (theme_before={theme_before}, theme_after={theme_after}, data_theme={attr}, \
+             chord={chord}, command={command}, resolves_to={resolved}) — the overlay may never \
+             have opened, the theme pick may not have reached the settings store or the DOM, or \
+             RebindKey may have been accepted without the keymap file being written; check the \
+             settings and keymap store paths are writable"
+        );
+    }
+    use std::io::Write;
+    let _ = std::io::stdout().flush();
+    std::process::exit(i32::from(!ok));
+}
+
 /// Receive the frontend's measurements, judge them, print, and exit.
 ///
 /// Exits the process directly rather than returning: this *is* the run, and
@@ -639,6 +731,9 @@ mod tests {
 
         std::env::set_var(AUTORUN_VAR, "locations-menu");
         assert_eq!(autorun_mode(), AutorunMode::LocationsMenu);
+
+        std::env::set_var(AUTORUN_VAR, "config-ui");
+        assert_eq!(autorun_mode(), AutorunMode::ConfigUi);
 
         std::env::set_var(AUTORUN_VAR, "nope");
         assert_eq!(autorun_mode(), AutorunMode::Off);

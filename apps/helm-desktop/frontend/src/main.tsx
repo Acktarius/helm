@@ -27,6 +27,9 @@ import {
   introAutorunSucceeded,
   shouldShowIntro,
 } from "./intro/registry";
+import { ConfirmDeletePrompt } from "./keys/ConfirmDeletePrompt";
+import { ConfirmDeleteGate, type ConfirmDeleteRequest } from "./keys/confirmDelete";
+import { routeKeyDown } from "./keys/keyboardRoute";
 import { NamePrompt } from "./keys/NamePrompt";
 import { confirmedNameArgs } from "./keys/namePrompt";
 import { isCursorOrSelectionOnly } from "./refreshClass";
@@ -37,8 +40,13 @@ import { LocationsOverlay } from "./overlays/LocationsOverlay";
 import { loadHotlist, requiresHotlistPicker } from "./overlays/hotlist";
 import { executePaletteCommand } from "./overlays/palette";
 import { PaletteOverlay } from "./overlays/PaletteOverlay";
+import {
+  loadConfigDiagnostics,
+  statusbarConfigProblems,
+  type ConfigProblem,
+} from "./overlays/diagnostics";
 import { shellOverlayForCommand } from "./overlays/routing";
-import { shouldSuppressChords } from "./overlays/suppress";
+import { SettingsOverlay } from "./overlays/SettingsOverlay";
 import { FilePanel } from "./panel/FilePanel";
 import { paneTestId } from "./panel/paneTestIds";
 import { ConflictCard } from "./queue/ConflictCard";
@@ -49,7 +57,19 @@ import { applyTheme } from "./theme";
 import {
   activePanePath,
   pickLocationDifferingFrom,
+  pickRebindableCommand,
+  pickThemeDifferingFrom,
+  pickUnboundChord,
+  type ConfigUiObservation,
 } from "./overlays/autorun-proof";
+import { loadTheme, selectTheme, THEME_OPTIONS } from "./overlays/appearance";
+import { loadKeymapCommands, rebindChord } from "./overlays/keymap";
+import {
+  CONFIG_UI_CHORD_CANDIDATES,
+  configUiAutorunRequested,
+  reportConfigUiResult,
+  resolvedCommandForChord,
+} from "./config-ui-autorun";
 import { loadLocations, openLocation } from "./overlays/locations";
 import { overlaysAutorunRequested, reportOverlaysResult } from "./overlays-autorun";
 import {
@@ -238,6 +258,14 @@ function App(props: AppProps) {
   // Shell queue attach status — surface prepare/attach failures in the statusbar.
   const [queueError, setQueueError] = createSignal<string | null>(null);
   const [writesAvailable, setWritesAvailable] = createSignal(true);
+  // Config-load failures (task 6.3). The queue's reason keeps its own line
+  // just above; these are the other three stores, which until now failed
+  // completely silently — see `overlays/diagnostics.ts` for why the statusbar
+  // and not only the Config UI.
+  const [configProblems, setConfigProblems] = createSignal<ConfigProblem[]>([]);
+  // The diagnostics *read* failing is its own fact, distinct from any store
+  // having failed to load — see the catch in `onMount`.
+  const [diagnosticsError, setDiagnosticsError] = createSignal<string | null>(null);
   // Pending mkdir/rename command id while the name modal is open; null = closed.
   const [namePromptId, setNamePromptId] = createSignal<string | null>(null);
   // First-run intro visibility. Closed by `IntroOverlay`'s own dismissal
@@ -250,6 +278,14 @@ function App(props: AppProps) {
   const [hotlistOpen, setHotlistOpen] = createSignal(false);
   const [historyOpen, setHistoryOpen] = createSignal(false);
   const [locationsOpen, setLocationsOpen] = createSignal(false);
+  // Config UI overlay (group 3 — empty shell; sections' contents are
+  // groups 4-7's own tasks). Same mutual-exclusion / chord-suppression
+  // membership as the other discoverability overlays.
+  const [settingsOpen, setSettingsOpen] = createSignal(false);
+  // The permanent-delete confirmation core asked for (group 7); null = no
+  // prompt. Written only by `confirmDeleteGate` below, never directly — the
+  // gate is what keeps "one prompt, one answer" true.
+  const [confirmDelete, setConfirmDelete] = createSignal<ConfirmDeleteRequest | null>(null);
   /** Target pane for the open locations overlay (Alt+F1 left / Alt+F2 right). */
   const [locationsPane, setLocationsPane] = createSignal<ExecutedPane>("left");
   // The dialog's own `close()`, handed up by `IntroOverlay.exposeClose` once
@@ -262,6 +298,15 @@ function App(props: AppProps) {
   // slow network share would be a real cost, not a theoretical one.
   const [revisions, setRevisions] = createStore<Record<number, number>>({});
   const resolver = new ChordResolver();
+  // Raised by core's typed `ConfirmationRequired` refusal of a permanent
+  // delete, and the only thing that re-issues one confirmed. `onDeleted`
+  // runs the same post-execute routing every other command gets, so a
+  // confirmed delete refreshes the panes by the ordinary path.
+  const confirmDeleteGate = new ConfirmDeleteGate(execute, {
+    onPromptChange: setConfirmDelete,
+    onError: (text) => setMessage(text),
+    onDeleted: (id) => handleExecutedCommand(id),
+  });
   const queue = createQueueStore({ query, dispatch });
 
   const focusedConflictJob = () => {
@@ -527,6 +572,140 @@ function App(props: AppProps) {
     await reportLocationsMenuResult(beforePath, afterPath, picked.root);
   }
 
+  /**
+   * `HELM_UI_AUTORUN=config-ui` (task 8.1): open the Config UI through the
+   * real `ui.settings_open` execute + shell routing path, then drive the two
+   * capabilities the overlay exists to add and **re-read core for both**.
+   *
+   * What is asserted, and why each half needs its own re-read:
+   *
+   * - **Theme.** `selectTheme` is the exact function `ThemeListController`
+   *   calls when a row is picked. Afterwards a fresh `Query::Settings`
+   *   (`loadTheme`) says what the store really holds and `data-theme` says
+   *   what the DOM really shows. An `UpdateSettings` that silently failed
+   *   leaves the first unchanged; a persist that never re-applied leaves the
+   *   second stale. Neither may print the token.
+   * - **Rebind.** `rebindChord` is the exact dispatch
+   *   `KeymapEditorController.captureKeydown` makes. The chord is one the
+   *   composed keymap currently leaves free, so `Query::ResolveChord`
+   *   answering with the command afterwards can only be true if the rebind
+   *   reached the keymap file and the shell recomposed — the slice's third
+   *   live defect, where every rebind was refused for want of an attached
+   *   store.
+   *
+   * What this does NOT do, on purpose: read a row's DOM state, or assume a
+   * target theme or chord. Both would let the token pass on a shell that
+   * changed nothing. Driving the actual list rows with real key events is
+   * `e2e/config-ui-keyboard.spec.ts`'s job (task 8.2) — a webview is the only
+   * place that can be proven, and this mode is what proves the same
+   * capabilities are reachable at all when no Playwright harness is present.
+   */
+  async function runConfigUiAutorun(): Promise<void> {
+    const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+    const deadline = performance.now() + 30_000;
+    // Seeded so that every early return is a *failing* observation: equal
+    // before/after themes and an unresolved chord are exactly what
+    // `configUiAutorunSucceeded` refuses.
+    const observed: ConfigUiObservation = {
+      themeBefore: "system",
+      themeAfter: "system",
+      themeAttr: null,
+      chord: "",
+      command: "",
+      resolvedTo: null,
+    };
+
+    try {
+      await execute("ui.settings_open");
+    } catch (err) {
+      console.error("config-ui autorun: execute(\"ui.settings_open\") failed", err);
+      await reportConfigUiResult(observed);
+      return;
+    }
+    // Same post-execute routing a chord / palette confirm uses for this id.
+    handleExecutedCommand("ui.settings_open");
+
+    while (!settingsOpen() && performance.now() < deadline) {
+      await sleep(50);
+    }
+    if (!settingsOpen()) {
+      console.error("config-ui autorun: the Config UI never opened after ui.settings_open");
+      await reportConfigUiResult(observed);
+      return;
+    }
+
+    // --- Appearance: a theme picked here must reach the store and the DOM ---
+    try {
+      observed.themeBefore = await loadTheme();
+      observed.themeAfter = observed.themeBefore;
+    } catch (err) {
+      console.error("config-ui autorun: could not read the stored theme", err);
+      await reportConfigUiResult(observed);
+      return;
+    }
+    const picked = pickThemeDifferingFrom(
+      THEME_OPTIONS.map((option) => option.id),
+      observed.themeBefore,
+    );
+    if (picked === null) {
+      console.error(
+        "config-ui autorun: no explicit theme differs from the stored",
+        observed.themeBefore,
+      );
+      await reportConfigUiResult(observed);
+      return;
+    }
+    try {
+      // The picker's own round trip: UpdateSettings, re-query, applyTheme.
+      await selectTheme(picked);
+      observed.themeAfter = await loadTheme();
+      observed.themeAttr = document.documentElement.getAttribute("data-theme");
+    } catch (err) {
+      console.error("config-ui autorun: the theme pick failed", err);
+      await reportConfigUiResult(observed);
+      return;
+    }
+
+    // --- Keymap: a rebind must change what the chord reaches, live ---
+    let commands;
+    try {
+      commands = await loadKeymapCommands("");
+    } catch (err) {
+      console.error("config-ui autorun: could not query Commands", err);
+      await reportConfigUiResult(observed);
+      return;
+    }
+    const chord = pickUnboundChord(CONFIG_UI_CHORD_CANDIDATES, commands);
+    const target = pickRebindableCommand(commands);
+    if (chord === null || target === null) {
+      console.error(
+        "config-ui autorun: no free chord, or no command a bare chord can dispatch",
+        { chord, target: target?.id ?? null },
+      );
+      await reportConfigUiResult(observed);
+      return;
+    }
+    observed.chord = chord;
+    observed.command = target.id;
+    try {
+      // The keymap editor's own dispatch — `Command::RebindKey`.
+      await rebindChord(chord, target.id);
+    } catch (err) {
+      console.error("config-ui autorun: RebindKey was refused", err);
+      await reportConfigUiResult(observed);
+      return;
+    }
+    try {
+      observed.resolvedTo = await resolvedCommandForChord(chord);
+    } catch (err) {
+      console.error("config-ui autorun: could not re-resolve the rebound chord", err);
+      await reportConfigUiResult(observed);
+      return;
+    }
+
+    await reportConfigUiResult(observed);
+  }
+
   async function submitNamedCommand(commandId: string, rawName: string) {
     const args = confirmedNameArgs(rawName);
     if (args == null) {
@@ -557,7 +736,7 @@ function App(props: AppProps) {
     return "left";
   }
 
-  /** Open palette / history / hotlist / locations for UI entry-point ids. */
+  /** Open palette / history / hotlist / locations / settings for UI entry-point ids. */
   function openShellOverlayFor(id: string, pane?: ExecutedPane) {
     const target = shellOverlayForCommand(id);
     if (target === "palette") setPaletteOpen(true);
@@ -566,7 +745,7 @@ function App(props: AppProps) {
     else if (target === "locations") {
       setLocationsPane(resolveLocationsPane(pane));
       setLocationsOpen(true);
-    }
+    } else if (target === "settings") setSettingsOpen(true);
   }
 
   /**
@@ -575,6 +754,13 @@ function App(props: AppProps) {
    */
   function handleExecutedCommand(id: string, pane?: ExecutedPane) {
     setMessage(null);
+    // Any executed command may have moved the cursor or the selection, and so
+    // what a permanent delete would resolve to. The chord path witnesses this
+    // in `keyboardRoute.ts` (where it is under test); this call covers the
+    // callers that do not go through a chord — palette confirm, the overlay
+    // pickers, the autoruns. Counting a chord execution on both paths is
+    // harmless: the gate compares marks for *change*, never for magnitude.
+    confirmDeleteGate.noteExecution();
     // Cursor / selection only change marks inside an unchanged directory —
     // re-query the active tab window instead of remounting both panes via
     // a full Workspace reload (that was the Up/Down flicker).
@@ -602,59 +788,52 @@ function App(props: AppProps) {
     openShellOverlayFor(id, pane);
   }
 
+  /**
+   * The tab a file command would resolve in — core's active tab as the shell
+   * last saw it, or `null` when the snapshot cannot say (still loading, or in
+   * a terminal error state). Only ever a *refinement* of the delete prompt's
+   * staleness guard: `null` makes it count every listing invalidation instead
+   * of just this tab's, which fails safe.
+   */
+  function activeTabId(): number | null {
+    if (workspace.error != null) return null;
+    const ws = workspace();
+    if (!ws) return null;
+    return ws.active_side === "left" ? ws.left.active_tab : ws.right.active_tab;
+  }
+
+  /**
+   * Sequencing lives in `keys/keyboardRoute.ts` — the mark placement and the
+   * confirm-prompt's chord suppression are decisions a `.tsx` cannot have
+   * tests for. What stays here is only the shell's own effects.
+   */
   async function onKeyDown(event: KeyboardEvent) {
-    // While any modal chrome owns focus, do not feed chords (Esc/Enter belong
-    // to the dialog — cancel must never dispatch a workspace command). This
-    // has to come before `resolver.feed` below — feeding the resolver mutates
-    // its pending-chord state even when the outcome is then discarded, and a
-    // half-consumed prefix chord would survive the dialog and change what the
-    // user's next keypress does.
-    if (
-      shouldSuppressChords({
+    await routeKeyDown(event, {
+      overlays: () => ({
         introOpen: introOpen(),
         namePromptOpen: namePromptId() != null,
         paletteOpen: paletteOpen(),
         hotlistOpen: hotlistOpen(),
         historyOpen: historyOpen(),
         locationsOpen: locationsOpen(),
-      })
-    ) {
-      return;
-    }
-
-    const outcome = await resolver.feed(event);
-    if (outcome.kind === "ignored") {
-      return;
-    }
-    // Only once core has claimed the key: a chord that resolved to nothing
-    // must still reach the browser, or a user loses Ctrl+C and every
-    // accessibility shortcut to a window that swallows everything.
-    if (outcome.kind !== "unbound") {
-      event.preventDefault();
-    }
-
-    setPending(outcome.kind === "pending" ? outcome.sequence : []);
-    switch (outcome.kind) {
-      case "executed":
-        handleExecutedCommand(outcome.id, outcome.pane);
-        break;
-      case "needsName":
+        settingsOpen: settingsOpen(),
+      }),
+      activeTab: activeTabId,
+      gate: confirmDeleteGate,
+      feed: (keyEvent) => resolver.feed(keyEvent),
+      setPending,
+      onExecuted: handleExecutedCommand,
+      onNeedsName: (id) => {
         setMessage(null);
-        setNamePromptId(outcome.id);
-        break;
-      case "needsHotlist":
+        setNamePromptId(id);
+      },
+      onNeedsHotlist: () => {
         setMessage(null);
         openShellOverlayFor("hotlist.go");
-        break;
-      case "failed":
-        setMessage(outcome.message);
-        break;
-      case "unbound":
-        setMessage(null);
-        break;
-      default:
-        break;
-    }
+      },
+      onFailed: setMessage,
+      onUnbound: () => setMessage(null),
+    });
   }
 
   onMount(() => {
@@ -674,6 +853,20 @@ function App(props: AppProps) {
       .catch((err: unknown) => {
         setQueueError(err instanceof Error ? err.message : String(err));
         setWritesAvailable(false);
+      });
+
+    // Task 6.3: the shell's own config-load diagnostics. Read once at mount,
+    // like `queueStatus` above — these are startup facts about which files
+    // this process resolved, not live state to poll. A failure to *read* them
+    // is itself reported rather than swallowed, since silence is the exact
+    // problem this closes.
+    void loadConfigDiagnostics()
+      .then((diagnostics) => setConfigProblems(statusbarConfigProblems(diagnostics)))
+      .catch((err: unknown) => {
+        // Reported on its own line, not dressed up as one of the four store
+        // failures: this is the bridge call itself failing, and claiming
+        // `settings.toml` was malformed would send the user to the wrong file.
+        setDiagnosticsError(err instanceof Error ? err.message : String(err));
       });
 
     // Task 8.3: HELM_UI_AUTORUN=intro drives the intro's own dismissal path
@@ -705,6 +898,15 @@ function App(props: AppProps) {
     void locationsMenuAutorunRequested().then((wanted) => {
       if (!wanted) return;
       void runLocationsMenuAutorun();
+    });
+
+    // Task 8.1: HELM_UI_AUTORUN=config-ui opens the Config UI via
+    // ui.settings_open, picks a theme other than the stored one, rebinds a
+    // free chord, and requires a fresh Query::Settings *and* a fresh
+    // Query::ResolveChord to reflect both — see `runConfigUiAutorun`'s doc.
+    void configUiAutorunRequested().then((wanted) => {
+      if (!wanted) return;
+      void runConfigUiAutorun();
     });
 
     // An acceptance run drives this same window: same assets, same code path,
@@ -748,6 +950,12 @@ function App(props: AppProps) {
     void onListingInvalidated((tab) => {
       recordEvent();
       setStale(tab, (n) => n + 1);
+      // The only witness the shell has of a rescan, which can re-point a
+      // tab's chosen set with no command executing at all — so an open
+      // permanent-delete confirmation for this tab must stop being
+      // confirmable (`keys/confirmDelete.ts`, "the hazard these witnesses
+      // only narrow").
+      confirmDeleteGate.noteListingInvalidated(tab);
       // The pane/tab structure can change too (a tab's `total` moves as a
       // directory grows), so the snapshot is re-read alongside.
       void refetch();
@@ -840,6 +1048,15 @@ function App(props: AppProps) {
           />
         )}
       </Show>
+      <Show when={confirmDelete()}>
+        {(request) => (
+          <ConfirmDeletePrompt
+            request={request()}
+            onAccept={() => void confirmDeleteGate.accept()}
+            onDismiss={() => confirmDeleteGate.dismiss()}
+          />
+        )}
+      </Show>
       <Show when={paletteOpen()}>
         <PaletteOverlay
           onConfirm={(id) => {
@@ -889,6 +1106,9 @@ function App(props: AppProps) {
           onCancel={() => setLocationsOpen(false)}
         />
       </Show>
+      <Show when={settingsOpen()}>
+        <SettingsOverlay onDismissed={() => setSettingsOpen(false)} />
+      </Show>
       <JobPanel
         open={queue.panelOpen()}
         jobs={queue.jobs()}
@@ -917,6 +1137,26 @@ function App(props: AppProps) {
           {(text) => (
             <span class="statusbar__error" data-queue-status="error">
               Queue: {text()}
+            </span>
+          )}
+        </Show>
+        {/* Task 6.3. Same treatment the queue reason already got, for the
+            three stores that had none: a malformed settings or keymap file is
+            explained here at startup rather than only inside a settings
+            screen the user had no reason to open. Nothing renders when every
+            store loaded cleanly, and the text is the shell's own reason —
+            naming the file and the problem — never a composed one. */}
+        <For each={configProblems()}>
+          {(problem) => (
+            <span class="statusbar__error" data-config-status={problem.id}>
+              {problem.label}: {problem.reason}
+            </span>
+          )}
+        </For>
+        <Show when={diagnosticsError()}>
+          {(text) => (
+            <span class="statusbar__error" data-config-status="unavailable">
+              Config diagnostics unavailable: {text()}
             </span>
           )}
         </Show>

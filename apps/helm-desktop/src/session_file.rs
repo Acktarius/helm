@@ -28,11 +28,6 @@ pub fn resolve_session_store() -> Result<SessionStore, String> {
     }
 }
 
-/// Env mutations are process-global; share the settings lock so session and
-/// settings tests cannot race on `std::env`.
-#[cfg(test)]
-pub(crate) use crate::settings_file::ENV_LOCK;
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -46,7 +41,7 @@ mod tests {
 
     #[test]
     fn env_override_replaces_the_complete_default() {
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let _guard = helm_testkit::env::env_lock();
         let dir = tempfile::tempdir().expect("tempdir");
         let override_file = dir.path().join("custom-session.toml");
         let previous = std::env::var_os(SESSION_FILE_ENV);
@@ -67,7 +62,7 @@ mod tests {
 
     #[test]
     fn without_override_uses_the_platform_default() {
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let _guard = helm_testkit::env::env_lock();
         let previous = std::env::var_os(SESSION_FILE_ENV);
         std::env::remove_var(SESSION_FILE_ENV);
 

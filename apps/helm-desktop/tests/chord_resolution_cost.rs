@@ -22,10 +22,12 @@ use std::time::Instant;
 use helm_api::{ChordResolution, Query, QueryResult};
 use helm_desktop::ShellState;
 
-fn shell() -> (ShellState, tempfile::TempDir) {
+mod support;
+
+fn shell() -> (support::IsolatedShell, tempfile::TempDir) {
     let dir = tempfile::tempdir().expect("tempdir");
     std::fs::write(dir.path().join("a.txt"), b"a").expect("write");
-    let state = ShellState::open(dir.path()).expect("open");
+    let state = support::open_isolated(dir.path());
     (state, dir)
 }
 

@@ -12,9 +12,10 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use helm_api::Command;
 use helm_core::{
     build_registry, default_keymap_with_user_overrides, EventSubscription, Keymap, KeymapSources,
-    Registry, Workspace,
+    Registry, SettingsStore, UserKeymapStore, Workspace,
 };
 use helm_vfs::{MountTable, VPath};
 
@@ -40,22 +41,46 @@ pub struct ShellState {
     /// Non-fatal: the navigation shell still opens. Write commands stay
     /// unavailable until an engine is attached.
     queue_error: Option<String>,
-    /// Actionable reason the settings store could not be resolved.
+    /// Actionable reason the settings store failed — either the path could
+    /// not be resolved, or the path resolved but `settings.toml` failed to
+    /// *parse*, including a parse failure discovered while composing the
+    /// keymap: the preset layer reads `[keymap] preset` from this same file
+    /// (`helm_core::keymap::compose::KeymapConfigError::layer` names it
+    /// "the selected keymap preset"), so a failure there is a settings.toml
+    /// failure, not a keymap one. [`Self::open`] partitions
+    /// `composed.errors` by that field to route it here instead of to
+    /// [`Self::keymap_error`] (phase-7-ii-config-ui task 1.2 review fix).
     ///
     /// Non-fatal, same as the queue: the shell still opens, and settings
     /// commands fail closed with the typed "no settings store configured"
     /// refusal rather than a false success.
     settings_error: Option<String>,
-    /// Actionable reason the session store path could not be resolved.
+    /// Actionable reason the session store path could not be resolved. Set
+    /// only when resolution itself failed; a corrupt/unsupported
+    /// session.toml after a successful resolve is recorded separately, in
+    /// [`Self::session_load_error`].
     ///
-    /// Non-fatal: the shell still opens on the launch root. Distinct from
-    /// [`Self::session_load_error`], which records a corrupt/unsupported
-    /// session.toml after a successful path resolve.
+    /// Non-fatal: the shell still opens on the launch root. The
+    /// [`Self::session_error`] *accessor* forwards whichever of this field or
+    /// [`Self::session_load_error`] is set — they are mutually exclusive
+    /// (resolution either fails or it doesn't, and only a resolved store can
+    /// go on to fail loading), and the frontend needs one reason, not the
+    /// distinction between them.
     session_error: Option<String>,
     /// Soft-fail reason from loading an existing session.toml at open
     /// (corrupt TOML / unsupported version). Missing file is not an error.
+    /// Forwarded through the [`Self::session_error`] accessor alongside the
+    /// field of the same name — see that field's doc comment.
     session_load_error: Option<String>,
-    /// Actionable reason a configured keymap layer could not be loaded.
+    /// Actionable reason the user's keymap.toml overrides layer, or the
+    /// keymap-file resolution itself, failed.
+    ///
+    /// Distinct from [`Self::settings_error`]: a failure reading the preset
+    /// layer (which lives in `settings.toml`, not `keymap.toml`) is routed to
+    /// `settings_error` instead — see that field's doc comment. Before the
+    /// phase-7-ii-config-ui task 1.2 review fix, both layers' errors landed
+    /// here undifferentiated, so a settings.toml parse error was reported
+    /// under a "keymap" heading.
     ///
     /// Non-fatal, exactly like the queue, the settings store and the session
     /// store above: the window opens on the shipped default key bindings and
@@ -64,6 +89,16 @@ pub struct ShellState {
     /// before `tauri::Builder` was ever constructed, so a typo in one of
     /// `settings.toml`'s enumerated fields meant no window at all.
     keymap_error: Option<String>,
+    /// The settings store this shell resolved at open, retained so
+    /// [`Self::recompose_keymap`] reads the SAME store the initial
+    /// composition did — never a fresh `resolve_settings_store()` call,
+    /// and never the platform default path (the ambient-config mistake
+    /// REJECT-1 already rejected for the initial composition; see
+    /// [`Self::open`]'s doc comment).
+    keymap_settings_store: Option<SettingsStore>,
+    /// The user keymap overrides store this shell resolved at open,
+    /// retained for the same reason as [`Self::keymap_settings_store`].
+    keymap_user_store: Option<UserKeymapStore>,
 }
 
 struct Inner {
@@ -104,6 +139,13 @@ impl ShellState {
     /// the real machine's config. A config file that cannot be read is the
     /// fourth non-fatal failure here: the window opens on the shipped
     /// default bindings and [`Self::keymap_error`] says which file to fix.
+    ///
+    /// That resolved store is also attached to the workspace itself
+    /// ([`Workspace::set_user_keymap_store`]), not just handed to
+    /// composition — otherwise `Command::RebindKey`/`UnbindKey`/
+    /// `ResetKeymap` answer core's typed "no user keymap store configured"
+    /// refusal no matter what the user asks for, and the Config UI's keymap
+    /// editor cannot function (phase-7-ii-config-ui task 1.1).
     pub fn open(root: &Path) -> Result<Self, ShellError> {
         let canonical = std::fs::canonicalize(root)
             .map_err(|err| ShellError::Startup(format!("{}: {err}", root.display())))?;
@@ -175,7 +217,12 @@ impl ShellState {
         // harmless idempotent re-set for the other two branches (no
         // retroactive tab mutation: `set_settings_store` is a plain field
         // assignment).
-        let settings_error = match resolved_settings {
+        //
+        // Only the *resolve*-time failure lives in this binding. A
+        // settings.toml that resolves but fails to *parse* surfaces below,
+        // once `composed.errors` is partitioned — this is one of the two
+        // ways `settings_error` can end up populated.
+        let settings_resolve_error = match resolved_settings {
             Ok(store) => {
                 workspace.set_settings_store(store);
                 None
@@ -195,14 +242,73 @@ impl ShellState {
         })
         .map_err(|err| ShellError::Startup(err.to_string()))?;
 
-        let mut keymap_reasons: Vec<String> = composed
+        // Cloned here, before `keymap_store` is moved into the workspace
+        // below (`set_user_keymap_store`) — this is the handle
+        // `Self::recompose_keymap` reuses later, so a rebind takes effect
+        // in THIS running shell without a restart (F49). Cheap: both
+        // stores are a `PathBuf` wrapper (`#[derive(Clone)]`), not a handle
+        // to an open file.
+        let keymap_user_store_for_recompose = keymap_store.as_ref().ok().cloned();
+
+        // `composed.errors` mixes two layers' failures behind one
+        // `Vec<KeymapConfigError>`. `KeymapConfigError::layer`
+        // (`helm_core::keymap::compose`) is `&'static str`, but it only ever
+        // takes one of exactly two values today: `preset_layer` (which reads
+        // `[keymap] preset` from `settings.toml`, then the preset file
+        // itself) tags its errors `"the selected keymap preset"`, and
+        // `user_layer` (which reads `keymap.toml`) tags its errors `"your
+        // keymap.toml overrides"`. So the preset layer's errors are genuinely
+        // settings.toml failures, and belong on `settings_error`, not
+        // `keymap_error` — partitioning here, in the shell's own state
+        // rather than in the bridge, is what let a settings.toml parse error
+        // used to surface under a "keymap" heading (phase-7-ii-config-ui
+        // task 1.2 review fix).
+        const PRESET_LAYER: &str = "the selected keymap preset";
+        let (settings_layer_errors, keymap_layer_errors): (Vec<_>, Vec<_>) = composed
             .errors
             .iter()
-            .map(std::string::ToString::to_string)
+            .partition(|error| error.layer == PRESET_LAYER);
+
+        let mut settings_reasons: Vec<String> = settings_resolve_error.into_iter().collect();
+        settings_reasons.extend(settings_layer_errors.iter().map(|error| error.to_string()));
+        let settings_error = if settings_reasons.is_empty() {
+            None
+        } else {
+            let joined = settings_reasons.join("; ");
+            // Surfaced, not swallowed: an accessor the frontend can read AND
+            // a line on stderr, the same way the keymap and session-flush
+            // failures elsewhere in this function are reported.
+            eprintln!("helm-desktop: settings: {joined}");
+            Some(joined)
+        };
+
+        let mut keymap_reasons: Vec<String> = keymap_layer_errors
+            .iter()
+            .map(|error| error.to_string())
             .collect();
         if let Err(reason) = &keymap_store {
             keymap_reasons.push(format!("keymap.toml: {reason}"));
         }
+
+        // Attach the SAME store just resolved and used for composition above
+        // to the workspace itself — not a second resolution, and not
+        // `UserKeymapStore::open_default()` (that would read the platform's
+        // real keymap.toml even when `HELM_KEYMAP_FILE` overrides it, the
+        // exact ambient-config mistake REJECT-1 above already covers for
+        // composition). Without this, `Command::RebindKey`/`UnbindKey`/
+        // `ResetKeymap` answer core's typed "no user keymap store configured"
+        // refusal (`dispatch.rs`'s `user_keymap_store`) no matter what the
+        // user asks for — the Config UI's keymap editor cannot function.
+        //
+        // One attach point after the match covers all three
+        // workspace-construction branches above (restored, fresh, and the
+        // session-resolve error fallback) the same way `set_settings_store`
+        // above does: `workspace` is the one mutable binding regardless of
+        // which branch built it.
+        if let Ok(store) = keymap_store {
+            workspace.set_user_keymap_store(store);
+        }
+
         let keymap_error = if keymap_reasons.is_empty() {
             None
         } else {
@@ -226,6 +332,8 @@ impl ShellState {
             session_error,
             session_load_error,
             keymap_error,
+            keymap_settings_store: settings_store,
+            keymap_user_store: keymap_user_store_for_recompose,
         })
     }
 
@@ -239,21 +347,29 @@ impl ShellState {
         self.queue_error.as_deref()
     }
 
-    /// Actionable reason a configured keymap layer was skipped at open, if
-    /// any — the app is running on the shipped default bindings and this
-    /// names the file to fix.
+    /// Actionable reason a configured keymap.toml overrides layer was
+    /// skipped at open, if any — the app is running on the shipped default
+    /// bindings and this names the file to fix. Never a settings.toml
+    /// failure; see [`Self::settings_error`].
     pub fn keymap_error(&self) -> Option<&str> {
         self.keymap_error.as_deref()
     }
 
-    /// Actionable settings-resolution failure from open, if any.
+    /// Actionable settings-store failure from open, if any — a resolution
+    /// failure, or a `settings.toml` parse failure (including one discovered
+    /// while composing the keymap's preset layer). See the field doc comment
+    /// for why the latter lands here rather than on [`Self::keymap_error`].
     pub fn settings_error(&self) -> Option<&str> {
         self.settings_error.as_deref()
     }
 
-    /// Actionable session-path resolution failure from open, if any.
+    /// Actionable session-store failure from open, if any — whichever of a
+    /// path-resolution failure or [`Self::session_load_error`] is set (they
+    /// are mutually exclusive; see the field doc comments).
     pub fn session_error(&self) -> Option<&str> {
-        self.session_error.as_deref()
+        self.session_error
+            .as_deref()
+            .or(self.session_load_error.as_deref())
     }
 
     /// Soft-fail reason from loading session.toml at open (corrupt /
@@ -270,17 +386,75 @@ impl ShellState {
     }
 
     /// Run `f` against the workspace mutably — the command path.
+    ///
+    /// Takes `command` by value (rather than leaving it to `f`'s closure
+    /// capture, as before) so this function itself can decide whether the
+    /// command that was just run needs [`Self::recompose_keymap`]
+    /// afterward (F49, phase-7-ii-config-ui) — that decision belongs here,
+    /// in the shell, not in `bridge.rs`, which stays a pure forwarder that
+    /// does not know what a keymap is.
+    ///
+    /// Runs the recompose unconditionally once `command_mutates_keymap`
+    /// says yes, whether or not `f` actually succeeded: a refused
+    /// `RebindKey`/`UnbindKey`/`ResetKeymap`/preset change wrote nothing,
+    /// so recomposing just reproduces the unchanged on-disk map — harmless,
+    /// and simpler than threading a success bound through a generic `T`.
     pub fn with_workspace_mut<T>(
         &self,
-        f: impl FnOnce(&mut Workspace, &Registry<Workspace>) -> T,
+        command: Command,
+        f: impl FnOnce(&mut Workspace, &Registry<Workspace>, Command) -> T,
     ) -> T {
-        let mut inner = lock(&self.inner);
-        let Inner {
-            workspace,
-            registry,
-            ..
-        } = &mut *inner;
-        f(workspace, registry)
+        let recompose_after = command_mutates_keymap(&command);
+        let result = {
+            let mut inner = lock(&self.inner);
+            let Inner {
+                workspace,
+                registry,
+                ..
+            } = &mut *inner;
+            f(workspace, registry, command)
+        };
+        if recompose_after {
+            self.recompose_keymap();
+        }
+        result
+    }
+
+    /// Recompose the in-memory keymap from the stores this shell resolved
+    /// at [`Self::open`] — never a fresh resolution, and never the
+    /// platform default path (REJECT-1, see [`Self::open`]'s doc comment)
+    /// — replacing `Inner::keymap` in place. Called by
+    /// [`Self::with_workspace_mut`] after a command that mutates keymap
+    /// state, so a rebind/unbind/reset/preset-change takes effect
+    /// immediately in the running shell (F49, phase-7-ii-config-ui).
+    ///
+    /// A recompose that fails outright — the shipped default itself
+    /// failing to parse, effectively unreachable in practice — leaves the
+    /// previously composed map in place rather than clearing it: a bad
+    /// edit landing between two commands must not blank out the key
+    /// bindings the user is mid-session with. A per-layer soft failure
+    /// (e.g. a `keymap.toml` a concurrent process left mid-write) behaves
+    /// exactly as it does at [`Self::open`]: that layer is skipped, the
+    /// rest of the composition still applies, and the reason goes to
+    /// stderr. This does not update [`Self::keymap_error`] /
+    /// [`Self::settings_error`] — those describe *open-time* failures
+    /// only, and a live diagnostics surface for a post-open recompose
+    /// failure is not something any task has asked for yet.
+    fn recompose_keymap(&self) {
+        match default_keymap_with_user_overrides(KeymapSources {
+            settings: self.keymap_settings_store.as_ref(),
+            user: self.keymap_user_store.as_ref(),
+        }) {
+            Ok(composed) => {
+                for error in &composed.errors {
+                    eprintln!("helm-desktop: keymap recompose: {error}");
+                }
+                lock(&self.inner).keymap = composed.keymap;
+            }
+            Err(err) => {
+                eprintln!("helm-desktop: keymap recompose failed, keeping the previous map: {err}");
+            }
+        }
     }
 
     /// Run `f` against the workspace — the query path.
@@ -353,6 +527,29 @@ fn attach_queue_engine(workspace: &mut Workspace, dir: &Path) -> Result<(), Stri
     Ok(())
 }
 
+/// Whether `command`, once run, requires [`ShellState::recompose_keymap`]
+/// afterward.
+///
+/// Exactly the four commands that mutate keymap state — `RebindKey`,
+/// `UnbindKey`, `ResetKeymap`, and an `UpdateSettings` that carries a preset
+/// — not every dispatch. Recomposing re-reads and re-parses two TOML files;
+/// `with_workspace_mut` is also the path for every ordinary navigation
+/// command (`Navigate`, `SetSort`, `Execute`, job commands, ...), so paying
+/// that cost on every keystroke to catch four commands would be wasteful on
+/// what is otherwise a pure in-memory dispatch.
+fn command_mutates_keymap(command: &Command) -> bool {
+    matches!(
+        command,
+        Command::RebindKey { .. }
+            | Command::UnbindKey { .. }
+            | Command::ResetKeymap { .. }
+            | Command::UpdateSettings {
+                preset: Some(_),
+                ..
+            }
+    )
+}
+
 /// Lock, recovering from a poisoned mutex rather than propagating a panic.
 ///
 /// A panic in one IPC call must not wedge the whole window: the user would
@@ -369,42 +566,36 @@ mod tests {
     use super::*;
     use helm_api::{Query, QueryResult};
 
-    fn workspace_at(dir: &Path) -> ShellState {
-        use crate::session_file::{ENV_LOCK, SESSION_FILE_ENV};
-
-        // Isolate from the developer's real data_dir/session.toml so unrelated
-        // tests keep both panes on the launch root. `try_lock`: settings tests
-        // already hold ENV_LOCK when they call this helper — re-locking would
-        // deadlock.
-        let owned_guard = match ENV_LOCK.try_lock() {
-            Ok(guard) => Some(guard),
-            Err(std::sync::TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner()),
-            Err(std::sync::TryLockError::WouldBlock) => None,
-        };
-        let previous = std::env::var_os(SESSION_FILE_ENV);
-        let isolated = if previous.is_none() {
-            let path = std::env::temp_dir().join(format!(
-                "helm-desktop-session-{}-{}.toml",
-                std::process::id(),
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_nanos())
-                    .unwrap_or(0)
-            ));
-            std::env::set_var(SESSION_FILE_ENV, &path);
-            true
-        } else {
-            false
-        };
+    /// Open a shell on `dir` with every store path the caller did not choose
+    /// pinned inside a tempdir of its own.
+    ///
+    /// All four, not just the session file. Pinning only the session store
+    /// left settings, keymap and queue resolving to the platform data
+    /// directory, so a bare `cargo test -p helm-desktop --lib` created and
+    /// deleted a write probe inside the developer's real
+    /// `~/.local/share/helm/queue` and replayed their real `queue.jsonl`
+    /// (review finding 4).
+    ///
+    /// Only the *unset* ones: several tests below set `HELM_SETTINGS_FILE`
+    /// themselves and then open through here, and overriding their choice
+    /// would quietly test something other than what they wrote.
+    ///
+    /// The tempdir comes back with the shell because the shell keeps using it
+    /// — the queue journal for as long as the engine is attached, the session
+    /// file at `Drop`. Callers bind `let (state, _stores) = …`, so the shell
+    /// is declared first and therefore dropped first.
+    fn workspace_at(dir: &Path) -> (ShellState, tempfile::TempDir) {
+        // Reentrant (`helm_testkit::env`): tests that hold the lock across
+        // their own environment change call this inside that bracket, and a
+        // plain `Mutex` would deadlock there. The previous code used
+        // `try_lock` to dodge exactly that, which silently proceeded
+        // *unlocked* whenever the contention came from another thread rather
+        // than this one — which is the race it existed to prevent.
+        let _guard = helm_testkit::env::env_lock();
+        let stores = tempfile::tempdir().expect("store tempdir");
+        let _pinned = crate::test_support::fill_unset_stores_in(stores.path());
         let state = ShellState::open(dir).expect("workspace must open");
-        if isolated {
-            match previous {
-                Some(value) => std::env::set_var(SESSION_FILE_ENV, value),
-                None => std::env::remove_var(SESSION_FILE_ENV),
-            }
-        }
-        drop(owned_guard);
-        state
+        (state, stores)
     }
 
     /// The shell opens against a real directory and both panes see it.
@@ -412,7 +603,7 @@ mod tests {
     fn opening_gives_two_panes_over_the_requested_root() {
         let dir = tempfile::tempdir().expect("tempdir");
         std::fs::write(dir.path().join("a.txt"), b"a").expect("write");
-        let state = workspace_at(dir.path());
+        let (state, _stores) = workspace_at(dir.path());
 
         let snapshot = state.with_workspace(|ws, reg, km| {
             helm_core::handle_query(Some(ws), reg, km, Query::Workspace).expect("query")
@@ -456,9 +647,9 @@ mod tests {
     /// effect lands in the override file, never the real data dir.
     #[test]
     fn settings_round_trip_through_the_shell_state() {
-        use crate::settings_file::{ENV_LOCK, SETTINGS_FILE_ENV};
+        use crate::settings_file::SETTINGS_FILE_ENV;
 
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let _guard = helm_testkit::env::env_lock();
         let dir = tempfile::tempdir().expect("tempdir");
         std::fs::write(dir.path().join("a.txt"), b"a").expect("write");
         let settings_dir = tempfile::tempdir().expect("settings dir");
@@ -466,7 +657,7 @@ mod tests {
         let previous = std::env::var_os(SETTINGS_FILE_ENV);
         std::env::set_var(SETTINGS_FILE_ENV, &settings_file);
 
-        let state = workspace_at(dir.path());
+        let (state, _stores) = workspace_at(dir.path());
 
         let snapshot = crate::bridge::ask(&state, Query::Settings)
             .expect("settings query must succeed once the shell wires the store");
@@ -516,28 +707,33 @@ mod tests {
     }
 
     /// Open a shell with every store path pinned inside `dir`, so the test
-    /// never reads the developer's or CI machine's real config. Returns the
-    /// two config paths so the caller can seed them first.
+    /// never reads the developer's or CI machine's real config.
+    ///
+    /// "Every" now means the queue directory too. It used to pin settings,
+    /// keymap and session and leave `HELM_QUEUE_DIR` alone, so each call still
+    /// wrote a probe file into the developer's real
+    /// `~/.local/share/helm/queue` and replayed their real journal (review
+    /// finding 4).
+    ///
+    /// The three variables were also set and never put back, under no lock:
+    /// in a test binary that is one process, so whichever test ran next
+    /// inherited this one's paths. Both halves are fixed by taking the shared
+    /// reentrant lock (callers already hold it — that is what reentrancy is
+    /// for) and returning a guard that restores the previous values.
     fn isolated_shell(
         dir: &Path,
         settings_body: Option<&str>,
         keymap_body: Option<&str>,
     ) -> Result<ShellState, ShellError> {
-        use crate::keymap_file::KEYMAP_FILE_ENV;
-        use crate::session_file::SESSION_FILE_ENV;
-        use crate::settings_file::SETTINGS_FILE_ENV;
-
-        let settings_file = dir.join("settings.toml");
-        let keymap_file = dir.join("keymap.toml");
         if let Some(body) = settings_body {
-            std::fs::write(&settings_file, body).expect("seed settings.toml");
+            std::fs::write(dir.join("settings.toml"), body).expect("seed settings.toml");
         }
         if let Some(body) = keymap_body {
-            std::fs::write(&keymap_file, body).expect("seed keymap.toml");
+            std::fs::write(dir.join("keymap.toml"), body).expect("seed keymap.toml");
         }
-        std::env::set_var(SETTINGS_FILE_ENV, &settings_file);
-        std::env::set_var(KEYMAP_FILE_ENV, &keymap_file);
-        std::env::set_var(SESSION_FILE_ENV, dir.join("session.toml"));
+
+        let _guard = helm_testkit::env::env_lock();
+        let _pinned = crate::test_support::pin_stores_in(dir);
 
         let root = dir.join("root");
         std::fs::create_dir_all(&root).expect("root");
@@ -563,9 +759,9 @@ mod tests {
     fn startup_applies_configured_panel_defaults_to_the_initial_panes() {
         use crate::keymap_file::KEYMAP_FILE_ENV;
         use crate::session_file::SESSION_FILE_ENV;
-        use crate::settings_file::{ENV_LOCK, SETTINGS_FILE_ENV};
+        use crate::settings_file::SETTINGS_FILE_ENV;
 
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let _guard = helm_testkit::env::env_lock();
         let dir = tempfile::tempdir().expect("tempdir");
         let settings_file = dir.path().join("settings.toml");
         std::fs::write(
@@ -587,6 +783,11 @@ mod tests {
         std::fs::write(root.join("b-large.txt"), b"bbbbbbbbbb").expect("seed");
         std::fs::write(root.join(".secret"), b"hidden").expect("seed hidden");
 
+        // Pins whatever this test did not set itself — the queue directory
+        // above all, which otherwise resolves to the developer's real
+        // ~/.local/share/helm/queue and is written and replayed there
+        // (review finding 4).
+        let _pinned = crate::test_support::fill_unset_stores_in(dir.path());
         let state = ShellState::open(&root).expect("shell must open");
 
         let snapshot = crate::bridge::ask(&state, Query::Workspace).expect("workspace query");
@@ -667,9 +868,7 @@ mod tests {
     /// run keyed off the real machine's `~/.local/share/helm/settings.toml`.
     #[test]
     fn shell_composes_its_keymap_from_the_env_resolved_settings_file() {
-        use crate::settings_file::ENV_LOCK;
-
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let _guard = helm_testkit::env::env_lock();
         let dir = tempfile::tempdir().expect("tempdir");
         let state = isolated_shell(
             dir.path(),
@@ -722,11 +921,17 @@ mod tests {
     /// that error propagated out of `ShellState::open` before
     /// `tauri::Builder` existed: no window, no banner, no recovery. The
     /// shell must open on the shipped default keys and say which file to fix.
+    ///
+    /// phase-7-ii-config-ui task 1.2 review fix: the reason must land on
+    /// `settings_error`, not `keymap_error`. Composing the keymap re-reads
+    /// this same `settings.toml` for its preset layer, and before the fix
+    /// that read's failure was folded into `keymap_error` undifferentiated —
+    /// so a broken settings.toml was reported under a "keymap" heading. This
+    /// test asserted on `keymap_error()` before the fix; asserting there now
+    /// would pass for the wrong reason (that field would be `None`).
     #[test]
     fn a_settings_file_a_user_broke_by_hand_still_opens_the_shell_on_default_keys() {
-        use crate::settings_file::ENV_LOCK;
-
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let _guard = helm_testkit::env::env_lock();
         let dir = tempfile::tempdir().expect("tempdir");
         let state = isolated_shell(
             dir.path(),
@@ -736,11 +941,16 @@ mod tests {
         .expect("a bad settings.toml must not stop the shell from opening");
 
         let reason = state
-            .keymap_error()
-            .expect("the failure must be surfaced, not swallowed");
+            .settings_error()
+            .expect("the failure must be surfaced on settings_error, not swallowed");
         assert!(
             reason.contains("settings.toml"),
             "the reason must name the file to fix, got: {reason}"
+        );
+        assert_eq!(
+            state.keymap_error(),
+            None,
+            "a settings.toml parse failure is not a keymap failure"
         );
         assert_eq!(
             resolve_chord(&state, "Ctrl+F"),
@@ -754,9 +964,7 @@ mod tests {
     /// names the offending chord — but loud must not mean unusable.
     #[test]
     fn a_malformed_keymap_file_still_opens_the_shell_and_names_the_bad_chord() {
-        use crate::settings_file::ENV_LOCK;
-
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let _guard = helm_testkit::env::env_lock();
         let dir = tempfile::tempdir().expect("tempdir");
         let state = isolated_shell(
             dir.path(),
@@ -783,9 +991,9 @@ mod tests {
     /// store at open (same injection shape as settings).
     #[test]
     fn session_env_override_attaches_the_store_at_open() {
-        use crate::session_file::{ENV_LOCK, SESSION_FILE_ENV};
+        use crate::session_file::SESSION_FILE_ENV;
 
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let _guard = helm_testkit::env::env_lock();
         let dir = tempfile::tempdir().expect("tempdir");
         std::fs::write(dir.path().join("a.txt"), b"a").expect("write");
         let session_dir = tempfile::tempdir().expect("session dir");
@@ -793,6 +1001,11 @@ mod tests {
         let previous = std::env::var_os(SESSION_FILE_ENV);
         std::env::set_var(SESSION_FILE_ENV, &session_file);
 
+        // Pins whatever this test did not set itself — the queue directory
+        // above all, which otherwise resolves to the developer's real
+        // ~/.local/share/helm/queue and is written and replayed there
+        // (review finding 4).
+        let _pinned = crate::test_support::fill_unset_stores_in(dir.path());
         let state = ShellState::open(dir.path()).expect("workspace must open");
         assert!(
             state.session_error().is_none(),
@@ -815,10 +1028,10 @@ mod tests {
     /// Missing session.toml keeps both panes on the launch root (not VFS `/`).
     #[test]
     fn missing_session_file_opens_both_panes_on_launch_root() {
-        use crate::session_file::{ENV_LOCK, SESSION_FILE_ENV};
+        use crate::session_file::SESSION_FILE_ENV;
         use helm_vfs::VPath;
 
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let _guard = helm_testkit::env::env_lock();
         let dir = tempfile::tempdir().expect("tempdir");
         std::fs::write(dir.path().join("a.txt"), b"a").expect("write");
         let session_dir = tempfile::tempdir().expect("session dir");
@@ -830,6 +1043,11 @@ mod tests {
         let previous = std::env::var_os(SESSION_FILE_ENV);
         std::env::set_var(SESSION_FILE_ENV, &session_file);
 
+        // Pins whatever this test did not set itself — the queue directory
+        // above all, which otherwise resolves to the developer's real
+        // ~/.local/share/helm/queue and is written and replayed there
+        // (review finding 4).
+        let _pinned = crate::test_support::fill_unset_stores_in(dir.path());
         let state = ShellState::open(dir.path()).expect("workspace must open");
         let root = VPath::from_os_path(
             &std::fs::canonicalize(dir.path()).expect("canonicalize launch root"),
@@ -861,11 +1079,11 @@ mod tests {
     /// Existing session.toml restores distinct left/right paths through ShellState::open.
     #[test]
     fn existing_session_file_restores_pane_paths_at_open() {
-        use crate::session_file::{ENV_LOCK, SESSION_FILE_ENV};
+        use crate::session_file::SESSION_FILE_ENV;
         use helm_core::{PaneSession, Session, SessionStore, TabSession};
         use helm_vfs::VPath;
 
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let _guard = helm_testkit::env::env_lock();
         let fixture = tempfile::tempdir().expect("fixture");
         let left_dir = fixture.path().join("left-pane");
         let right_dir = fixture.path().join("right-pane");
@@ -909,6 +1127,11 @@ mod tests {
         std::env::set_var(SESSION_FILE_ENV, &session_file);
 
         // Launch root is the fixture parent — restore must ignore it for reachable tabs.
+        // Pins whatever this test did not set itself — the queue directory
+        // above all, which otherwise resolves to the developer's real
+        // ~/.local/share/helm/queue and is written and replayed there
+        // (review finding 4).
+        let _pinned = crate::test_support::fill_unset_stores_in(session_dir.path());
         let state = ShellState::open(fixture.path()).expect("workspace must open");
         let (left, right, active) = state.with_workspace(|ws, _, _| {
             (
@@ -929,6 +1152,388 @@ mod tests {
             active,
             helm_core::PaneSide::Right,
             "active_side must restore from session.toml"
+        );
+
+        match previous {
+            Some(value) => std::env::set_var(SESSION_FILE_ENV, value),
+            None => std::env::remove_var(SESSION_FILE_ENV),
+        }
+    }
+
+    /// phase-7-ii-config-ui task 1.1: the shell must attach the
+    /// already-resolved `UserKeymapStore` to the workspace it builds — not
+    /// merely use it for keymap composition — or `RebindKey` answers core's
+    /// typed "no user keymap store configured" refusal (`user_keymap_store`
+    /// in `helm-core`'s `dispatch.rs`) no matter what the user asks for, and
+    /// the Config UI's keymap editor cannot function.
+    ///
+    /// Driven through `crate::bridge::dispatch`/`ask` (not `with_workspace_mut`
+    /// directly): `bridge::tests::the_bridge_is_the_only_module_that_reaches_
+    /// the_command_path` forbids any other module from reaching the command
+    /// path directly.
+    ///
+    /// Covers both requirement scenarios in one fixture: the rebind reaches
+    /// the file the shell resolved (an override path, honouring
+    /// `HELM_KEYMAP_FILE` rather than the platform default — `isolated_shell`
+    /// sets that env var), and the chord resolves to the new command
+    /// afterwards (proven by reopening a second shell against the same
+    /// resolved file, standing in for a restart, the same technique
+    /// `an_unbind_mask_survives_a_reload_through_a_fresh_store_handle` in
+    /// `helm-core`'s `dispatch.rs` uses at the core level).
+    #[test]
+    fn rebind_dispatched_through_the_shell_reaches_the_resolved_keymap_file() {
+        let _guard = helm_testkit::env::env_lock();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let state = isolated_shell(dir.path(), None, None).expect("shell must open");
+
+        let keymap_file = dir.path().join("keymap.toml");
+        assert!(
+            !keymap_file.exists(),
+            "fixture must start without a keymap override file"
+        );
+
+        // Discriminating fixture (not "returned Ok"): the shipped default
+        // resolution and the post-rebind resolution must genuinely differ, so
+        // an implementation that dropped the write on the floor but still
+        // answered `Ok` would be caught. Chord/candidate mirrors
+        // `helm-core`'s own `an_unused_chord` fixture — a chord the shipped
+        // default genuinely leaves unbound.
+        let chord = "Ctrl+Alt+Shift+F12";
+        let shipped = shipped_default_resolution(chord);
+        assert_eq!(
+            shipped,
+            helm_api::ChordResolution::Unbound,
+            "fixture sanity: the candidate chord must be genuinely unused in the shipped default"
+        );
+
+        crate::bridge::dispatch(
+            &state,
+            helm_api::Command::RebindKey {
+                chord: chord.to_owned(),
+                command: "nav.parent".to_owned(),
+            },
+        )
+        .expect(
+            "rebind through the shell must reach an attached store rather than refuse with \
+             the typed \"no user keymap store configured\" error",
+        );
+
+        // The path override is honoured: the write landed at the file the
+        // shell actually resolved (via HELM_KEYMAP_FILE), not merely
+        // somewhere.
+        let body = std::fs::read_to_string(&keymap_file).expect(
+            "keymap.toml at the resolved (env-overridden) path must be written by the rebind",
+        );
+        assert!(
+            body.contains("Ctrl+Alt+Shift+F12") && body.contains("nav.parent"),
+            "keymap.toml must carry the new binding, got: {body}"
+        );
+
+        // The chord resolves to the new command afterwards: reopen a shell
+        // against the same resolved file (standing in for a restart) and
+        // confirm composition picks up the persisted override.
+        let reopened = isolated_shell(dir.path(), None, None).expect("shell must reopen");
+        assert_eq!(
+            reopened.keymap_error(),
+            None,
+            "a well-formed override written by a rebind must not itself report a keymap_error"
+        );
+        assert_eq!(
+            resolve_chord(&reopened, chord),
+            helm_api::ChordResolution::Command {
+                id: "nav.parent".to_owned(),
+                args: serde_json::Value::Null,
+            },
+            "the persisted rebind must resolve to the new command on a fresh open"
+        );
+    }
+
+    /// F49 (reviewer finding, phase-7-ii-config-ui): the load-bearing test
+    /// for this fix. Before it, `Inner::keymap` was composed once in
+    /// `ShellState::open` and never recomposed, so a rebind took effect
+    /// only after a restart — the config UI's keymap editor needs the
+    /// SAME running shell to resolve the new chord immediately.
+    ///
+    /// Deliberately does NOT open a second `ShellState` (the previous
+    /// rebind test's technique, which only proves persistence across a
+    /// restart — a different property). Everything here happens against
+    /// one `state`.
+    #[test]
+    fn rebind_takes_effect_immediately_in_the_same_shell_state() {
+        let _guard = helm_testkit::env::env_lock();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let state = isolated_shell(dir.path(), None, None).expect("shell must open");
+
+        // Discriminating fixture: a chord the shipped default genuinely
+        // leaves unbound, so a no-op recompose (or none at all) is caught.
+        let chord = "Ctrl+Alt+Shift+F11";
+        assert_eq!(
+            shipped_default_resolution(chord),
+            helm_api::ChordResolution::Unbound,
+            "fixture sanity: candidate chord must be genuinely unused in the shipped default"
+        );
+        assert_eq!(
+            resolve_chord(&state, chord),
+            helm_api::ChordResolution::Unbound,
+            "fixture sanity: the chord must be unbound in THIS shell before the rebind"
+        );
+
+        crate::bridge::dispatch(
+            &state,
+            helm_api::Command::RebindKey {
+                chord: chord.to_owned(),
+                command: "nav.parent".to_owned(),
+            },
+        )
+        .expect("rebind must succeed");
+
+        assert_eq!(
+            resolve_chord(&state, chord),
+            helm_api::ChordResolution::Command {
+                id: "nav.parent".to_owned(),
+                args: serde_json::Value::Null,
+            },
+            "the rebind must resolve to the new command in THIS shell, with no second \
+             ShellState opened — a restart must not be required"
+        );
+    }
+
+    /// The Config UI's keymap editor (phase-7-ii-config-ui tasks 5.1/5.4)
+    /// reads bindings from `Query::Commands`, not `Query::ResolveChord` — a
+    /// recompose that only affected the resolver and left this snapshot
+    /// stale would show the editor a list that still looks unbound.
+    #[test]
+    fn rebind_updates_the_commands_query_bindings_in_the_same_shell() {
+        let _guard = helm_testkit::env::env_lock();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let state = isolated_shell(dir.path(), None, None).expect("shell must open");
+
+        let chord = "Ctrl+Alt+Shift+F10";
+        assert_eq!(
+            shipped_default_resolution(chord),
+            helm_api::ChordResolution::Unbound,
+            "fixture sanity: candidate chord must be genuinely unused in the shipped default"
+        );
+
+        let before = match crate::bridge::ask(&state, Query::Commands { query: None })
+            .expect("commands query")
+        {
+            QueryResult::Commands(commands) => commands,
+            other => panic!("expected QueryResult::Commands, got {other:?}"),
+        };
+        let nav_parent_before = before
+            .iter()
+            .find(|c| c.id == "nav.parent")
+            .expect("nav.parent must be present");
+        assert!(
+            !nav_parent_before.bindings.iter().any(|b| b == chord),
+            "fixture sanity: the chord must not already be one of nav.parent's bindings, got \
+             {:?}",
+            nav_parent_before.bindings
+        );
+
+        crate::bridge::dispatch(
+            &state,
+            helm_api::Command::RebindKey {
+                chord: chord.to_owned(),
+                command: "nav.parent".to_owned(),
+            },
+        )
+        .expect("rebind must succeed");
+
+        let after = match crate::bridge::ask(&state, Query::Commands { query: None })
+            .expect("commands query")
+        {
+            QueryResult::Commands(commands) => commands,
+            other => panic!("expected QueryResult::Commands, got {other:?}"),
+        };
+        let nav_parent_after = after
+            .iter()
+            .find(|c| c.id == "nav.parent")
+            .expect("nav.parent must be present");
+        assert!(
+            nav_parent_after.bindings.iter().any(|b| b == chord),
+            "Query::Commands must reflect the new binding in the same shell, got {:?}",
+            nav_parent_after.bindings
+        );
+    }
+
+    /// A reset must also take effect immediately, not merely a rebind — the
+    /// keymap editor's "reset to default" action needs the same liveness.
+    #[test]
+    fn resetting_a_rebound_chord_reverts_it_in_the_same_shell_state() {
+        let _guard = helm_testkit::env::env_lock();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let state = isolated_shell(dir.path(), None, None).expect("shell must open");
+
+        let chord = "Ctrl+Alt+Shift+F9";
+        assert_eq!(
+            shipped_default_resolution(chord),
+            helm_api::ChordResolution::Unbound,
+            "fixture sanity: candidate chord must be genuinely unused in the shipped default"
+        );
+
+        crate::bridge::dispatch(
+            &state,
+            helm_api::Command::RebindKey {
+                chord: chord.to_owned(),
+                command: "nav.parent".to_owned(),
+            },
+        )
+        .expect("rebind must succeed");
+        assert_eq!(
+            resolve_chord(&state, chord),
+            helm_api::ChordResolution::Command {
+                id: "nav.parent".to_owned(),
+                args: serde_json::Value::Null,
+            },
+            "fixture sanity: the rebind must have taken effect before the reset"
+        );
+
+        crate::bridge::dispatch(
+            &state,
+            helm_api::Command::ResetKeymap {
+                chord: Some(chord.to_owned()),
+            },
+        )
+        .expect("reset must succeed");
+
+        assert_eq!(
+            resolve_chord(&state, chord),
+            helm_api::ChordResolution::Unbound,
+            "the reset must revert the chord in THIS shell, with no restart required"
+        );
+    }
+
+    /// phase-7-ii-config-ui task 1.2: a malformed settings file must be
+    /// explained to the frontend via the shell's bridge-local diagnostics
+    /// surface — naming the file, on `ConfigDiagnostics::settings_error` —
+    /// while the shell still opens on defaults.
+    ///
+    /// Group review REJECT: an earlier version of this test asserted the
+    /// reason on `ConfigDiagnostics::keymap_error` instead, because that was
+    /// where today's (buggy) code actually put it — composing the keymap
+    /// re-reads this same `settings.toml` for its preset layer, and that
+    /// read's failure was folded into `keymap_error` undifferentiated. A
+    /// frontend rendering "Keymap: {keymapError}" would then show a
+    /// settings.toml error under a keymap heading. `ShellState::open` now
+    /// partitions `composed.errors` by `KeymapConfigError::layer` so this
+    /// lands on `settings_error`, matching the spec's "A malformed settings
+    /// file is explained in the window" scenario, which names the field by
+    /// what it's about, not by which code path happened to produce it.
+    #[test]
+    fn config_diagnostics_names_a_malformed_settings_file_while_the_shell_still_opens() {
+        let _guard = helm_testkit::env::env_lock();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let state = isolated_shell(
+            dir.path(),
+            Some("version = 1\n\n[panel]\nsort_key = \"owner\"\n"),
+            None,
+        )
+        .expect("a bad settings.toml must not stop the shell from opening");
+
+        let diagnostics = crate::bridge::ConfigDiagnostics::from_shell(&state);
+        let reason = diagnostics.settings_error.as_deref().expect(
+            "the malformed-settings reason must be surfaced on settings_error, not swallowed",
+        );
+        assert!(
+            reason.contains("settings.toml"),
+            "the reason must name the file to fix, got: {reason}"
+        );
+
+        // The same underlying settings.toml parse failure must not ALSO be
+        // reported as a keymap failure — a frontend rendering "Keymap:
+        // {keymapError}" must not show a settings.toml error under the
+        // keymap heading.
+        assert_eq!(
+            diagnostics.keymap_error, None,
+            "a settings.toml parse failure is not a keymap failure"
+        );
+        assert_eq!(diagnostics.session_error, None);
+        // queue_error is environment-dependent (platform queue dir), so it is
+        // deliberately not asserted here.
+    }
+
+    /// phase-7-ii-config-ui task 1.2, M1: the spec's own "A healthy start
+    /// reports no reason" scenario had no test — the test above only proves
+    /// the malformed case, and its own (pre-fix) comment claimed to cover
+    /// this by asserting `settings_error`/`session_error` stayed `None`
+    /// alongside a *different* field carrying the failure; that is not the
+    /// same claim as "every store loaded cleanly". This fixture has no
+    /// malformed store at all.
+    #[test]
+    fn config_diagnostics_reports_no_reason_on_a_healthy_start() {
+        let _guard = helm_testkit::env::env_lock();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let state = isolated_shell(dir.path(), None, None).expect("a healthy fixture must open");
+
+        let diagnostics = crate::bridge::ConfigDiagnostics::from_shell(&state);
+        assert_eq!(diagnostics.settings_error, None);
+        assert_eq!(diagnostics.session_error, None);
+        assert_eq!(diagnostics.keymap_error, None);
+        // queue_error is environment-dependent (platform queue dir), so it is
+        // deliberately not asserted here, matching the malformed-settings
+        // test above.
+    }
+
+    /// phase-7-ii-config-ui task 1.2 review fix: a corrupt/unsupported-version
+    /// `session.toml` soft-fails via `Workspace::session_load_error`, which
+    /// nothing in `apps/helm-desktop` read before this fix.
+    ///
+    /// Verified against the code: `ShellState::session_error` (the field)
+    /// only ever carried a *path-resolution* failure — see
+    /// `session_file::resolve_session_store`'s doc comment and the
+    /// `Err(reason)` arm of the match in `ShellState::open` that sets it. A
+    /// session.toml that resolves fine but fails to *load* (this fixture,
+    /// which sets `resolve_session_store` up to succeed by pointing
+    /// `HELM_SESSION_FILE` at a file that exists) went through the `Ok(store)`
+    /// arm instead, where only `session_load_error` (a separate field) was
+    /// populated — and nothing forwarded it. `ShellState::session_error()`
+    /// (the accessor) now forwards whichever of the two is set.
+    #[test]
+    fn a_session_file_with_an_unsupported_version_is_explained_through_session_error() {
+        use crate::session_file::SESSION_FILE_ENV;
+
+        let _guard = helm_testkit::env::env_lock();
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("a.txt"), b"a").expect("write");
+        let session_dir = tempfile::tempdir().expect("session dir");
+        let session_file = session_dir.path().join("session.toml");
+        // Unsupported version (not merely unparseable): a discriminating,
+        // deterministic failure with a predictable message, mirroring
+        // helm-core's own `unknown_version_fails_stating_supported_version`
+        // fixture for `SessionStore::load`.
+        std::fs::write(
+            &session_file,
+            "version = 99\nactive_side = \"left\"\n[left]\nactive_tab = 0\n\
+             [[left.tabs]]\npath = \"/\"\n[right]\nactive_tab = 0\n[[right.tabs]]\npath = \"/\"\n",
+        )
+        .expect("seed a session.toml with an unsupported version");
+        let previous = std::env::var_os(SESSION_FILE_ENV);
+        std::env::set_var(SESSION_FILE_ENV, &session_file);
+
+        // Pins whatever this test did not set itself — the queue directory
+        // above all, which otherwise resolves to the developer's real
+        // ~/.local/share/helm/queue and is written and replayed there
+        // (review finding 4).
+        let _pinned = crate::test_support::fill_unset_stores_in(dir.path());
+        let state = ShellState::open(dir.path())
+            .expect("an unsupported-version session.toml must not stop the shell from opening");
+
+        let reason = state
+            .session_error()
+            .expect("the corrupt-session reason must be surfaced, not swallowed")
+            .to_owned();
+        assert!(
+            reason.contains("unsupported version 99"),
+            "the reason must name the problem, got: {reason}"
+        );
+
+        let diagnostics = crate::bridge::ConfigDiagnostics::from_shell(&state);
+        assert_eq!(
+            diagnostics.session_error.as_deref(),
+            Some(reason.as_str()),
+            "the bridge must forward the same session reason verbatim"
         );
 
         match previous {

@@ -13,35 +13,22 @@
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 
 use std::path::Path;
-use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use helm_api::{ChordResolution, Command, JobState, Query, QueryResult};
-use helm_desktop::queue_dir::QUEUE_DIR_ENV;
 use helm_desktop::ShellState;
 use tempfile::TempDir;
 
-/// Env mutations are process-global; serialize opens that set `HELM_QUEUE_DIR`.
-static ENV_LOCK: Mutex<()> = Mutex::new(());
+mod support;
 
-fn restore(key: &str, previous: Option<std::ffi::OsString>) {
-    match previous {
-        Some(value) => std::env::set_var(key, value),
-        None => std::env::remove_var(key),
-    }
-}
-
-fn shell_with_queue() -> (ShellState, TempDir, TempDir) {
+fn shell_with_queue() -> (support::IsolatedShell, TempDir, TempDir) {
     let dir = tempfile::tempdir().expect("tempdir");
     std::fs::create_dir(dir.path().join("subdir")).expect("mkdir");
     std::fs::write(dir.path().join("subdir").join("nested.txt"), b"nested").expect("write");
     std::fs::write(dir.path().join("a.txt"), b"alpha").expect("write");
     std::fs::write(dir.path().join("b.txt"), b"beta").expect("write");
     let queue = tempfile::tempdir().expect("queue");
-    let previous = std::env::var_os(QUEUE_DIR_ENV);
-    std::env::set_var(QUEUE_DIR_ENV, queue.path());
-    let state = ShellState::open(dir.path()).expect("open");
-    restore(QUEUE_DIR_ENV, previous);
+    let state = support::open_isolated_with_queue(dir.path(), queue.path());
     (state, dir, queue)
 }
 
@@ -68,7 +55,7 @@ fn dispatch(
     state: &ShellState,
     command: Command,
 ) -> Result<Option<QueryResult>, helm_api::ApiError> {
-    state.with_workspace_mut(|workspace, registry| {
+    state.with_workspace_mut(command, |workspace, registry, command| {
         helm_core::handle_command(workspace, registry, command)
     })
 }
@@ -109,7 +96,6 @@ fn wait_job_terminal(state: &ShellState, id: helm_api::JobId) -> helm_api::JobIn
 /// Write chords resolve in core, including F8/Delete → `file.trash`.
 #[test]
 fn write_chords_including_trash_resolve() {
-    let _guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
     let (state, _dir, _queue) = shell_with_queue();
 
     for chord in ["F8", "Delete"] {
@@ -135,7 +121,6 @@ fn write_chords_including_trash_resolve() {
 /// creates the directory when the engine is attached.
 #[test]
 fn file_mkdir_submits_a_job_when_the_engine_is_attached() {
-    let _guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
     let (state, dir, _queue) = shell_with_queue();
     assert!(
         state.writes_available(),
@@ -178,7 +163,6 @@ fn file_mkdir_submits_a_job_when_the_engine_is_attached() {
 /// publishes an empty file when the engine is attached.
 #[test]
 fn file_create_submits_a_job_when_the_engine_is_attached() {
-    let _guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
     let (state, dir, _queue) = shell_with_queue();
     assert!(
         state.writes_available(),
@@ -226,7 +210,6 @@ fn file_create_submits_a_job_when_the_engine_is_attached() {
 /// also reach the attached engine (formerly refused only by the bridge).
 #[test]
 fn submit_job_queues_when_the_engine_is_attached() {
-    let _guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
     let (state, dir, _queue) = shell_with_queue();
 
     let target = dir.path().join("from-submit-job");
@@ -255,7 +238,6 @@ fn submit_job_queues_when_the_engine_is_attached() {
 /// F7 resolves to `file.mkdir` and that path is live — not structurally refused.
 #[test]
 fn f7_chord_reaches_the_engine_via_resolved_command() {
-    let _guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
     let (state, dir, _queue) = shell_with_queue();
 
     let ChordResolution::Command { id, .. } = resolve(&state, "F7") else {
@@ -289,7 +271,6 @@ fn f7_chord_reaches_the_engine_via_resolved_command() {
 /// Shift+F4 resolves to `file.create` and that path is live — not structurally refused.
 #[test]
 fn shift_f4_chord_reaches_the_engine_via_resolved_command() {
-    let _guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
     let (state, dir, _queue) = shell_with_queue();
 
     let ChordResolution::Command { id, .. } = resolve(&state, "Shift+F4") else {
@@ -323,7 +304,6 @@ fn shift_f4_chord_reaches_the_engine_via_resolved_command() {
 /// Sanity: the shell still opens a real tree (fixture shape for the proofs above).
 #[test]
 fn fixture_tree_is_present_under_the_shell_root() {
-    let _guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
     let (_state, dir, _queue) = shell_with_queue();
     assert!(Path::new(&dir.path().join("a.txt")).is_file());
     assert!(dir.path().join("subdir").join("nested.txt").is_file());

@@ -4,9 +4,12 @@
 - **Date**: 2026-08-03
 - **Updated**: 2026-08-04 — `panel.drive_menu` joined the entry-point no-op set
   (`phase-2b-ii-locations-menu`)
+- **Updated**: 2026-08-05 — `ui.settings_open` joined the entry-point no-op set
+  (`phase-7-ii-config-ui`)
 - **Area**: helm-core / helm-desktop
 - **Related**: openspec/changes/archive/2026-08-03-phase-2b-ii-overlays/,
-  openspec/changes/phase-2b-ii-locations-menu/, ADR-0017, ADR-0009
+  openspec/changes/phase-2b-ii-locations-menu/, openspec/changes/phase-7-ii-config-ui/,
+  ADR-0017, ADR-0009
 
 ## Context
 
@@ -19,13 +22,16 @@ registry when driven from `helm-cli`.
 
 ## Decision
 
-Wire `palette.open`, `nav.history_list`, and `panel.drive_menu` as **successful
-no-op** registry handlers (`Ok(())`, no workspace mutation). The desktop shell
-opens the matching overlay only after a successful execute of that id.
-`panel.drive_menu` accepts `PaneArgs` (Alt+F1 left / Alt+F2 right); the shell
-lists locations via `Query::Locations` and navigates with `locations.open`.
-When `hotlist.go` needs a name, open the hotlist picker instead of the
-generic name prompt.
+Wire `palette.open`, `nav.history_list`, `panel.drive_menu`, and
+`ui.settings_open` as **successful no-op** registry handlers (`Ok(())`, no
+workspace mutation). The desktop shell opens the matching overlay only after a
+successful execute of that id. `panel.drive_menu` accepts `PaneArgs` (Alt+F1
+left / Alt+F2 right); the shell lists locations via `Query::Locations` and
+navigates with `locations.open`. When `hotlist.go` needs a name, open the
+hotlist picker instead of the generic name prompt. `ui.settings_open` takes
+`NoArgs` and has no default binding (palette-reachable only for
+`phase-7-ii-config-ui`); the shell opens the Config UI overlay after a
+successful execute, same shape as the other three.
 
 ## Alternatives considered
 
@@ -48,9 +54,9 @@ generic name prompt.
   history.
 
 ### Negative
-- Headless `exec palette.open` / `nav.history_list` / `panel.drive_menu`
-  reports success with no visible UI — must be documented as a UI
-  entry-point, not a domain mutation.
+- Headless `exec palette.open` / `nav.history_list` / `panel.drive_menu` /
+  `ui.settings_open` reports success with no visible UI — must be documented
+  as a UI entry-point, not a domain mutation.
 
 ### Neutral
 - Fail-closed integration guards cover unknown or registered-but-unattached
@@ -60,4 +66,5 @@ generic name prompt.
 
 - Archive: `openspec/changes/archive/2026-08-03-phase-2b-ii-overlays/`
 - Change: `openspec/changes/phase-2b-ii-locations-menu/`
-- Specs: `workspace-session`, `desktop-shell`, `desktop-overlays`
+- Change: `openspec/changes/phase-7-ii-config-ui/`
+- Specs: `workspace-session`, `desktop-shell`, `desktop-overlays`, `desktop-config-ui`

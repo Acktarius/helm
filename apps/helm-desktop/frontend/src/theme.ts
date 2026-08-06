@@ -14,10 +14,41 @@
  * comment. `applyTheme` below is the thin DOM-touching wrapper; it is not
  * itself unit-tested for the same reason.
  */
-const EXPLICIT_THEMES = new Set(["dark", "light", "night-helm"]);
+import type { ThemeChoice } from "./generated/api";
 
-/** The attribute value to set, or `null` to remove it (system mode). */
-export type ThemeAttribute = "dark" | "light" | "night-helm" | null;
+/** Every theme id besides `"system"` — the wire union minus the one value
+ *  that means "no explicit theme", derived so this can never drift from
+ *  `ThemeChoice` by hand. */
+export type ExplicitTheme = Exclude<ThemeChoice, "system">;
+
+/**
+ * Source of truth for which non-`"system"` themes exist, keyed so a theme
+ * core adds to `ThemeChoice` (the generated wire union) is a **compile
+ * error here** rather than a picker that silently omits it: `Record` demands
+ * exactly one key per `ExplicitTheme` variant, so a 4th theme with no entry
+ * below fails to typecheck.
+ */
+const EXPLICIT_THEME_MEMBERSHIP: Record<ExplicitTheme, true> = {
+  dark: true,
+  light: true,
+  "night-helm": true,
+};
+
+/** Exported so the Appearance section's picker (`overlays/appearance.ts`)
+ *  derives its option list from this set rather than retyping it — and, now
+ *  that it is typed as `Set<ExplicitTheme>` rather than `Set<string>`, does
+ *  so without an `as ThemeChoice` cast. Iteration order matches
+ *  `EXPLICIT_THEME_MEMBERSHIP`'s key order above (string keys preserve
+ *  insertion order). */
+export const EXPLICIT_THEMES: Set<ExplicitTheme> = new Set(
+  Object.keys(EXPLICIT_THEME_MEMBERSHIP) as ExplicitTheme[],
+);
+
+/** The attribute value to set, or `null` to remove it (system mode). Derived
+ *  from `ExplicitTheme` rather than hand-typed, so a theme added to
+ *  `ThemeChoice` cannot silently drift out of sync with this union too —
+ *  the same derivation `EXPLICIT_THEMES` above already applies. */
+export type ThemeAttribute = ExplicitTheme | null;
 
 /**
  * Map a theme string as it arrives from `Query::Settings` /
@@ -27,7 +58,11 @@ export function themeAttribute(theme: string): ThemeAttribute {
   if (theme === "system") {
     return null;
   }
-  if (EXPLICIT_THEMES.has(theme)) {
+  // Widen to `ReadonlySet<string>` for the lookup only — `theme` here is an
+  // arbitrary string (from the wire or a hand-edited settings.toml), not
+  // already known to be an `ExplicitTheme`; that's exactly the case this
+  // membership check exists to test.
+  if ((EXPLICIT_THEMES as ReadonlySet<string>).has(theme)) {
     return theme as ThemeAttribute;
   }
   // A theme string outside the schema's set should never reach the shell —

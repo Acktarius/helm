@@ -33,6 +33,7 @@ thiserror = { workspace = true }
 e2e-testing = ["dep:tauri-plugin-playwright"]
 
 [dev-dependencies]
+helm-testkit = { path = "../../crates/helm-testkit" }
 tempfile = "3"
 
 # No `[profile.release]` here: cargo ignores profiles in non-root packages and

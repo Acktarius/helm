@@ -1,11 +1,16 @@
 import { describe, expect, it } from "vitest";
 
-import type { LocationInfo, WorkspaceSnapshot } from "../generated/api";
+import type { CommandInfo, LocationInfo, ThemeChoice, WorkspaceSnapshot } from "../generated/api";
 import {
   activePanePath,
+  configUiAutorunSucceeded,
   locationsAutorunSucceeded,
   overlaysAutorunSucceeded,
   pickLocationDifferingFrom,
+  pickRebindableCommand,
+  pickThemeDifferingFrom,
+  pickUnboundChord,
+  type ConfigUiObservation,
 } from "./autorun-proof";
 
 describe("overlaysAutorunSucceeded", () => {
@@ -103,5 +108,128 @@ describe("activePanePath", () => {
         "left",
       ),
     ).toBeNull();
+  });
+});
+
+describe("pickThemeDifferingFrom", () => {
+  // Discriminating fixture: the first two candidates are both losers for
+  // different reasons — "system" resolves to *no* `data-theme` attribute
+  // (ADR-0049), and "dark" is what is already stored — so a picker that
+  // simply returned `options[0]`, or the first entry that is not `current`,
+  // would pick a value the autorun cannot assert on.
+  const options: ThemeChoice[] = ["system", "dark", "light", "night-helm"];
+
+  it("skips system and the stored theme, returning a theme with its own attribute", () => {
+    const picked = pickThemeDifferingFrom(options, "dark");
+    expect(picked).toBe("light");
+    expect(picked).not.toBe("system");
+    expect(picked).not.toBe("dark");
+  });
+
+  it("picks a different theme when the stored one sits later in the list", () => {
+    expect(pickThemeDifferingFrom(options, "light")).toBe("dark");
+  });
+
+  it("returns null when no explicit theme other than the stored one exists", () => {
+    expect(pickThemeDifferingFrom(["system", "dark"], "dark")).toBeNull();
+  });
+});
+
+describe("pickUnboundChord", () => {
+  // Discriminating fixture: the first candidate IS bound (to the second
+  // command, not the first — so a lookup that only checked `commands[0]`
+  // would also wrongly accept it), and only the second candidate is free.
+  const commands: Pick<CommandInfo, "id" | "bindings">[] = [
+    { id: "nav.parent", bindings: ["Backspace", "Ctrl+PgUp"] },
+    { id: "panel.switch", bindings: ["Tab"] },
+  ];
+
+  it("returns the first candidate no command is currently bound at", () => {
+    const picked = pickUnboundChord(["Tab", "Ctrl+Alt+F9"], commands);
+    expect(picked).toBe("Ctrl+Alt+F9");
+  });
+
+  it("skips a chord bound anywhere in the listing, not just on the first row", () => {
+    expect(pickUnboundChord(["Ctrl+PgUp", "Tab", "Alt+F9"], commands)).toBe("Alt+F9");
+  });
+
+  it("returns null when every candidate is already taken", () => {
+    expect(pickUnboundChord(["Tab", "Backspace"], commands)).toBeNull();
+  });
+});
+
+describe("pickRebindableCommand", () => {
+  // Discriminating fixture: the two losers are the shapes core's `RebindKey`
+  // arm really refuses — a chord dispatches with `args: null`, so a command
+  // whose schema demands an object is rejected as `InvalidArguments`. Both
+  // losers sit *before* the winner and both carry live bindings, so a picker
+  // that took the first row, or the first bound row, would choose one of
+  // them.
+  const commands: Pick<CommandInfo, "id" | "bindings" | "args_schema">[] = [
+    { id: "file.mkdir", bindings: ["F7"], args_schema: { type: "object", required: ["name"] } },
+    {
+      id: "panel.drive_menu",
+      bindings: ["Alt+F1"],
+      args_schema: { type: "object", required: ["pane"] },
+    },
+    { id: "cursor.down", bindings: ["Down"], args_schema: { title: "NoArgs", type: "null" } },
+  ];
+
+  it("returns the first command a bare chord can actually dispatch", () => {
+    const picked = pickRebindableCommand(commands);
+    expect(picked?.id).toBe("cursor.down");
+  });
+
+  it("returns null when every command needs arguments a chord cannot supply", () => {
+    expect(pickRebindableCommand(commands.slice(0, 2))).toBeNull();
+  });
+});
+
+describe("configUiAutorunSucceeded", () => {
+  /** Every field as a passing run leaves it — each test below spoils exactly
+   *  one, so no assertion can pass for the wrong reason. */
+  const observed: ConfigUiObservation = {
+    themeBefore: "dark",
+    themeAfter: "light",
+    themeAttr: "light",
+    chord: "Ctrl+Alt+F9",
+    command: "nav.parent",
+    resolvedTo: "nav.parent",
+  };
+
+  it("passes when the store changed theme, the DOM agrees, and the chord now reaches the command", () => {
+    expect(configUiAutorunSucceeded(observed)).toBe(true);
+  });
+
+  it("fails when the persisted theme did not move (a write that never landed)", () => {
+    expect(configUiAutorunSucceeded({ ...observed, themeAfter: "dark" })).toBe(false);
+  });
+
+  it("fails when data-theme disagrees with what the store holds (no live re-apply)", () => {
+    expect(configUiAutorunSucceeded({ ...observed, themeAttr: "dark" })).toBe(false);
+  });
+
+  it("fails when the theme landed on system, whose absent attribute proves nothing", () => {
+    expect(
+      configUiAutorunSucceeded({ ...observed, themeAfter: "system", themeAttr: null }),
+    ).toBe(false);
+  });
+
+  it("fails when the chord is still unbound after the rebind (keymap never written)", () => {
+    expect(configUiAutorunSucceeded({ ...observed, resolvedTo: null })).toBe(false);
+  });
+
+  it("fails when the chord ended up reaching some other command", () => {
+    expect(configUiAutorunSucceeded({ ...observed, resolvedTo: "panel.switch" })).toBe(false);
+  });
+
+  // The two cases a bare `resolvedTo === command` equality would wave
+  // through: both sides empty is "nothing was attempted", not agreement.
+  it("fails when no command could be chosen, even though the empty values agree", () => {
+    expect(configUiAutorunSucceeded({ ...observed, command: "", resolvedTo: "" })).toBe(false);
+  });
+
+  it("fails when no chord could be chosen, even with the command still resolving", () => {
+    expect(configUiAutorunSucceeded({ ...observed, chord: "" })).toBe(false);
   });
 });

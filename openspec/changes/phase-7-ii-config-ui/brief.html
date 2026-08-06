@@ -1,0 +1,173 @@
+<!-- forge-brief-specs-hash:bcb3d022e6d95b49 -->
+<meta charset="utf-8">
+<title>Helm — the settings screen</title>
+<style>
+  :root { color-scheme: light; }
+  body {
+    max-width: 48rem; margin: 3rem auto; padding: 0 1.25rem;
+    font: 16px/1.65 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    color: #1a1a1a; background: #fff;
+  }
+  h1 { font-size: 1.6rem; line-height: 1.25; margin: 0 0 .35rem; }
+  h2 { font-size: 1.12rem; margin: 2.4rem 0 .6rem; padding-bottom: .3rem; border-bottom: 1px solid #e3e3e3; }
+  .sub { color: #666; margin: 0 0 2rem; font-size: .95rem; }
+  ul { padding-left: 1.25rem; }
+  li { margin: .4rem 0; }
+  code { background: #f4f4f5; padding: .1rem .35rem; border-radius: 3px; font-size: .88em; }
+  kbd {
+    background: #f4f4f5; border: 1px solid #d4d4d8; border-bottom-width: 2px;
+    border-radius: 4px; padding: .05rem .35rem; font-size: .85em; font-family: inherit;
+  }
+  .callout { background: #fff8e6; border-left: 3px solid #e0a800; padding: .8rem 1rem; margin: 1.2rem 0; }
+  .callout p { margin: .3rem 0; }
+  .broken { background: #fdecea; border-left: 3px solid #d93025; padding: .8rem 1rem; margin: 1.2rem 0; }
+  .broken p { margin: .3rem 0; }
+  table { border-collapse: collapse; width: 100%; margin: 1rem 0; font-size: .95rem; }
+  th, td { text-align: left; padding: .45rem .6rem; border-bottom: 1px solid #e8e8e8; vertical-align: top; }
+  th { color: #555; font-weight: 600; }
+  td:last-child { color: #666; }
+  pre.mermaid { margin: 1.4rem 0; text-align: center; }
+</style>
+
+<h1>The settings screen</h1>
+<p class="sub">Phase 7, slice ii &middot; the visible half of the configuration work</p>
+
+<h2>TL;DR</h2>
+<p>
+  The previous slice made Helm configurable — keyboard shortcuts, themes, which editor to use,
+  whether deleting forever should ask first — but only from a terminal. This slice puts a settings
+  screen in the app, so a person who never opens a terminal can actually use any of it.
+</p>
+<p>
+  It also fixes three things that are <em>broken right now</em> in the desktop app as a direct
+  result of the previous slice stopping where it did.
+</p>
+
+<div class="broken">
+  <p><strong>Three things are broken today, and this slice is what fixes them.</strong></p>
+  <p>
+    <strong>You can't change the theme.</strong> The command exists, but nothing in the window can
+    reach it — no menu, no shortcut.
+  </p>
+  <p>
+    <strong><kbd>Shift+Del</kbd> does nothing.</strong> The last slice made permanent delete ask for
+    confirmation first. The desktop app has no way to ask, and no way to answer — so the key is dead.
+    The only workaround today is installing the command-line tool to switch the confirmation off.
+  </p>
+  <p>
+    <strong>Changing a shortcut fails.</strong> The desktop app never opens the file your shortcut
+    changes are saved to, so every attempt is refused.
+  </p>
+</div>
+
+<h2>What you'll get</h2>
+<ul>
+  <li><strong>A settings screen</strong> with four sections — Appearance, Keymap, Tools, General —
+    opening over the file panes like the command palette does.</li>
+  <li><strong>A theme picker</strong> that applies instantly and remembers your choice.</li>
+  <li><strong>A real shortcut editor.</strong> Search the full command list, see every key each one
+    responds to, and change one by simply pressing the key you want. If that key was already doing
+    something else, it tells you what it just took over.</li>
+  <li><strong>The rest of the preferences</strong>: which editor to open files in, how the file
+    viewer starts up, whether hidden files show, how new tabs sort, and whether permanent delete
+    asks first.</li>
+  <li><strong>A confirmation prompt</strong> when you press <kbd>Shift+Del</kbd>, so that key works
+    again.</li>
+  <li><strong>Your view settings actually stick.</strong> Sort order and hidden-file visibility are
+    now remembered per tab, so they survive a restart instead of resetting.</li>
+  <li><strong>An explanation when a settings file is broken</strong> instead of silence. Today Helm
+    quietly falls back to defaults and never tells you which file it couldn't read.</li>
+</ul>
+
+<h2>How it works</h2>
+<p>
+  Nothing new is being invented underneath. Every setting, every shortcut command, and every refusal
+  message already exists and already works from the terminal — the previous slice built and tested
+  all of it. This slice is the window onto it.
+</p>
+
+<pre class="mermaid">
+flowchart LR
+  A["Settings screen<br/><i>this slice</i>"] --> B["Commands and settings<br/><i>built last slice</i>"]
+  B --> C["Files on disk<br/><i>settings.toml, keymap.toml</i>"]
+  D["Terminal<br/><i>helm-cli</i>"] --> B
+  style A fill:#fff4d6,stroke:#e0a800
+  style C fill:#e8f4ea,stroke:#5a9367
+</pre>
+
+<p>
+  Both the screen and the terminal drive the same commands and write the same files, so they can
+  never disagree about what your settings are.
+</p>
+
+<h2>The one genuinely tricky part</h2>
+<p>
+  Changing a shortcut means pressing the key you want — but Helm is a keyboard-driven app where
+  almost every key already <em>does</em> something. So while the editor is waiting for your key, it
+  has to catch that keystroke and write it down without letting it run the command it currently
+  triggers. Press <kbd>F5</kbd> to reassign it and the app must not start copying files.
+</p>
+<p>
+  Two small decisions fall out of that, and they're deliberately being made during the work rather
+  than guessed now: which keys can't be reassigned (<kbd>Escape</kbd> has to stay as "close this",
+  or you'd be trapped), and whether two-key combinations can be captured or only single presses.
+  Every key that's excluded is a key you can then never assign from the screen, so the list should
+  stay short.
+</p>
+
+<h2>What changes for you</h2>
+<table>
+  <tr><th>Thing</th><th>What happens</th></tr>
+  <tr><td>Theme</td><td>Becomes changeable from inside the app for the first time.</td></tr>
+  <tr><td><kbd>Shift+Del</kbd></td><td>Works again — asks first, and you can answer.</td></tr>
+  <tr><td>Keyboard shortcuts</td><td>Changeable from the app, not just the terminal.</td></tr>
+  <tr><td>Sort &amp; hidden files</td><td>Now remembered per tab across restarts.</td></tr>
+  <tr><td>A broken settings file</td><td>Explained in the window instead of silently ignored.</td></tr>
+</table>
+
+<div class="callout">
+  <p><strong>What this slice deliberately does <em>not</em> include.</strong> The file viewer window,
+    the quick-look panel, the search-results list, the bulk-rename dialog, and the connection
+    manager. Those are all still terminal-only, and they belong to a later release (V2-a) — not
+    because they're hard, but because that's where the plan puts them.</p>
+</div>
+
+<h2>Risks and open questions</h2>
+<ul>
+  <li><strong>Catching keystrokes without triggering them</strong> is the only genuinely new
+    interaction here. It's isolated into one small, separately tested piece so it can't quietly
+    break the rest of the keyboard handling.</li>
+  <li><strong>A settings screen can lie.</strong> If a control shows a value the program didn't
+    actually accept, that's worse than no control. Every change re-reads what was really saved
+    rather than trusting what was typed.</li>
+  <li><strong>The shortcut list is long</strong> (68 commands), so it's searchable — using the same
+    search the program itself provides, rather than a second one that could drift from it.</li>
+  <li><strong>Old session files</strong> from before this change still need to open. The two new
+    remembered values are optional, so they simply have nothing to restore until next saved.</li>
+</ul>
+
+<h2>Work overview</h2>
+<table>
+  <tr><th>Group</th><th>What it covers</th></tr>
+  <tr><td>1. Plumbing <span style="color:#888">(3 tasks)</span></td>
+      <td>Open the shortcuts file; report why a config file failed to load</td></tr>
+  <tr><td>2. Remembering your view <span style="color:#888">(3)</span></td>
+      <td>Sort order and hidden files, saved per tab</td></tr>
+  <tr><td>3. The screen itself <span style="color:#888">(3)</span></td>
+      <td>The overlay, its sections, and keeping keystrokes out of the panes</td></tr>
+  <tr><td>4. Appearance <span style="color:#888">(2)</span></td>
+      <td>The theme picker</td></tr>
+  <tr><td>5. Shortcut editor <span style="color:#888">(6)</span></td>
+      <td>The list, capturing a key, reporting what it displaced, undo and presets</td></tr>
+  <tr><td>6. Preferences <span style="color:#888">(3)</span></td>
+      <td>Editor, viewer, panel and safety settings</td></tr>
+  <tr><td>7. Delete confirmation <span style="color:#888">(3)</span></td>
+      <td>The prompt that makes <kbd>Shift+Del</kbd> work again</td></tr>
+  <tr><td>8. Proving it <span style="color:#888">(3)</span></td>
+      <td>Automated runs against a real window, covering the three broken paths</td></tr>
+  <tr><td>9. Closeout <span style="color:#888">(5)</span></td>
+      <td>Docs, decision records, and full verification</td></tr>
+</table>
+
+<script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+<script>mermaid.initialize({ startOnLoad: true, theme: "neutral" });</script>

@@ -1095,9 +1095,130 @@ body {
   border-top: 1px solid var(--border-subtle);
 }
 
+/* ---- Config UI overlay (group 3) ----
+   Only the layout: a left section list beside a content panel. The list
+   itself reuses `.shell-overlay__list`/`.shell-overlay__row` above — this
+   is the one shell overlay whose body is two columns instead of one, so
+   these four rules are the minimum new surface that shape needs. */
+.settings-overlay__body {
+  display: flex;
+  gap: var(--space-4);
+}
+
+.settings-overlay__nav {
+  flex-shrink: 0;
+  width: 9rem;
+  border-right: 1px solid var(--border-subtle);
+  padding-right: var(--space-2);
+}
+
+.settings-overlay__panel {
+  flex: 1;
+  min-width: 0;
+}
+
+.settings-overlay__panel-title {
+  margin: 0 0 var(--space-2);
+  font-size: var(--text-base);
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+/* ---- Config UI settings controls (group 6) ----
+   Layout only, and only what a label-above-a-control needs; every colour is
+   an existing role token, so no per-component colour is introduced (ADR-0049,
+   guarded by `src/styles/no-color-literals.test.ts`). The lists, inputs and
+   buttons themselves reuse `.shell-overlay__list`/`__filter`/`__btn`. */
+.settings-overlay__field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin-bottom: var(--space-3);
+}
+
+.settings-overlay__field-actions {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.settings-overlay__label {
+  margin: var(--space-3) 0 var(--space-1);
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+}
+
+.settings-overlay__toggle {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) 0;
+  color: var(--text-primary);
+  font-size: var(--text-sm);
+  cursor: pointer;
+}
+
+.settings-overlay__problems {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.settings-overlay__problem {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  color: var(--danger);
+  font-size: var(--text-sm);
+}
+
+.settings-overlay__problem-reason {
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  overflow-wrap: anywhere;
+}
+
 .shell-overlay__btn:disabled {
   opacity: 0.55;
   cursor: not-allowed;
+}
+
+/* ---- permanent-delete confirmation (tasks 7.1-7.3) ----
+   Reuses `.shell-overlay`'s dialog chrome wholesale; only the two things
+   this prompt has that no other overlay does get rules of their own — the
+   irreversibility warning and the target list, which is rendered whole and
+   scrolls (inside `.shell-overlay__body`) rather than being truncated. */
+
+.confirm-delete__warning {
+  margin: 0;
+  color: var(--danger);
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+
+.confirm-delete__targets {
+  margin: 0;
+  padding: var(--space-2);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--surface-base);
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  /* Every named path stays legible and none is elided: long ones wrap
+     mid-path rather than overflowing the dialog. */
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* The target region is a Tab stop so its scroll can be driven from the
+   keyboard; it needs the same focus ring every other focusable does. */
+.shell-overlay__body:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 3px var(--focus-ring);
 }
 
 /* ---- reduced motion ----

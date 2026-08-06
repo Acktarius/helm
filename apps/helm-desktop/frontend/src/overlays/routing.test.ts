@@ -19,11 +19,21 @@ describe("shellOverlayForCommand", () => {
     expect(shellOverlayForCommand("panel.drive_menu")).toBe("locations");
   });
 
+  it("opens settings after ui.settings_open", () => {
+    expect(shellOverlayForCommand("ui.settings_open")).toBe("settings");
+  });
+
   it("returns null for ordinary workspace commands", () => {
     expect(shellOverlayForCommand("nav.parent")).toBeNull();
+    // ui.theme_cycle is a UI entry-point no-op too, but it re-applies the
+    // theme directly (main.tsx) rather than opening an overlay.
     expect(shellOverlayForCommand("ui.theme_cycle")).toBeNull();
     // Discriminating loser: drive-menu opens locations; parent must not.
     expect(shellOverlayForCommand("nav.parent")).not.toBe("locations");
+    // Discriminating loser: settings opens "settings"; drive-menu must not,
+    // and settings must not resolve to "locations" either.
+    expect(shellOverlayForCommand("panel.drive_menu")).not.toBe("settings");
+    expect(shellOverlayForCommand("ui.settings_open")).not.toBe("locations");
   });
 });
 
@@ -36,5 +46,6 @@ describe("shouldExecuteFromPalette", () => {
     expect(shouldExecuteFromPalette("palette.open")).toBe(true);
     expect(shouldExecuteFromPalette("nav.history_list")).toBe(true);
     expect(shouldExecuteFromPalette("nav.parent")).toBe(true);
+    expect(shouldExecuteFromPalette("ui.settings_open")).toBe(true);
   });
 });

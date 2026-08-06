@@ -200,6 +200,30 @@ impl Workspace {
                 tab_session.cursor_name.clone(),
                 tab_session.selected_names.clone(),
             );
+            // workspace-session / session-store spec: apply the SAVED view
+            // (never the configured `[panel]` default — that only ever
+            // applies to a tab being created, via
+            // `apply_configured_panel_defaults`, which this closure does not
+            // call and has no `Settings` in scope to call it with). A fresh
+            // `ListingSession` already starts at the table's own default
+            // (Name/Asc, hidden excluded), so each setter only fires when
+            // the restored value differs, matching the no-op-avoiding
+            // pattern `apply_configured_panel_defaults` uses.
+            let restored_sort = (
+                crate::dispatch::to_core_sort_key(tab_session.sort_key),
+                crate::dispatch::to_core_sort_direction(tab_session.sort_direction),
+            );
+            if restored_sort
+                != (
+                    crate::listing::SortKey::Name,
+                    crate::listing::SortDirection::Asc,
+                )
+            {
+                tab.session().set_sort(restored_sort.0, restored_sort.1);
+            }
+            if tab_session.show_hidden {
+                tab.session().set_show_hidden(true);
+            }
             Ok(tab)
         };
 
@@ -395,12 +419,16 @@ fn capture_tab(tab: &Tab) -> TabSession {
         .filter_map(|id| tab.session().entry(*id).map(|row| row.name))
         .collect();
     selected_names.sort();
+    let (sort_key, sort_direction) = tab.session().sort();
     TabSession {
         path: tab.path().display(),
         cursor_name,
         selected_names,
         history_back: tab.history().back().iter().map(VPath::display).collect(),
         history_forward: tab.history().forward().iter().map(VPath::display).collect(),
+        sort_key: crate::dispatch::to_api_sort_key(sort_key),
+        sort_direction: crate::dispatch::to_api_sort_direction(sort_direction),
+        show_hidden: tab.session().show_hidden(),
     }
 }
 
@@ -483,17 +511,29 @@ mod tests {
         (dir, store)
     }
 
-    /// workspace-session spec, Task 5.4: "the configured defaults apply to
-    /// tabs being created, not to tabs being restored" — a tab restored via
-    /// `open_from_session` must NOT pick up a configured `show_hidden`
-    /// default (there is nothing in `TabSession` to restore it FROM, and
-    /// `open_restored_tab` never reads settings at all), while a tab
-    /// CREATED afterward on the SAME workspace (`tab.new`) does. Both
-    /// assertions live in one test so one settings store proves the
-    /// distinction, rather than two workspaces that could coincidentally
-    /// agree.
+    /// workspace-session / session-store spec: "A tab's hidden-entry
+    /// visibility survives a restart" + "the configured defaults apply to
+    /// tabs being created, not to tabs being restored."
+    ///
+    /// Discriminating fixture (F46 fix): the SAVED `show_hidden` (`true`) is
+    /// deliberately the opposite of the CONFIGURED default (`false`) *and*
+    /// of the table default (`false`). Before this task `TabSession` had no
+    /// `show_hidden` field at all, so a restored tab always fell back to the
+    /// table default (`false`) — the old version of this test asserted
+    /// exactly that fallback value, which a no-op restore would also
+    /// produce, making the scenario vacuous. Asserting `true` here can only
+    /// pass if the saved field was actually read and applied, since neither
+    /// "restore does nothing" nor "restore wrongly copies the settings
+    /// value" can produce `true` (settings say `false` too).
+    ///
+    /// The second half (new tab afterward) also guards a different bug:
+    /// `tab.new` accidentally cloning the sibling tab's live `show_hidden`
+    /// state (`true`) instead of consulting configured settings (`false`) —
+    /// dedicated non-restore coverage for "configured default applies at
+    /// creation" already lives in
+    /// `workspace::lifecycle::tests::new_tab_honours_the_configured_show_hidden_default`.
     #[test]
-    fn restored_tab_keeps_its_view_while_a_new_tab_honours_the_configured_default() {
+    fn restored_tab_keeps_its_saved_view_while_a_new_tab_honours_the_configured_default() {
         let vfs = FakeVfs::builder()
             .dir("/a")
             .file("/a/visible.txt", 1)
@@ -505,6 +545,7 @@ mod tests {
                 active_tab: 0,
                 tabs: vec![TabSession {
                     path: "/a".to_owned(),
+                    show_hidden: true,
                     ..TabSession::default()
                 }],
             },
@@ -526,7 +567,7 @@ mod tests {
         let settings_store = crate::SettingsStore::at(settings_dir.path().join("settings.toml"));
         let settings = crate::Settings {
             panel: crate::PanelSettings {
-                show_hidden: true,
+                show_hidden: false,
                 ..Default::default()
             },
             ..Default::default()
@@ -535,31 +576,60 @@ mod tests {
         ws.set_settings_store(settings_store);
 
         assert!(
-            !ws.column(PaneSide::Left).active().session().show_hidden(),
-            "a tab restored from the session store must keep its saved view, not \
-             silently pick up a configured default set afterward"
+            ws.column(PaneSide::Left).active().session().show_hidden(),
+            "a tab restored from the session store must keep its SAVED show_hidden \
+             (true), not fall back to the table default or pick up the configured \
+             default set afterward (both are false)"
+        );
+        assert_eq!(
+            ws.column(PaneSide::Left)
+                .active()
+                .session()
+                .query_window(0, 10)
+                .total,
+            2,
+            "restored tab must genuinely list the hidden entry, not merely report \
+             show_hidden() == true"
         );
 
         ws.new_tab(PaneSide::Left).expect("new tab must succeed");
         wait_workspace(&ws);
 
         assert!(
-            ws.column(PaneSide::Left).active().session().show_hidden(),
+            !ws.column(PaneSide::Left).active().session().show_hidden(),
             "a tab CREATED afterward, on the same workspace, must honour the \
-             configured default"
+             configured default (false), not inherit the sibling tab's saved true"
+        );
+        assert_eq!(
+            ws.column(PaneSide::Left)
+                .active()
+                .session()
+                .query_window(0, 10)
+                .total,
+            1,
+            "new tab must genuinely list only the visible entry"
         );
     }
 
-    /// workspace-session spec, Task 6.3: "the configured defaults apply to
-    /// tabs being created, not to tabs being restored" — a tab restored via
-    /// `open_from_session` must NOT pick up a configured `sort_key`/
-    /// `sort_direction` default (`TabSession` carries no sort field to
-    /// restore FROM, and `open_restored_tab` never reads settings at all),
-    /// while a tab CREATED afterward on the SAME workspace (`tab.new`)
-    /// does. Both assertions live in one test so one settings store proves
-    /// the distinction, same shape as the `show_hidden` counterpart above.
+    /// workspace-session / session-store spec: "A tab's sort survives a
+    /// restart, even when the configured default differs" + "restoring does
+    /// not resort an already-open tab" + "the configured defaults apply to
+    /// tabs being created, not to tabs being restored."
+    ///
+    /// Discriminating fixture (F38 fix): table default is `(Name, Asc)`,
+    /// SAVED is `(Size, Asc)`, CONFIGURED is `(Size, Desc)` — all three
+    /// pairwise distinct. Before this task `TabSession` had no sort field,
+    /// so the old version of this test saved nothing and asserted the
+    /// restored tab was `(Name, Asc)` — exactly the table default a no-op
+    /// restore would also produce, so the scenario could not fail. Asserting
+    /// `(Size, Asc)` here can only pass if the saved key/direction pair was
+    /// actually read and applied: it rules out "restore does nothing" (which
+    /// would produce `(Name, Asc)`) and "restore wrongly reads the
+    /// configured value instead of the saved one" (which would produce
+    /// `(Size, Desc)`). Asserts actual row order, not just the `sort()`
+    /// accessor, per the fixture's distinct file sizes.
     #[test]
-    fn restored_tab_keeps_its_sort_while_a_new_tab_honours_the_configured_default() {
+    fn restored_tab_keeps_its_saved_sort_while_a_new_tab_honours_the_configured_default() {
         let vfs = FakeVfs::builder()
             .dir("/a")
             .file("/a/a-small.txt", 1)
@@ -572,6 +642,8 @@ mod tests {
                 active_tab: 0,
                 tabs: vec![TabSession {
                     path: "/a".to_owned(),
+                    sort_key: helm_api::SortKey::Size,
+                    sort_direction: helm_api::SortDirection::Asc,
                     ..TabSession::default()
                 }],
             },
@@ -602,14 +674,31 @@ mod tests {
         settings_store.save(&settings).expect("seed settings");
         ws.set_settings_store(settings_store);
 
+        let row_names = |ws: &Workspace| -> Vec<String> {
+            ws.column(PaneSide::Left)
+                .active()
+                .session()
+                .query_window(0, 10)
+                .rows
+                .into_iter()
+                .map(|row| row.name)
+                .collect()
+        };
+
         assert_eq!(
             ws.column(PaneSide::Left).active().session().sort(),
             (
-                crate::listing::SortKey::Name,
+                crate::listing::SortKey::Size,
                 crate::listing::SortDirection::Asc
             ),
-            "a tab restored from the session store must keep its saved (table-default) sort, \
-             not silently pick up a configured default set afterward"
+            "a tab restored from the session store must keep its SAVED sort (Size/Asc), \
+             not the table default (Name/Asc) or the configured default set afterward \
+             (Size/Desc)"
+        );
+        assert_eq!(
+            row_names(&ws),
+            vec!["a-small.txt", "c-mid.txt", "b-large.txt"],
+            "restored tab must genuinely list rows in the saved Size/Asc order"
         );
 
         ws.new_tab(PaneSide::Left).expect("new tab must succeed");
@@ -622,6 +711,11 @@ mod tests {
                 crate::listing::SortDirection::Desc
             ),
             "a tab CREATED afterward, on the same workspace, must honour the configured default"
+        );
+        assert_eq!(
+            row_names(&ws),
+            vec!["b-large.txt", "c-mid.txt", "a-small.txt"],
+            "new tab must genuinely list rows in the configured Size/Desc order"
         );
     }
 
@@ -840,6 +934,127 @@ mod tests {
         assert_eq!(loaded.left.tabs[1].path, "/extra");
         assert_eq!(loaded.left.active_tab, 1);
         assert_eq!(loaded.right.tabs[0].path, "/start");
+    }
+
+    /// workspace-session / session-store spec: sort key/direction and
+    /// hidden-entry visibility are "written on capture" — the runtime caller
+    /// is `capture_tab` (via `Workspace::flush_session` ->
+    /// `capture_session`). Proves capture on a genuinely live tab (not a
+    /// hand-built `TabSession` fixture): change the live sort and visibility
+    /// through the same `ListingSession` setters a real UI action would use,
+    /// flush, and read the persisted fields back off disk.
+    #[test]
+    fn flush_session_captures_live_sort_key_direction_and_show_hidden() {
+        let vfs = FakeVfs::builder()
+            .dir("/a")
+            .file("/a/visible.txt", 1)
+            .hidden_file("/a/.secret", 1)
+            .build();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("session.toml");
+        let store = SessionStore::at(&path);
+
+        let mut ws = Workspace::new(mounts(vfs), vp("/a"), vp("/a")).expect("open");
+        wait_workspace(&ws);
+        ws.set_session_store(store);
+
+        ws.column(PaneSide::Left).active().session().set_sort(
+            crate::listing::SortKey::Size,
+            crate::listing::SortDirection::Desc,
+        );
+        ws.column(PaneSide::Left)
+            .active()
+            .session()
+            .set_show_hidden(true);
+        wait_complete(ws.column(PaneSide::Left).active().session());
+
+        ws.flush_session().expect("flush must write");
+
+        let loaded = SessionStore::at(&path).load().expect("reload");
+        assert_eq!(loaded.left.tabs[0].sort_key, helm_api::SortKey::Size);
+        assert_eq!(
+            loaded.left.tabs[0].sort_direction,
+            helm_api::SortDirection::Desc
+        );
+        assert!(loaded.left.tabs[0].show_hidden);
+        // Sibling tab (right pane) untouched by the left tab's live change —
+        // capture reads each tab's OWN state, not a workspace-wide setting.
+        assert_eq!(loaded.right.tabs[0].sort_key, helm_api::SortKey::Name);
+        assert_eq!(
+            loaded.right.tabs[0].sort_direction,
+            helm_api::SortDirection::Asc
+        );
+        assert!(!loaded.right.tabs[0].show_hidden);
+    }
+
+    /// End-to-end capture -> restore round trip through genuinely live
+    /// listings on both sides, per "Runtime integrity": a restored tab must
+    /// actually list in the saved order with the saved visibility, not
+    /// merely report that a field round-tripped. Sets live sort/visibility
+    /// through `ListingSession` setters (capture's real caller), flushes,
+    /// then opens a SECOND, independent `Workspace` from the same store
+    /// (restore's real caller) and asserts the new workspace's actual
+    /// listing rows — not just the `sort()`/`show_hidden()` accessors.
+    #[test]
+    fn capture_then_restore_round_trips_genuine_listing_order_and_visibility() {
+        fn vfs_fixture() -> FakeVfs {
+            FakeVfs::builder()
+                .dir("/a")
+                .file("/a/a-small.txt", 1)
+                .file("/a/b-large.txt", 300)
+                .file("/a/c-mid.txt", 50)
+                .hidden_file("/a/.secret", 1)
+                .build()
+        }
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("session.toml");
+
+        let mut first = Workspace::new(mounts(vfs_fixture()), vp("/a"), vp("/a")).expect("open");
+        wait_workspace(&first);
+        first.set_session_store(SessionStore::at(&path));
+        first.column(PaneSide::Left).active().session().set_sort(
+            crate::listing::SortKey::Size,
+            crate::listing::SortDirection::Desc,
+        );
+        first
+            .column(PaneSide::Left)
+            .active()
+            .session()
+            .set_show_hidden(true);
+        wait_complete(first.column(PaneSide::Left).active().session());
+        first.flush_session().expect("flush must write");
+        drop(first);
+
+        let restored =
+            Workspace::open_from_session(mounts(vfs_fixture()), SessionStore::at(&path), vp("/a"))
+                .expect("restore must open");
+        wait_workspace(&restored);
+
+        assert!(
+            restored
+                .column(PaneSide::Left)
+                .active()
+                .session()
+                .show_hidden(),
+            "restored tab must show its saved hidden-entry visibility"
+        );
+        let rows: Vec<String> = restored
+            .column(PaneSide::Left)
+            .active()
+            .session()
+            .query_window(0, 10)
+            .rows
+            .into_iter()
+            .map(|row| row.name)
+            .collect();
+        assert_eq!(
+            rows,
+            vec!["b-large.txt", "c-mid.txt", ".secret", "a-small.txt"],
+            "restored tab must genuinely list all entries (including the hidden \
+             one) in the saved Size/Desc order (ties broken by name ascending: \
+             `.secret` and `a-small.txt` both have size 1), not just report \
+             matching accessors"
+        );
     }
 
     #[test]

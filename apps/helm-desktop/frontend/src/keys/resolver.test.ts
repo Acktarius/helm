@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { ChordResolution } from "../generated/api";
+import type { ApiError, ChordResolution } from "../generated/api";
 
 // The boundary is mocked, not the logic: what is under test is the sequence
 // state machine — when a chord is accumulated, when it is cleared, and what
@@ -217,6 +217,132 @@ describe("name-requiring file commands", () => {
       id: "file.delete_permanent",
     });
     expect(executeMock).toHaveBeenCalledWith("file.delete_permanent", {});
+  });
+});
+
+/**
+ * Permanent delete (tasks 7.1-7.3). The shell has no opinion about whether a
+ * delete needs confirming — it dispatches, and only core's typed refusal
+ * turns the outcome into a prompt.
+ */
+describe("permanent delete confirmation", () => {
+  /** The shipped `Shift+Delete` binding carries no args at all. */
+  function resolvesBareDelete() {
+    queryMock.mockResolvedValueOnce({
+      ChordResolution: { Command: { id: "file.delete_permanent" } },
+    });
+  }
+
+  function refusal(target: string) {
+    const err = new Error(`permanent delete of \`${target}\` requires confirmation`) as Error & {
+      api: ApiError;
+    };
+    err.name = "CoreError";
+    err.api = {
+      kind: "ConfirmationRequired",
+      reason: err.message,
+      target,
+      action: null,
+    };
+    return err;
+  }
+
+  it("turns core's typed refusal into needsConfirmation naming core's target", async () => {
+    resolvesBareDelete();
+    executeMock.mockRejectedValueOnce(refusal("/w/left/beta.txt"));
+    const resolver = new ChordResolver();
+
+    const outcome = await resolver.feed(press("Delete", { shiftKey: true }));
+
+    // The chord dispatched with no args — core reads that as unconfirmed.
+    expect(executeMock).toHaveBeenCalledWith("file.delete_permanent", undefined);
+    expect(outcome).toEqual({
+      kind: "needsConfirmation",
+      id: "file.delete_permanent",
+      target: "/w/left/beta.txt",
+    });
+    expect(resolver.sequence).toEqual([]);
+  });
+
+  it("carries every target of a multi-target refusal, unabridged", async () => {
+    const target = "/w/left/alpha.txt, /w/left/beta.txt, /w/left/gamma.log";
+    resolvesBareDelete();
+    executeMock.mockRejectedValueOnce(refusal(target));
+    const resolver = new ChordResolver();
+
+    const outcome = await resolver.feed(press("Delete", { shiftKey: true }));
+
+    expect(outcome).toEqual({
+      kind: "needsConfirmation",
+      id: "file.delete_permanent",
+      target,
+    });
+  });
+
+  /**
+   * Task 7.3, and the reason it is a *resolver* test: the difference between
+   * this case and the one above is nothing but what core answered. With
+   * `confirm_permanent_delete` off core stops refusing, the delete simply
+   * executes, and no prompt is reachable. The shell never asks what the
+   * setting is — asserted below, since a `Query::Settings` here would mean
+   * the shell had taken over the policy.
+   */
+  it("executes with no prompt when core does not refuse (setting off)", async () => {
+    resolvesBareDelete();
+    const resolver = new ChordResolver();
+
+    const outcome = await resolver.feed(press("Delete", { shiftKey: true }));
+
+    expect(outcome).toEqual({ kind: "executed", id: "file.delete_permanent" });
+    expect(outcome.kind).not.toBe("needsConfirmation");
+    expect(queryMock).toHaveBeenCalledTimes(1);
+    expect(queryMock).toHaveBeenCalledWith({
+      ResolveChord: { sequence: ["Shift+Delete"] },
+    });
+  });
+
+  it("does not query the settings store on the refused path either", async () => {
+    resolvesBareDelete();
+    executeMock.mockRejectedValueOnce(refusal("/w/left/beta.txt"));
+    const resolver = new ChordResolver();
+
+    await resolver.feed(press("Delete", { shiftKey: true }));
+
+    expect(queryMock).toHaveBeenCalledTimes(1);
+    expect(queryMock).not.toHaveBeenCalledWith("Settings");
+  });
+
+  /**
+   * The prompt is keyed on the command as well as the kind. Core has one
+   * producer of `ConfirmationRequired` today, but a second one would
+   * otherwise inherit a "Delete permanently?" prompt and a re-dispatch of
+   * `{confirmed: true}` into a schema that denies unknown fields.
+   */
+  it("does not offer the delete prompt for a different command's confirmation", async () => {
+    queryMock.mockResolvedValueOnce({
+      ChordResolution: { Command: { id: "file.trash" } },
+    });
+    executeMock.mockRejectedValueOnce(refusal("/w/left/beta.txt"));
+    const resolver = new ChordResolver();
+
+    const outcome = await resolver.feed(press("Delete"));
+
+    expect(outcome.kind).toBe("failed");
+    expect(outcome).not.toHaveProperty("target");
+  });
+
+  /** Any other refusal stays a plain failure — the prompt is for one kind. */
+  it("reports an unrelated refusal as failed, not as a confirmation", async () => {
+    const err = new Error("nothing is chosen") as Error & { api: ApiError };
+    err.name = "CoreError";
+    err.api = { kind: "NothingChosen", reason: "nothing is chosen", target: null, action: null };
+    resolvesBareDelete();
+    executeMock.mockRejectedValueOnce(err);
+    const resolver = new ChordResolver();
+
+    const outcome = await resolver.feed(press("Delete", { shiftKey: true }));
+
+    expect(outcome).toEqual({ kind: "failed", message: "nothing is chosen" });
   });
 });
 

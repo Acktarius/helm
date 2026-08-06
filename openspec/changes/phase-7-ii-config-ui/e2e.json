@@ -1,0 +1,16 @@
+{
+  "change": "phase-7-ii-config-ui",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "config-ui-product-loop",
+      "cmd": "bash openspec/changes/phase-7-ii-config-ui/scripts/e2e-config-ui.sh",
+      "expect": "CONFIG_UI_OK"
+    },
+    {
+      "name": "config-ui-playwright",
+      "cmd": "cd apps/helm-desktop/frontend && npm run build && cargo build -p helm-desktop --features e2e-testing --release --manifest-path ../../../Cargo.toml && npm run test:e2e",
+      "expect": "4 passed"
+    }
+  ]
+}

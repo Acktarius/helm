@@ -63,6 +63,61 @@ impl QueueStatus {
     }
 }
 
+/// Shell-owned config-load diagnostics — a sibling of [`QueueStatus`], not an
+/// extension of it (design decision D5): a settings parse error is not queue
+/// status, and `QueueStatus` is read on a polling path.
+///
+/// Carries the reason (if any) each of the shell's four configuration stores
+/// failed to load — queue, settings, session, and keymap — so a user whose
+/// settings or keymap file is malformed sees an explanation somewhere in the
+/// window rather than silent working defaults. These are shell facts (which
+/// file *this process* resolved and why it failed), not core domain state, so
+/// they live here rather than as a `helm-api` variant — `helm-api` is
+/// snapshot-guarded, and adding a variant for a desktop diagnostic would be
+/// scope creep on a reviewed contract.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConfigDiagnostics {
+    /// Actionable reason the durable queue directory could not be resolved,
+    /// prepared, or attached. Write commands stay unavailable (`NoEngine`)
+    /// while this is set; see [`QueueStatus`] for the polling-path sibling.
+    pub queue_error: Option<String>,
+    /// Actionable reason the settings store failed — either the path could
+    /// not be resolved, or `settings.toml` resolved but failed to *parse*.
+    /// That includes a parse failure discovered while composing the keymap:
+    /// the preset layer reads `[keymap] preset` from this same file, so a
+    /// failure reading it is a settings.toml failure, not a keymap one — see
+    /// [`Self::keymap_error`].
+    pub settings_error: Option<String>,
+    /// Actionable reason the session store failed — either the path could
+    /// not be resolved, or `session.toml` resolved but was corrupt or an
+    /// unsupported schema version.
+    pub session_error: Option<String>,
+    /// Actionable reason the user's keymap.toml overrides layer, or the
+    /// keymap-file resolution itself, failed. Never a settings.toml
+    /// failure — that lands on [`Self::settings_error`] instead, even though
+    /// composing the keymap is what discovers it.
+    pub keymap_error: Option<String>,
+}
+
+impl ConfigDiagnostics {
+    /// Forwards `ShellState`'s own four load-failure accessors verbatim —
+    /// nothing here derives, formats, or decides. `pub(crate)`, not private:
+    /// unlike [`QueueStatus::from_shell`] (only ever called from this
+    /// module), `state.rs`'s own tests construct a `ShellState` with a
+    /// broken config file and read this straight through, the same way they
+    /// already drive every other bridge entry point rather than reaching
+    /// into `Workspace` directly.
+    pub(crate) fn from_shell(state: &ShellState) -> Self {
+        Self {
+            queue_error: state.queue_error().map(str::to_owned),
+            settings_error: state.settings_error().map(str::to_owned),
+            session_error: state.session_error().map(str::to_owned),
+            keymap_error: state.keymap_error().map(str::to_owned),
+        }
+    }
+}
+
 /// Dispatch one [`Command`] against the workspace.
 ///
 /// Forwards file and job commands the same way as every other command. When
@@ -74,7 +129,7 @@ impl QueueStatus {
 /// answers nothing. The value is forwarded rather than discarded: a bridge
 /// typed `BridgeResult<()>` would say the shell can never learn a job id.
 pub(crate) fn dispatch(state: &ShellState, command: Command) -> BridgeResult<Option<QueryResult>> {
-    state.with_workspace_mut(|workspace, registry| {
+    state.with_workspace_mut(command, |workspace, registry, command| {
         helm_core::handle_command(workspace, registry, command)
     })
 }
@@ -104,6 +159,13 @@ pub fn run_query(state: State<'_, ShellState>, query: Query) -> BridgeResult<Que
 #[tauri::command]
 pub fn queue_status(state: State<'_, ShellState>) -> QueueStatus {
     QueueStatus::from_shell(&state)
+}
+
+/// Answer the shell's config-load diagnostics (queue, settings, session,
+/// keymap) for the Config UI to explain a malformed or unresolved store.
+#[tauri::command]
+pub fn config_diagnostics(state: State<'_, ShellState>) -> ConfigDiagnostics {
+    ConfigDiagnostics::from_shell(&state)
 }
 
 #[cfg(test)]
@@ -195,6 +257,13 @@ mod tests {
         assert!(
             code.contains("fn queue_status"),
             "queue attach status must be exposed to the frontend"
+        );
+        // M2 (phase-7-ii-config-ui task 1.2 review fix): pin the config
+        // diagnostics surface the same way `queue_status` is pinned above,
+        // so it cannot be silently dropped in a later edit.
+        assert!(
+            code.contains("fn config_diagnostics"),
+            "config-load diagnostics must be exposed to the frontend"
         );
     }
 

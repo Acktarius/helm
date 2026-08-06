@@ -16,10 +16,12 @@ use helm_api::{Command, Event, PaneSide, Query, QueryResult, TabId, WindowResult
 use helm_desktop::ShellState;
 use tempfile::TempDir;
 
-fn shell() -> (ShellState, TempDir) {
+mod support;
+
+fn shell() -> (support::IsolatedShell, TempDir) {
     let dir = tempfile::tempdir().expect("tempdir");
     std::fs::write(dir.path().join("original.txt"), b"x").expect("write");
-    let state = ShellState::open(dir.path()).expect("open");
+    let state = support::open_isolated(dir.path());
     (state, dir)
 }
 
@@ -378,15 +380,12 @@ fn a_command_runs_while_the_shell_waits_on_an_event() {
         let state = Arc::clone(&state);
         let outcome = Arc::clone(&outcome);
         std::thread::spawn(move || {
-            let result = state.with_workspace_mut(|ws, reg| {
-                helm_core::handle_command(
-                    ws,
-                    reg,
-                    Command::Execute {
-                        id: "panel.switch".to_owned(),
-                        args: serde_json::Value::Null,
-                    },
-                )
+            let command = Command::Execute {
+                id: "panel.switch".to_owned(),
+                args: serde_json::Value::Null,
+            };
+            let result = state.with_workspace_mut(command, |ws, reg, command| {
+                helm_core::handle_command(ws, reg, command)
             });
             *outcome.lock().expect("outcome lock") = Some(result);
         });

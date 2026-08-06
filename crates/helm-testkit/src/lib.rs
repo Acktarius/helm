@@ -2,6 +2,7 @@
 
 mod clock;
 pub mod conformance;
+pub mod env;
 mod fake_vfs;
 mod hostile;
 mod stress;

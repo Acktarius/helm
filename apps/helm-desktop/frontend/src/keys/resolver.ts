@@ -11,6 +11,7 @@ import { execute, query } from "../api";
 import type { ChordResolution, QueryResult } from "../generated/api";
 import { requiresHotlistPicker } from "../overlays/hotlist";
 import { chordFromEvent, type KeyEventLike } from "./chord";
+import { confirmableDeleteCommand, confirmationRequiredTarget } from "./confirmDelete";
 import { requiresNamePrompt } from "./namePrompt";
 
 /** Pane side carried on executed outcomes when chord args include `pane`. */
@@ -25,6 +26,16 @@ export type FeedOutcome =
   | { kind: "needsName"; id: string }
   /** hotlist.go without a name — open the hotlist picker, not NamePrompt. */
   | { kind: "needsHotlist" }
+  /**
+   * Core refused the command for want of confirmation
+   * (`ApiErrorKind::ConfirmationRequired`) and submitted nothing. `target` is
+   * core's own naming of what would have been deleted; the shell asks, and on
+   * acceptance re-issues `id` confirmed (`keys/confirmDelete.ts`).
+   *
+   * Reached only because core refused: the command is dispatched first, with
+   * exactly the args its chord carries.
+   */
+  | { kind: "needsConfirmation"; id: string; target: string }
   | { kind: "unbound"; sequence: readonly string[] }
   | { kind: "failed"; message: string };
 
@@ -103,6 +114,13 @@ export class ChordResolver {
         ? { kind: "executed", id }
         : { kind: "executed", id, pane };
     } catch (err) {
+      // A refusal for want of confirmation is not a failure to report and
+      // forget: core deliberately submitted nothing and named what it would
+      // have acted on, so the shell can ask and re-issue.
+      const target = confirmableDeleteCommand(id) ? confirmationRequiredTarget(err) : null;
+      if (target !== null) {
+        return { kind: "needsConfirmation", id, target };
+      }
       return { kind: "failed", message: err instanceof Error ? err.message : String(err) };
     }
   }

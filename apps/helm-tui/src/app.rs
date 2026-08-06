@@ -720,19 +720,13 @@ fn format_bytes(bytes: u64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
-    use std::str::FromStr;
-    use std::sync::Mutex;
-
     use ratatui::backend::TestBackend;
     use ratatui::Terminal;
+    use std::path::Path;
+    use std::str::FromStr;
     use tempfile::TempDir;
 
     use super::*;
-    use crate::ShellState;
-
-    /// Env mutations are process-global; serialize queue-related tests.
-    static ENV_LOCK: Mutex<()> = Mutex::new(());
 
     fn fixture() -> TempDir {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -741,8 +735,13 @@ mod tests {
         dir
     }
 
-    fn open_app(root: &Path) -> App {
-        App::new(ShellState::open(root).expect("open"))
+    /// Every open in this module goes through `test_support`, which pins the
+    /// queue directory and settings file per call under the one process-wide
+    /// environment lock. This helper used to call `ShellState::open` with no
+    /// lock and no overrides at all, which is what made the suite fail about
+    /// one run in twelve on tests that never touched the environment (F40).
+    fn open_app(root: &Path) -> crate::test_support::IsolatedApp {
+        crate::test_support::open_isolated_app(root)
     }
 
     fn render_buffer(app: &mut App, width: u16, height: u16) -> ratatui::buffer::Buffer {
@@ -781,27 +780,14 @@ mod tests {
 
     #[test]
     fn failed_execute_sets_last_error() {
-        use crate::queue_dir::QUEUE_DIR_ENV;
-
-        fn restore(key: &str, previous: Option<std::ffi::OsString>) {
-            match previous {
-                Some(value) => std::env::set_var(key, value),
-                None => std::env::remove_var(key),
-            }
-        }
-
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let _guard = helm_testkit::env::env_lock();
         let fixture = fixture();
         let queue = tempfile::tempdir().expect("queue");
         let blocking = queue.path().join("queue.jsonl");
         std::fs::create_dir_all(&blocking).expect("block journal path");
 
-        let previous = std::env::var_os(QUEUE_DIR_ENV);
-        std::env::set_var(QUEUE_DIR_ENV, queue.path());
-        let state = ShellState::open(fixture.path()).expect("open");
-        restore(QUEUE_DIR_ENV, previous);
-
-        let mut app = App::new(state);
+        let mut app =
+            crate::test_support::open_isolated_app_with_queue(fixture.path(), queue.path());
         assert!(!app.shell.writes_available());
 
         let outcome = app.handle_chord(Chord::from_str("F5").expect("F5"));
@@ -817,27 +803,14 @@ mod tests {
 
     #[test]
     fn draw_shows_writes_unavailable_when_queue_failed() {
-        use crate::queue_dir::QUEUE_DIR_ENV;
-
-        fn restore(key: &str, previous: Option<std::ffi::OsString>) {
-            match previous {
-                Some(value) => std::env::set_var(key, value),
-                None => std::env::remove_var(key),
-            }
-        }
-
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let _guard = helm_testkit::env::env_lock();
         let fixture = fixture();
         let queue = tempfile::tempdir().expect("queue");
         let blocking = queue.path().join("queue.jsonl");
         std::fs::create_dir_all(&blocking).expect("block journal path");
 
-        let previous = std::env::var_os(QUEUE_DIR_ENV);
-        std::env::set_var(QUEUE_DIR_ENV, queue.path());
-        let state = ShellState::open(fixture.path()).expect("open");
-        restore(QUEUE_DIR_ENV, previous);
-
-        let mut app = App::new(state);
+        let mut app =
+            crate::test_support::open_isolated_app_with_queue(fixture.path(), queue.path());
         assert!(!app.shell.writes_available());
         assert!(
             app.shell.queue_error().is_some(),
@@ -938,15 +911,6 @@ mod tests {
         use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers};
         use helm_api::{Query, QueryResult};
 
-        use crate::queue_dir::QUEUE_DIR_ENV;
-
-        fn restore(key: &str, previous: Option<std::ffi::OsString>) {
-            match previous {
-                Some(value) => std::env::set_var(key, value),
-                None => std::env::remove_var(key),
-            }
-        }
-
         fn queue_fixture() -> (TempDir, PathBuf, PathBuf) {
             let root = tempfile::tempdir().expect("root");
             let workspace = root.path().join("ws");
@@ -957,12 +921,8 @@ mod tests {
             (root, workspace, queue)
         }
 
-        fn open_with_queue(root: &Path, queue: &Path) -> App {
-            let previous = std::env::var_os(QUEUE_DIR_ENV);
-            std::env::set_var(QUEUE_DIR_ENV, queue);
-            let state = ShellState::open(root).expect("open");
-            restore(QUEUE_DIR_ENV, previous);
-            App::new(state)
+        fn open_with_queue(root: &Path, queue: &Path) -> crate::test_support::IsolatedApp {
+            crate::test_support::open_isolated_app_with_queue(root, queue)
         }
 
         fn wait_mkdir(app: &App, name: &str, root: &Path) {
@@ -994,7 +954,7 @@ mod tests {
             }
         }
 
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let _guard = helm_testkit::env::env_lock();
         let (_root, workspace, queue) = queue_fixture();
         let mut app = open_with_queue(&workspace, &queue);
         assert!(app.shell.writes_available());
@@ -1040,15 +1000,6 @@ mod tests {
 
         use helm_api::{Query, QueryResult};
 
-        use crate::queue_dir::QUEUE_DIR_ENV;
-
-        fn restore(key: &str, previous: Option<std::ffi::OsString>) {
-            match previous {
-                Some(value) => std::env::set_var(key, value),
-                None => std::env::remove_var(key),
-            }
-        }
-
         fn queue_fixture() -> (TempDir, TempDir, PathBuf, PathBuf) {
             let root = tempfile::tempdir().expect("root");
             let queue = tempfile::tempdir().expect("queue");
@@ -1060,12 +1011,8 @@ mod tests {
             (root, queue, src, dst)
         }
 
-        fn open_with_queue(root: &Path, queue: &Path) -> App {
-            let previous = std::env::var_os(QUEUE_DIR_ENV);
-            std::env::set_var(QUEUE_DIR_ENV, queue);
-            let state = ShellState::open(root).expect("open");
-            restore(QUEUE_DIR_ENV, previous);
-            App::new(state)
+        fn open_with_queue(root: &Path, queue: &Path) -> crate::test_support::IsolatedApp {
+            crate::test_support::open_isolated_app_with_queue(root, queue)
         }
 
         fn wait_listed(app: &App) {
@@ -1141,7 +1088,7 @@ mod tests {
             panic!("copy of {name} to {} did not settle", dest.display());
         }
 
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let _guard = helm_testkit::env::env_lock();
         let (root, queue, src, dst) = queue_fixture();
         let mut app = open_with_queue(root.path(), queue.path());
         assert!(app.shell.writes_available());
@@ -1208,15 +1155,6 @@ mod tests {
         };
         use helm_vfs::VPath;
 
-        use crate::queue_dir::QUEUE_DIR_ENV;
-
-        fn restore(key: &str, previous: Option<std::ffi::OsString>) {
-            match previous {
-                Some(value) => std::env::set_var(key, value),
-                None => std::env::remove_var(key),
-            }
-        }
-
         fn queue_fixture() -> (TempDir, PathBuf, PathBuf, PathBuf) {
             let root = tempfile::tempdir().expect("root");
             let src = root.path().join("src");
@@ -1229,12 +1167,8 @@ mod tests {
             (root, src, dst, queue)
         }
 
-        fn open_with_queue(root: &Path, queue: &Path) -> App {
-            let previous = std::env::var_os(QUEUE_DIR_ENV);
-            std::env::set_var(QUEUE_DIR_ENV, queue);
-            let state = ShellState::open(root).expect("open");
-            restore(QUEUE_DIR_ENV, previous);
-            App::new(state)
+        fn open_with_queue(root: &Path, queue: &Path) -> crate::test_support::IsolatedApp {
+            crate::test_support::open_isolated_app_with_queue(root, queue)
         }
 
         fn vpath_str(path: &Path) -> String {
@@ -1290,7 +1224,7 @@ mod tests {
             panic!("job {id} never satisfied wait");
         }
 
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let _guard = helm_testkit::env::env_lock();
         let (_root, src, dst, queue) = queue_fixture();
 
         std::fs::write(src.join("conflict.txt"), b"mine").expect("src");
@@ -1335,15 +1269,6 @@ mod tests {
         };
         use helm_vfs::VPath;
 
-        use crate::queue_dir::QUEUE_DIR_ENV;
-
-        fn restore(key: &str, previous: Option<std::ffi::OsString>) {
-            match previous {
-                Some(value) => std::env::set_var(key, value),
-                None => std::env::remove_var(key),
-            }
-        }
-
         fn queue_fixture() -> (TempDir, PathBuf, PathBuf, PathBuf) {
             let root = tempfile::tempdir().expect("root");
             let src = root.path().join("src");
@@ -1355,12 +1280,8 @@ mod tests {
             (root, src, dst, queue)
         }
 
-        fn open_with_queue(root: &Path, queue: &Path) -> App {
-            let previous = std::env::var_os(QUEUE_DIR_ENV);
-            std::env::set_var(QUEUE_DIR_ENV, queue);
-            let state = ShellState::open(root).expect("open");
-            restore(QUEUE_DIR_ENV, previous);
-            App::new(state)
+        fn open_with_queue(root: &Path, queue: &Path) -> crate::test_support::IsolatedApp {
+            crate::test_support::open_isolated_app_with_queue(root, queue)
         }
 
         fn vpath_str(path: &Path) -> String {
@@ -1416,7 +1337,7 @@ mod tests {
             panic!("job {id} never satisfied wait");
         }
 
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let _guard = helm_testkit::env::env_lock();
         let (_root, src, dst, queue) = queue_fixture();
 
         std::fs::write(src.join("park.txt"), b"mine").expect("src");
@@ -1454,15 +1375,6 @@ mod tests {
         };
         use helm_vfs::VPath;
 
-        use crate::queue_dir::QUEUE_DIR_ENV;
-
-        fn restore(key: &str, previous: Option<std::ffi::OsString>) {
-            match previous {
-                Some(value) => std::env::set_var(key, value),
-                None => std::env::remove_var(key),
-            }
-        }
-
         fn queue_fixture() -> (TempDir, PathBuf, PathBuf, PathBuf) {
             let root = tempfile::tempdir().expect("root");
             let src = root.path().join("src");
@@ -1474,12 +1386,8 @@ mod tests {
             (root, src, dst, queue)
         }
 
-        fn open_with_queue(root: &Path, queue: &Path) -> App {
-            let previous = std::env::var_os(QUEUE_DIR_ENV);
-            std::env::set_var(QUEUE_DIR_ENV, queue);
-            let state = ShellState::open(root).expect("open");
-            restore(QUEUE_DIR_ENV, previous);
-            App::new(state)
+        fn open_with_queue(root: &Path, queue: &Path) -> crate::test_support::IsolatedApp {
+            crate::test_support::open_isolated_app_with_queue(root, queue)
         }
 
         fn vpath_str(path: &Path) -> String {
@@ -1535,7 +1443,7 @@ mod tests {
             panic!("job {id} never satisfied wait");
         }
 
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let _guard = helm_testkit::env::env_lock();
         let (_root, src, dst, queue) = queue_fixture();
 
         std::fs::write(src.join("conflict.txt"), b"mine").expect("src");

@@ -38,6 +38,8 @@ mod queue_loop;
 pub mod session_file;
 pub mod settings_file;
 mod state;
+#[cfg(test)]
+mod test_support;
 mod webkit;
 
 pub use e2e_bridge::{bridge_compiled_in, SOCKET_PATH};
@@ -123,6 +125,14 @@ pub fn run(root: Option<PathBuf>) -> Result<(), ShellError> {
                     // `report_locations_menu_result`.
                     acceptance::spawn_watchdog();
                 }
+                acceptance::AutorunMode::ConfigUi => {
+                    // Same shape as Overlays / LocationsMenu: the Config UI
+                    // overlay's open state, the theme pick and the rebind all
+                    // live in the frontend, which re-reads core after each —
+                    // see `config_ui_autorun_requested` /
+                    // `report_config_ui_result`.
+                    acceptance::spawn_watchdog();
+                }
                 acceptance::AutorunMode::Off => {}
             }
             Ok(())
@@ -131,6 +141,7 @@ pub fn run(root: Option<PathBuf>) -> Result<(), ShellError> {
             bridge::dispatch_command,
             bridge::run_query,
             bridge::queue_status,
+            bridge::config_diagnostics,
             acceptance::autorun_requested,
             acceptance::report_acceptance,
             acceptance::intro_autorun_requested,
@@ -140,7 +151,9 @@ pub fn run(root: Option<PathBuf>) -> Result<(), ShellError> {
             acceptance::overlays_autorun_requested,
             acceptance::report_overlays_result,
             acceptance::locations_menu_autorun_requested,
-            acceptance::report_locations_menu_result
+            acceptance::report_locations_menu_result,
+            acceptance::config_ui_autorun_requested,
+            acceptance::report_config_ui_result
         ]);
 
     // Playwright control server — only compiled in for e2e/CI builds.
@@ -150,4 +163,205 @@ pub fn run(root: Option<PathBuf>) -> Result<(), ShellError> {
     builder
         .run(tauri::generate_context!())
         .map_err(|err| ShellError::Startup(err.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    /// The two halves of an IPC command live in different files.
+    ///
+    /// `#[tauri::command]` on a function in `bridge.rs` or `acceptance.rs`
+    /// makes it *callable*; the `generate_handler!` list above makes it
+    /// *reachable*. Nothing relates them: deleting one line from that list
+    /// compiles, leaves every desktop test green, and turns the frontend's
+    /// `invoke("…")` into a runtime error nobody sees until a user hits the
+    /// feature. `bridge.rs` pins its own function definitions by reading its
+    /// own source, which cannot catch this — the definition is still there
+    /// (F51).
+    ///
+    /// So this relates the two. Both sides are *derived from the sources*: a
+    /// hardcoded list of expected names would be a third place to forget, and
+    /// would go stale exactly when a command is added.
+    ///
+    /// Rooted at `CARGO_MANIFEST_DIR` and walked, for the same reasons
+    /// `bridge.rs`'s crate-wide scan is: the working directory differs between
+    /// runners, and a module added tomorrow must be covered without anyone
+    /// remembering to add it here.
+    mod handler_registration {
+        use super::BTreeMap;
+
+        /// Does this line *open* a Tauri command attribute?
+        ///
+        /// A prefix test, not equality. `#[tauri::command]` is only the bare
+        /// form; `#[tauri::command(rename_all = "snake_case")]` and
+        /// `#[tauri::command(async)]` are ordinary usage and were invisible to
+        /// an exact-line match, so a command written that way could be left
+        /// out of `generate_handler!` with this guard still green (review
+        /// finding 2).
+        ///
+        /// The bare `#[command]` form (under `use tauri::command`) is caught
+        /// too: it is the same attribute, it is what a copy-paste from the
+        /// Tauri docs produces, and treating it as ordinary would leave the
+        /// hole open under a different spelling. False positives are not a
+        /// risk worth trading for — a *different* `#[command]` macro in this
+        /// crate would have to be named identically to Tauri's, and if one
+        /// ever is, this guard failing loudly is the right way to find out.
+        ///
+        /// The needles are assembled from parts so that they do not appear
+        /// literally on an executable line of `lib.rs` — this module is inside
+        /// the tree being scanned.
+        fn opens_command_attr(line: &str) -> bool {
+            let trimmed = line.trim_start();
+            let qualified = format!("#[{}::command", "tauri");
+            let bare = format!("#[{}", "command");
+            trimmed.starts_with(&qualified) || trimmed.starts_with(&bare)
+        }
+
+        /// A module's source with comments and its own `mod tests` removed.
+        ///
+        /// Doc comments in these files discuss the very tokens being searched
+        /// for, and a comment naming a thing is not the thing.
+        fn code_of(path: &std::path::Path) -> String {
+            let text = std::fs::read_to_string(path).expect("readable module");
+            let code: String = text
+                .lines()
+                .filter(|line| {
+                    let trimmed = line.trim_start();
+                    !trimmed.starts_with("//!")
+                        && !trimmed.starts_with("///")
+                        && !trimmed.starts_with("//")
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            code.split_once("mod tests")
+                .map_or(code.clone(), |(before, _)| before.to_owned())
+        }
+
+        fn src_dir() -> std::path::PathBuf {
+            std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/src"))
+        }
+
+        /// Every `#[tauri::command]` function in the crate, by name, with the
+        /// module that declares it.
+        fn declared() -> BTreeMap<String, String> {
+            let src = src_dir();
+            let mut found = BTreeMap::new();
+
+            let mut stack = vec![src.clone()];
+            while let Some(dir) = stack.pop() {
+                for entry in std::fs::read_dir(&dir).expect("the crate must have a src directory") {
+                    let entry = entry.expect("readable directory entry");
+                    let path = entry.path();
+                    if entry.file_type().expect("file type").is_dir() {
+                        stack.push(path);
+                        continue;
+                    }
+                    if path.extension().and_then(|ext| ext.to_str()) != Some("rs") {
+                        continue;
+                    }
+
+                    let module = path
+                        .strip_prefix(&src)
+                        .unwrap_or(&path)
+                        .to_string_lossy()
+                        .into_owned();
+                    let code = code_of(&path);
+                    let lines: Vec<&str> = code.lines().collect();
+                    for (index, line) in lines.iter().enumerate() {
+                        if !opens_command_attr(line) {
+                            continue;
+                        }
+                        // Skip anything between the attribute and the
+                        // signature (further attributes, `#[allow]`, …).
+                        let signature = lines[index + 1..]
+                            .iter()
+                            .find(|candidate| candidate.contains("fn "))
+                            .unwrap_or_else(|| {
+                                panic!(
+                                    "{module}: a Tauri command attribute at line {} has no \
+                                     function after it",
+                                    index + 1
+                                )
+                            });
+                        let name: String = signature
+                            .split_once("fn ")
+                            .expect("a line containing `fn `")
+                            .1
+                            .chars()
+                            .take_while(|c| c.is_alphanumeric() || *c == '_')
+                            .collect();
+                        assert!(
+                            !name.is_empty(),
+                            "{module}: could not read a command name out of {signature:?}"
+                        );
+                        found.insert(name, module.clone());
+                    }
+                }
+            }
+            found
+        }
+
+        /// Every entry of the `generate_handler!` list, by name, with the path
+        /// it was written as.
+        fn registered() -> BTreeMap<String, String> {
+            let code = code_of(&src_dir().join("lib.rs"));
+            let list = code
+                .split_once("generate_handler![")
+                .expect("lib.rs must register its commands with generate_handler!")
+                .1
+                .split_once(']')
+                .expect("the generate_handler! list must be closed")
+                .0;
+
+            list.split(',')
+                .map(str::trim)
+                .filter(|entry| !entry.is_empty())
+                .map(|entry| {
+                    let name = entry.rsplit("::").next().unwrap_or(entry).to_owned();
+                    (name, entry.to_owned())
+                })
+                .collect()
+        }
+
+        /// Every `#[tauri::command]` in the crate is registered, and every
+        /// registration names one that exists.
+        #[test]
+        fn the_invoke_handler_lists_exactly_the_crate_s_commands() {
+            let declared = declared();
+            let registered = registered();
+
+            // A vacuous pass — both sides empty because the parsing broke —
+            // would be the worst outcome here, since it looks like a green
+            // guard. The crate has had more than ten commands since group 8.
+            assert!(
+                declared.len() > 10,
+                "the scan found only {} `#[tauri::command]` functions; the parser is broken, \
+                 not the crate",
+                declared.len()
+            );
+
+            let unregistered: Vec<String> = declared
+                .iter()
+                .filter(|(name, _)| !registered.contains_key(*name))
+                .map(|(name, module)| format!("{module}: {name}"))
+                .collect();
+            let dangling: Vec<String> = registered
+                .iter()
+                .filter(|(name, _)| !declared.contains_key(*name))
+                .map(|(_, path)| path.clone())
+                .collect();
+
+            assert!(
+                unregistered.is_empty(),
+                "these `#[tauri::command]` functions are not in `generate_handler!` — they \
+                 compile, every test stays green, and `invoke(\"…\")` fails at runtime for \
+                 whoever calls them: {unregistered:?}"
+            );
+            assert!(
+                dangling.is_empty(),
+                "`generate_handler!` names commands that no longer exist: {dangling:?}"
+            );
+        }
+    }
 }
