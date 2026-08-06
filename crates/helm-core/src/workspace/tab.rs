@@ -169,6 +169,22 @@ impl Tab {
     /// efficiency measure, not a correctness one (the size job's own write
     /// site compares epochs under the table lock; see
     /// `workspace::selection`'s module docs).
+    ///
+    /// **This clear is a backstop, not the common-path enforcement.** Both
+    /// find callers reach here through `Workspace::active_tab_mut`, whose
+    /// `sync_enumeration_epoch` has already cleared and adopted, so on the
+    /// ordinary path the epochs match and this is a no-op — mutation-testing
+    /// `self.selection.clear()` here alone leaves the suite green for that
+    /// reason, while removing it from `sync_enumeration_epoch` turns
+    /// `feed_to_listbox_after_a_rescan_…` red with the superseded entry
+    /// merged in. What this covers is the narrower window `sync` cannot: a
+    /// `Rescan` committing BETWEEN that reconciliation and
+    /// [`ListingSession::resolve_basenames`]'s lock, which is the same race
+    /// `find_jump_leaves_the_cursor_usable_when_a_rescan_lands_during_its_wait`
+    /// demonstrates for the cursor. Merging across that window would file
+    /// ids from two enumerations under one current epoch — an alias no
+    /// reader could then refuse — so the line stays despite being
+    /// unreachable by any test that does not hold the window open.
     fn adopt_epoch_of(&mut self, epoch: u64) {
         if epoch != self.enumeration_epoch {
             self.cursor = None;
@@ -383,9 +399,23 @@ impl Tab {
     /// moment they do not.
     ///
     /// **This is the one place the ADR-0011 read-side rule lives. Every
-    /// reader that turns this tab's `cursor()` or `selection()` into
-    /// something it acts on MUST come through here** (or through
-    /// [`Self::cursor_row_within_epoch`], which is this with one id).
+    /// reader that turns this tab's `cursor()` or `selection()` into a
+    /// TARGET — a path acted on, walked, or persisted — MUST come through
+    /// here** (or through [`Self::cursor_row_within_epoch`], which is this
+    /// with one id). Today that is: `Workspace::chosen_paths` and
+    /// `cursor_path` (every file command and `Query::CursorPath`),
+    /// `navigation`'s `cursor_target`/`cursor_archive_path`,
+    /// `selection`'s `toggle_selection_and_size` (whose target is walked
+    /// recursively), and `session_persist`'s `capture_tab`.
+    ///
+    /// Readers that turn an id into a *view position* or into tab
+    /// bookkeeping are deliberately NOT covered and must not be assumed to
+    /// be: `cursor`'s `view_index` (which decorates `WindowResult`) and
+    /// `navigation`'s `panel.toggle_hidden` cursor drop both read the id
+    /// without acting on a file. Those are display concerns that repaint
+    /// from the rebuilt listing — the boundary `design.md`'s risk section
+    /// draws. Stating it here because the absolute version of this sentence
+    /// was wrong three times running.
     ///
     /// A watch `Rescan` rebuilds the listing table from scratch and
     /// reassigns every id, and an [`EntryId`] is a bare slot index with no

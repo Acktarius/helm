@@ -1,4 +1,4 @@
-<!-- forge-brief-specs-hash:7692614f96d7c0d6 -->
+<!-- forge-brief-specs-hash:45df1d622b190afe -->
 <meta charset="utf-8">
 <title>Helm — stop file commands acting on the wrong files</title>
 <style>
@@ -123,8 +123,9 @@ sequenceDiagram
       fixture built so the aliased position genuinely names a different file.</li>
   <li><strong>Refuse superseded positions</strong> (4 tasks) — the check itself, inside the listing's
       lock so it cannot go stale.</li>
-  <li><strong>Cover every consumer</strong> (3 tasks) — the file commands, the cursor-path query,
-      navigation, find, and session save/restore all reach the one check.</li>
+  <li><strong>Cover every consumer</strong> (7 tasks) — the file commands, the cursor-path query,
+      navigation, find, and session save/restore all reach the one check. Started at three; each
+      review round found another consumer that did not.</li>
   <li><strong>Verify and close out</strong> (3 tasks) — full suite, no change to the wire format,
       finding resolved with evidence.</li>
 </ul>

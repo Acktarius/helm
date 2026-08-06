@@ -47,11 +47,13 @@
     multi-rename preview and apply (`workspace/multi_rename.rs`); `cursor_path` — `file.copy_path`,
     `file.rename` (`workspace/commands.rs`), `view.open` (`workspace/view.rs`), `file.edit`
     (`workspace/edit.rs`), quick view (`workspace/quick_view.rs`), `Query::CursorPath`
-    (`dispatch.rs::cursor_path_snapshot`). No non-test code outside the two resolvers reads
-    `tab.cursor()`/`tab.selection()` to resolve a target, so there is no second copy of the guard.
-  - **Incomplete as first written** — see 3.4: the sweep covered the two *file-target* resolvers
-    the change named, and missed `navigation.rs`, which resolves a cursor id for a different
-    purpose. The doc comment claiming completeness was true of the file path and false of the tab.
+    (`dispatch.rs::cursor_path_snapshot`).
+  - **Incomplete as first written** — see 3.4, 3.7, 3.8: the sweep covered the two *file-target*
+    resolvers the change named and missed three other readers that turn an id into a target
+    (`navigation.rs`, `session_persist.rs`, `selection.rs`). The final claim, in
+    `Tab::rows_within_epoch`'s doc, now enumerates the covered readers AND names the two
+    deliberately-uncovered display/bookkeeping readers (`cursor::view_index`,
+    `panel.toggle_hidden`'s cursor drop) rather than asserting an absolute that kept being false.
 - [x] 3.4 (review finding 2) `nav.enter` / `nav.open_in_other_pane` reach the same guard
   - `navigation.rs`'s `cursor_target` and `cursor_archive_path` resolved the cursor id raw and
     walked into the aliased directory (or mounted an archive the user never picked). Both now use
@@ -117,6 +119,30 @@
     `selection-model` MODIFIED requirement ("the reset MUST hold for **every** reader"), 3.3's
     "no non-test code outside the two resolvers", and `Tab::rows_within_epoch`'s doc claim are all
     true rather than nearly true.
+
+- [x] 3.8 (final review) `select.toggle_size`'s recursive walk resolves through the guard
+  - `workspace/selection.rs`'s `toggle_selection_and_size` resolved the cursor id with
+    `session().entry(id)` and turned it into a `VPath` that a background thread walks
+    **recursively** — the one place in the change's neighbourhood where the failure direction was
+    an ALIAS (sizing a directory the user never pointed at), not a refusal, and therefore the one
+    exception to F65's blanket "false refusal only". Fixed rather than documented because it was a
+    single call site: `tab.cursor_row_within_epoch()`, whose `None` lands on the existing
+    "cursor is not a directory" path that already starts no job. The `sel::toggle` above it is
+    unchanged and still files the id under the tab's cached epoch, so a stale one is refused by
+    readers rather than resolved.
+- [x] 3.9 (final review) The "drop rather than merge" clause has a test behind it
+  - `feed_to_listbox_after_a_rescan_…` now seeds a selection BEFORE the rescan, on a fixture where
+    that id aliases a non-hit file (`y.dat`) after the rescan's shift, and asserts both the
+    resulting selection and `chosen_paths`.
+  - **The mutation the review proposed does not die, and the reason matters:** removing
+    `selection.clear()` from `Tab::adopt_epoch_of` leaves the suite green even with the seeded
+    selection, because both find callers arrive via `Workspace::active_tab_mut`, whose
+    `sync_enumeration_epoch` has already cleared and adopted — so the epochs match and
+    `adopt_epoch_of` is a no-op on that path. Removing the clear from `sync_enumeration_epoch`
+    instead turns the new test red with `["a.txt", "b.txt", "y.dat"]`: the spec clause IS now
+    covered, by the line that actually enforces it. `adopt_epoch_of`'s clear is retained as the
+    backstop for the reconcile→resolve race (the same window the gated `find.jump` test drives for
+    the cursor), and its doc now says so rather than implying it is the primary enforcement.
 
 ## 4. Verification and closeout
 

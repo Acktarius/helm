@@ -435,6 +435,16 @@ mod tests {
     /// the selection *displays* correctly either way (it resolves against
     /// the live table), so only asking a file command to act on it can tell
     /// the two states apart.
+    ///
+    /// It also covers the selection-model spec's "drop rather than merge"
+    /// clause, which `Tab::adopt_epoch_of`'s `selection.clear()` is the sole
+    /// enforcement of. A selection seeded BEFORE the rescan is what makes
+    /// that line load-bearing: merging would file the seeded id — which now
+    /// names a different entry — alongside the fed ones under a single
+    /// current epoch, leaving nothing for any reader to refuse. That is F60
+    /// re-entered through the write side, so the fixture is built so the
+    /// seeded id aliases a file that is NOT among the hits, and
+    /// `chosen_paths` would surface it.
     #[test]
     fn feed_to_listbox_after_a_rescan_produces_a_selection_file_commands_can_act_on() {
         let vfs = Arc::new(
@@ -443,6 +453,11 @@ mod tests {
                 .dir("/here")
                 .file("/here/a.txt", 1)
                 .file("/here/b.txt", 1)
+                // Two non-matching files after the hits in enumeration order,
+                // so the seeded id's slot survives the rescan's shift and
+                // lands on an entry the `*.txt` feed never selects.
+                .file("/here/y.dat", 1)
+                .file("/here/z.dat", 1)
                 .build(),
         );
         let script = vfs.watch_script(&vp("/here"));
@@ -456,8 +471,25 @@ mod tests {
         wait_listing(ws.column(PaneSide::Right).active().session());
         let registry = build_registry().expect("registry");
 
+        // A selection made BEFORE the rescan — the state the "drop rather
+        // than merge" clause exists for.
+        let seeded = {
+            let tab = ws.column(PaneSide::Left).active();
+            let total = tab.session().query_window(0, u32::MAX).total;
+            let id = (0..total)
+                .filter_map(|i| tab.session().id_at(i))
+                .find(|id| tab.session().entry(*id).map(|row| row.name).as_deref() == Some("z.dat"))
+                .expect("z.dat must be listed");
+            ws.column_mut(PaneSide::Left)
+                .active_mut()
+                .selection_mut()
+                .insert(id);
+            id
+        };
+
         // Land a rescan the tab has not reconciled against, so its cached
-        // epoch is behind when the feed runs.
+        // epoch is behind when the feed runs. `sub` sorts first, shifting
+        // every later id down one slot.
         vfs.mkdir(&vp("/here/sub")).expect("mkdir must succeed");
         script.emit(helm_vfs::WatchEvent {
             path: vp("/here"),
@@ -475,6 +507,21 @@ mod tests {
             std::thread::yield_now();
         }
 
+        // The seeded id now names a DIFFERENT file, and one the `*.txt` feed
+        // will not select — so a merge instead of a drop is visible in
+        // `chosen_paths` below rather than hidden by an overlap.
+        assert_eq!(
+            ws.column(PaneSide::Left)
+                .active()
+                .session()
+                .entry(seeded)
+                .map(|row| row.name)
+                .as_deref(),
+            Some("y.dat"),
+            "fixture must discriminate: the pre-rescan selection's id must now \
+             name a non-hit file"
+        );
+
         registry
             .dispatch(
                 &mut ws,
@@ -490,7 +537,9 @@ mod tests {
         assert_eq!(
             selected_names(&ws),
             vec!["a.txt".to_owned(), "b.txt".to_owned()],
-            "the feed must select both same-directory hits"
+            "the feed must select both same-directory hits, and ONLY those — \
+             the pre-rescan selection belonged to a superseded enumeration \
+             and must be dropped, not merged"
         );
         assert_eq!(
             ws.chosen_paths()
@@ -498,7 +547,8 @@ mod tests {
             vec![vp("/here/a.txt"), vp("/here/b.txt")],
             "the fed selection must resolve for a file command — refusing it \
              would tell the user nothing is chosen for a set that is visibly \
-             ticked"
+             ticked, and merging the superseded id would hand a destructive \
+             command `y.dat`, which nobody selected"
         );
     }
 
