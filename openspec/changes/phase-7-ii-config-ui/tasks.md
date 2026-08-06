@@ -23,12 +23,12 @@
 
 ## 5. Keymap editor
 
-- [ ] 5.1 Render the command list from `Query::Commands` with every live chord per command and the query field as the text filter; test that it shows a rebound chord rather than the shipped default
-- [ ] 5.2 Implement chord capture: transcribe the raw key event via `keys/chord.ts` **without** feeding `ChordResolver`; test that an armed field does not execute the command the pressed chord is currently bound to
-- [ ] 5.3 Decide and document the excluded-key list (`Escape` must close the editor) and whether multi-key sequences are captured or only single chords — every exclusion is a chord the user can then never bind from the GUI, and a truncated sequence must not be accepted silently
-- [ ] 5.4 Dispatch `RebindKey` and render `KeymapRebound.displaced` inline, including the multi-victim case where one binding shadows several longer sequences
-- [ ] 5.5 Surface all four typed refusals with their reason, leaving the binding unchanged: unparseable chord, unknown command, arguments a bare chord cannot supply, and a shadowing bound prefix
-- [ ] 5.6 Wire unbind, reset-one, reset-all and the preset switch; test that reset-one restores the shipped binding and reset-all matches the no-overrides state
+- [x] 5.1 Render the command list from `Query::Commands` with every live chord per command and the query field as the text filter; test that it shows a rebound chord rather than the shipped default
+- [x] 5.2 Implement chord capture: transcribe the raw key event via `keys/chord.ts` **without** feeding `ChordResolver`; test that an armed field does not execute the command the pressed chord is currently bound to
+- [x] 5.3 Decide and document the excluded-key list (`Escape` must close the editor) and whether multi-key sequences are captured or only single chords — every exclusion is a chord the user can then never bind from the GUI, and a truncated sequence must not be accepted silently
+- [x] 5.4 Dispatch `RebindKey` and render `KeymapRebound.displaced` inline, including the multi-victim case where one binding shadows several longer sequences
+- [x] 5.5 Surface all four typed refusals with their reason, leaving the binding unchanged: unparseable chord, unknown command, arguments a bare chord cannot supply, and a shadowing bound prefix
+- [x] 5.6 Wire unbind, reset-one, reset-all and the preset switch; test that reset-one restores the shipped binding and reset-all matches the no-overrides state
 
 ## 6. Tools and General sections
 

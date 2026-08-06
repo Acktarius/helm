@@ -2,8 +2,9 @@
  * Config UI overlay: a left section list (Appearance, Keymap, Tools,
  * General). The shell itself and the placeholder body were group 3; group 4
  * (F23) fills in Appearance with the real theme picker (`AppearanceSection`,
- * logic in `./appearance.ts`). Keymap/Tools/General stay placeholders —
- * each is a later group's own diff, and building any of them here would be
+ * logic in `./appearance.ts`); group 5 fills in Keymap with the real editor
+ * (`KeymapSection`, logic in `./keymap.ts`). Tools/General stay placeholders
+ * — each is a later group's own diff, and building either here would be
  * exactly the "half-built" control this shell must not ship piecemeal.
  *
  * Same D8 / IntroOverlay dismiss path as the other shell overlays: Esc and
@@ -32,6 +33,7 @@ import { createSignal, For, onMount, Show } from "solid-js";
 
 import { AppearanceSection } from "./AppearanceSection";
 import { closeShellDialog } from "./dialog";
+import { KeymapSection } from "./KeymapSection";
 import {
   clampSettingsIndex,
   defaultSettingsIndex,
@@ -157,9 +159,9 @@ export function SettingsOverlay(props: SettingsOverlayProps) {
           data-testid={`settings-section-${activeSection()}`}
         >
           <Show
-            when={activeSection() === "appearance"}
+            when={activeSection() === "appearance" || activeSection() === "keymap"}
             fallback={
-              // Placeholder body for the three sections not yet built —
+              // Placeholder body for the two sections not yet built —
               // this section's real controls are a later task's own diff
               // (see this file's header comment); naming which section is
               // empty is the point, a half-built control here would not be.
@@ -174,7 +176,9 @@ export function SettingsOverlay(props: SettingsOverlayProps) {
               </>
             }
           >
-            <AppearanceSection />
+            <Show when={activeSection() === "keymap"} fallback={<AppearanceSection />}>
+              <KeymapSection />
+            </Show>
           </Show>
         </div>
       </div>
