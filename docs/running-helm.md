@@ -1239,8 +1239,11 @@ Resume / Resolve in the job panel (or `helm-cli queue recover --resume`).
 **Session restore:** on open the shell attaches `data_dir()/session.toml` (or
 `HELM_SESSION_FILE` for a full path override — same shape as `HELM_SETTINGS_FILE`).
 A missing file opens both panes on the launch root; an existing file restores the
-last panes/tabs. Corrupt/unsupported session files soft-fail to defaults and stay
-bootable. Shutdown flushes the attached store (errors are logged). Headless product
+last panes/tabs. A tab whose saved directory is unreachable opens on the launch root
+instead, and comes up with **no cursor and nothing selected** — the saved cursor and
+selection are names scoped to the directory it could not open, so they are dropped
+rather than matched against whatever shares those names on the launch root (ADR-0054).
+Corrupt/unsupported session files soft-fail to defaults and stay bootable. Shutdown flushes the attached store (errors are logged). Headless product
 loop: `openspec/changes/archive/2026-08-04-phase-2b-ii-session-restore/scripts/e2e-session-restore.sh`
 (`SESSION_RESTORE_OK`).
 

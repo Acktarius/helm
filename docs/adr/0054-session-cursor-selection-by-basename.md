@@ -4,6 +4,8 @@
 - **Date**: 2026-08-04
 - **Area**: helm-core / session restore
 - **Related**: openspec/changes/archive/2026-08-04-phase-2b-ii-session-restore/, ADR-0011, ADR-0053
+- **Amended**: 2026-08-06 — the rebind is conditional on the tab having opened
+  its saved path (finding F66; see "Scope: only at the saved path" below)
 
 ## Context
 
@@ -19,6 +21,27 @@ display names of entries). After a restored tab’s listing settles, rebind
 by first matching name; missing names drop to absent cursor / omitted
 selection entries. Do not persist EntryIds or full relative paths for
 v1 cursor/selection.
+
+### Scope: only at the saved path (amended 2026-08-06, finding F66)
+
+A basename identifies an entry **within one directory**, so the rebind
+applies only to a tab that actually opened the directory the names were
+saved for. Restore falls back per tab to the caller’s safe local root when
+a saved path cannot be opened — and also when it cannot be parsed, which
+substitutes the safe root before any open is attempted, so that tab opens
+exactly what it "preferred" and a `path == preferred` check would not
+notice. Either way the tab is showing a different listing, where a matching
+name belongs to an unrelated file; such a tab discards the saved cursor and
+selection outright rather than resolving them there.
+
+Discarded, not deferred: the names are not held in case the tab later
+navigates to the saved path. A restored tab with no cursor is exactly the
+state a freshly opened tab has; a cursor that jumped to a remembered row on
+some later navigation would be a surprise nobody asked for.
+
+History, sort and hidden-entry visibility are unaffected by the fallback and
+still apply — history is a list of paths, and sort/visibility are view
+preferences. Only the basenames name entries, and only they are dropped.
 
 ## Alternatives considered
 
@@ -40,6 +63,11 @@ v1 cursor/selection.
 ### Negative
 - Duplicate basenames in one directory make rebind ambiguous (first match
   wins; rare for MVP).
+- A tab whose saved directory is temporarily unreachable comes back with no
+  cursor and no selection. That is the deliberate trade: the alternative is
+  a cursor on whatever file in the fallback root happens to share the name,
+  at the moment of launch, where `Shift+Del` acts on what the cursor names
+  (F66).
 
 ### Neutral
 - Rebind may be pending until snapshot/flush/dirty after listing settles.
