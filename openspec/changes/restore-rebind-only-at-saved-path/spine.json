@@ -1,0 +1,15 @@
+{
+  "change": "restore-rebind-only-at-saved-path",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "workspace-session: a restored tab adopts a saved cursor and selection only when it opened the directory those names were saved for",
+      "library": "crates/helm-core/src/workspace/session_persist.rs (the open_restored_tab closure), crates/helm-core/src/workspace/tab.rs (set_pending_rebind / try_rebind_pending, unchanged in behaviour — the guard is at the single call site)",
+      "runtimeOwner": "Workspace::open_from_session* — reached by helm-desktop's ShellState::open, helm-tui's ShellState::open, and helm-cli's workspace constructors on every launch that has a session file",
+      "writes": "nothing new. The change REMOVES a write: a tab that fell back no longer records a pending rebind, so no cursor or selection is filed for it",
+      "reads": "whether the saved path both parsed and opened. Captured before unwrap_or_else substitutes the safe root, because that substitution destroys the evidence — a guard comparing the opened path against the preferred one reports a match on the unparseable route and lets it through",
+      "uiConsumer": "every shell at launch. Before this, a tab whose volume was unmounted came up with the cursor on whatever file in the fallback root happened to share a name — and Shift+Del deletes what the cursor names, at the moment muscle memory is most likely to fire",
+      "evidence": ".forge/sessions/20260806T203436Z-restore-rebind-only-at-saved-path-4080e3/verify-evidence.md — two tests whose safe root genuinely LISTS the saved names (asserted from the live listing, not from the fixture's intent), each RED with the cursor on /safe/notes.txt before the fix. The reviewer additionally proved the naive path-comparison guard insufficient by substituting it and watching only the unparseable test catch it, and closed a third route (a saved path that resolves to a file rather than a directory) with its own probe"
+    }
+  ]
+}

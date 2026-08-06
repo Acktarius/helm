@@ -4,6 +4,10 @@
 //! snapshot (per-tab fallback to a safe local root), capture records v1
 //! fields from live state, and an attached store is written on explicit
 //! flush / close with a ~400 ms debounce while dirty.
+//!
+//! The saved cursor and selection are **basenames scoped to one directory**
+//! (ADR-0054), so a tab that fell back drops them instead of resolving them
+//! against the listing it did open — see the guard in `open_restored_tab`.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -111,9 +115,13 @@ impl Workspace {
     }
 
     /// Open a workspace from `store`, falling back per-tab to `safe_root`
-    /// when a snapshot path cannot be opened. A corrupt store yields
-    /// defaults plus [`Self::session_load_error`]; open itself still
-    /// succeeds when `safe_root` opens.
+    /// when a snapshot path cannot be opened (or cannot be parsed). A
+    /// corrupt store yields defaults plus [`Self::session_load_error`]; open
+    /// itself still succeeds when `safe_root` opens.
+    ///
+    /// A tab that falls back keeps its saved history, sort and hidden-entry
+    /// visibility but **not** its saved cursor or selection: those are
+    /// basenames for a directory it is not showing.
     ///
     /// # Errors
     /// Whatever opening `safe_root` (or a reachable snapshot path when no
@@ -180,12 +188,22 @@ impl Workspace {
         let mut next_tab_id = 0u64;
 
         let mut open_restored_tab = |side: PaneSide, tab_session: &TabSession| -> Result<Tab> {
-            let preferred = parse_tab_path(&tab_session.path).unwrap_or_else(|| safe_root.clone());
-            let (path, session) = match open_session(&mounts, &preferred, &clock) {
-                Ok(session) => (preferred, session),
+            // `None` when the saved path could not be parsed. That is a
+            // fallback every bit as much as a failed open is, and it is the
+            // subtler one: the safe root is substituted here, BEFORE any open
+            // is attempted, so the open then succeeds and the resulting path
+            // equals `preferred`. Carry "did the saved path parse" forward
+            // rather than comparing paths afterwards — see the rebind guard
+            // below.
+            let saved_path = parse_tab_path(&tab_session.path);
+            let saved_path_parsed = saved_path.is_some();
+            let preferred = saved_path.unwrap_or_else(|| safe_root.clone());
+            let (path, session, opened_saved_path) = match open_session(&mounts, &preferred, &clock)
+            {
+                Ok(session) => (preferred, session, saved_path_parsed),
                 Err(_) => {
                     let session = open_session(&mounts, &safe_root, &clock)?;
-                    (safe_root.clone(), session)
+                    (safe_root.clone(), session, false)
                 }
             };
             let id = TabId::new(next_tab_id);
@@ -196,10 +214,27 @@ impl Workspace {
                 parse_history_stack(&tab_session.history_back),
                 parse_history_stack(&tab_session.history_forward),
             );
-            tab.set_pending_rebind(
-                tab_session.cursor_name.clone(),
-                tab_session.selected_names.clone(),
-            );
+            // workspace-session spec: rebind the saved basenames ONLY on a tab
+            // that opened the directory they were saved for. `cursor_name` and
+            // `selected_names` identify entries *within one directory*; a tab
+            // that fell back to the safe root is showing a different listing,
+            // where a name that happens to match belongs to an unrelated file.
+            // Applying them there puts the cursor on that file at launch —
+            // exactly when muscle memory fires and `Shift+Del` acts on whatever
+            // the cursor names (finding F66). Discarding leaves the tab with no
+            // cursor and an empty selection, which is what a freshly opened tab
+            // has.
+            //
+            // The condition is "the saved path PARSED AND OPENED", not
+            // `path == preferred`: an unparseable path resolves to the safe
+            // root before any open, so it opens exactly what it preferred and
+            // a path comparison would wave it through.
+            if opened_saved_path {
+                tab.set_pending_rebind(
+                    tab_session.cursor_name.clone(),
+                    tab_session.selected_names.clone(),
+                );
+            }
             // workspace-session / session-store spec: apply the SAVED view
             // (never the configured `[panel]` default — that only ever
             // applies to a tab being created, via
@@ -305,7 +340,8 @@ impl Workspace {
 
     /// Apply pending cursor/selection basename rebinds for every tab whose
     /// listing has completed. Safe to call repeatedly; incomplete tabs are
-    /// left pending.
+    /// left pending. A tab that fell back to the safe local root has nothing
+    /// pending to apply — restore never recorded one (`Tab::set_pending_rebind`).
     pub fn apply_pending_session_rebinds(&mut self) {
         for side in [PaneSide::Left, PaneSide::Right] {
             let count = self.column(side).tabs().len();
@@ -941,6 +977,258 @@ mod tests {
             chosen,
             vec![selected_a.to_owned(), selected_b.to_owned()],
             "the restored selection is what a file command must act on"
+        );
+    }
+
+    /// F66: a tab whose saved path cannot be opened falls back to the
+    /// caller's safe local root — correct and specified — but used to apply
+    /// the cursor and selection basenames saved for the directory it did NOT
+    /// open.
+    ///
+    /// The fixture is discriminating in the one way that matters: the safe
+    /// root CONTAINS entries named exactly like the saved cursor
+    /// (`notes.txt`) and the saved selection (`src`). Without that collision
+    /// the test passes against the defect, because the rebind would find
+    /// nothing to bind either way. With it, the difference between fixed and
+    /// unfixed is a cursor sitting on an unrelated real file at launch —
+    /// where `Shift+Del` acts on whatever the cursor names — versus the no
+    /// cursor a freshly opened tab has.
+    ///
+    /// The tail of the test pins the neighbours the fix deliberately leaves
+    /// on the fallback branch: history is a list of PATHS, so which directory
+    /// opened does not change what "back" means; sort and hidden-entry
+    /// visibility are view preferences, not entry identity, so applying them
+    /// to the fallback listing names no file. Only the basenames identify
+    /// entries within one directory, and only they are discarded.
+    #[test]
+    fn a_tab_that_fell_back_adopts_no_cursor_or_selection_from_the_directory_it_did_not_open() {
+        let safe_root = "/safe";
+        let unreachable = "/gone";
+        let cursor_name = "notes.txt";
+        let selected_name = "src";
+        let hidden_name = ".hidden";
+        let vfs = FakeVfs::builder()
+            .dir("/")
+            .dir(safe_root)
+            // The collision: the safe root holds entries with the very names
+            // saved for the unreachable directory.
+            .file(&format!("{safe_root}/{cursor_name}"), 1)
+            .dir(&format!("{safe_root}/{selected_name}"))
+            .hidden_file(&format!("{safe_root}/{hidden_name}"), 1)
+            .build();
+        let fixture = Session {
+            active_side: PaneSide::Left,
+            left: PaneSession {
+                active_tab: 0,
+                tabs: vec![TabSession {
+                    path: unreachable.to_owned(),
+                    cursor_name: Some(cursor_name.to_owned()),
+                    selected_names: vec![selected_name.to_owned()],
+                    history_back: vec!["/".to_owned()],
+                    history_forward: vec![unreachable.to_owned()],
+                    // Distinct from the table default (Name/Asc) and from the
+                    // saved-view tests' values, so these assertions cannot pass
+                    // on a no-op restore.
+                    sort_key: helm_api::SortKey::Size,
+                    sort_direction: helm_api::SortDirection::Desc,
+                    show_hidden: true,
+                }],
+            },
+            right: PaneSession {
+                active_tab: 0,
+                tabs: vec![TabSession {
+                    path: safe_root.to_owned(),
+                    ..TabSession::default()
+                }],
+            },
+        };
+        let (_dir, store) = store_with_session(&fixture);
+
+        let mut ws = Workspace::open_from_session(mounts(vfs), store, vp(safe_root))
+            .expect("restore must open with per-tab fallback");
+        wait_workspace(&ws);
+        ws.apply_pending_session_rebinds();
+
+        let tab = ws.column(PaneSide::Left).active();
+        assert_eq!(
+            tab.path().display(),
+            safe_root,
+            "fixture assumption: the unreachable tab must have fallen back to the safe root"
+        );
+        let listed: Vec<String> = tab
+            .session()
+            .query_window(0, 10)
+            .rows
+            .into_iter()
+            .map(|row| row.name)
+            .collect();
+        assert!(
+            listed.contains(&cursor_name.to_owned()) && listed.contains(&selected_name.to_owned()),
+            "fixture must collide: the safe root has to list {cursor_name} and \
+             {selected_name} for this test to discriminate, got {listed:?}"
+        );
+
+        let landed = tab
+            .cursor()
+            .and_then(|id| tab.session().entry(id))
+            .map(|row| row.name);
+        assert_eq!(
+            landed, None,
+            "a tab showing the safe root must not adopt the cursor saved for \
+             {unreachable}; it landed on the same-named entry in {safe_root}"
+        );
+        let selected: Vec<String> = tab
+            .selection()
+            .iter()
+            .filter_map(|id| tab.session().entry(*id).map(|row| row.name))
+            .collect();
+        assert!(
+            selected.is_empty(),
+            "a tab showing the safe root must not adopt the selection saved for \
+             {unreachable}, got {selected:?}"
+        );
+
+        // The neighbours: still applied on the fallback branch, by design.
+        assert_eq!(
+            tab.history()
+                .back()
+                .iter()
+                .map(VPath::display)
+                .collect::<Vec<_>>(),
+            fixture.left.tabs[0].history_back,
+            "history is a list of paths, not names — a fallback does not \
+             invalidate it, so seeding must still happen"
+        );
+        assert_eq!(
+            tab.history()
+                .forward()
+                .iter()
+                .map(VPath::display)
+                .collect::<Vec<_>>(),
+            fixture.left.tabs[0].history_forward,
+            "the forward stack seeds on a fallback too — it can still lead back \
+             to the saved path once it is reachable"
+        );
+        assert_eq!(
+            tab.session().sort(),
+            (
+                crate::listing::SortKey::Size,
+                crate::listing::SortDirection::Desc
+            ),
+            "sort is a view preference, not entry identity: the saved sort still \
+             applies to a fallback listing"
+        );
+        assert!(
+            tab.session().show_hidden(),
+            "hidden-entry visibility is a view preference too and still applies"
+        );
+        assert!(
+            listed.contains(&hidden_name.to_owned()),
+            "the fallback listing must genuinely include the hidden entry, not \
+             merely report show_hidden(), got {listed:?}"
+        );
+    }
+
+    /// F66, the route a naive fix misses. `parse_tab_path` returns `None` for
+    /// a malformed saved path and `unwrap_or_else` substitutes the safe root
+    /// **before any open is attempted** — so the open succeeds and the opened
+    /// path equals the preferred one. A guard phrased as "did we open the
+    /// path we preferred?" reports a match here and applies the names anyway.
+    /// Same colliding fixture as the failed-open case.
+    ///
+    /// The malformed value is a non-absolute path, which is what
+    /// `VPath::parse` rejects for a non-empty string (a session written on
+    /// another platform, or hand-edited). An *absent* path cannot reach here:
+    /// `SessionStore::load` already substitutes `DEFAULT_TAB_PATH` (`/`) for
+    /// an empty or missing field, so `parse_tab_path`'s empty check is
+    /// defensive only.
+    #[test]
+    fn an_unparseable_saved_path_is_a_fallback_even_though_its_open_succeeded() {
+        let safe_root = "/safe";
+        let cursor_name = "notes.txt";
+        let selected_name = "src";
+        // This test's whole value is that it traverses the `Ok` arm — the saved
+        // path is substituted BEFORE any open, so the open succeeds and
+        // `path == preferred`. That is the route a guard phrased as "did we
+        // open what we preferred?" lets through. If `VPath::parse` ever
+        // accepted relative input, the string below would parse, the open
+        // would fail against this fixture, the `Err` arm would fire, and this
+        // test would stay green while silently becoming a duplicate of
+        // `a_tab_that_fell_back_…`. Pin the assumption rather than rely on it.
+        assert!(
+            parse_tab_path("home/me/proj").is_none(),
+            "fixture assumption: the saved path must fail to PARSE, not merely fail to open"
+        );
+        let vfs = FakeVfs::builder()
+            .dir("/")
+            .dir(safe_root)
+            .file(&format!("{safe_root}/{cursor_name}"), 1)
+            .dir(&format!("{safe_root}/{selected_name}"))
+            .build();
+        let fixture = Session {
+            active_side: PaneSide::Left,
+            left: PaneSession {
+                active_tab: 0,
+                tabs: vec![TabSession {
+                    // Not absolute: `VPath::parse` rejects it, so no open is
+                    // attempted and the safe root is substituted outright.
+                    path: "home/me/proj".to_owned(),
+                    cursor_name: Some(cursor_name.to_owned()),
+                    selected_names: vec![selected_name.to_owned()],
+                    ..TabSession::default()
+                }],
+            },
+            right: PaneSession {
+                active_tab: 0,
+                tabs: vec![TabSession {
+                    path: safe_root.to_owned(),
+                    ..TabSession::default()
+                }],
+            },
+        };
+        let (_dir, store) = store_with_session(&fixture);
+
+        let mut ws = Workspace::open_from_session(mounts(vfs), store, vp(safe_root))
+            .expect("an unusable saved path must not abort open");
+        wait_workspace(&ws);
+        ws.apply_pending_session_rebinds();
+
+        let tab = ws.column(PaneSide::Left).active();
+        assert_eq!(
+            tab.path().display(),
+            safe_root,
+            "fixture assumption: an unparseable saved path opens the safe root"
+        );
+        let listed: Vec<String> = tab
+            .session()
+            .query_window(0, 10)
+            .rows
+            .into_iter()
+            .map(|row| row.name)
+            .collect();
+        assert!(
+            listed.contains(&cursor_name.to_owned()) && listed.contains(&selected_name.to_owned()),
+            "fixture must collide: the safe root has to list {cursor_name} and \
+             {selected_name} for this test to discriminate, got {listed:?}"
+        );
+
+        let landed = tab
+            .cursor()
+            .and_then(|id| tab.session().entry(id))
+            .map(|row| row.name);
+        assert_eq!(
+            landed, None,
+            "a tab whose saved path never parsed is a fallback too — the names \
+             were saved for some other directory, so nothing may be bound here"
+        );
+        let selected: Vec<String> = tab
+            .selection()
+            .iter()
+            .filter_map(|id| tab.session().entry(*id).map(|row| row.name))
+            .collect();
+        assert!(
+            selected.is_empty(),
+            "an unparseable saved path must discard the saved selection too, got {selected:?}"
         );
     }
 

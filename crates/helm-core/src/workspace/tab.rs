@@ -90,6 +90,15 @@ impl Tab {
     }
 
     /// Queue cursor/selection basename rebind for after listing settles.
+    ///
+    /// The single caller (`session_persist`'s restored-tab closure) records a
+    /// rebind **only for a tab that opened the directory the names were saved
+    /// for**; a tab that fell back to the safe local root — because its saved
+    /// path failed to open, or never parsed — calls this not at all, so its
+    /// saved cursor and selection are discarded rather than resolved against
+    /// a listing they do not name (finding F66, ADR-0054). A `Tab` cannot make
+    /// that judgement itself: it does not know which path it was *supposed* to
+    /// open. Do not "helpfully" make this method unconditional.
     pub(super) fn set_pending_rebind(
         &mut self,
         cursor_name: Option<String>,
@@ -102,6 +111,10 @@ impl Tab {
     /// If the listing is complete and a restore rebind is pending, resolve
     /// basenames to [`EntryId`]s. Missing names yield an absent cursor /
     /// dropped selection entries. First matching name wins on duplicates.
+    ///
+    /// Resolves against whatever listing this tab holds, which is why nothing
+    /// is pending on a tab that fell back to the safe local root — see
+    /// [`Self::set_pending_rebind`].
     pub(super) fn try_rebind_pending(&mut self) {
         if self.pending_cursor_name.is_none() && self.pending_selected_names.is_none() {
             return;

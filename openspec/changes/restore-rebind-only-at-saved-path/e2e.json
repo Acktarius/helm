@@ -1,0 +1,5 @@
+{
+  "change": "restore-rebind-only-at-saved-path",
+  "notApplicable": "The change removes a behaviour rather than adding one, and its observable effect is the ABSENCE of a cursor on a tab that fell back — reachable only when a saved path is unopenable or unparseable AND the fallback root happens to contain a colliding basename. A product loop would have to manufacture that collision through a shipped binary and then assert on the absence of a cursor, which is exactly what the in-crate tests do with a fixture that asserts the collision exists first. Session restore itself already has a product loop in the archived phase-2b-ii-session-restore change (SESSION_RESTORE_OK), and this change does not alter its happy path — the tab that opened its saved path rebinds exactly as before, pinned by the pre-existing test that was deliberately left unmodified. Verification evidence: .forge/sessions/20260806T203436Z-restore-rebind-only-at-saved-path-4080e3/verify-evidence.md",
+  "steps": []
+}
