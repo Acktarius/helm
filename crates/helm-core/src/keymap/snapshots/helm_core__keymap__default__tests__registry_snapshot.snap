@@ -70,6 +70,16 @@ expression: rendered
     "bindings": []
   },
   {
+    "id": "connections.manager_open",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "Explicit \"this command takes no arguments\" marker — Task 3.1's required \"no-args representation\".\n\nA true unit struct: `serde` derives `Deserialize` for it as expecting JSON `null`, so a call carrying any other JSON value (an object, a string, …) fails to deserialize into `NoArgs` and is rejected as a typed [`crate::CoreError::InvalidArguments`] before a handler ever runs — the command-registry spec's \"a command registered as taking no arguments MUST reject a call carrying arguments\", satisfied without a hand-written check.",
+      "title": "NoArgs",
+      "type": "null"
+    },
+    "bindings": []
+  },
+  {
     "id": "connections.save",
     "args_schema": {
       "$schema": "http://json-schema.org/draft-07/schema#",
@@ -587,7 +597,7 @@ expression: rendered
     "id": "find.start",
     "args_schema": {
       "$schema": "http://json-schema.org/draft-07/schema#",
-      "description": "Start a recursive find (`find.start`).\n\n`name` is the quick-filter name pattern (empty + `content` = scan all regular files). `root` defaults to the active pane path when omitted.",
+      "description": "Start a recursive find (`find.start`).\n\n`name` is the quick-filter name pattern (empty + `content` = scan all regular files). `root` defaults to the active pane path when omitted.\n\nDeserializes from JSON `null` as well as `{}` so the Alt+F7 keymap chord (no fixed args) can dispatch without a dialog — same reason as [`ViewOpenArgs`] / [`MultiRenameArgs`].",
       "properties": {
         "content": {
           "default": null,
@@ -598,6 +608,7 @@ expression: rendered
           ]
         },
         "name": {
+          "default": "",
           "description": "Name pattern (substring or `*`/`?` glob), same as panel quick filter.",
           "type": "string"
         },
@@ -610,9 +621,6 @@ expression: rendered
           ]
         }
       },
-      "required": [
-        "name"
-      ],
       "title": "FindStartArgs",
       "type": "object"
     },

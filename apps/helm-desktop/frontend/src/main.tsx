@@ -1888,6 +1888,15 @@ function App(props: AppProps) {
     // pickers, the autoruns. Counting a chord execution on both paths is
     // harmless: the gate compares marks for *change*, never for magnitude.
     confirmDeleteGate.noteExecution();
+    // Ctrl+Q: flip local enablement / bump revision while enabled (inactive
+    // pane swap). Not an overlay — routing returns null for view.quick_toggle.
+    // Core listing/cursor/selection are unchanged — a full Workspace refetch
+    // remounts FilePanel and can make the next Down re-land on the same row
+    // (Playwright quick-view cursor-sync). Shell chrome only.
+    if (id === "view.quick_toggle") {
+      setQuickView((s) => applyQuickViewShellCommand(s, id));
+      return;
+    }
     // Cursor / selection only change marks inside an unchanged directory —
     // re-query the active tab window instead of remounting both panes via
     // a full Workspace reload (that was the Up/Down flicker).
@@ -1911,8 +1920,8 @@ function App(props: AppProps) {
     if (id === "ui.theme_cycle") {
       void loadAndApplyTheme();
     }
-    // Ctrl+Q: flip local enablement / bump revision while enabled (inactive
-    // pane swap). Not an overlay — routing returns null for view.quick_toggle.
+    // Remaining commands that bump quick-view revision while enabled
+    // (cursor / selection / path) — toggle handled above.
     setQuickView((s) => applyQuickViewShellCommand(s, id));
     // view.close from a non-UI path (e.g. palette, once reachable): clear the
     // open signal and restore pane focus without re-dispatching.

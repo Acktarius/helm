@@ -216,7 +216,6 @@ export function MultiRenameOverlay(props: MultiRenameOverlayProps) {
             type="text"
             value={rules().search}
             data-testid="multi-rename-search"
-            disabled={busy()}
             onInput={(e) => setSearch(e.currentTarget.value)}
           />
           <label class="shell-overlay__hint" for="multi-rename-replace">
@@ -228,7 +227,6 @@ export function MultiRenameOverlay(props: MultiRenameOverlayProps) {
             type="text"
             value={rules().replace}
             data-testid="multi-rename-replace"
-            disabled={busy()}
             onInput={(e) => setReplace(e.currentTarget.value)}
           />
           <div class="multi-rename-counters">
@@ -242,7 +240,6 @@ export function MultiRenameOverlay(props: MultiRenameOverlayProps) {
               min="0"
               value={rules().counter_start}
               data-testid="multi-rename-counter-start"
-              disabled={busy()}
               onInput={(e) => setCounter("counter_start", e.currentTarget.value)}
             />
             <label class="shell-overlay__hint" for="multi-rename-counter-step">
@@ -255,7 +252,6 @@ export function MultiRenameOverlay(props: MultiRenameOverlayProps) {
               min="0"
               value={rules().counter_step}
               data-testid="multi-rename-counter-step"
-              disabled={busy()}
               onInput={(e) => setCounter("counter_step", e.currentTarget.value)}
             />
             <label class="shell-overlay__hint" for="multi-rename-counter-width">
@@ -268,7 +264,6 @@ export function MultiRenameOverlay(props: MultiRenameOverlayProps) {
               min="0"
               value={rules().counter_width}
               data-testid="multi-rename-counter-width"
-              disabled={busy()}
               onInput={(e) => setCounter("counter_width", e.currentTarget.value)}
             />
             <label class="shell-overlay__hint" for="multi-rename-case">
@@ -279,7 +274,6 @@ export function MultiRenameOverlay(props: MultiRenameOverlayProps) {
               class="shell-overlay__filter"
               value={rules().case}
               data-testid="multi-rename-case"
-              disabled={busy()}
               onChange={(e) => setCase(e.currentTarget.value)}
             >
               <option value="none">none</option>

@@ -105,6 +105,9 @@ test.describe("desktop quick-view toggle / cursor sync / restore", () => {
 
     await test.step("2: Ctrl+Q enables quick-view in the inactive pane", async () => {
       await page.keyboard.press("Control+Q");
+      // Playwright/WebKit can leave Control latched after Control+Q; a following
+      // ArrowDown would then be Ctrl+Down (unbound) and the cursor would not move.
+      await page.keyboard.up("Control");
 
       const quickView = page.locator('[data-testid="quick-view"]');
       await expect(
@@ -137,19 +140,39 @@ test.describe("desktop quick-view toggle / cursor sync / restore", () => {
     expect(pathAfterEnable).toContain(firstCursorName);
 
     await test.step("3: cursor move updates the quick-view preview path", async () => {
-      // Chords stay live — quick-view is not in the suppress set.
-      await page.keyboard.press("ArrowDown");
-
-      const secondCursorName = (
-        (await page
-          .locator(`[data-testid="pane-${activeSide}-rows"] .row--cursor .row__name`)
-          .textContent()) ?? ""
-      ).trim();
-      expect(secondCursorName, "cursor name empty after second Down").not.toBe("");
+      // Chords stay live — quick-view is not in the suppress set. Prefer
+      // palette → Cursor Down over ArrowDown after Control+Q (modifier latch).
+      const rowCount = await page
+        .locator(`[data-testid="pane-${activeSide}-rows"] .row`)
+        .count();
       expect(
-        secondCursorName,
-        "second Down stayed on the same row — cannot prove QuickView sync",
-      ).not.toBe(firstCursorName);
+        rowCount,
+        `active pane only has ${rowCount} row(s) — cannot prove a Down move`,
+      ).toBeGreaterThan(1);
+
+      await page.keyboard.up("Control");
+      await page.keyboard.press("Control+P");
+      const palette = page.locator('dialog[aria-label="Command palette"]');
+      await expect(palette).toBeVisible({ timeout: 15_000 });
+      // Exact-ish filter: avoid "Cursor to First" / other Cursor* commands.
+      await palette.locator("input").first().fill("Cursor Down");
+      const downRow = palette.locator(".shell-overlay__row", {
+        hasText: "Cursor Down",
+      });
+      await expect(downRow).toBeVisible({ timeout: 10_000 });
+      await downRow.click();
+      await page.keyboard.up("Control");
+
+      const cursorNameLoc = page.locator(
+        `[data-testid="pane-${activeSide}-rows"] .row--cursor .row__name`,
+      );
+      await expect(
+        cursorNameLoc,
+        "cursor.down did not move off the pre-toggle row (sync / listing refresh)",
+      ).not.toHaveText(firstCursorName, { timeout: 15_000 });
+
+      const secondCursorName = ((await cursorNameLoc.textContent()) ?? "").trim();
+      expect(secondCursorName, "cursor name empty after cursor.down").not.toBe("");
       expect(
         fixture.entryNames,
         `cursor moved to "${secondCursorName}", which is not a smoke-fixture file`,

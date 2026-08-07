@@ -72,46 +72,73 @@ test.describe("desktop multi-rename preview / apply / undo", () => {
       "smoke fixture needs ≥2 .txt entries for multi-rename",
     ).toBeGreaterThanOrEqual(2);
 
-    await test.step("1: select .txt files then Ctrl+M opens multi-rename", async () => {
-      // Plus on each .txt row — keyboard select.pattern may be flaky under
-      // synthetic chords; clicking the selection affordance is more honest.
-      for (const name of txtNames) {
-        const row = page
-          .locator('[data-testid="pane-left-rows"] .row')
-          .filter({ hasText: name })
-          .first();
-        await row.click();
-        await page.keyboard.press("Insert");
+    await test.step("1: select .txt files then open multi-rename (palette)", async () => {
+      // Walk with Down and Insert only on fixture .txt rows (skip `..` / others).
+      let selected = 0;
+      for (let i = 0; i < 20 && selected < txtNames.length; i++) {
+        await page.keyboard.press("ArrowDown");
+        const cursorName = (
+          (await page
+            .locator('[data-testid="pane-left-rows"] .row--cursor .row__name')
+            .textContent()) ?? ""
+        ).trim();
+        if (txtNames.includes(cursorName)) {
+          await page.keyboard.press("Insert");
+          selected += 1;
+        }
       }
+      expect(
+        selected,
+        `expected to select ${txtNames.length} .txt rows, got ${selected}`,
+      ).toBe(txtNames.length);
 
-      await page.keyboard.press("Control+m");
+      // WebKitGTK often swallows Ctrl+M (CR) before the page sees it — same
+      // harness limit noted in the file header. Palette confirm is the honest
+      // open path under Playwright; Ctrl+M → preview remains unit/autorun-proven.
+      await page.keyboard.press("Control+P");
+      const palette = page.locator('dialog[aria-label="Command palette"]');
+      await expect(
+        palette,
+        "Ctrl+P did not open the command palette",
+      ).toBeVisible({ timeout: 15_000 });
+      await palette.locator("input").first().fill("Multi-Rename Preview");
+      const previewRow = palette.locator(".shell-overlay__row", {
+        hasText: "Multi-Rename Preview",
+      });
+      await expect(
+        previewRow,
+        "palette filter found no 'Multi-Rename Preview' row",
+      ).toBeVisible({ timeout: 10_000 });
+      await page.keyboard.press("Enter");
 
       const overlay = page.locator('[data-testid="multi-rename-overlay"]');
       await expect(
         overlay,
-        "Ctrl+M did not open the multi-rename overlay (preview / shell routing)",
+        "palette confirm of Multi-Rename Preview did not open the overlay",
       ).toBeVisible({ timeout: 15_000 });
     });
 
     await test.step("2: editing replace refreshes before→after preview rows", async () => {
       const search = page.locator('[data-testid="multi-rename-search"]');
       const replace = page.locator('[data-testid="multi-rename-replace"]');
-      await search.fill(".txt");
-      await replace.fill(".bak");
-
-      const rows = page.locator('[data-testid="multi-rename-rows"] .shell-overlay__row');
-      await expect(
-        rows.first(),
-        "preview never rendered rows after rule edit",
-      ).toBeVisible({ timeout: 15_000 });
+      // Solid controlled inputs: fill() races re-renders and can leave replace
+      // empty (`.txt` + `` → destination `alpha`). Type so each onInput sticks.
+      await search.click({ clickCount: 3 });
+      await page.keyboard.press("Backspace");
+      await search.pressSequentially(".txt");
+      await replace.click({ clickCount: 3 });
+      await page.keyboard.press("Backspace");
+      await replace.pressSequentially(".bak");
 
       const after0 = page.locator('[data-testid="multi-rename-after-0"]');
-      await expect(after0).toBeVisible({ timeout: 10_000 });
-      const afterText = ((await after0.textContent()) ?? "").trim();
-      expect(
-        afterText.endsWith(".bak"),
-        `expected destination to end with .bak after replace edit, got ${afterText}`,
-      ).toBe(true);
+      await expect(
+        after0,
+        "preview never rendered an after-cell after rule edit",
+      ).toBeVisible({ timeout: 15_000 });
+      await expect(
+        after0,
+        "expected destination to end with .bak after replace edit",
+      ).toContainText(".bak", { timeout: 15_000 });
     });
 
     await test.step("3: collision (two sources → same dest) disables Apply", async () => {
@@ -138,6 +165,12 @@ test.describe("desktop multi-rename preview / apply / undo", () => {
         statuses.first(),
         "at least one preview row should show collision status",
       ).toBeVisible({ timeout: 10_000 });
+
+      // Shared beforeAll desktop — leave no modal for the next test.
+      await page.locator('[data-testid="multi-rename-close"]').click();
+      await expect(
+        page.locator('[data-testid="multi-rename-overlay"]'),
+      ).toBeHidden({ timeout: 10_000 });
     });
   });
 
@@ -166,24 +199,48 @@ test.describe("desktop multi-rename preview / apply / undo", () => {
     expect(new Set(expectedRenamed).size).toBe(expectedRenamed.length);
 
     await test.step("1: open multi-rename over selected .txt files", async () => {
-      for (const name of txtNames) {
-        const row = page
-          .locator('[data-testid="pane-left-rows"] .row')
-          .filter({ hasText: name })
-          .first();
-        await row.click();
-        await page.keyboard.press("Insert");
+      let selected = 0;
+      for (let i = 0; i < 20 && selected < txtNames.length; i++) {
+        await page.keyboard.press("ArrowDown");
+        const cursorName = (
+          (await page
+            .locator('[data-testid="pane-left-rows"] .row--cursor .row__name')
+            .textContent()) ?? ""
+        ).trim();
+        if (txtNames.includes(cursorName)) {
+          await page.keyboard.press("Insert");
+          selected += 1;
+        }
       }
-      await page.keyboard.press("Control+m");
+      expect(selected).toBe(txtNames.length);
+      // Palette open — WebKitGTK swallows Ctrl+M (see first test / file header).
+      await page.keyboard.press("Control+P");
+      const palette = page.locator('dialog[aria-label="Command palette"]');
+      await expect(palette).toBeVisible({ timeout: 15_000 });
+      await palette.locator("input").first().fill("Multi-Rename Preview");
+      await expect(
+        palette.locator(".shell-overlay__row", { hasText: "Multi-Rename Preview" }),
+      ).toBeVisible({ timeout: 10_000 });
+      await page.keyboard.press("Enter");
       await expect(
         page.locator('[data-testid="multi-rename-overlay"]'),
       ).toBeVisible({ timeout: 15_000 });
     });
 
     await test.step("2: apply clean .txt → .bak rename", async () => {
-      await page.locator('[data-testid="multi-rename-search"]').fill(".txt");
-      await page.locator('[data-testid="multi-rename-replace"]').fill(".bak");
+      const search = page.locator('[data-testid="multi-rename-search"]');
+      const replace = page.locator('[data-testid="multi-rename-replace"]');
+      await search.click({ clickCount: 3 });
+      await page.keyboard.press("Backspace");
+      await search.pressSequentially(".txt");
+      await replace.click({ clickCount: 3 });
+      await page.keyboard.press("Backspace");
+      await replace.pressSequentially(".bak");
       await page.locator('[data-testid="multi-rename-counter-step"]').fill("1");
+
+      await expect(
+        page.locator('[data-testid="multi-rename-after-0"]'),
+      ).toContainText(".bak", { timeout: 15_000 });
 
       const apply = page.locator('[data-testid="multi-rename-apply"]');
       await expect(apply).toBeEnabled({ timeout: 15_000 });
@@ -225,7 +282,14 @@ test.describe("desktop multi-rename preview / apply / undo", () => {
     });
 
     await test.step("4: reopen, undo, listing restores originals", async () => {
-      await page.keyboard.press("Control+m");
+      await page.keyboard.press("Control+P");
+      const palette = page.locator('dialog[aria-label="Command palette"]');
+      await expect(palette).toBeVisible({ timeout: 15_000 });
+      await palette.locator("input").first().fill("Multi-Rename Preview");
+      await expect(
+        palette.locator(".shell-overlay__row", { hasText: "Multi-Rename Preview" }),
+      ).toBeVisible({ timeout: 10_000 });
+      await page.keyboard.press("Enter");
       await expect(
         page.locator('[data-testid="multi-rename-overlay"]'),
       ).toBeVisible({ timeout: 15_000 });
