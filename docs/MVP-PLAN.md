@@ -311,19 +311,26 @@ The remaining daily-driver TC features, all VFS-generic so they work on archives
   flips) and the delete prompt. Keyboard-first throughout — P3 is why two groups were
   rejected in review for shipping mouse-only lists. Findings closed: **F23, F33, F41, F43,
   F56**.
-- **Slice 7-iii — deferred desktop chrome** (pulled back from V2-a on 2026-08-06;
-  V2-PLAN §2 amendment A1 reverses decision D6): the four frontend surfaces the §5
-  reconciliation found blocked on nothing but chrome. F3 viewer window (text/hex/image)
-  over `ViewerSession`, with the Ctrl+Q quick-view overlay in the inactive pane; Alt+F7
-  find-results panel over the `FindSession` virtual listing; Ctrl+M multi-rename dialog
-  with live before→after preview and undo; connection manager UI over `connections.*`
-  (list/save/delete/connect, keychain status, TOFU prompt surface). Pure frontend
-  projection — core + CLI for all of it shipped in Phases 5/6; no product logic above
-  `bridge.rs` (the bridge-purity test stays green). Scope and exit criteria transfer
-  verbatim from V2-PLAN §4 V2-a, which is retained there as this slice's spec seed. UI
-  perf on the new chrome is gated *relatively* against the recorded VM baseline (the
-  V2 D10 precedent, extended backwards) — R9 remains the separate hardware item it
-  already is (§4) and is not this slice's exit criterion. Starts after slice 7-ii.
+- **Shipped (`phase-7-iii-deferred-chrome`, merged 2026-08-07) — slice 7-iii, deferred
+  desktop chrome** (pulled back from V2-a on 2026-08-06; V2-PLAN §2 amendment A1
+  reverses decision D6): the four frontend surfaces the §5 reconciliation found blocked
+  on nothing but chrome. F3 viewer window (text/hex/image) over `ViewerSession`, with
+  the Ctrl+Q quick-view overlay in the inactive pane; Alt+F7 find-results panel over
+  the `FindSession` virtual listing; Ctrl+M multi-rename dialog with live before→after
+  preview and undo; connection manager UI over `connections.*` (list/save/delete/
+  connect, keychain status, TOFU prompt surface). One correction the slice made to its
+  own premise: the "pure frontend projection" framing assumed wire read surfaces that
+  did not exist — `helm-api` gained `Query::View`/`QuickView`/`Find`/
+  `MultiRenamePreview`/`Connections` first (ADR-0061), and the chrome projects those;
+  still no product logic above `bridge.rs` (the bridge-purity test stays green). Scope
+  and exit criteria transferred verbatim from V2-PLAN §4 V2-a, which is retained there
+  as this slice's spec seed. UI perf on the new chrome is gated *relatively* against
+  the recorded VM baseline (ADR-0062, the V2 D10 precedent extended backwards) — R9
+  remains the separate hardware item it already is (§4). Each surface ships with an
+  autorun product-loop mode (`*_UI_OK` after fresh core re-queries) plus Playwright
+  specs; two specs (multi-rename apply round-trip, quick-view cursor sync) are
+  harness-flaky under Playwright and covered by the autorun loops — recorded at ship
+  time in the change's verify evidence.
 - Soak: nightly suite promoted to release gate — 1M-file tree copy, watch storms, 10k-navigation leak check, hours-long remote transfers.
 - Packaging: MSI/winget, dmg + notarization, AppImage/deb/rpm/Flatpak; auto-update channel; signing pipeline.
 - Docs: user guide, TC-migration one-pager ("your hands already know Helm"), keymap
