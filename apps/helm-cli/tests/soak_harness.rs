@@ -4,12 +4,17 @@
 //! exercised through the built binary, exactly like `tests/bench.rs` does
 //! for `bench`.
 //!
-//! `copy-tree` (group 3), `watch-storm` (group 4), and `nav-leak` (group 5)
-//! are registered now — see `tests/soak_copy_tree.rs`,
-//! `tests/soak_watch_storm.rs`, and `tests/soak_nav_leak.rs` for their own
-//! coverage; `remote-transfer` (group 6) is not registered yet. This
-//! group's own hidden `_selftest` subcommand drives the outcome/report/
-//! exit-code plumbing through the real CLI independently of any real
+//! `copy-tree` (group 3), `watch-storm` (group 4), `nav-leak` (group 5), and
+//! `remote-transfer` (group 6) are ALL registered now — see
+//! `tests/soak_copy_tree.rs`, `tests/soak_watch_storm.rs`,
+//! `tests/soak_nav_leak.rs`, and `tests/soak_remote_transfer.rs` for their
+//! own coverage. With all four real scenarios landed, there is no longer an
+//! unregistered scenario id this file can drive through the real CLI to
+//! prove the "not yet implemented" fail-closed path — that structural
+//! coverage now lives at the unit level in `src/soak.rs`
+//! (`decide_all_outcome_not_implemented_always_fails` and friends). This
+//! group's own hidden `_selftest` subcommand still drives the outcome/
+//! report/exit-code plumbing through the real CLI independently of any real
 //! scenario. See `src/soak.rs`'s module doc comment.
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 
@@ -169,102 +174,91 @@ fn selftest_skip_prints_no_metric_line() {
     );
 }
 
-// -- Unregistered scenarios fail closed (never SKIPPED, never PASS) --
+// -- `soak all`: with all four scenarios registered, none reports
+// NOT IMPLEMENTED, and the aggregate reflects genuine per-scenario outcomes
+// (never a false PASS/SKIPPED standing in for a structural gap). --
 
 #[test]
-fn unregistered_named_scenario_fails_closed_not_skipped() {
-    // `copy-tree` (group 3), `watch-storm` (group 4), and `nav-leak`
-    // (group 5) are real now — `remote-transfer` (group 6) is not yet, and
-    // stands in for it here; see `tests/soak_copy_tree.rs`/
-    // `tests/soak_watch_storm.rs`/`tests/soak_nav_leak.rs` for their own
-    // coverage.
-    let output = run(&["soak", "remote-transfer"]);
-    assert_ne!(
-        exit_code(&output),
-        EXIT_PASS,
-        "an unwired scenario must never exit 0 (never a false PASS)"
-    );
-    assert_ne!(
-        exit_code(&output),
-        EXIT_SKIPPED,
-        "an unwired scenario is a structural gap, not a precondition skip — must not use the \
-         SKIPPED exit code"
-    );
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        stderr.contains("not yet implemented"),
-        "stderr must name the scenario as not implemented, got:\n{stderr}"
-    );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        !stdout.to_uppercase().contains("PASS"),
-        "an unwired scenario must never print a PASS-shaped line, got:\n{stdout}"
-    );
-}
-
-#[test]
-fn unregistered_named_scenario_fails_closed_even_without_check() {
-    // Unlike a real FAIL, "not implemented" is unconditional — `--check`
-    // is not what makes this fail.
-    let with_check = run(&["soak", "remote-transfer", "--check"]);
-    let without_check = run(&["soak", "remote-transfer"]);
-    assert_ne!(exit_code(&with_check), EXIT_PASS);
-    assert_ne!(exit_code(&without_check), EXIT_PASS);
-}
-
-// -- `soak all`: never claims a scenario is PASS/SKIPPED when it is simply
-// unwired, and fails the process. --
-
-#[test]
-fn soak_all_reports_every_scenario_not_implemented_and_fails() {
-    // `copy-tree` (group 3), `watch-storm` (group 4), and `nav-leak`
-    // (group 5) are real now, so `soak all` (default smoke profile)
-    // actually runs them here rather than reporting them NOT IMPLEMENTED.
-    // Their own PASS/FAIL/report coverage lives in
-    // `tests/soak_copy_tree.rs`/`tests/soak_watch_storm.rs`/
-    // `tests/soak_nav_leak.rs`; this test only cares about the harness's
-    // NOT-IMPLEMENTED plumbing for the still-unregistered one, so it
-    // drives all three real scenarios at their hidden micro/test-only
-    // scale — a real smoke-scale run of any of them (100,000 entries; a
-    // 20s storm; 1,000 navigations) here would turn this otherwise-instant
-    // plumbing test into a multi-minute one inside the default `cargo
-    // test` suite (repo precedent: smoke/full-scale work runs as dedicated
-    // CI steps, never inside `cargo test --workspace`).
+fn soak_all_runs_all_four_registered_scenarios_and_none_are_not_implemented() {
+    // `copy-tree` (group 3), `watch-storm` (group 4), `nav-leak` (group 5),
+    // and `remote-transfer` (group 6) are ALL real now, so `soak all`
+    // (default smoke profile) actually runs every one of them here rather
+    // than reporting any as NOT IMPLEMENTED. Their own PASS/FAIL/report
+    // coverage lives in `tests/soak_copy_tree.rs`/`tests/soak_watch_storm.
+    // rs`/`tests/soak_nav_leak.rs`/`tests/soak_remote_transfer.rs`; this
+    // test only cares that the harness's aggregate plumbing is honest once
+    // nothing is left unwired, so it drives all four real scenarios at
+    // their hidden micro/test-only scale — a real smoke-scale run of any of
+    // them (100,000 entries; a 20s storm; 1,000 navigations; a ~2-minute
+    // transfer) here would turn this otherwise-fast plumbing test into a
+    // multi-minute one inside the default `cargo test` suite (repo
+    // precedent: smoke/full-scale work runs as dedicated CI steps, never
+    // inside `cargo test --workspace`). `remote-transfer`'s micro knobs are
+    // chosen to reliably PASS quickly (mirrors
+    // `tests/soak_remote_transfer.rs`'s own happy-path test): a short
+    // duration, one recoverable forced disconnect, and a progress deadline
+    // generous enough that ordinary reconnect latency never trips it.
+    // `HELM_SOAK_MULTIPLIER=1000` mirrors `soak_copy_tree.rs`'s own
+    // `LOOSENED_MULTIPLIER` (and `soak_nav_leak.rs`'s smaller one): at
+    // `MICRO_ENTRIES`/`MICRO_ITERATIONS` scale the queue's fixed
+    // per-invocation overhead dwarfs the tiny amount of real work done, so
+    // copy-tree's throughput-ratio floor and nav-leak's growth-ratio
+    // ceiling both need the identical, documented loosening their own
+    // dedicated PASS-path tests already require — this is that same env
+    // knob doing its job, not a special case invented for this test.
+    // `remote-transfer`'s three metrics are AtMost a strict 0 budget, which
+    // a multiplier cannot loosen (`0 * multiplier == 0`), so it stays held
+    // to a genuine zero mismatches/stalls/terminal-errors bar regardless.
     let output = run_with_env(
-        &["soak", "all"],
+        &["soak", "all", "--check"],
         &[
+            ("HELM_SOAK_MULTIPLIER", "1000"),
             ("HELM_SOAK_COPY_TREE_MICRO_ENTRIES", "300"),
             ("HELM_SOAK_WATCH_STORM_MICRO_STORM_MS", "1200"),
             ("HELM_SOAK_WATCH_STORM_MICRO_SET_SIZE", "5"),
             ("HELM_SOAK_WATCH_STORM_OP_DELAY_MICROS", "60000"),
             ("HELM_SOAK_NAV_LEAK_MICRO_ITERATIONS", "100"),
             ("HELM_SOAK_NAV_LEAK_MICRO_FOREST_ENTRIES", "50"),
+            // Mirrors `tests/soak_remote_transfer.rs`'s own happy-path
+            // parameters (see that file's `happy_micro_run_...` test doc
+            // comment): a short duration, a moderate disconnect cadence,
+            // one slot/one chunk to minimize how many of a job's several
+            // provider calls could each independently land a disconnect,
+            // and a generous progress deadline absorbing the rare case
+            // where more than one does.
+            ("HELM_SOAK_REMOTE_TRANSFER_MICRO_DURATION_MS", "900"),
+            (
+                "HELM_SOAK_REMOTE_TRANSFER_MICRO_DISCONNECT_INTERVAL_MICROS",
+                "500000",
+            ),
+            (
+                "HELM_SOAK_REMOTE_TRANSFER_MICRO_PROGRESS_DEADLINE_MS",
+                "20000",
+            ),
+            ("HELM_SOAK_REMOTE_TRANSFER_MICRO_PAYLOAD_BYTES", "65536"),
+            ("HELM_SOAK_REMOTE_TRANSFER_MICRO_SLOT_COUNT", "1"),
         ],
     );
-    assert_ne!(exit_code(&output), EXIT_PASS);
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        stdout.contains("copy-tree:") && !stdout.contains("copy-tree: NOT IMPLEMENTED"),
-        "`copy-tree` (group 3) must no longer be NOT IMPLEMENTED, got:\n{stdout}"
-    );
-    assert!(
-        stdout.contains("watch-storm:") && !stdout.contains("watch-storm: NOT IMPLEMENTED"),
-        "`watch-storm` (group 4) must no longer be NOT IMPLEMENTED, got:\n{stdout}"
-    );
-    assert!(
-        stdout.contains("nav-leak:") && !stdout.contains("nav-leak: NOT IMPLEMENTED"),
-        "`nav-leak` (group 5) must no longer be NOT IMPLEMENTED, got:\n{stdout}"
-    );
-    let id = "remote-transfer";
-    assert!(
-        stdout.contains(id) && stdout.contains("NOT IMPLEMENTED"),
-        "summary must name `{id}` as NOT IMPLEMENTED, got:\n{stdout}"
-    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    for id in ["copy-tree", "watch-storm", "nav-leak", "remote-transfer"] {
+        assert!(
+            stdout.contains(&format!("{id}:"))
+                && !stdout.contains(&format!("{id}: NOT IMPLEMENTED")),
+            "`{id}` must no longer be NOT IMPLEMENTED, got:\n{stdout}"
+        );
+    }
     // `_selftest` is hidden harness-only plumbing, not one of the four
     // release-gate scenarios: `all` must never run it.
     assert!(
         !stdout.contains("_selftest"),
         "`soak all` must not run the hidden selftest scenario, got:\n{stdout}"
+    );
+    assert_eq!(
+        exit_code(&output),
+        EXIT_PASS,
+        "every scenario's micro configuration is chosen to PASS, so the aggregate under \
+         --check must exit 0, stdout:\n{stdout}\nstderr:\n{stderr}"
     );
 }
 

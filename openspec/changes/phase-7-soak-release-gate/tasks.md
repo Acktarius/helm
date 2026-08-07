@@ -32,9 +32,9 @@
 
 ## 6. remote-transfer scenario
 
-- [ ] 6.1 Implement the duration-driven SFTP workload: embedded fixture, generated payload cycling through the operation queue, timer-driven `disconnect_clients()` cadence; smoke ~2 min / full `--duration` default 2h
-- [ ] 6.2 Implement end-of-run verification (sha256 of every transferred file) and the no-stalled-job / no-error-accumulation assertions naming job and phase on failure
-- [ ] 6.3 Micro-profile integration test proving the FAIL path (fixture kept disconnected past the progress deadline → stalled-job FAIL naming the phase)
+- [x] 6.1 Implement the duration-driven SFTP workload: embedded fixture, generated payload cycling through the operation queue, timer-driven `disconnect_clients()` cadence; smoke ~2 min / full `--duration` default 2h
+- [x] 6.2 Implement end-of-run verification (sha256 of every transferred file) and the no-stalled-job / no-error-accumulation assertions naming job and phase on failure
+- [x] 6.3 Micro-profile integration test proving the FAIL path (fixture kept disconnected past the progress deadline → stalled-job FAIL naming the phase)
 
 ## 7. Workflow, docs, closure
 

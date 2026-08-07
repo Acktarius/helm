@@ -17,13 +17,18 @@
 //! writer ([`report`]), and the guarded fixture root + disk/inode
 //! preflight ([`fixture`]).
 //!
-//! The four real scenarios (`copy-tree`, `watch-storm`, `nav-leak`,
-//! `remote-transfer`) register themselves in [`registry`] as groups 3-6 of
-//! `phase-7-soak-release-gate` land (a registered Forge deferral — this
-//! group's job is the harness, not the scenarios). Until a scenario
-//! registers, invoking it — alone or via `all` — fails closed: a typed
-//! "not implemented" error, a non-zero exit that is never
-//! [`crate::EXIT_SOAK_SKIPPED`], and never a printed `PASS`.
+//! The four real scenarios — `copy-tree` (group 3), `watch-storm` (group
+//! 4), `nav-leak` (group 5), `remote-transfer` (group 6) — are all
+//! registered in [`registry`] now that `phase-7-soak-release-gate` groups
+//! 3-6 have landed. The fail-closed "not implemented" plumbing below
+//! ([`not_implemented_error`], [`AllEntryStatus::NotImplemented`]) is no
+//! longer reachable through the compiled CLI (every [`SoakAction`] variant
+//! names one of the four now-registered ids), but stays in place as the
+//! same structural guard it always was: a future scenario id added to
+//! [`SCENARIO_IDS`] before its `Box::new(...)` lands in [`registry`] still
+//! fails closed — a typed "not implemented" error, a non-zero exit that is
+//! never [`crate::EXIT_SOAK_SKIPPED`], and never a printed `PASS` — rather
+//! than silently reporting nothing for it.
 //! [`SoakAction::SelfTest`] is a hidden, harness-only scenario (never
 //! `--help`-visible, never run by `all`) that can be driven to any
 //! outcome on demand, so this group's own tests prove the
@@ -33,6 +38,7 @@
 mod copy_tree;
 mod fixture;
 mod nav_leak;
+mod remote_transfer;
 mod report;
 mod watch_storm;
 
@@ -262,16 +268,17 @@ const SCENARIO_IDS: [&str; 4] = ["copy-tree", "watch-storm", "nav-leak", "remote
 
 /// Real scenario implementations, keyed by id (one of [`SCENARIO_IDS`]).
 ///
-/// `copy-tree` (group 3) is the first to land; groups 4-6 each add one more
-/// `Box::new(...)` push here as their scenario lands (registered Forge
-/// deferral — see this module's doc comment). Until an id is pushed,
-/// [`find_scenario`] returns `None` for it and every dispatch path fails
-/// that id closed rather than fabricate a PASS.
+/// All four — `copy-tree` (group 3), `watch-storm` (group 4), `nav-leak`
+/// (group 5), `remote-transfer` (group 6) — are registered now. Until an id
+/// is pushed here, [`find_scenario`] returns `None` for it and every
+/// dispatch path fails that id closed rather than fabricate a PASS (see
+/// this module's doc comment).
 fn registry() -> Vec<Box<dyn Scenario>> {
     vec![
         Box::new(copy_tree::CopyTreeScenario),
         Box::new(watch_storm::WatchStormScenario),
         Box::new(nav_leak::NavLeakScenario),
+        Box::new(remote_transfer::RemoteTransferScenario),
     ]
 }
 
@@ -824,20 +831,19 @@ mod tests {
         }
     }
 
-    /// `find_scenario` must fail closed for the one id group 6 still
-    /// owns — `copy-tree` (group 3), `watch-storm` (group 4), and
-    /// `nav-leak` (this group) are registered now, see
+    /// Every id [`SCENARIO_IDS`] names must resolve to a real, registered
+    /// scenario now that groups 3-6 have all landed — see
     /// `copy_tree_scenario_is_registered`, `watch_storm_scenario_is_
-    /// registered`, and `nav_leak_scenario_is_registered` below.
+    /// registered`, `nav_leak_scenario_is_registered`, and
+    /// `remote_transfer_scenario_is_registered` below for the per-id
+    /// coverage; this proves none was missed.
     #[test]
-    fn unregistered_scenarios_are_not_found() {
-        for id in SCENARIO_IDS
-            .iter()
-            .filter(|&&id| id != "copy-tree" && id != "watch-storm" && id != "nav-leak")
-        {
+    fn every_scenario_id_is_registered() {
+        for id in SCENARIO_IDS.iter() {
             assert!(
-                find_scenario(id).is_none(),
-                "`{id}` must not be registered yet in this group"
+                find_scenario(id).is_some(),
+                "`{id}` must be registered now that phase-7-soak-release-gate groups 3-6 have \
+                 landed"
             );
         }
     }
@@ -872,6 +878,16 @@ mod tests {
         );
     }
 
+    /// `remote-transfer` (group 6) is real now: `find_scenario` must
+    /// resolve it too — the last of the four, and the one this group adds.
+    #[test]
+    fn remote_transfer_scenario_is_registered() {
+        assert!(
+            find_scenario("remote-transfer").is_some(),
+            "`remote-transfer` must be registered once group 6 lands"
+        );
+    }
+
     // -- `decide_all_outcome`: exhaustive over the statuses `run_all` can
     // collect, without needing any scenario actually registered. --
 
@@ -880,6 +896,26 @@ mod tests {
         let statuses = [AllEntryStatus::Pass, AllEntryStatus::Pass];
         assert!(decide_all_outcome(&statuses, true).is_ok());
         assert!(decide_all_outcome(&statuses, false).is_ok());
+    }
+
+    /// The fail-closed dispatch path itself: with all four release-gate
+    /// scenarios registered, no integration test can reach it through the
+    /// CLI any more, so this pins the guard for a hypothetical future id —
+    /// an unknown scenario resolves to `None` and its refusal names the id
+    /// rather than reporting any outcome.
+    #[test]
+    fn unknown_scenario_id_finds_nothing_and_refuses_by_name() {
+        assert!(
+            find_scenario("not-a-real-scenario-id").is_none(),
+            "an unregistered id must never resolve to a scenario"
+        );
+        let CliError::Msg(msg) = not_implemented_error("future-scenario") else {
+            panic!("not_implemented_error must be a plain message, not PASS/SKIPPED-shaped");
+        };
+        assert!(
+            msg.contains("future-scenario") && msg.contains("not yet implemented"),
+            "the refusal must name the id, got: {msg}"
+        );
     }
 
     #[test]
