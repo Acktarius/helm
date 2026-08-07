@@ -19,6 +19,7 @@ use helm_core::{
 };
 use helm_vfs::{MountTable, VPath};
 
+use crate::connections_file::resolve_connections_store;
 use crate::error::ShellError;
 use crate::keymap_file::resolve_keymap_store;
 use crate::queue_dir::prepare_queue_dir;
@@ -229,6 +230,32 @@ impl ShellState {
             }
             Err(reason) => Some(reason),
         };
+
+        // Connections store — same resolve/attach shape as settings. Missing
+        // file → empty list on Query::Connections; malformed → typed error
+        // (never a silent empty list in the overlay).
+        match resolve_connections_store() {
+            Ok(store) => workspace.set_connection_store(store),
+            Err(_reason) => {
+                // Non-fatal: navigation still starts; connection mutations
+                // fail closed with "no connection store configured".
+            }
+        }
+
+        // Autorun / CI: inject an empty fake keychain so first-time
+        // password → store_password does not need Secret Service.
+        if std::env::var("HELM_FAKE_CREDENTIALS")
+            .ok()
+            .as_deref()
+            == Some("1")
+            || std::env::var("HELM_FAKE_CREDENTIALS")
+                .ok()
+                .as_deref()
+                == Some("true")
+        {
+            use helm_platform::credentials::FakeCredentialStore;
+            workspace.set_credential_store(Arc::new(FakeCredentialStore::new()));
+        }
 
         // Compose from the stores THIS shell resolved — `HELM_SETTINGS_FILE`
         // / `HELM_KEYMAP_FILE` when set — not from the platform default

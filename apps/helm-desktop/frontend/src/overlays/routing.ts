@@ -18,7 +18,8 @@ export type ShellOverlayTarget =
   | "settings"
   | "viewer"
   | "find"
-  | "multi-rename";
+  | "multi-rename"
+  | "connections";
 
 /** Which overlay the shell should open for this command id, if any. */
 export function shellOverlayForCommand(id: string): ShellOverlayTarget | null {
@@ -30,6 +31,7 @@ export function shellOverlayForCommand(id: string): ShellOverlayTarget | null {
   if (id === "view.open") return "viewer";
   if (id === "find.start") return "find";
   if (id === "file.multi_rename.preview") return "multi-rename";
+  if (id === "connections.manager_open") return "connections";
   return null;
 }
 

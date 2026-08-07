@@ -15,6 +15,7 @@ function closed(): OverlayChordState {
     viewerOpen: false,
     findOpen: false,
     multiRenameOpen: false,
+    connectionsOpen: false,
   };
 }
 
@@ -35,6 +36,7 @@ describe("shouldSuppressChords", () => {
     ["viewer", { viewerOpen: true }],
     ["find", { findOpen: true }],
     ["multi-rename", { multiRenameOpen: true }],
+    ["connections", { connectionsOpen: true }],
   ] as const)("suppresses chords while the %s owns focus", (_label, patch) => {
     expect(shouldSuppressChords({ ...closed(), ...patch })).toBe(true);
   });
@@ -57,7 +59,8 @@ describe("shouldSuppressChords", () => {
         state.settingsOpen ||
         state.viewerOpen ||
         state.findOpen ||
-        state.multiRenameOpen,
+        state.multiRenameOpen ||
+        state.connectionsOpen,
     ).toBe(false);
   });
 
@@ -74,7 +77,8 @@ describe("shouldSuppressChords", () => {
         state.settingsOpen ||
         state.viewerOpen ||
         state.findOpen ||
-        state.multiRenameOpen,
+        state.multiRenameOpen ||
+        state.connectionsOpen,
     ).toBe(false);
   });
 
@@ -94,7 +98,8 @@ describe("shouldSuppressChords", () => {
         state.locationsOpen ||
         state.viewerOpen ||
         state.findOpen ||
-        state.multiRenameOpen,
+        state.multiRenameOpen ||
+        state.connectionsOpen,
     ).toBe(false);
   });
 
@@ -121,7 +126,8 @@ describe("shouldSuppressChords", () => {
         state.settingsOpen ||
         state.viewerOpen ||
         state.findOpen ||
-        state.multiRenameOpen,
+        state.multiRenameOpen ||
+        state.connectionsOpen,
     ).toBe(false);
   });
 
@@ -144,7 +150,8 @@ describe("shouldSuppressChords", () => {
         state.settingsOpen ||
         state.confirmDeleteOpen ||
         state.findOpen ||
-        state.multiRenameOpen,
+        state.multiRenameOpen ||
+        state.connectionsOpen,
     ).toBe(false);
   });
 
@@ -166,7 +173,8 @@ describe("shouldSuppressChords", () => {
         state.settingsOpen ||
         state.confirmDeleteOpen ||
         state.viewerOpen ||
-        state.multiRenameOpen,
+        state.multiRenameOpen ||
+        state.connectionsOpen,
     ).toBe(false);
   });
 
@@ -189,7 +197,32 @@ describe("shouldSuppressChords", () => {
         state.settingsOpen ||
         state.confirmDeleteOpen ||
         state.viewerOpen ||
-        state.findOpen,
+        state.findOpen ||
+        state.connectionsOpen,
+    ).toBe(false);
+  });
+
+  /**
+   * Connection manager — workspace chords must not leak while the form /
+   * list / TOFU prompt own focus. Same discriminating shape:
+   * connectionsOpen alone is enough.
+   */
+  it("suppresses when only the connections overlay is open", () => {
+    const state = closed();
+    state.connectionsOpen = true;
+    expect(shouldSuppressChords(state)).toBe(true);
+    expect(
+      state.introOpen ||
+        state.namePromptOpen ||
+        state.paletteOpen ||
+        state.hotlistOpen ||
+        state.historyOpen ||
+        state.locationsOpen ||
+        state.settingsOpen ||
+        state.confirmDeleteOpen ||
+        state.viewerOpen ||
+        state.findOpen ||
+        state.multiRenameOpen,
     ).toBe(false);
   });
 });

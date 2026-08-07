@@ -59,6 +59,18 @@ import {
 } from "./overlays/quickview";
 import { dismissFind } from "./overlays/find";
 import { dismissMultiRename } from "./overlays/multirename";
+import {
+  canAcceptHostKey,
+  createConnectionsController,
+  dismissConnections,
+  sftpLocationId,
+} from "./overlays/connections";
+import { ConnectionsOverlay } from "./overlays/ConnectionsOverlay";
+import {
+  connectionsAutorunRequested,
+  loadConnectionsAutorunFixture,
+  reportConnectionsResult,
+} from "./connections-autorun";
 import { dismissViewer, focusPaneRows, VIEW_WINDOW_LEN } from "./overlays/viewer";
 import { FilePanel } from "./panel/FilePanel";
 import { paneTestId } from "./panel/paneTestIds";
@@ -76,6 +88,7 @@ import {
   type ConfigUiObservation,
   type FindAutorunObservation,
   type MultiRenameAutorunObservation,
+  type ConnectionsAutorunObservation,
   type QuickViewAutorunObservation,
   type ViewerAutorunObservation,
 } from "./overlays/autorun-proof";
@@ -358,6 +371,9 @@ function App(props: AppProps) {
   // `file.multi_rename.preview` executes; Close dismisses without a domain
   // cancel (preview is read-only until Apply).
   const [multiRenameOpen, setMultiRenameOpen] = createSignal(false);
+  // Connection manager (phase-7-iii). Palette-opened via connections.manager_open;
+  // no default chord (V2 D12).
+  const [connectionsOpen, setConnectionsOpen] = createSignal(false);
   // Ctrl+Q quick-view (phase-7-iii): local enable + revision for inactive-pane
   // swap. Core owns the session; the shell only tracks chrome. NOT in
   // shouldSuppressChords — workspace chords stay live.
@@ -1555,6 +1571,246 @@ function App(props: AppProps) {
     return "left";
   }
 
+
+  /**
+   * HELM_UI_AUTORUN=connections product loop (task 6.4):
+   * 1. Open manager via connections.manager_open.
+   * 2. Save fixture connection; fresh Query::Connections shows it.
+   * 3. First-time connect → password → TOFU accept against empty known_hosts.
+   * 4. Fresh query: connected + credential_present; open remote + ListWindow has marker.
+   * 5. Disconnect → not connected; delete → gone.
+   * 6. Host-key mismatch (tampered known_hosts): refusal, no accept.
+   */
+  async function runConnectionsAutorun(): Promise<void> {
+    const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+    const deadline = performance.now() + 120_000;
+    const observed: ConnectionsAutorunObservation = {
+      saved: false,
+      tofuAccepted: false,
+      connected: false,
+      credentialPresent: false,
+      remoteListingOk: false,
+      disconnected: false,
+      deleted: false,
+      mismatchRefused: false,
+    };
+
+    const fail = async () => {
+      await reportConnectionsResult(observed);
+    };
+
+    let fixture;
+    try {
+      fixture = await loadConnectionsAutorunFixture();
+    } catch (err) {
+      console.error("connections autorun: fixture unavailable", err);
+      await fail();
+      return;
+    }
+
+    const controller = createConnectionsController({ query, dispatch });
+    controller.setKnownHostsPath(fixture.knownHostsPath);
+
+    try {
+      await execute("connections.manager_open");
+      handleExecutedCommand("connections.manager_open");
+    } catch (err) {
+      console.error("connections autorun: manager_open failed", err);
+      await fail();
+      return;
+    }
+
+    while (!connectionsOpen() && performance.now() < deadline) {
+      await sleep(50);
+    }
+    if (!connectionsOpen()) {
+      console.error("connections autorun: overlay never opened");
+      await fail();
+      return;
+    }
+
+    controller.setForm({
+      nickname: fixture.nickname,
+      host: fixture.host,
+      port: fixture.port,
+      username: fixture.user,
+      remote_root: "/",
+      auto_reconnect: false,
+      kind: "sftp",
+    });
+    try {
+      await controller.save();
+    } catch (err) {
+      console.error("connections autorun: save failed", err);
+      await fail();
+      return;
+    }
+    const afterSave = controller.snapshot().connections.find(
+      (c) => c.nickname === fixture.nickname,
+    );
+    if (afterSave == null) {
+      console.error("connections autorun: saved nickname missing from query");
+      await fail();
+      return;
+    }
+    observed.saved = true;
+
+    try {
+      await controller.connect(fixture.nickname);
+    } catch (err) {
+      console.error("connections autorun: connect (password prompt) failed", err);
+      await fail();
+      return;
+    }
+    if (controller.snapshot().passwordPrompt == null) {
+      console.error("connections autorun: expected first-time password prompt");
+      await fail();
+      return;
+    }
+    try {
+      await controller.submitPassword(fixture.password);
+    } catch (err) {
+      console.error("connections autorun: submitPassword failed", err);
+      await fail();
+      return;
+    }
+    const tofu = controller.snapshot().hostKeyPrompt;
+    if (tofu == null || tofu.kind !== "untrusted") {
+      console.error("connections autorun: expected TOFU untrusted prompt", tofu);
+      await fail();
+      return;
+    }
+    if (!canAcceptHostKey(tofu)) {
+      console.error("connections autorun: TOFU must be acceptable");
+      await fail();
+      return;
+    }
+    try {
+      await controller.acceptHostKey();
+    } catch (err) {
+      console.error("connections autorun: acceptHostKey failed", err);
+      await fail();
+      return;
+    }
+    observed.tofuAccepted = true;
+
+    const afterConnect = controller.snapshot().connections.find(
+      (c) => c.nickname === fixture.nickname,
+    );
+    if (!afterConnect?.connected || !afterConnect.credential_present) {
+      console.error("connections autorun: not connected/credential after TOFU", afterConnect);
+      await fail();
+      return;
+    }
+    observed.connected = true;
+    observed.credentialPresent = true;
+
+    const locId = sftpLocationId(
+      fixture.user,
+      fixture.host,
+      fixture.port,
+      "/",
+    );
+    try {
+      await execute("locations.open", { id: locId, pane: "left" });
+      handleExecutedCommand("locations.open");
+      await refetch();
+    } catch (err) {
+      console.error("connections autorun: locations.open failed", err);
+      await fail();
+      return;
+    }
+
+    let listingOk = false;
+    while (performance.now() < deadline) {
+      try {
+        const ws = await loadWorkspace();
+        const pane = ws.left;
+        const listed = await query({
+          ListWindow: { tab: pane.active_tab, offset: 0, len: 200 },
+        });
+        if ("Window" in listed) {
+          const names = listed.Window.rows.map((r) => r.name);
+          if (names.includes(fixture.marker)) {
+            listingOk = true;
+            break;
+          }
+        }
+      } catch (err) {
+        console.error("connections autorun: ListWindow", err);
+      }
+      await sleep(50);
+    }
+    if (!listingOk) {
+      console.error("connections autorun: marker missing from remote listing");
+      await fail();
+      return;
+    }
+    observed.remoteListingOk = true;
+
+    try {
+      await controller.disconnect(fixture.nickname);
+    } catch (err) {
+      console.error("connections autorun: disconnect failed", err);
+      await fail();
+      return;
+    }
+    if (
+      controller.snapshot().connections.find((c) => c.nickname === fixture.nickname)
+        ?.connected
+    ) {
+      console.error("connections autorun: still connected after disconnect");
+      await fail();
+      return;
+    }
+    observed.disconnected = true;
+
+    try {
+      await controller.delete(fixture.nickname);
+    } catch (err) {
+      console.error("connections autorun: delete failed", err);
+      await fail();
+      return;
+    }
+    if (
+      controller.snapshot().connections.some((c) => c.nickname === fixture.nickname)
+    ) {
+      console.error("connections autorun: nickname still listed after delete");
+      await fail();
+      return;
+    }
+    observed.deleted = true;
+
+    // Re-save + mismatch refusal against tampered known_hosts.
+    controller.setForm({
+      nickname: fixture.nickname,
+      host: fixture.host,
+      port: fixture.port,
+      username: fixture.user,
+      remote_root: "/",
+      auto_reconnect: false,
+      kind: "sftp",
+    });
+    await controller.save();
+    controller.setKnownHostsPath(fixture.mismatchKnownHostsPath);
+    // Credential is on file from earlier store_password — keychain connect.
+    await controller.connect(fixture.nickname);
+    const mismatch = controller.snapshot().hostKeyPrompt;
+    if (mismatch == null || mismatch.kind !== "mismatch") {
+      console.error("connections autorun: expected HostKeyMismatch refusal", mismatch);
+      await fail();
+      return;
+    }
+    if (canAcceptHostKey(mismatch)) {
+      console.error("connections autorun: mismatch must never be acceptable");
+      await fail();
+      return;
+    }
+    observed.mismatchRefused = true;
+
+    await reportConnectionsResult(observed);
+  }
+
   /** Open palette / history / hotlist / locations / settings / viewer for UI entry-point ids. */
   function openShellOverlayFor(id: string, pane?: ExecutedPane) {
     const target = shellOverlayForCommand(id);
@@ -1568,6 +1824,7 @@ function App(props: AppProps) {
     else if (target === "viewer") setViewerOpen(true);
     else if (target === "find") setFindOpen(true);
     else if (target === "multi-rename") setMultiRenameOpen(true);
+    else if (target === "connections") setConnectionsOpen(true);
   }
 
   /** Active pane side for focus restore after modal dismiss. */
@@ -1607,6 +1864,13 @@ function App(props: AppProps) {
   function closeMultiRenameOverlay() {
     void dismissMultiRename({
       clearOpen: () => setMultiRenameOpen(false),
+      focusPane: () => focusPaneRows(resolveActiveSide()),
+    });
+  }
+
+  function closeConnectionsOverlay() {
+    void dismissConnections({
+      clearOpen: () => setConnectionsOpen(false),
       focusPane: () => focusPaneRows(resolveActiveSide()),
     });
   }
@@ -1693,6 +1957,7 @@ function App(props: AppProps) {
         viewerOpen: viewerOpen(),
         findOpen: findOpen(),
         multiRenameOpen: multiRenameOpen(),
+        connectionsOpen: connectionsOpen(),
       }),
       activeTab: activeTabId,
       gate: confirmDeleteGate,
@@ -1814,6 +2079,13 @@ function App(props: AppProps) {
     void multiRenameAutorunRequested().then((wanted) => {
       if (!wanted) return;
       void runMultiRenameAutorun();
+    });
+
+    // Task 6.4: HELM_UI_AUTORUN=connections — full save/connect/TOFU/listing/
+    // disconnect/delete + mismatch refusal — see `runConnectionsAutorun`.
+    void connectionsAutorunRequested().then((wanted) => {
+      if (!wanted) return;
+      void runConnectionsAutorun();
     });
 
     // An acceptance run drives this same window: same assets, same code path,
@@ -2041,6 +2313,12 @@ function App(props: AppProps) {
         <MultiRenameOverlay
           resumeOnMount
           onClose={() => closeMultiRenameOverlay()}
+        />
+      </Show>
+      <Show when={connectionsOpen()}>
+        <ConnectionsOverlay
+          resumeOnMount
+          onClose={() => closeConnectionsOverlay()}
         />
       </Show>
       <JobPanel

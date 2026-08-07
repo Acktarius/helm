@@ -135,6 +135,12 @@ pub(crate) const FIND_UI_OK: &str = "FIND_UI_OK";
 /// — not merely that the dialog opened. See [`report_multi_rename_result`].
 pub(crate) const MULTI_RENAME_UI_OK: &str = "MULTI_RENAME_UI_OK";
 
+/// Machine-readable success token for `HELM_UI_AUTORUN=connections`
+/// (phase-7-iii task 6.4). Printed only when save → first-time connect +
+/// TOFU accept → connected + remote listing → disconnect → delete all
+/// verified via fresh queries, and host-key-mismatch refusal observed.
+pub(crate) const CONNECTIONS_UI_OK: &str = "CONNECTIONS_UI_OK";
+
 /// Basename the viewer autorun seeds under the workspace root for the
 /// scroll segment (many lines so `loadNextPage` / View offset advances).
 pub(crate) const VIEWER_AUTORUN_LARGE_FILE: &str = "helm-viewer-autorun-large.txt";
@@ -240,6 +246,11 @@ pub(crate) enum AutorunMode {
     /// select the seeded pair, preview → apply → settle job → verify renamed
     /// listing → undo → verify restore before printing [`MULTI_RENAME_UI_OK`].
     MultiRename,
+    /// phase-7-iii-deferred-chrome task 6.4 (`HELM_UI_AUTORUN=connections`):
+    /// save → first-time connect + TOFU accept → connected + remote listing
+    /// → disconnect → delete, plus host-key-mismatch refusal, before printing
+    /// [`CONNECTIONS_UI_OK`].
+    Connections,
 }
 
 /// How long the shell waits for the frontend's report before giving up.
@@ -324,6 +335,7 @@ pub(crate) fn autorun_mode() -> AutorunMode {
         Ok(value) if value == "quick-view" => AutorunMode::QuickView,
         Ok(value) if value == "find" => AutorunMode::Find,
         Ok(value) if value == "multi-rename" => AutorunMode::MultiRename,
+        Ok(value) if value == "connections" => AutorunMode::Connections,
         _ => AutorunMode::Off,
     }
 }
@@ -1115,6 +1127,9 @@ mod tests {
 
         std::env::set_var(AUTORUN_VAR, "multi-rename");
         assert_eq!(autorun_mode(), AutorunMode::MultiRename);
+
+        std::env::set_var(AUTORUN_VAR, "connections");
+        assert_eq!(autorun_mode(), AutorunMode::Connections);
 
         std::env::set_var(AUTORUN_VAR, "nope");
         assert_eq!(autorun_mode(), AutorunMode::Off);

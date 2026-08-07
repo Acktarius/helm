@@ -37,6 +37,12 @@ describe("shellOverlayForCommand", () => {
     );
   });
 
+  it("opens connections after connections.manager_open", () => {
+    expect(shellOverlayForCommand("connections.manager_open")).toBe(
+      "connections",
+    );
+  });
+
   it("returns null for ordinary workspace commands", () => {
     expect(shellOverlayForCommand("nav.parent")).toBeNull();
     // ui.theme_cycle is a UI entry-point no-op too, but it re-applies the
@@ -77,6 +83,18 @@ describe("shellOverlayForCommand", () => {
     expect(shellOverlayForCommand("file.multi_rename.undo")).not.toBe(
       "multi-rename",
     );
+    // Discriminating loser: manager_open opens "connections"; connect /
+    // save / settings / multi-rename must not.
+    expect(shellOverlayForCommand("nav.parent")).not.toBe("connections");
+    expect(shellOverlayForCommand("ui.settings_open")).not.toBe("connections");
+    expect(shellOverlayForCommand("file.multi_rename.preview")).not.toBe(
+      "connections",
+    );
+    expect(shellOverlayForCommand("connections.connect")).toBeNull();
+    expect(shellOverlayForCommand("connections.connect")).not.toBe(
+      "connections",
+    );
+    expect(shellOverlayForCommand("connections.save")).toBeNull();
   });
 });
 
@@ -90,5 +108,6 @@ describe("shouldExecuteFromPalette", () => {
     expect(shouldExecuteFromPalette("nav.history_list")).toBe(true);
     expect(shouldExecuteFromPalette("nav.parent")).toBe(true);
     expect(shouldExecuteFromPalette("ui.settings_open")).toBe(true);
+    expect(shouldExecuteFromPalette("connections.manager_open")).toBe(true);
   });
 });

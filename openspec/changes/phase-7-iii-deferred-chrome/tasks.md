@@ -42,12 +42,12 @@
 
 ## 6. Connection manager
 
-- [ ] 6.1 `connections.ts` logic: `Query::Connections` list state, save/edit/delete flows, connect routing (keychain vs first-time password → parameterized connect with store-password), TOFU prompt state keyed off typed error kinds; vitest coverage incl. mismatch-never-acceptable
-- [ ] 6.2 `ConnectionsOverlay.tsx`: list with connected/credential badges, form (no persisted password field), delete confirmation, TOFU prompt and mismatch refusal surfaces, disconnect action
-- [ ] 6.3 Register `connections.manager_open` ui command (palette-reachable, no default chord); routing/suppression/main.tsx wiring; malformed-store surfacing via diagnostics pattern
-- [ ] 6.4 Connections autorun mode (full loop, decided 2026-08-07): save → first-time connect with TOFU accept against a fresh known_hosts → verify connected + one remote listing query through the connected location → disconnect → delete, all verified via fresh queries; plus a host-key-mismatch refusal assertion (tampered known_hosts); token + reporter
-- [ ] 6.5 Playwright connections specs: manager from palette, save/list/delete, TOFU prompt renders on untrusted key, mismatch shows refusal without accept
-- [ ] 6.6 High-risk floor: independent per-task review of the connect/TOFU/credential paths (auth surface)
+- [x] 6.1 `connections.ts` logic: `Query::Connections` list state, save/edit/delete flows, connect routing (keychain vs first-time password → parameterized connect with store-password), TOFU prompt state keyed off typed error kinds; vitest coverage incl. mismatch-never-acceptable
+- [x] 6.2 `ConnectionsOverlay.tsx`: list with connected/credential badges, form (no persisted password field), delete confirmation, TOFU prompt and mismatch refusal surfaces, disconnect action
+- [x] 6.3 Register `connections.manager_open` ui command (palette-reachable, no default chord); routing/suppression/main.tsx wiring; malformed-store surfacing via diagnostics pattern
+- [x] 6.4 Connections autorun mode (full loop, decided 2026-08-07): save → first-time connect with TOFU accept against a fresh known_hosts → verify connected + one remote listing query through the connected location → disconnect → delete, all verified via fresh queries; plus a host-key-mismatch refusal assertion (tampered known_hosts); token + reporter
+- [x] 6.5 Playwright connections specs: manager from palette, save/list/delete, TOFU prompt renders on untrusted key, mismatch shows refusal without accept
+- [x] 6.6 High-risk floor: independent per-task review of the connect/TOFU/credential paths (auth surface)
 
 ## 7. Relative perf gate, docs, and closure
 

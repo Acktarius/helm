@@ -12,11 +12,13 @@ import {
   pickUnboundChord,
   findAutorunSucceeded,
   multiRenameAutorunSucceeded,
+  connectionsAutorunSucceeded,
   quickViewAutorunSucceeded,
   viewerAutorunSucceeded,
   type ConfigUiObservation,
   type FindAutorunObservation,
   type MultiRenameAutorunObservation,
+  type ConnectionsAutorunObservation,
   type QuickViewAutorunObservation,
   type ViewerAutorunObservation,
 } from "./autorun-proof";
@@ -404,5 +406,35 @@ describe("multiRenameAutorunSucceeded", () => {
     expect(
       multiRenameAutorunSucceeded({ ...observed, undoSlotSpent: false }),
     ).toBe(false);
+  });
+});
+
+describe("connectionsAutorunSucceeded", () => {
+  const good: ConnectionsAutorunObservation = {
+    saved: true,
+    tofuAccepted: true,
+    connected: true,
+    credentialPresent: true,
+    remoteListingOk: true,
+    disconnected: true,
+    deleted: true,
+    mismatchRefused: true,
+  };
+
+  it("passes only when every loop flag is true", () => {
+    expect(connectionsAutorunSucceeded(good)).toBe(true);
+  });
+
+  it.each([
+    ["saved", { saved: false }],
+    ["tofuAccepted", { tofuAccepted: false }],
+    ["connected", { connected: false }],
+    ["credentialPresent", { credentialPresent: false }],
+    ["remoteListingOk", { remoteListingOk: false }],
+    ["disconnected", { disconnected: false }],
+    ["deleted", { deleted: false }],
+    ["mismatchRefused", { mismatchRefused: false }],
+  ] as const)("fails when %s is false", (_label, patch) => {
+    expect(connectionsAutorunSucceeded({ ...good, ...patch })).toBe(false);
   });
 });

@@ -348,3 +348,42 @@ export function multiRenameAutorunSucceeded(
   }
   return true;
 }
+
+/**
+ * What `HELM_UI_AUTORUN=connections` observed after driving the manager
+ * through save → first-time connect + TOFU → listing → disconnect → delete
+ * plus a host-key-mismatch refusal — never overlay-open alone.
+ */
+export interface ConnectionsAutorunObservation {
+  saved: boolean;
+  tofuAccepted: boolean;
+  connected: boolean;
+  credentialPresent: boolean;
+  /** True when a fresh ListWindow through the connected remote saw the marker. */
+  remoteListingOk: boolean;
+  disconnected: boolean;
+  deleted: boolean;
+  /** True when mismatch surfaced as a refusal (no accept affordance). */
+  mismatchRefused: boolean;
+}
+
+/**
+ * Did `HELM_UI_AUTORUN=connections` prove the full auth-aware loop?
+ *
+ * Every flag must be true — a connect that skipped TOFU, skipped listing,
+ * or treated mismatch as acceptable cannot pass.
+ */
+export function connectionsAutorunSucceeded(
+  observed: ConnectionsAutorunObservation,
+): boolean {
+  return (
+    observed.saved &&
+    observed.tofuAccepted &&
+    observed.connected &&
+    observed.credentialPresent &&
+    observed.remoteListingOk &&
+    observed.disconnected &&
+    observed.deleted &&
+    observed.mismatchRefused
+  );
+}

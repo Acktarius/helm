@@ -32,6 +32,9 @@ export interface OverlayChordState {
   /** Ctrl+M multi-rename dialog (phase-7-iii). Workspace chords must not
    *  leak while rule inputs / preview own focus. */
   multiRenameOpen: boolean;
+  /** Connection manager overlay (phase-7-iii). Palette-opened; workspace
+   *  chords must not leak while the form / list / TOFU prompt own focus. */
+  connectionsOpen: boolean;
 }
 
 /** True when workspace chords must not reach the resolver. */
@@ -47,6 +50,7 @@ export function shouldSuppressChords(state: OverlayChordState): boolean {
     state.confirmDeleteOpen ||
     state.viewerOpen ||
     state.findOpen ||
-    state.multiRenameOpen
+    state.multiRenameOpen ||
+    state.connectionsOpen
   );
 }

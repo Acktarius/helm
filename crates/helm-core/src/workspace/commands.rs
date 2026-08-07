@@ -77,7 +77,8 @@
 //!
 //! 33 + 8 file + 1 queue-control + 5 locations + 4 connections + 4 find +
 //! 5 view + 1 file.edit + 1 shell.open_terminal + 1 ui.theme_cycle +
-//! 1 file.copy_path + 1 ui.settings_open wired accounts for the catalog.
+//! 1 file.copy_path + 1 ui.settings_open + 1 connections.manager_open
+//! wired accounts for the catalog.
 //!
 //! # `view.sort`'s direction (Task 5.10 follow-up)
 //! [`crate::SortArgs::direction`] is `Option`-al: an explicit direction is
@@ -521,6 +522,12 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
     // (ADR-0051, phase-7-ii-config-ui task 3.3).
     registry
         .attach_handler::<NoArgs, _>(CommandId::new("ui.settings_open"), |_ws, NoArgs| Ok(()))?;
+    // UI entry-point: frontend opens the connection manager after Ok
+    // (phase-7-iii-deferred-chrome task 6.3).
+    registry.attach_handler::<NoArgs, _>(
+        CommandId::new("connections.manager_open"),
+        |_ws, NoArgs| Ok(()),
+    )?;
 
     Ok(())
 }
@@ -1422,6 +1429,63 @@ mod tests {
             ws.hotlist().entries(),
             expected_hotlist.as_slice(),
             "ui.settings_open must not mutate the hotlist"
+        );
+    }
+
+    /// `connections.manager_open` is a UI entry-point (phase-7-iii task 6.3):
+    /// dispatch succeeds and must not mutate path, tabs, or the hotlist —
+    /// same contract as `ui.settings_open` / `palette.open`.
+    #[test]
+    fn dispatching_connections_manager_open_succeeds_without_mutating_path_tabs_or_hotlist() {
+        let registry = build_registry().expect("registry must build");
+        let vfs = FakeVfs::builder().dir("/a").dir("/a/b").build();
+        let mut ws = workspace(vfs, "/a/b", "/a");
+
+        registry
+            .dispatch(&mut ws, "hotlist.add", serde_json::Value::Null)
+            .expect("seed hotlist at /a/b");
+        registry
+            .dispatch(&mut ws, "nav.parent", serde_json::Value::Null)
+            .expect("move to /a so a second hotlist.add would differ");
+        registry
+            .dispatch(&mut ws, "tab.new", serde_json::Value::Null)
+            .expect("seed second tab");
+
+        let expected_path = ws.column(PaneSide::Left).active().path().clone();
+        let expected_tab_count = ws.column(PaneSide::Left).tabs().len();
+        let expected_hotlist: Vec<_> = ws.hotlist().entries().to_vec();
+        assert_eq!(
+            expected_hotlist.len(),
+            1,
+            "fixture assumption: one seeded hotlist entry"
+        );
+        assert!(
+            expected_tab_count >= 2,
+            "fixture assumption: at least two tabs so a close is visible"
+        );
+
+        registry
+            .dispatch(
+                &mut ws,
+                "connections.manager_open",
+                serde_json::Value::Null,
+            )
+            .expect("connections.manager_open must succeed as a no-op");
+
+        assert_eq!(
+            ws.column(PaneSide::Left).active().path(),
+            &expected_path,
+            "connections.manager_open must not change the active path"
+        );
+        assert_eq!(
+            ws.column(PaneSide::Left).tabs().len(),
+            expected_tab_count,
+            "connections.manager_open must not change tab count"
+        );
+        assert_eq!(
+            ws.hotlist().entries(),
+            expected_hotlist.as_slice(),
+            "connections.manager_open must not mutate the hotlist"
         );
     }
 
