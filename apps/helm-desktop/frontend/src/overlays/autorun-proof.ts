@@ -173,3 +173,40 @@ export function configUiAutorunSucceeded(observed: ConfigUiObservation): boolean
     observed.resolvedTo === observed.command;
   return themeMoved && themeReachedDom && rebindLanded;
 }
+
+/**
+ * What `HELM_UI_AUTORUN=viewer` observed after driving F3/`view.open` and
+ * re-reading core — never the overlay's open signal alone.
+ */
+export interface ViewerAutorunObservation {
+  /** Payload kind from a fresh `Query::View` after open; `null` if none. */
+  openedPayloadKind: "text" | "hex" | "image" | null;
+  /** Resolved mode from a fresh `Query::View` after `view.set_mode` hex. */
+  modeAfterSwitch: "hex" | null;
+  /** Fresh `Query::View` after dismiss failed with `NoViewerSession`. */
+  closedClearedSession: boolean;
+  /** Frame intervals sampled while paging the large fixture through View. */
+  scrollFrameCount: number;
+  /** Successful View page advances during the scroll segment. */
+  scrollPages: number;
+}
+
+/**
+ * Did `HELM_UI_AUTORUN=viewer` prove the viewer loop via fresh core re-queries?
+ *
+ * - `openedPayloadKind !== null` — a real View window arrived; dialog-open
+ *   alone must never pass.
+ * - `modeAfterSwitch === "hex"` — `view.set_mode` + re-query landed hex.
+ * - `closedClearedSession` — after dismiss, View fails with NoViewerSession.
+ * - `scrollFrameCount > 0` and `scrollPages > 0` — the scroll segment ran
+ *   windowed View reads (not a no-op timer).
+ */
+export function viewerAutorunSucceeded(observed: ViewerAutorunObservation): boolean {
+  return (
+    observed.openedPayloadKind !== null &&
+    observed.modeAfterSwitch === "hex" &&
+    observed.closedClearedSession &&
+    observed.scrollFrameCount > 0 &&
+    observed.scrollPages > 0
+  );
+}

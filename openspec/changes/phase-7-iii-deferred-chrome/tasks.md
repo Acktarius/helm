@@ -11,11 +11,11 @@
 
 ## 2. F3 viewer window
 
-- [ ] 2.1 `overlays/viewer.ts` logic module: window paging state machine over `Query::View` (bounded requests, loading/error states, mode/goto handling); vitest coverage
-- [ ] 2.2 `overlays/ViewerOverlay.tsx`: modal `<dialog class="shell-overlay">`, virtualized text/hex rendering, image preview with too-large state, session meta header, mode-switch + goto controls dispatching `view.set_mode` / `view.goto`
-- [ ] 2.3 Wire open/close: `view.open` in `overlays/routing.ts`, open-signal in `main.tsx`, suppression entry, F3/Esc close via `view.close` with focus returned to the pane
-- [ ] 2.4 Viewer autorun mode (`acceptance.rs` variant + token + reporter, `viewer-autorun.ts`, `main.tsx` runner) incl. the viewer-scroll measurement segment on a large fixture; success from fresh core re-queries
-- [ ] 2.5 Playwright `viewer-*.spec.ts`: open on fixture text file, mode switch, close restores focus (listener-driven assertions only)
+- [x] 2.1 `overlays/viewer.ts` logic module: window paging state machine over `Query::View` (bounded requests, loading/error states, mode/goto handling); vitest coverage
+- [x] 2.2 `overlays/ViewerOverlay.tsx`: modal `<dialog class="shell-overlay">`, virtualized text/hex rendering, image preview with too-large state, session meta header, mode-switch + goto controls dispatching `view.set_mode` / `view.goto`
+- [x] 2.3 Wire open/close: `view.open` in `overlays/routing.ts`, open-signal in `main.tsx`, suppression entry, F3/Esc close via `view.close` with focus returned to the pane
+- [x] 2.4 Viewer autorun mode (`acceptance.rs` variant + token + reporter, `viewer-autorun.ts`, `main.tsx` runner) incl. the viewer-scroll measurement segment on a large fixture; success from fresh core re-queries
+- [x] 2.5 Playwright `viewer-*.spec.ts`: open on fixture text file, mode switch, close restores focus (listener-driven assertions only)
 
 ## 3. Ctrl+Q quick-view
 

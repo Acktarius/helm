@@ -23,6 +23,10 @@ describe("shellOverlayForCommand", () => {
     expect(shellOverlayForCommand("ui.settings_open")).toBe("settings");
   });
 
+  it("opens the viewer after view.open", () => {
+    expect(shellOverlayForCommand("view.open")).toBe("viewer");
+  });
+
   it("returns null for ordinary workspace commands", () => {
     expect(shellOverlayForCommand("nav.parent")).toBeNull();
     // ui.theme_cycle is a UI entry-point no-op too, but it re-applies the
@@ -34,6 +38,12 @@ describe("shellOverlayForCommand", () => {
     // and settings must not resolve to "locations" either.
     expect(shellOverlayForCommand("panel.drive_menu")).not.toBe("settings");
     expect(shellOverlayForCommand("ui.settings_open")).not.toBe("locations");
+    // Discriminating loser: view.open opens "viewer"; parent / settings /
+    // view.close must not. view.close is a dismiss command, not an open target.
+    expect(shellOverlayForCommand("nav.parent")).not.toBe("viewer");
+    expect(shellOverlayForCommand("ui.settings_open")).not.toBe("viewer");
+    expect(shellOverlayForCommand("view.close")).toBeNull();
+    expect(shellOverlayForCommand("view.close")).not.toBe("viewer");
   });
 });
 

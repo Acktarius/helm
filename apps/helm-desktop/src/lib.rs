@@ -133,6 +133,13 @@ pub fn run(root: Option<PathBuf>) -> Result<(), ShellError> {
                     // `report_config_ui_result`.
                     acceptance::spawn_watchdog();
                 }
+                acceptance::AutorunMode::Viewer => {
+                    // Seed the large scroll fixture before the window mounts,
+                    // then the same frontend-driven shape as ConfigUi — see
+                    // `viewer_autorun_requested` / `report_viewer_result`.
+                    acceptance::seed_viewer_fixture(&root);
+                    acceptance::spawn_watchdog();
+                }
                 acceptance::AutorunMode::Off => {}
             }
             Ok(())
@@ -153,7 +160,9 @@ pub fn run(root: Option<PathBuf>) -> Result<(), ShellError> {
             acceptance::locations_menu_autorun_requested,
             acceptance::report_locations_menu_result,
             acceptance::config_ui_autorun_requested,
-            acceptance::report_config_ui_result
+            acceptance::report_config_ui_result,
+            acceptance::viewer_autorun_requested,
+            acceptance::report_viewer_result
         ]);
 
     // Playwright control server — only compiled in for e2e/CI builds.

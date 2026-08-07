@@ -103,6 +103,24 @@ pub(crate) const LOCATIONS_MENU_UI_OK: &str = "LOCATIONS_MENU_UI_OK";
 /// green). See [`report_config_ui_result`].
 pub(crate) const CONFIG_UI_OK: &str = "CONFIG_UI_OK";
 
+/// Machine-readable success token for `HELM_UI_AUTORUN=viewer`
+/// (phase-7-iii-deferred-chrome, task 2.4): the viewer opened through
+/// `execute("view.open")` (F3's command), a fresh `Query::View` returned a
+/// real payload, `view.set_mode` hex re-queried as hex, a scroll segment
+/// paged the large fixture through bounded View windows while sampling
+/// frames, and after dismiss a fresh View failed with `NoViewerSession` —
+/// not merely that the dialog opened. See [`report_viewer_result`].
+pub(crate) const VIEWER_UI_OK: &str = "VIEWER_UI_OK";
+
+/// Basename the viewer autorun seeds under the workspace root for the
+/// scroll segment (many lines so `loadNextPage` / View offset advances).
+pub(crate) const VIEWER_AUTORUN_LARGE_FILE: &str = "helm-viewer-autorun-large.txt";
+
+/// How many lines the large viewer fixture contains — enough for several
+/// `VIEW_WINDOW_LEN` (50) page advances; derived here so the seed and any
+/// test that checks the file agree without a brief-typed magic number.
+pub(crate) const VIEWER_AUTORUN_LARGE_LINES: usize = 400;
+
 /// Set to `1` on a host whose graphics can be trusted to time a frame — bare
 /// metal with real acceleration. Absent means "measure and report, do not
 /// enforce".
@@ -152,6 +170,12 @@ pub(crate) enum AutorunMode {
     /// and so proves nothing about whether a person at the window can reach
     /// the theme.
     ConfigUi,
+    /// phase-7-iii-deferred-chrome task 2.4 (`HELM_UI_AUTORUN=viewer`): open
+    /// the viewer via `view.open`, re-query `Query::View`, switch mode,
+    /// scroll the large seeded fixture through windowed View reads while
+    /// sampling frames, close, and require a fresh View to fail with
+    /// `NoViewerSession` before printing [`VIEWER_UI_OK`].
+    Viewer,
 }
 
 /// How long the shell waits for the frontend's report before giving up.
@@ -232,6 +256,7 @@ pub(crate) fn autorun_mode() -> AutorunMode {
         Ok(value) if value == "overlays" => AutorunMode::Overlays,
         Ok(value) if value == "locations-menu" => AutorunMode::LocationsMenu,
         Ok(value) if value == "config-ui" => AutorunMode::ConfigUi,
+        Ok(value) if value == "viewer" => AutorunMode::Viewer,
         _ => AutorunMode::Off,
     }
 }
@@ -619,6 +644,82 @@ pub(crate) fn report_config_ui_result(
     std::process::exit(i32::from(!ok));
 }
 
+/// Is this a viewer product-loop autorun (`HELM_UI_AUTORUN=viewer`)?
+///
+/// Separate from every other `*_autorun_requested` query for the reason they
+/// are all separate from each other: each contract is "run exactly this
+/// scenario", and a frontend answered `true` by the wrong one would drive the
+/// wrong script against a window set up for something else.
+#[tauri::command]
+pub(crate) fn viewer_autorun_requested() -> bool {
+    matches!(autorun_mode(), AutorunMode::Viewer)
+}
+
+/// Receive what the frontend's viewer autorun observed — payload after open,
+/// mode after `view.set_mode` hex, whether close cleared the session, scroll
+/// page count, and frame samples — print the machine-readable token, and exit.
+///
+/// `ok` is decided by the frontend (`viewerAutorunSucceeded` in
+/// `frontend/src/overlays/autorun-proof.ts`, unit-tested there); this module
+/// does not re-derive it. Frame percentiles travel on the success line so the
+/// relative baseline gate (task 7.x) can compare them later.
+#[tauri::command]
+pub(crate) fn report_viewer_result(
+    ok: bool,
+    opened_payload_kind: Option<String>,
+    mode_after_switch: Option<String>,
+    closed_cleared_session: bool,
+    scroll_frame_count: u64,
+    scroll_pages: u64,
+    frame_ms: Vec<f64>,
+) {
+    let opened = opened_payload_kind.as_deref().unwrap_or("none");
+    let mode = mode_after_switch.as_deref().unwrap_or("none");
+    let frame_p50 = percentile(&frame_ms, 50.0);
+    let frame_p95 = percentile(&frame_ms, 95.0);
+    if ok {
+        println!(
+            "{VIEWER_UI_OK} opened={opened} mode_after={mode} closed={closed_cleared_session} \
+             scroll_pages={scroll_pages} scroll_frames={scroll_frame_count} \
+             frame_p50_ms={frame_p50:.2} frame_p95_ms={frame_p95:.2}"
+        );
+    } else {
+        eprintln!(
+            "helm-desktop viewer autorun: the viewer was not driven to a proven change \
+             (opened={opened}, mode_after={mode}, closed={closed_cleared_session}, \
+             scroll_pages={scroll_pages}, scroll_frames={scroll_frame_count}, \
+             frame_p50_ms={frame_p50:.2}, frame_p95_ms={frame_p95:.2}) — the overlay may \
+             never have opened, View may not have returned a payload, set_mode may not \
+             have landed, the scroll segment may have skipped View pages, or close may \
+             have left a live session"
+        );
+    }
+    use std::io::Write;
+    let _ = std::io::stdout().flush();
+    std::process::exit(i32::from(!ok));
+}
+
+/// Seed the large text fixture the viewer-scroll segment pages through.
+///
+/// Runs synchronously at setup so the listing already contains the file when
+/// the frontend opens. Line count is [`VIEWER_AUTORUN_LARGE_LINES`] — enough
+/// for several bounded `Query::View` windows. Idempotent overwrite.
+pub(crate) fn seed_viewer_fixture(root: &std::path::Path) {
+    let path = root.join(VIEWER_AUTORUN_LARGE_FILE);
+    let mut body = String::with_capacity(VIEWER_AUTORUN_LARGE_LINES * 24);
+    for i in 0..VIEWER_AUTORUN_LARGE_LINES {
+        // Distinct per-line content so a bug that duplicated one line cannot
+        // look like a full window (discriminating fixture).
+        body.push_str(&format!("viewer-autorun-line-{i:04}\n"));
+    }
+    if let Err(err) = std::fs::write(&path, body) {
+        eprintln!(
+            "viewer autorun: could not seed {}: {err}",
+            path.display()
+        );
+    }
+}
+
 /// Receive the frontend's measurements, judge them, print, and exit.
 ///
 /// Exits the process directly rather than returning: this *is* the run, and
@@ -735,6 +836,9 @@ mod tests {
         std::env::set_var(AUTORUN_VAR, "config-ui");
         assert_eq!(autorun_mode(), AutorunMode::ConfigUi);
 
+        std::env::set_var(AUTORUN_VAR, "viewer");
+        assert_eq!(autorun_mode(), AutorunMode::Viewer);
+
         std::env::set_var(AUTORUN_VAR, "nope");
         assert_eq!(autorun_mode(), AutorunMode::Off);
 
@@ -742,6 +846,35 @@ mod tests {
             Some(value) => std::env::set_var(AUTORUN_VAR, value),
             None => std::env::remove_var(AUTORUN_VAR),
         }
+    }
+
+    /// Task 2.4: the large scroll fixture's line count comes from the seed
+    /// constant, not a brief-typed number — so a drift between seed and
+    /// expected page budget cannot silently pass.
+    #[test]
+    fn seed_viewer_fixture_writes_the_configured_line_count() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        seed_viewer_fixture(dir.path());
+        let path = dir.path().join(VIEWER_AUTORUN_LARGE_FILE);
+        let body = std::fs::read_to_string(&path).expect("seeded file must exist");
+        let lines: Vec<&str> = body.lines().collect();
+        assert_eq!(
+            lines.len(),
+            VIEWER_AUTORUN_LARGE_LINES,
+            "seed must write exactly VIEWER_AUTORUN_LARGE_LINES lines"
+        );
+        // Discriminating: first ≠ last so a duplicate-line bug cannot match
+        // a length-only check.
+        assert_ne!(lines.first(), lines.last());
+        assert!(lines[0].contains("viewer-autorun-line-0000"));
+        assert!(
+            lines
+                .last()
+                .is_some_and(|l| l.contains(&format!(
+                    "viewer-autorun-line-{:04}",
+                    VIEWER_AUTORUN_LARGE_LINES - 1
+                )))
+        );
     }
 
     /// F23 / route 2 (Part B): `report_theme_cycle_result`'s wire format for

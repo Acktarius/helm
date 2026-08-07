@@ -10,7 +10,7 @@ import { render } from "solid-js/web";
 import { createStore } from "solid-js/store";
 import { createResource, createSignal, ErrorBoundary, For, onMount, Show } from "solid-js";
 
-import { dispatch, execute, query, queueStatus } from "./api";
+import { dispatch, execute, query, queueStatus, CoreError } from "./api";
 import { autorunRequested, runAcceptance } from "./acceptance";
 import { onJobUpdated, onListingInvalidated } from "./events";
 import {
@@ -47,6 +47,8 @@ import {
 } from "./overlays/diagnostics";
 import { shellOverlayForCommand } from "./overlays/routing";
 import { SettingsOverlay } from "./overlays/SettingsOverlay";
+import { ViewerOverlay } from "./overlays/ViewerOverlay";
+import { dismissViewer, focusPaneRows, VIEW_WINDOW_LEN } from "./overlays/viewer";
 import { FilePanel } from "./panel/FilePanel";
 import { paneTestId } from "./panel/paneTestIds";
 import { ConflictCard } from "./queue/ConflictCard";
@@ -61,6 +63,7 @@ import {
   pickThemeDifferingFrom,
   pickUnboundChord,
   type ConfigUiObservation,
+  type ViewerAutorunObservation,
 } from "./overlays/autorun-proof";
 import { loadTheme, selectTheme, THEME_OPTIONS } from "./overlays/appearance";
 import { loadKeymapCommands, rebindChord } from "./overlays/keymap";
@@ -77,10 +80,16 @@ import {
   reportLocationsMenuResult,
 } from "./locations-menu-autorun";
 import { reportThemeCycleResult, themeCycleAutorunRequested } from "./theme-cycle-autorun";
+import {
+  VIEWER_AUTORUN_LARGE_FILE,
+  reportViewerResult,
+  viewerAutorunRequested,
+} from "./viewer-autorun";
 import type {
   PaneSnapshot,
   QueryResult,
   SettingsSnapshot,
+  ViewResult,
   WorkspaceSnapshot,
 } from "./generated/api";
 import "./styles/tokens.css";
@@ -140,6 +149,15 @@ async function loadWorkspace(): Promise<WorkspaceSnapshot> {
     throw new Error(`expected a Workspace result, got ${Object.keys(result)[0]}`);
   }
   return result.Workspace;
+}
+
+/** Which mode-tagged payload a fresh `Query::View` carried — null if empty. */
+function viewPayloadKind(view: ViewResult): "text" | "hex" | "image" | null {
+  const { payload } = view;
+  if ("Text" in payload) return "text";
+  if ("Hex" in payload) return "hex";
+  if ("Image" in payload) return "image";
+  return null;
 }
 
 /**
@@ -282,6 +300,9 @@ function App(props: AppProps) {
   // groups 4-7's own tasks). Same mutual-exclusion / chord-suppression
   // membership as the other discoverability overlays.
   const [settingsOpen, setSettingsOpen] = createSignal(false);
+  // F3 viewer modal (phase-7-iii). Opened after `view.open` executes; closed
+  // via dismissViewer (Esc / Close / re-F3) which also runs `view.close`.
+  const [viewerOpen, setViewerOpen] = createSignal(false);
   // The permanent-delete confirmation core asked for (group 7); null = no
   // prompt. Written only by `confirmDeleteGate` below, never directly — the
   // gate is what keeps "one prompt, one answer" true.
@@ -706,6 +727,199 @@ function App(props: AppProps) {
     await reportConfigUiResult(observed);
   }
 
+  /**
+   * `HELM_UI_AUTORUN=viewer` (task 2.4): open the viewer through the real
+   * `view.open` execute + shell routing path (F3's command), then prove the
+   * loop via **fresh `Query::View` re-queries** — never the dialog's open
+   * signal alone.
+   *
+   * Sequence:
+   * 1. Wait for workspace; place the cursor on the large seeded fixture.
+   * 2. `execute("view.open")` + overlay routing; wait until `viewerOpen`.
+   * 3. Fresh View at offset 0 — require a real text/hex/image payload.
+   * 4. `view.set_mode` hex + fresh View — require hex mode.
+   * 5. Scroll segment: page further View windows while sampling rAF frames
+   *    (viewer-scroll percentiles for the relative baseline gate).
+   * 6. Dismiss via the same path Esc uses; require a fresh View to fail with
+   *    `NoViewerSession`.
+   */
+  async function runViewerAutorun(): Promise<void> {
+    const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+    const deadline = performance.now() + 60_000;
+    const frameMs: number[] = [];
+    const observed: ViewerAutorunObservation = {
+      openedPayloadKind: null,
+      modeAfterSwitch: null,
+      closedClearedSession: false,
+      scrollFrameCount: 0,
+      scrollPages: 0,
+    };
+
+    const fail = async () => {
+      observed.scrollFrameCount = frameMs.length;
+      await reportViewerResult(observed, frameMs);
+    };
+
+    // --- wait for workspace + place cursor on the seeded large file ---
+    let tabId: number | null = null;
+    while (performance.now() < deadline) {
+      try {
+        const ws = await loadWorkspace();
+        const pane = ws.active_side === "left" ? ws.left : ws.right;
+        tabId = pane.active_tab;
+        break;
+      } catch {
+        await sleep(50);
+      }
+    }
+    if (tabId == null) {
+      console.error("viewer autorun: workspace never became ready");
+      await fail();
+      return;
+    }
+
+    let fileIndex: number | null = null;
+    while (fileIndex == null && performance.now() < deadline) {
+      try {
+        const listed = await query({
+          ListWindow: { tab: tabId, offset: 0, len: 500 },
+        });
+        if ("Window" in listed) {
+          const idx = listed.Window.rows.findIndex(
+            (row) => row.name === VIEWER_AUTORUN_LARGE_FILE && !row.is_dir,
+          );
+          if (idx >= 0) fileIndex = idx;
+        }
+      } catch (err) {
+        console.error("viewer autorun: ListWindow failed while finding fixture", err);
+      }
+      if (fileIndex == null) await sleep(50);
+    }
+    if (fileIndex == null) {
+      console.error(
+        `viewer autorun: seeded fixture ${VIEWER_AUTORUN_LARGE_FILE} never appeared in the listing`,
+      );
+      await fail();
+      return;
+    }
+
+    try {
+      await execute("cursor.to", { index: fileIndex });
+      handleExecutedCommand("cursor.to");
+    } catch (err) {
+      console.error("viewer autorun: cursor.to on fixture failed", err);
+      await fail();
+      return;
+    }
+
+    // --- open via the real view.open path (same as F3) ---
+    try {
+      await execute("view.open");
+    } catch (err) {
+      console.error("viewer autorun: execute(\"view.open\") failed", err);
+      await fail();
+      return;
+    }
+    handleExecutedCommand("view.open");
+
+    while (!viewerOpen() && performance.now() < deadline) {
+      await sleep(50);
+    }
+    if (!viewerOpen()) {
+      console.error("viewer autorun: viewer never opened after view.open");
+      await fail();
+      return;
+    }
+
+    // Give ViewerOverlay's initial loadWindow a moment, then re-query fresh.
+    await sleep(100);
+
+    try {
+      const result = await query({ View: { offset: 0, len: VIEW_WINDOW_LEN } });
+      if (!("View" in result)) {
+        throw new Error(`expected a View result, got ${Object.keys(result)[0]}`);
+      }
+      observed.openedPayloadKind = viewPayloadKind(result.View);
+    } catch (err) {
+      console.error("viewer autorun: fresh Query::View after open failed", err);
+      await fail();
+      return;
+    }
+
+    // --- mode switch via view.set_mode + fresh View ---
+    try {
+      await execute("view.set_mode", { mode: "hex" });
+    } catch (err) {
+      console.error("viewer autorun: execute(\"view.set_mode\") failed", err);
+      await fail();
+      return;
+    }
+    try {
+      const result = await query({ View: { offset: 0, len: VIEW_WINDOW_LEN } });
+      if (!("View" in result)) {
+        throw new Error(`expected a View result, got ${Object.keys(result)[0]}`);
+      }
+      if (result.View.mode === "hex" && "Hex" in result.View.payload) {
+        observed.modeAfterSwitch = "hex";
+      }
+    } catch (err) {
+      console.error("viewer autorun: fresh Query::View after set_mode failed", err);
+      await fail();
+      return;
+    }
+
+    // --- scroll segment: page View windows while sampling rAF frames ---
+    const SCROLL_PAGES = 4;
+    let offset = VIEW_WINDOW_LEN;
+    for (let page = 0; page < SCROLL_PAGES && performance.now() < deadline; page += 1) {
+      const before = performance.now();
+      await new Promise<void>((resolve) => {
+        requestAnimationFrame(() => resolve());
+      });
+      frameMs.push(performance.now() - before);
+      try {
+        const result = await query({ View: { offset, len: VIEW_WINDOW_LEN } });
+        if ("View" in result) {
+          observed.scrollPages += 1;
+        }
+      } catch (err) {
+        console.error("viewer autorun: scroll View page failed", err);
+      }
+      const afterQuery = performance.now();
+      frameMs.push(afterQuery - before);
+      offset += VIEW_WINDOW_LEN;
+    }
+    // Extra frame samples so percentiles are stable (same idea as acceptance.ts).
+    for (let i = 0; i < 60 && performance.now() < deadline; i += 1) {
+      const t0 = performance.now();
+      await new Promise<void>((resolve) => {
+        requestAnimationFrame(() => resolve());
+      });
+      frameMs.push(performance.now() - t0);
+    }
+    observed.scrollFrameCount = frameMs.length;
+
+    // --- dismiss + require NoViewerSession on a fresh View ---
+    closeViewerOverlay();
+    while (viewerOpen() && performance.now() < deadline) {
+      await sleep(50);
+    }
+    // dismissViewer is async; give view.close a beat to land.
+    await sleep(100);
+    try {
+      await query({ View: { offset: 0, len: VIEW_WINDOW_LEN } });
+      console.error("viewer autorun: Query::View still succeeded after close");
+    } catch (err) {
+      if (err instanceof CoreError && err.api.kind === "NoViewerSession") {
+        observed.closedClearedSession = true;
+      } else {
+        console.error("viewer autorun: close failed with unexpected error", err);
+      }
+    }
+
+    await reportViewerResult(observed, frameMs);
+  }
+
   async function submitNamedCommand(commandId: string, rawName: string) {
     const args = confirmedNameArgs(rawName);
     if (args == null) {
@@ -736,7 +950,7 @@ function App(props: AppProps) {
     return "left";
   }
 
-  /** Open palette / history / hotlist / locations / settings for UI entry-point ids. */
+  /** Open palette / history / hotlist / locations / settings / viewer for UI entry-point ids. */
   function openShellOverlayFor(id: string, pane?: ExecutedPane) {
     const target = shellOverlayForCommand(id);
     if (target === "palette") setPaletteOpen(true);
@@ -746,6 +960,27 @@ function App(props: AppProps) {
       setLocationsPane(resolveLocationsPane(pane));
       setLocationsOpen(true);
     } else if (target === "settings") setSettingsOpen(true);
+    else if (target === "viewer") setViewerOpen(true);
+  }
+
+  /** Active pane side for focus restore after modal dismiss. */
+  function resolveActiveSide(): ExecutedPane {
+    if (workspace.error == null) {
+      const ws = workspace();
+      if (ws?.active_side === "left" || ws?.active_side === "right") {
+        return ws.active_side;
+      }
+    }
+    return "left";
+  }
+
+  /** Esc / Close / re-F3 — drop session, clear signal, focus pane rows. */
+  function closeViewerOverlay() {
+    void dismissViewer({
+      execute,
+      clearOpen: () => setViewerOpen(false),
+      focusPane: () => focusPaneRows(resolveActiveSide()),
+    });
   }
 
   /**
@@ -784,7 +1019,14 @@ function App(props: AppProps) {
     if (id === "ui.theme_cycle") {
       void loadAndApplyTheme();
     }
-    // UI entry-point no-ops + hotlist.go: shell opens the corresponding overlay.
+    // view.close from a non-UI path (e.g. palette, once reachable): clear the
+    // open signal and restore pane focus without re-dispatching.
+    if (id === "view.close") {
+      setViewerOpen(false);
+      focusPaneRows(resolveActiveSide());
+      return;
+    }
+    // UI entry-point no-ops + hotlist.go + view.open: shell opens the overlay.
     openShellOverlayFor(id, pane);
   }
 
@@ -817,6 +1059,7 @@ function App(props: AppProps) {
         historyOpen: historyOpen(),
         locationsOpen: locationsOpen(),
         settingsOpen: settingsOpen(),
+        viewerOpen: viewerOpen(),
       }),
       activeTab: activeTabId,
       gate: confirmDeleteGate,
@@ -907,6 +1150,14 @@ function App(props: AppProps) {
     void configUiAutorunRequested().then((wanted) => {
       if (!wanted) return;
       void runConfigUiAutorun();
+    });
+
+    // Task 2.4: HELM_UI_AUTORUN=viewer opens via view.open, re-queries View,
+    // switches mode, scrolls the large fixture, closes, and requires
+    // NoViewerSession — see `runViewerAutorun`'s doc.
+    void viewerAutorunRequested().then((wanted) => {
+      if (!wanted) return;
+      void runViewerAutorun();
     });
 
     // An acceptance run drives this same window: same assets, same code path,
@@ -1108,6 +1359,9 @@ function App(props: AppProps) {
       </Show>
       <Show when={settingsOpen()}>
         <SettingsOverlay onDismissed={() => setSettingsOpen(false)} />
+      </Show>
+      <Show when={viewerOpen()}>
+        <ViewerOverlay onClose={() => closeViewerOverlay()} />
       </Show>
       <JobPanel
         open={queue.panelOpen()}

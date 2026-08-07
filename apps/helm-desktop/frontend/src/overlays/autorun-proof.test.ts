@@ -10,7 +10,9 @@ import {
   pickRebindableCommand,
   pickThemeDifferingFrom,
   pickUnboundChord,
+  viewerAutorunSucceeded,
   type ConfigUiObservation,
+  type ViewerAutorunObservation,
 } from "./autorun-proof";
 
 describe("overlaysAutorunSucceeded", () => {
@@ -231,5 +233,40 @@ describe("configUiAutorunSucceeded", () => {
 
   it("fails when no chord could be chosen, even with the command still resolving", () => {
     expect(configUiAutorunSucceeded({ ...observed, chord: "" })).toBe(false);
+  });
+});
+
+describe("viewerAutorunSucceeded", () => {
+  /** Passing observation — each failure case spoils exactly one field. */
+  const observed: ViewerAutorunObservation = {
+    openedPayloadKind: "text",
+    modeAfterSwitch: "hex",
+    closedClearedSession: true,
+    scrollFrameCount: 12,
+    scrollPages: 3,
+  };
+
+  it("passes when open, mode switch, close, and scroll all re-queried from core", () => {
+    expect(viewerAutorunSucceeded(observed)).toBe(true);
+  });
+
+  it("fails when the viewer never produced a View payload (dialog-open alone)", () => {
+    expect(viewerAutorunSucceeded({ ...observed, openedPayloadKind: null })).toBe(false);
+  });
+
+  it("fails when mode switch did not land as hex on a fresh View query", () => {
+    expect(viewerAutorunSucceeded({ ...observed, modeAfterSwitch: null })).toBe(false);
+  });
+
+  it("fails when close left a live session (View still answers)", () => {
+    expect(viewerAutorunSucceeded({ ...observed, closedClearedSession: false })).toBe(false);
+  });
+
+  it("fails when the scroll segment collected no frame samples", () => {
+    expect(viewerAutorunSucceeded({ ...observed, scrollFrameCount: 0 })).toBe(false);
+  });
+
+  it("fails when the scroll segment never advanced a View page", () => {
+    expect(viewerAutorunSucceeded({ ...observed, scrollPages: 0 })).toBe(false);
   });
 });

@@ -57,6 +57,7 @@ function closedOverlays(): Omit<OverlayChordState, "confirmDeleteOpen"> {
     historyOpen: false,
     locationsOpen: false,
     settingsOpen: false,
+    viewerOpen: false,
   };
 }
 

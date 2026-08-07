@@ -2,14 +2,21 @@
  * Shared post-execute overlay routing for chord resolve and palette confirm.
  *
  * UI entry-point no-ops (`palette.open`, `nav.history_list`,
- * `panel.drive_menu`, `ui.settings_open`) and name-needed `hotlist.go` all
- * open shell chrome after the command id is known — the shell must not
- * special-case only the key path.
+ * `panel.drive_menu`, `ui.settings_open`), name-needed `hotlist.go`, and
+ * `view.open` (F3 — core already armed the session) all open shell chrome
+ * after the command id is known — the shell must not special-case only the
+ * key path.
  */
 
 import { requiresHotlistPicker } from "./hotlist";
 
-export type ShellOverlayTarget = "palette" | "history" | "hotlist" | "locations" | "settings";
+export type ShellOverlayTarget =
+  | "palette"
+  | "history"
+  | "hotlist"
+  | "locations"
+  | "settings"
+  | "viewer";
 
 /** Which overlay the shell should open for this command id, if any. */
 export function shellOverlayForCommand(id: string): ShellOverlayTarget | null {
@@ -18,6 +25,7 @@ export function shellOverlayForCommand(id: string): ShellOverlayTarget | null {
   if (requiresHotlistPicker(id)) return "hotlist";
   if (id === "panel.drive_menu") return "locations";
   if (id === "ui.settings_open") return "settings";
+  if (id === "view.open") return "viewer";
   return null;
 }
 

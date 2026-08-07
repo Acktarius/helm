@@ -12,6 +12,7 @@ function closed(): OverlayChordState {
     locationsOpen: false,
     settingsOpen: false,
     confirmDeleteOpen: false,
+    viewerOpen: false,
   };
 }
 
@@ -29,6 +30,7 @@ describe("shouldSuppressChords", () => {
     ["locations", { locationsOpen: true }],
     ["settings", { settingsOpen: true }],
     ["permanent-delete confirmation", { confirmDeleteOpen: true }],
+    ["viewer", { viewerOpen: true }],
   ] as const)("suppresses chords while the %s owns focus", (_label, patch) => {
     expect(shouldSuppressChords({ ...closed(), ...patch })).toBe(true);
   });
@@ -48,7 +50,8 @@ describe("shouldSuppressChords", () => {
         state.hotlistOpen ||
         state.historyOpen ||
         state.locationsOpen ||
-        state.settingsOpen,
+        state.settingsOpen ||
+        state.viewerOpen,
     ).toBe(false);
   });
 
@@ -62,7 +65,8 @@ describe("shouldSuppressChords", () => {
         state.paletteOpen ||
         state.hotlistOpen ||
         state.historyOpen ||
-        state.settingsOpen,
+        state.settingsOpen ||
+        state.viewerOpen,
     ).toBe(false);
   });
 
@@ -79,7 +83,8 @@ describe("shouldSuppressChords", () => {
         state.paletteOpen ||
         state.hotlistOpen ||
         state.historyOpen ||
-        state.locationsOpen,
+        state.locationsOpen ||
+        state.viewerOpen,
     ).toBe(false);
   });
 
@@ -103,7 +108,29 @@ describe("shouldSuppressChords", () => {
         state.hotlistOpen ||
         state.historyOpen ||
         state.locationsOpen ||
-        state.settingsOpen,
+        state.settingsOpen ||
+        state.viewerOpen,
+    ).toBe(false);
+  });
+
+  /**
+   * F3 viewer (group 2) — workspace chords must not leak while the modal
+   * owns focus. Same discriminating shape: viewerOpen alone is enough.
+   * Quick-view (Ctrl+Q) is a different surface and must NOT set this flag.
+   */
+  it("suppresses when only the viewer overlay is open", () => {
+    const state = closed();
+    state.viewerOpen = true;
+    expect(shouldSuppressChords(state)).toBe(true);
+    expect(
+      state.introOpen ||
+        state.namePromptOpen ||
+        state.paletteOpen ||
+        state.hotlistOpen ||
+        state.historyOpen ||
+        state.locationsOpen ||
+        state.settingsOpen ||
+        state.confirmDeleteOpen,
     ).toBe(false);
   });
 });
