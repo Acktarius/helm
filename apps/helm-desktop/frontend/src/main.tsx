@@ -48,6 +48,13 @@ import {
 import { shellOverlayForCommand } from "./overlays/routing";
 import { SettingsOverlay } from "./overlays/SettingsOverlay";
 import { ViewerOverlay } from "./overlays/ViewerOverlay";
+import { QuickView } from "./overlays/QuickView";
+import {
+  applyQuickViewShellCommand,
+  paneShowsQuickView,
+  QUICKVIEW_WINDOW_LEN,
+  type QuickViewShellState,
+} from "./overlays/quickview";
 import { dismissViewer, focusPaneRows, VIEW_WINDOW_LEN } from "./overlays/viewer";
 import { FilePanel } from "./panel/FilePanel";
 import { paneTestId } from "./panel/paneTestIds";
@@ -63,6 +70,7 @@ import {
   pickThemeDifferingFrom,
   pickUnboundChord,
   type ConfigUiObservation,
+  type QuickViewAutorunObservation,
   type ViewerAutorunObservation,
 } from "./overlays/autorun-proof";
 import { loadTheme, selectTheme, THEME_OPTIONS } from "./overlays/appearance";
@@ -85,6 +93,12 @@ import {
   reportViewerResult,
   viewerAutorunRequested,
 } from "./viewer-autorun";
+import {
+  QUICKVIEW_AUTORUN_FILE_A,
+  QUICKVIEW_AUTORUN_FILE_B,
+  quickViewAutorunRequested,
+  reportQuickViewResult,
+} from "./quickview-autorun";
 import type {
   PaneSnapshot,
   QueryResult,
@@ -210,6 +224,9 @@ function Pane(props: {
   pane: PaneSnapshot;
   active: boolean;
   revisionOf: (tab: number) => number;
+  /** Ctrl+Q: replace listing with quick-view in the inactive pane. */
+  showQuickView: boolean;
+  quickViewRevision: number;
 }) {
   const activeTab = () => props.pane.tabs.find((tab) => tab.tab === props.pane.active_tab);
 
@@ -250,12 +267,19 @@ function Pane(props: {
         }
       >
         {(tab) => (
-          <FilePanel
-            tab={tab().tab}
-            total={tab().total}
-            revision={props.revisionOf(tab().tab)}
-            side={props.pane.side}
-          />
+          <Show
+            when={props.showQuickView}
+            fallback={
+              <FilePanel
+                tab={tab().tab}
+                total={tab().total}
+                revision={props.revisionOf(tab().tab)}
+                side={props.pane.side}
+              />
+            }
+          >
+            <QuickView revision={props.quickViewRevision} />
+          </Show>
         )}
       </Show>
     </section>
@@ -303,6 +327,13 @@ function App(props: AppProps) {
   // F3 viewer modal (phase-7-iii). Opened after `view.open` executes; closed
   // via dismissViewer (Esc / Close / re-F3) which also runs `view.close`.
   const [viewerOpen, setViewerOpen] = createSignal(false);
+  // Ctrl+Q quick-view (phase-7-iii): local enable + revision for inactive-pane
+  // swap. Core owns the session; the shell only tracks chrome. NOT in
+  // shouldSuppressChords — workspace chords stay live.
+  const [quickView, setQuickView] = createSignal<QuickViewShellState>({
+    enabled: false,
+    revision: 0,
+  });
   // The permanent-delete confirmation core asked for (group 7); null = no
   // prompt. Written only by `confirmDeleteGate` below, never directly — the
   // gate is what keeps "one prompt, one answer" true.
@@ -920,6 +951,171 @@ function App(props: AppProps) {
     await reportViewerResult(observed, frameMs);
   }
 
+  /**
+   * `HELM_UI_AUTORUN=quick-view` (task 3.3): enable quick-view through the
+   * real `view.quick_toggle` execute path (Ctrl+Q's command), then prove the
+   * loop via **fresh `Query::QuickView` re-queries** — never the local
+   * `showQuickView` shell flag alone.
+   *
+   * Sequence:
+   * 1. Wait for workspace; place the cursor on seeded fixture A.
+   * 2. `execute("view.quick_toggle")` + shell enable; fresh QuickView → path A.
+   * 3. `cursor.to` fixture B; fresh QuickView → path B (must differ from A).
+   * 4. Toggle off; require a fresh QuickView to fail with `QuickViewDisabled`.
+   */
+  async function runQuickViewAutorun(): Promise<void> {
+    const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+    const deadline = performance.now() + 60_000;
+    const observed: QuickViewAutorunObservation = {
+      pathAfterEnable: null,
+      pathAfterCursorMove: null,
+      disabledAfterToggleOff: false,
+    };
+
+    const fail = async () => {
+      await reportQuickViewResult(observed);
+    };
+
+    let tabId: number | null = null;
+    while (performance.now() < deadline) {
+      try {
+        const ws = await loadWorkspace();
+        const pane = ws.active_side === "left" ? ws.left : ws.right;
+        tabId = pane.active_tab;
+        break;
+      } catch {
+        await sleep(50);
+      }
+    }
+    if (tabId == null) {
+      console.error("quick-view autorun: workspace never became ready");
+      await fail();
+      return;
+    }
+
+    const findIndex = async (name: string): Promise<number | null> => {
+      while (performance.now() < deadline) {
+        try {
+          const listed = await query({
+            ListWindow: { tab: tabId!, offset: 0, len: 500 },
+          });
+          if ("Window" in listed) {
+            const idx = listed.Window.rows.findIndex(
+              (row) => row.name === name && !row.is_dir,
+            );
+            if (idx >= 0) return idx;
+          }
+        } catch (err) {
+          console.error("quick-view autorun: ListWindow failed while finding fixture", err);
+        }
+        await sleep(50);
+      }
+      return null;
+    };
+
+    const indexA = await findIndex(QUICKVIEW_AUTORUN_FILE_A);
+    if (indexA == null) {
+      console.error(
+        `quick-view autorun: seeded fixture ${QUICKVIEW_AUTORUN_FILE_A} never appeared`,
+      );
+      await fail();
+      return;
+    }
+
+    try {
+      await execute("cursor.to", { index: indexA });
+      handleExecutedCommand("cursor.to");
+    } catch (err) {
+      console.error("quick-view autorun: cursor.to on fixture A failed", err);
+      await fail();
+      return;
+    }
+
+    // --- enable via the real view.quick_toggle path (same as Ctrl+Q) ---
+    try {
+      await execute("view.quick_toggle");
+    } catch (err) {
+      console.error("quick-view autorun: execute(\"view.quick_toggle\") failed", err);
+      await fail();
+      return;
+    }
+    handleExecutedCommand("view.quick_toggle");
+
+    // Give QuickView's initial load a moment, then re-query fresh.
+    await sleep(100);
+
+    try {
+      const result = await query({
+        QuickView: { offset: 0, len: QUICKVIEW_WINDOW_LEN },
+      });
+      if (!("View" in result)) {
+        throw new Error(`expected a View result, got ${Object.keys(result)[0]}`);
+      }
+      observed.pathAfterEnable = result.View.path;
+    } catch (err) {
+      console.error("quick-view autorun: fresh Query::QuickView after enable failed", err);
+      await fail();
+      return;
+    }
+
+    // --- move cursor to fixture B; core syncs quick-view on land ---
+    const indexB = await findIndex(QUICKVIEW_AUTORUN_FILE_B);
+    if (indexB == null) {
+      console.error(
+        `quick-view autorun: seeded fixture ${QUICKVIEW_AUTORUN_FILE_B} never appeared`,
+      );
+      await fail();
+      return;
+    }
+    try {
+      await execute("cursor.to", { index: indexB });
+      handleExecutedCommand("cursor.to");
+    } catch (err) {
+      console.error("quick-view autorun: cursor.to on fixture B failed", err);
+      await fail();
+      return;
+    }
+    await sleep(100);
+
+    try {
+      const result = await query({
+        QuickView: { offset: 0, len: QUICKVIEW_WINDOW_LEN },
+      });
+      if (!("View" in result)) {
+        throw new Error(`expected a View result, got ${Object.keys(result)[0]}`);
+      }
+      observed.pathAfterCursorMove = result.View.path;
+    } catch (err) {
+      console.error("quick-view autorun: fresh Query::QuickView after cursor move failed", err);
+      await fail();
+      return;
+    }
+
+    // --- toggle off; require QuickViewDisabled ---
+    try {
+      await execute("view.quick_toggle");
+    } catch (err) {
+      console.error("quick-view autorun: execute(\"view.quick_toggle\") off failed", err);
+      await fail();
+      return;
+    }
+    handleExecutedCommand("view.quick_toggle");
+    await sleep(100);
+
+    try {
+      await query({ QuickView: { offset: 0, len: QUICKVIEW_WINDOW_LEN } });
+      console.error("quick-view autorun: Query::QuickView still succeeded after disable");
+    } catch (err) {
+      if (err instanceof CoreError && err.api.kind === "QuickViewDisabled") {
+        observed.disabledAfterToggleOff = true;
+      } else {
+        console.error("quick-view autorun: disable failed with unexpected error", err);
+      }
+    }
+
+    await reportQuickViewResult(observed);
+  }
+
   async function submitNamedCommand(commandId: string, rawName: string) {
     const args = confirmedNameArgs(rawName);
     if (args == null) {
@@ -1019,6 +1215,9 @@ function App(props: AppProps) {
     if (id === "ui.theme_cycle") {
       void loadAndApplyTheme();
     }
+    // Ctrl+Q: flip local enablement / bump revision while enabled (inactive
+    // pane swap). Not an overlay — routing returns null for view.quick_toggle.
+    setQuickView((s) => applyQuickViewShellCommand(s, id));
     // view.close from a non-UI path (e.g. palette, once reachable): clear the
     // open signal and restore pane focus without re-dispatching.
     if (id === "view.close") {
@@ -1160,6 +1359,14 @@ function App(props: AppProps) {
       void runViewerAutorun();
     });
 
+    // Task 3.3: HELM_UI_AUTORUN=quick-view toggles via view.quick_toggle,
+    // re-queries QuickView after enable and cursor move, disables, and
+    // requires QuickViewDisabled — see `runQuickViewAutorun`'s doc.
+    void quickViewAutorunRequested().then((wanted) => {
+      if (!wanted) return;
+      void runQuickViewAutorun();
+    });
+
     // An acceptance run drives this same window: same assets, same code path,
     // measured. A separate build would measure something other than what
     // ships.
@@ -1253,6 +1460,12 @@ function App(props: AppProps) {
                       pane={pane}
                       active={pane.side === ws().active_side}
                       revisionOf={(tab) => revisions[tab] ?? 0}
+                      showQuickView={paneShowsQuickView(
+                        quickView().enabled,
+                        pane.side,
+                        ws().active_side,
+                      )}
+                      quickViewRevision={quickView().revision}
                     />
                   )}
                 </For>

@@ -210,3 +210,35 @@ export function viewerAutorunSucceeded(observed: ViewerAutorunObservation): bool
     observed.scrollPages > 0
   );
 }
+
+/**
+ * What `HELM_UI_AUTORUN=quick-view` observed after driving Ctrl+Q /
+ * `view.quick_toggle` and re-reading core — never the local enable flag alone.
+ */
+export interface QuickViewAutorunObservation {
+  /** Path from a fresh `Query::QuickView` after enable; `null` if none. */
+  pathAfterEnable: string | null;
+  /** Path from a fresh `Query::QuickView` after cursor move; `null` if none. */
+  pathAfterCursorMove: string | null;
+  /** Fresh `Query::QuickView` after toggle-off failed with `QuickViewDisabled`. */
+  disabledAfterToggleOff: boolean;
+}
+
+/**
+ * Did `HELM_UI_AUTORUN=quick-view` prove the loop via fresh core re-queries?
+ *
+ * - `pathAfterEnable !== null` — a real QuickView session arrived; flipping
+ *   the local shell flag alone must never pass.
+ * - `pathAfterCursorMove !== null` and differs from `pathAfterEnable` — cursor
+ *   move synced the session to another file (discriminating fixture).
+ * - `disabledAfterToggleOff` — after toggle-off, QuickView fails with
+ *   `QuickViewDisabled`.
+ */
+export function quickViewAutorunSucceeded(observed: QuickViewAutorunObservation): boolean {
+  return (
+    observed.pathAfterEnable !== null &&
+    observed.pathAfterCursorMove !== null &&
+    observed.pathAfterCursorMove !== observed.pathAfterEnable &&
+    observed.disabledAfterToggleOff
+  );
+}

@@ -19,10 +19,10 @@
 
 ## 3. Ctrl+Q quick-view
 
-- [ ] 3.1 `quickview.ts` logic + `QuickView.tsx` inactive-pane rendering (first window + meta, no chord suppression); re-query after executed commands / cursor moves; vitest coverage
-- [ ] 3.2 Toggle wiring for `view.quick_toggle` (not a dialog — pane content swap) and restore-on-toggle-off
-- [ ] 3.3 Extend viewer or overlays autorun to prove quick-view: enable, move cursor, verify synced content via fresh query, disable
-- [ ] 3.4 Playwright quick-view spec: toggle on, cursor move updates preview, toggle off restores panel
+- [x] 3.1 `quickview.ts` logic + `QuickView.tsx` inactive-pane rendering (first window + meta, no chord suppression); re-query after executed commands / cursor moves; vitest coverage
+- [x] 3.2 Toggle wiring for `view.quick_toggle` (not a dialog — pane content swap) and restore-on-toggle-off
+- [x] 3.3 Extend viewer or overlays autorun to prove quick-view: enable, move cursor, verify synced content via fresh query, disable
+- [x] 3.4 Playwright quick-view spec: toggle on, cursor move updates preview, toggle off restores panel
 
 ## 4. Alt+F7 find panel
 

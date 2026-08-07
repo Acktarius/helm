@@ -112,9 +112,26 @@ pub(crate) const CONFIG_UI_OK: &str = "CONFIG_UI_OK";
 /// not merely that the dialog opened. See [`report_viewer_result`].
 pub(crate) const VIEWER_UI_OK: &str = "VIEWER_UI_OK";
 
+/// Machine-readable success token for `HELM_UI_AUTORUN=quick-view`
+/// (phase-7-iii-deferred-chrome, task 3.3): quick-view enabled through
+/// `execute("view.quick_toggle")`, a fresh `Query::QuickView` returned the
+/// cursor file, cursor move synced a *different* path on a fresh QuickView,
+/// and after toggle-off a fresh QuickView failed with `QuickViewDisabled` —
+/// not merely that the inactive pane swapped locally. See
+/// [`report_quick_view_result`].
+pub(crate) const QUICK_VIEW_UI_OK: &str = "QUICK_VIEW_UI_OK";
+
 /// Basename the viewer autorun seeds under the workspace root for the
 /// scroll segment (many lines so `loadNextPage` / View offset advances).
 pub(crate) const VIEWER_AUTORUN_LARGE_FILE: &str = "helm-viewer-autorun-large.txt";
+
+/// Basename A for the quick-view autorun discriminating pair — enable lands
+/// here; cursor move must leave this path.
+pub(crate) const QUICKVIEW_AUTORUN_FILE_A: &str = "helm-quickview-autorun-a.txt";
+
+/// Basename B for the quick-view autorun discriminating pair — after
+/// `cursor.to` / Down, a fresh QuickView must name this file (not A).
+pub(crate) const QUICKVIEW_AUTORUN_FILE_B: &str = "helm-quickview-autorun-b.txt";
 
 /// How many lines the large viewer fixture contains — enough for several
 /// `VIEW_WINDOW_LEN` (50) page advances; derived here so the seed and any
@@ -176,6 +193,12 @@ pub(crate) enum AutorunMode {
     /// sampling frames, close, and require a fresh View to fail with
     /// `NoViewerSession` before printing [`VIEWER_UI_OK`].
     Viewer,
+    /// phase-7-iii-deferred-chrome task 3.3 (`HELM_UI_AUTORUN=quick-view`):
+    /// enable via `view.quick_toggle`, re-query `Query::QuickView`, move the
+    /// cursor to the other seeded fixture, require a fresh QuickView path to
+    /// change, toggle off, and require `QuickViewDisabled` before printing
+    /// [`QUICK_VIEW_UI_OK`].
+    QuickView,
 }
 
 /// How long the shell waits for the frontend's report before giving up.
@@ -257,6 +280,7 @@ pub(crate) fn autorun_mode() -> AutorunMode {
         Ok(value) if value == "locations-menu" => AutorunMode::LocationsMenu,
         Ok(value) if value == "config-ui" => AutorunMode::ConfigUi,
         Ok(value) if value == "viewer" => AutorunMode::Viewer,
+        Ok(value) if value == "quick-view" => AutorunMode::QuickView,
         _ => AutorunMode::Off,
     }
 }
@@ -699,6 +723,50 @@ pub(crate) fn report_viewer_result(
     std::process::exit(i32::from(!ok));
 }
 
+/// Is this a quick-view product-loop autorun (`HELM_UI_AUTORUN=quick-view`)?
+///
+/// Separate from [`viewer_autorun_requested`] and every other
+/// `*_autorun_requested` query: each contract is "run exactly this scenario".
+#[tauri::command]
+pub(crate) fn quick_view_autorun_requested() -> bool {
+    matches!(autorun_mode(), AutorunMode::QuickView)
+}
+
+/// Receive what the frontend's quick-view autorun observed — path after
+/// enable, path after cursor move, whether toggle-off yielded
+/// `QuickViewDisabled` — print the machine-readable token, and exit.
+///
+/// `ok` is decided by the frontend (`quickViewAutorunSucceeded` in
+/// `frontend/src/overlays/autorun-proof.ts`, unit-tested there); this module
+/// does not re-derive it.
+#[tauri::command]
+pub(crate) fn report_quick_view_result(
+    ok: bool,
+    path_after_enable: Option<String>,
+    path_after_cursor_move: Option<String>,
+    disabled_after_toggle_off: bool,
+) {
+    let enabled = path_after_enable.as_deref().unwrap_or("none");
+    let moved = path_after_cursor_move.as_deref().unwrap_or("none");
+    if ok {
+        println!(
+            "{QUICK_VIEW_UI_OK} path_after_enable={enabled} path_after_move={moved} \
+             disabled={disabled_after_toggle_off}"
+        );
+    } else {
+        eprintln!(
+            "helm-desktop quick-view autorun: quick-view was not driven to a proven change \
+             (path_after_enable={enabled}, path_after_move={moved}, \
+             disabled={disabled_after_toggle_off}) — the toggle may never have opened a \
+             session, cursor move may not have synced QuickView, or toggle-off may have \
+             left a live preview"
+        );
+    }
+    use std::io::Write;
+    let _ = std::io::stdout().flush();
+    std::process::exit(i32::from(!ok));
+}
+
 /// Seed the large text fixture the viewer-scroll segment pages through.
 ///
 /// Runs synchronously at setup so the listing already contains the file when
@@ -717,6 +785,26 @@ pub(crate) fn seed_viewer_fixture(root: &std::path::Path) {
             "viewer autorun: could not seed {}: {err}",
             path.display()
         );
+    }
+}
+
+/// Seed the discriminating A/B pair the quick-view autorun enables on and
+/// moves between. Distinct basenames *and* distinct bodies so a bug that
+/// synced the wrong file (or never re-queried) cannot look green by matching
+/// either name alone or identical content. Idempotent overwrite.
+pub(crate) fn seed_quickview_fixture(root: &std::path::Path) {
+    let pairs = [
+        (QUICKVIEW_AUTORUN_FILE_A, "quickview-autorun-body-A\n"),
+        (QUICKVIEW_AUTORUN_FILE_B, "quickview-autorun-body-B\n"),
+    ];
+    for (name, body) in pairs {
+        let path = root.join(name);
+        if let Err(err) = std::fs::write(&path, body) {
+            eprintln!(
+                "quick-view autorun: could not seed {}: {err}",
+                path.display()
+            );
+        }
     }
 }
 
@@ -839,6 +927,9 @@ mod tests {
         std::env::set_var(AUTORUN_VAR, "viewer");
         assert_eq!(autorun_mode(), AutorunMode::Viewer);
 
+        std::env::set_var(AUTORUN_VAR, "quick-view");
+        assert_eq!(autorun_mode(), AutorunMode::QuickView);
+
         std::env::set_var(AUTORUN_VAR, "nope");
         assert_eq!(autorun_mode(), AutorunMode::Off);
 
@@ -875,6 +966,22 @@ mod tests {
                     VIEWER_AUTORUN_LARGE_LINES - 1
                 )))
         );
+    }
+
+    /// Task 3.3: A and B fixtures differ in both basename and body so a
+    /// cursor-sync bug cannot pass against identical candidates.
+    #[test]
+    fn seed_quickview_fixture_writes_discriminating_pair() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        seed_quickview_fixture(dir.path());
+        let a = std::fs::read_to_string(dir.path().join(QUICKVIEW_AUTORUN_FILE_A))
+            .expect("file A must exist");
+        let b = std::fs::read_to_string(dir.path().join(QUICKVIEW_AUTORUN_FILE_B))
+            .expect("file B must exist");
+        assert_ne!(QUICKVIEW_AUTORUN_FILE_A, QUICKVIEW_AUTORUN_FILE_B);
+        assert_ne!(a, b, "bodies must differ so path-only bugs are visible");
+        assert!(a.contains("quickview-autorun-body-A"));
+        assert!(b.contains("quickview-autorun-body-B"));
     }
 
     /// F23 / route 2 (Part B): `report_theme_cycle_result`'s wire format for

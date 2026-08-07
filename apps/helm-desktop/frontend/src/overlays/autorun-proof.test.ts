@@ -10,8 +10,10 @@ import {
   pickRebindableCommand,
   pickThemeDifferingFrom,
   pickUnboundChord,
+  quickViewAutorunSucceeded,
   viewerAutorunSucceeded,
   type ConfigUiObservation,
+  type QuickViewAutorunObservation,
   type ViewerAutorunObservation,
 } from "./autorun-proof";
 
@@ -268,5 +270,46 @@ describe("viewerAutorunSucceeded", () => {
 
   it("fails when the scroll segment never advanced a View page", () => {
     expect(viewerAutorunSucceeded({ ...observed, scrollPages: 0 })).toBe(false);
+  });
+});
+
+describe("quickViewAutorunSucceeded", () => {
+  /**
+   * Discriminating fixture: enable path and move path are different basenames
+   * so a bug that never moved the cursor (or never re-queried) cannot pass by
+   * echoing the same path twice.
+   */
+  const observed: QuickViewAutorunObservation = {
+    pathAfterEnable: "/tmp/e2e/helm-quickview-autorun-a.txt",
+    pathAfterCursorMove: "/tmp/e2e/helm-quickview-autorun-b.txt",
+    disabledAfterToggleOff: true,
+  };
+
+  it("passes when enable, cursor sync, and disable all re-queried from core", () => {
+    expect(quickViewAutorunSucceeded(observed)).toBe(true);
+  });
+
+  it("fails when enable never produced a QuickView path (toggle-only / no session)", () => {
+    expect(quickViewAutorunSucceeded({ ...observed, pathAfterEnable: null })).toBe(false);
+  });
+
+  it("fails when cursor move did not sync a new QuickView path", () => {
+    expect(quickViewAutorunSucceeded({ ...observed, pathAfterCursorMove: null })).toBe(false);
+  });
+
+  it("fails when cursor move left the same path (no sync / wrong file)", () => {
+    // Guard: both paths equal — cursor.to never landed or QuickView was stale.
+    expect(
+      quickViewAutorunSucceeded({
+        ...observed,
+        pathAfterCursorMove: observed.pathAfterEnable,
+      }),
+    ).toBe(false);
+  });
+
+  it("fails when toggle-off left quick-view answering (not QuickViewDisabled)", () => {
+    expect(
+      quickViewAutorunSucceeded({ ...observed, disabledAfterToggleOff: false }),
+    ).toBe(false);
   });
 });

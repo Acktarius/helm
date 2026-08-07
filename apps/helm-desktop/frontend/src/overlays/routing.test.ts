@@ -44,6 +44,9 @@ describe("shellOverlayForCommand", () => {
     expect(shellOverlayForCommand("ui.settings_open")).not.toBe("viewer");
     expect(shellOverlayForCommand("view.close")).toBeNull();
     expect(shellOverlayForCommand("view.close")).not.toBe("viewer");
+    // Ctrl+Q quick-view is a pane content swap (task 3.2), not a shell overlay.
+    expect(shellOverlayForCommand("view.quick_toggle")).toBeNull();
+    expect(shellOverlayForCommand("view.quick_toggle")).not.toBe("viewer");
   });
 });
 
