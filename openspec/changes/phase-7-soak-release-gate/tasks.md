@@ -26,9 +26,9 @@
 
 ## 5. nav-leak scenario
 
-- [ ] 5.1 Implement the headless navigation loop (workspace command surface, prepared directory set including a stress forest root; smoke 1k / full 10k iterations) with RSS sampling per iteration window
-- [ ] 5.2 Implement warm-up window (first 20%) + linear-fit slope gate (<10% projected growth × multiplier), absolute RSS percentiles reported informationally; probe-unavailable → SKIPPED
-- [ ] 5.3 Micro-profile integration test proving the FAIL path (deliberate growing retention → slope FAIL with fitted numbers) and SKIPPED on a stubbed unavailable probe
+- [x] 5.1 Implement the headless navigation loop (workspace command surface, prepared directory set including a stress forest root; smoke 1k / full 10k iterations) with RSS sampling per iteration window
+- [x] 5.2 Implement warm-up window (first 20%) + linear-fit slope gate (<10% projected growth × multiplier), absolute RSS percentiles reported informationally; probe-unavailable → SKIPPED
+- [x] 5.3 Micro-profile integration test proving the FAIL path (deliberate growing retention → slope FAIL with fitted numbers) and SKIPPED on a stubbed unavailable probe
 
 ## 6. remote-transfer scenario
 

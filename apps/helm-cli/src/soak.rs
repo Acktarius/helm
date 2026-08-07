@@ -32,6 +32,7 @@
 
 mod copy_tree;
 mod fixture;
+mod nav_leak;
 mod report;
 mod watch_storm;
 
@@ -270,6 +271,7 @@ fn registry() -> Vec<Box<dyn Scenario>> {
     vec![
         Box::new(copy_tree::CopyTreeScenario),
         Box::new(watch_storm::WatchStormScenario),
+        Box::new(nav_leak::NavLeakScenario),
     ]
 }
 
@@ -340,8 +342,7 @@ pub enum SoakAction {
         #[command(flatten)]
         args: SoakArgs,
     },
-    /// Repeated navigation without unbounded memory growth (group 5 — not
-    /// yet registered).
+    /// Repeated navigation without unbounded memory growth (group 5).
     NavLeak {
         #[command(flatten)]
         args: SoakArgs,
@@ -823,15 +824,16 @@ mod tests {
         }
     }
 
-    /// `find_scenario` must fail closed for the two ids groups 5-6 still
-    /// own — `copy-tree` (group 3) and `watch-storm` (this group) are
-    /// registered now, see `copy_tree_scenario_is_registered` and
-    /// `watch_storm_scenario_is_registered` below.
+    /// `find_scenario` must fail closed for the one id group 6 still
+    /// owns — `copy-tree` (group 3), `watch-storm` (group 4), and
+    /// `nav-leak` (this group) are registered now, see
+    /// `copy_tree_scenario_is_registered`, `watch_storm_scenario_is_
+    /// registered`, and `nav_leak_scenario_is_registered` below.
     #[test]
     fn unregistered_scenarios_are_not_found() {
         for id in SCENARIO_IDS
             .iter()
-            .filter(|&&id| id != "copy-tree" && id != "watch-storm")
+            .filter(|&&id| id != "copy-tree" && id != "watch-storm" && id != "nav-leak")
         {
             assert!(
                 find_scenario(id).is_none(),
@@ -857,6 +859,16 @@ mod tests {
         assert!(
             find_scenario("watch-storm").is_some(),
             "`watch-storm` must be registered once group 4 lands"
+        );
+    }
+
+    /// `nav-leak` (group 5) is real now: `find_scenario` must resolve it
+    /// too.
+    #[test]
+    fn nav_leak_scenario_is_registered() {
+        assert!(
+            find_scenario("nav-leak").is_some(),
+            "`nav-leak` must be registered once group 5 lands"
         );
     }
 
