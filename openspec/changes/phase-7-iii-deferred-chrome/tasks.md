@@ -51,7 +51,7 @@
 
 ## 7. Relative perf gate, docs, and closure
 
-- [ ] 7.1 Record `perf-baseline.json` as the median of 3 acceptance + viewer-scroll autorun runs on this VM, with host provenance fields; commit it
-- [ ] 7.2 Comparator script — fails CI when p95 regresses beyond max(+25%, +2 ms absolute) per metric, with one automatic re-run before failing; failure names metric/baseline/observed/tolerance; wired into the existing autorun CI job; absolute `HELM_UI_TRUST_TIMING` gate untouched
-- [ ] 7.3 Docs: update MVP-PLAN §5 checklist items (find/view/multi-rename checked only as far as a desktop user can perform them; connections item annotated), running-helm.md desktop sections, and this change's spec deltas archived per policy
-- [ ] 7.4 Product-loop acceptance: green `forge e2e run` over the authored e2e.json loops (per-surface autorun binaries + CLI-parity script) — last task before verify
+- [x] 7.1 Record `perf-baseline.json` as the median of 3 acceptance + viewer-scroll autorun runs on this VM, with host provenance fields; commit it
+- [x] 7.2 Comparator script — fails CI when p95 regresses beyond max(+25%, +2 ms absolute) per metric, with one automatic re-run before failing; failure names metric/baseline/observed/tolerance; wired into the existing autorun CI job; absolute `HELM_UI_TRUST_TIMING` gate untouched
+- [x] 7.3 Docs: update MVP-PLAN §5 checklist items (find/view/multi-rename checked only as far as a desktop user can perform them; connections item annotated), running-helm.md desktop sections, and this change's spec deltas archived per policy
+- [x] 7.4 Product-loop acceptance: green `forge e2e run` over the authored e2e.json loops (per-surface autorun binaries + CLI-parity script) — last task before verify

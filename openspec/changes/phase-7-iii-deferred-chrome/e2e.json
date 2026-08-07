@@ -2,8 +2,8 @@
   "notApplicable": null,
   "steps": [
     {
-      "name": "build-release-binaries",
-      "cmd": "cargo build --release -p helm-desktop -p helm-cli",
+      "name": "build-frontend-and-release-binaries",
+      "cmd": "cd apps/helm-desktop/frontend && npm ci --ignore-scripts && npm run build && cd ../../.. && CARGO_TARGET_DIR=\"$PWD/target\" cargo build --release -p helm-desktop -p helm-cli",
       "timeoutMs": 600000
     },
     {
@@ -13,37 +13,37 @@
     },
     {
       "name": "viewer-loop",
-      "cmd": "HELM_UI_AUTORUN=viewer cargo run --release -p helm-desktop -- /tmp/helm-7iii-e2e",
+      "cmd": "STORE=$(mktemp -d) && HELM_SESSION_FILE=$STORE/session.toml HELM_SETTINGS_FILE=$STORE/settings.toml HELM_QUEUE_DIR=$STORE/queue HELM_CONNECTIONS_FILE=$STORE/connections.toml LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe HELM_UI_AUTORUN=viewer \"$PWD/target/release/helm-desktop\" /tmp/helm-7iii-e2e",
       "expect": "VIEWER_UI_OK",
       "timeoutMs": 120000
     },
     {
       "name": "find-loop",
-      "cmd": "HELM_UI_AUTORUN=find cargo run --release -p helm-desktop -- /tmp/helm-7iii-e2e",
+      "cmd": "STORE=$(mktemp -d) && HELM_SESSION_FILE=$STORE/session.toml HELM_SETTINGS_FILE=$STORE/settings.toml HELM_QUEUE_DIR=$STORE/queue HELM_CONNECTIONS_FILE=$STORE/connections.toml LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe HELM_UI_AUTORUN=find \"$PWD/target/release/helm-desktop\" /tmp/helm-7iii-e2e",
       "expect": "FIND_UI_OK",
       "timeoutMs": 120000
     },
     {
       "name": "multi-rename-loop",
-      "cmd": "HELM_UI_AUTORUN=multi-rename cargo run --release -p helm-desktop -- /tmp/helm-7iii-e2e",
+      "cmd": "STORE=$(mktemp -d) && HELM_SESSION_FILE=$STORE/session.toml HELM_SETTINGS_FILE=$STORE/settings.toml HELM_QUEUE_DIR=$STORE/queue HELM_CONNECTIONS_FILE=$STORE/connections.toml LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe HELM_UI_AUTORUN=multi-rename \"$PWD/target/release/helm-desktop\" /tmp/helm-7iii-e2e",
       "expect": "MULTI_RENAME_UI_OK",
       "timeoutMs": 120000
     },
     {
       "name": "connections-loop",
-      "cmd": "HELM_UI_AUTORUN=connections cargo run --release -p helm-desktop -- /tmp/helm-7iii-e2e",
+      "cmd": "STORE=$(mktemp -d) && HELM_SESSION_FILE=$STORE/session.toml HELM_SETTINGS_FILE=$STORE/settings.toml HELM_QUEUE_DIR=$STORE/queue HELM_CONNECTIONS_FILE=$STORE/connections.toml LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe HELM_UI_AUTORUN=connections \"$PWD/target/release/helm-desktop\" /tmp/helm-7iii-e2e",
       "expect": "CONNECTIONS_UI_OK",
       "timeoutMs": 180000
     },
     {
       "name": "cli-wire-parity",
-      "cmd": "cargo test --release -p helm-cli wire_query_parity",
+      "cmd": "CARGO_TARGET_DIR=\"$PWD/target\" cargo test --release -p helm-cli wire_query_parity",
       "expect": "test result: ok",
       "timeoutMs": 300000
     },
     {
       "name": "perf-baseline-compare",
-      "cmd": "node apps/helm-desktop/frontend/scripts/check-perf-baseline.mjs --report-from-autorun",
+      "cmd": "CARGO_TARGET_DIR=\"$PWD/target\" node apps/helm-desktop/frontend/scripts/check-perf-baseline.mjs --report-from-autorun",
       "expect": "baseline-compare: ok",
       "timeoutMs": 240000
     }

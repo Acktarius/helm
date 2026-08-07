@@ -63,9 +63,11 @@ impl Workspace {
         Ok(())
     }
 
-    /// `find.cancel`: stop the active session. No-op-as-error when none.
+    /// `find.cancel`: stop the active session and drop it so a fresh
+    /// `Query::Find` / second cancel sees [`CoreError::NoFindSession`].
+    /// Esc uses this path; Close-without-cancel leaves the session for resume.
     pub fn cancel_find(&mut self) -> Result<()> {
-        let Some(session) = self.find_session.as_ref() else {
+        let Some(session) = self.find_session.take() else {
             return Err(CoreError::NoFindSession);
         };
         session.cancel();
@@ -666,6 +668,39 @@ mod tests {
         let err = registry
             .dispatch(&mut ws, "find.jump", json!({}))
             .expect_err("no session");
+        assert!(matches!(err, CoreError::NoFindSession));
+    }
+
+    /// Esc / `find.cancel` must drop the session so a fresh `Query::Find`
+    /// (and a second cancel) see `NoFindSession` — matching the desktop
+    /// Esc-cancel path vs Close-without-cancel resume. Stopping the worker
+    /// alone while leaving `find_session: Some` made the autorun's
+    /// NoFindSession assertion unreachable.
+    #[test]
+    fn cancel_clears_the_session_so_query_find_is_refused() {
+        let vfs = FakeVfs::builder()
+            .dir("/")
+            .file("/hit.txt", 1)
+            .build();
+        let mut ws = workspace(vfs, "/", "/");
+        let registry = build_registry().expect("registry");
+
+        registry
+            .dispatch(&mut ws, "find.start", json!({ "name": "hit.txt" }))
+            .expect("find.start");
+        wait_find(ws.find_session().expect("session after start"));
+
+        registry
+            .dispatch(&mut ws, "find.cancel", json!(null))
+            .expect("find.cancel");
+        assert!(
+            ws.find_session().is_none(),
+            "cancel must drop the session, not only stop the worker"
+        );
+
+        let err = registry
+            .dispatch(&mut ws, "find.cancel", json!(null))
+            .expect_err("second cancel");
         assert!(matches!(err, CoreError::NoFindSession));
     }
 

@@ -82,6 +82,18 @@ pub fn run(root: Option<PathBuf>) -> Result<(), ShellError> {
         connections_autorun::prepare_before_shell_open()
             .map_err(ShellError::Startup)?;
     }
+    // Surface fixtures must land *before* ShellState::open so the initial
+    // listing already contains them. Seeding in `.setup` (after open) races
+    // the watch/rescan path and makes autoruns time out looking for files
+    // that only appear later — or never, when session restore pointed panes
+    // elsewhere.
+    match mode {
+        acceptance::AutorunMode::Viewer => acceptance::seed_viewer_fixture(&root),
+        acceptance::AutorunMode::QuickView => acceptance::seed_quickview_fixture(&root),
+        acceptance::AutorunMode::Find => acceptance::seed_find_fixture(&root),
+        acceptance::AutorunMode::MultiRename => acceptance::seed_multi_rename_fixture(&root),
+        _ => {}
+    }
     let state = ShellState::open(&root)?;
 
     let builder = tauri::Builder::default()
@@ -142,38 +154,14 @@ pub fn run(root: Option<PathBuf>) -> Result<(), ShellError> {
                     // `report_config_ui_result`.
                     acceptance::spawn_watchdog();
                 }
-                acceptance::AutorunMode::Viewer => {
-                    // Seed the large scroll fixture before the window mounts,
-                    // then the same frontend-driven shape as ConfigUi — see
-                    // `viewer_autorun_requested` / `report_viewer_result`.
-                    acceptance::seed_viewer_fixture(&root);
-                    acceptance::spawn_watchdog();
-                }
-                acceptance::AutorunMode::QuickView => {
-                    // Seed the A/B pair before mount; frontend drives toggle /
-                    // cursor / re-query — see `quick_view_autorun_requested` /
-                    // `report_quick_view_result`.
-                    acceptance::seed_quickview_fixture(&root);
-                    acceptance::spawn_watchdog();
-                }
-                acceptance::AutorunMode::Find => {
-                    // Seed the find fixture tree before mount; frontend drives
-                    // find.start / poll / jump / cancel — see
-                    // `find_autorun_requested` / `report_find_result`.
-                    acceptance::seed_find_fixture(&root);
-                    acceptance::spawn_watchdog();
-                }
-                acceptance::AutorunMode::MultiRename => {
-                    // Seed the A/B pair before mount; frontend drives preview /
-                    // apply / undo — see `multi_rename_autorun_requested` /
-                    // `report_multi_rename_result`.
-                    acceptance::seed_multi_rename_fixture(&root);
-                    acceptance::spawn_watchdog();
-                }
-                acceptance::AutorunMode::Connections => {
-                    // Fixture + env prepared before ShellState::open; frontend
-                    // drives the full connect/TOFU/mismatch loop — see
-                    // `connections_autorun_requested` / `report_connections_result`.
+                acceptance::AutorunMode::Viewer
+                | acceptance::AutorunMode::QuickView
+                | acceptance::AutorunMode::Find
+                | acceptance::AutorunMode::MultiRename
+                | acceptance::AutorunMode::Connections => {
+                    // Fixtures seeded before ShellState::open (above). Frontend
+                    // drives the product loop and reports via the matching
+                    // `report_*_result` command.
                     acceptance::spawn_watchdog();
                 }
                 acceptance::AutorunMode::Off => {}
