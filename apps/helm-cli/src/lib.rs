@@ -85,9 +85,9 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 use helm_api::{
     ApiError, ApiErrorKind, ChordResolution, Command, ConflictDecision, ConflictPolicy,
     ConnectionInfo, EnumerationPhase, Event, JobId, JobInfo, JobState, JobSubmission, PaneSide,
-    Query, QueryResult, SortDirection as ApiSortDirection, SortKey as ApiSortKey, TabId,
+    Query, QueryResult, SortDirection as ApiSortDirection, SortKey as ApiSortKey, TabId, VPathRepr,
     ViewHexWindow, ViewImageFormat, ViewImageInfo, ViewPayload, ViewResult, ViewTextWindow,
-    VPathRepr, WindowResult,
+    WindowResult,
 };
 #[cfg(feature = "dev-fixtures")]
 use helm_core::list_window;
@@ -3869,9 +3869,13 @@ pub fn run_connections(action: ConnectionsAction) -> Result<(), CliError> {
     match action {
         ConnectionsAction::List { store } => {
             let (mut ws, ctx, _root) = open_connections_workspace(store)?;
-            let result =
-                handle_query(Some(&mut ws), &ctx.registry, &ctx.keymap, Query::Connections)
-                    .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
+            let result = handle_query(
+                Some(&mut ws),
+                &ctx.registry,
+                &ctx.keymap,
+                Query::Connections,
+            )
+            .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
             let infos = match result {
                 QueryResult::Connections(infos) => infos,
                 other => unreachable!(
@@ -4076,8 +4080,7 @@ fn open_connections_workspace(
     let marker = root.path().join(".helm-cli-root");
     std::fs::write(&marker, b"")?;
     let conn_store = connection_store_from_flag(store)?;
-    let (mut ws, ctx) =
-        open_workspace_pair_with_drives(root.path(), DriveCache::native(), None)?;
+    let (mut ws, ctx) = open_workspace_pair_with_drives(root.path(), DriveCache::native(), None)?;
     ws.set_connection_store(conn_store);
     Ok((ws, ctx, root))
 }
@@ -7763,8 +7766,8 @@ mod tests {
     #[test]
     fn format_view_result_text_keeps_l0001_line_contract() {
         use helm_api::{
-            DetectedEncoding, ResolvedViewerMode, ViewPayload, ViewResult, ViewTextLine,
-            ViewTextWindow, VPathRepr,
+            DetectedEncoding, ResolvedViewerMode, VPathRepr, ViewPayload, ViewResult, ViewTextLine,
+            ViewTextWindow,
         };
         let view = ViewResult {
             path: VPathRepr::from("/tmp/a.txt"),
@@ -7797,7 +7800,7 @@ mod tests {
     #[test]
     fn format_view_result_hex_keeps_offset_hex_ascii_contract() {
         use helm_api::{
-            ResolvedViewerMode, ViewHexRow, ViewHexWindow, ViewPayload, ViewResult, VPathRepr,
+            ResolvedViewerMode, VPathRepr, ViewHexRow, ViewHexWindow, ViewPayload, ViewResult,
         };
         let view = ViewResult {
             path: VPathRepr::from("/tmp/b.bin"),
@@ -7820,7 +7823,7 @@ mod tests {
     #[test]
     fn format_view_result_image_keeps_meta_contract() {
         use helm_api::{
-            ResolvedViewerMode, ViewImageFormat, ViewImageInfo, ViewPayload, ViewResult, VPathRepr,
+            ResolvedViewerMode, VPathRepr, ViewImageFormat, ViewImageInfo, ViewPayload, ViewResult,
         };
         let view = ViewResult {
             path: VPathRepr::from("/tmp/c.png"),

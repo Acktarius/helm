@@ -19,9 +19,10 @@
 
 ## 4. watch-storm scenario
 
-- [ ] 4.1 Implement the storm driver (create/modify/rename/delete churn loop targeting 10k events/s, tmpfs when available, achieved rate measured) against the real watch backend with liveness sampling during the storm
-- [ ] 4.2 Implement boundedness (RSS + pipeline depth sampling) and recovery (post-storm marker event deadline) assertions; watcher-init failure or mid-storm delivery stop is FAIL with the typed reason
-- [ ] 4.3 Micro-profile integration test proving the FAIL path (marker deadline forced to zero → recovery FAIL named) and that achieved-rate shortfall alone does not fail the run
+- [x] 4.1 Implement the storm driver (create/modify/rename/delete churn loop targeting 10k events/s, tmpfs when available, achieved rate measured) against the real watch backend with liveness sampling during the storm
+- [x] 4.2 Implement boundedness (RSS + pipeline depth sampling) and recovery (post-storm marker event deadline) assertions; watcher-init failure or mid-storm delivery stop is FAIL with the typed reason
+- [x] 4.3 Micro-profile integration test proving the FAIL path (marker deadline forced to zero → recovery FAIL named) and that achieved-rate shortfall alone does not fail the run
+- [x] 4.4 Fix the helm-core watch_worker_loop trailing-edge debounce starvation the storm exposed (F73): add a MAX_BATCH_AGE flush backstop mirroring the enumeration worker's existing pattern in the same file, with a red/green test proving sustained sub-debounce-spacing events still deliver ListingUpdated; then prove soak watch-storm's full-throttle micro storm passes liveness
 
 ## 5. nav-leak scenario
 

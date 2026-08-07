@@ -123,6 +123,34 @@ const IDLE_POLL_TICK: Duration = Duration::from_millis(5);
 /// time), `TestClock` (stepped explicitly by tests) in deterministic tests.
 const DEBOUNCE: Duration = Duration::from_millis(50);
 
+/// Hard cap on how long a debounce-coalesced watch batch may stay open,
+/// however continuously events keep arriving (finding F73) — the backstop
+/// [`DEBOUNCE`] alone lacks.
+///
+/// [`watch_worker_loop`]'s debounce is trailing-edge only: a batch applies
+/// once `clock.now() - last_event_at >= DEBOUNCE`. Under sustained event
+/// traffic spaced BELOW `DEBOUNCE` (e.g. a watch storm's flat-out churn),
+/// every new event resets `last_event_at` and that condition never fires,
+/// so `ListingUpdated` delivery starves for as long as the traffic keeps
+/// up — observed, not hypothetical: tens of thousands of real churn ops
+/// pinned `ListingSession::generation()` for a storm's entire duration.
+/// [`MAX_BATCH_AGE`] already plays this exact backstop role for
+/// [`batch_loop`], just measured off real wall-clock `Instant::now()`
+/// there; this constant mirrors its ROLE, not its clock source — the watch
+/// loop's whole debounce architecture already commits to the injected
+/// [`Clock`] for determinism (see this function's doc comment on why a
+/// wall-clock sleep doesn't break `TestClock` tests), so the backstop stays
+/// inside that same guarantee — `clock.now()`, never a bare `Instant::now()`
+/// — rather than reintroducing a real-time dependency into an otherwise
+/// fully clock-injected loop.
+///
+/// Set to 8x `DEBOUNCE` — the same ratio [`MAX_BATCH_AGE`] (32 ms) sits
+/// above [`BATCH_IDLE_FLUSH`] (4 ms) on the enumeration side — comfortably
+/// above the ~50 ms trailing-edge window so it never fires on the normal
+/// bursts-then-silence path, while still bounding worst-case starvation to
+/// a fraction of a second instead of indefinitely.
+const WATCH_MAX_BATCH_AGE: Duration = Duration::from_millis(400);
+
 /// Wall-clock sleep between the watch worker's `try_recv` polls. This only
 /// bounds LATENCY (how promptly an already-elapsed debounce window gets
 /// noticed) — correctness comes entirely from the injected [`Clock`]
@@ -1340,29 +1368,43 @@ fn land_batch(shared: &Arc<Shared>, buffer: &mut Vec<DirEntry>) {
 /// Watch worker body (Task 4.5), spawned by
 /// [`ListingSession::open_with_watch`] when the provider supports watching.
 ///
-/// Polls `stream.try_recv()` in a loop: an event is pushed onto `pending`
-/// and stamps `last_event_at = clock.now()`; once `pending` is non-empty and
-/// `clock.now() - last_event_at >= DEBOUNCE`, the coalesced batch is applied
-/// ([`apply_watch_batch`]) and `pending` resets. Between polls the thread
-/// sleeps [`WATCH_POLL_TICK`] (a plain wall-clock `std::thread::sleep`).
+/// Polls `stream.try_recv()` in a loop: an event is pushed onto `pending`,
+/// stamps `last_event_at = clock.now()`, and — if `pending` was empty before
+/// this push — opens the batch by stamping `batch_opened = clock.now()` too.
+/// The coalesced batch is applied ([`apply_watch_batch`]) and both stamps
+/// reset whenever EITHER backstop fires:
+/// - trailing-edge (the common case): `pending` is non-empty and
+///   `clock.now() - last_event_at >= DEBOUNCE` — a burst followed by
+///   silence flushes promptly;
+/// - max-batch-age (finding F73): `pending` is non-empty and
+///   `clock.now() - batch_opened >= WATCH_MAX_BATCH_AGE` — sustained
+///   traffic spaced BELOW `DEBOUNCE` keeps resetting `last_event_at` and so
+///   can never trip the trailing-edge condition; this is what still forces
+///   a flush, bounding worst-case starvation instead of leaving it
+///   unbounded. See [`WATCH_MAX_BATCH_AGE`]'s doc comment for the full
+///   argument and the value's derivation.
+///
+/// Between polls the thread sleeps [`WATCH_POLL_TICK`] (a plain wall-clock
+/// `std::thread::sleep`).
 ///
 /// # Why a wall-clock sleep doesn't break `TestClock` determinism
 ///
 /// The sleep only paces how often this loop re-checks — it is never part of
-/// the debounce DECISION. That decision is `clock.now() - last_event_at >=
-/// DEBOUNCE`, entirely driven by the injected [`Clock`]: with a `TestClock`,
-/// which only moves when a test calls `advance()`, that comparison cannot
-/// flip from `false` to `true` on its own no matter how many times (or how
-/// slowly) this loop polls in real wall time. So `TestClock`-driven tests
-/// get an exact, reproducible boundary — emit events, `advance(DEBOUNCE)`,
-/// then poll-wait (bounded, real wall-clock deadline) for the applied
-/// batch's effect to become observable. The polling/sleeping is what makes
-/// that wait finite in practice; it is not what makes the test correct.
+/// either backstop's DECISION. Both are `clock.now() - some_stamp >=
+/// some_duration`, entirely driven by the injected [`Clock`]: with a
+/// `TestClock`, which only moves when a test calls `advance()`, neither
+/// comparison can flip from `false` to `true` on its own no matter how many
+/// times (or how slowly) this loop polls in real wall time. So
+/// `TestClock`-driven tests get an exact, reproducible boundary — emit
+/// events, `advance()` the clock, then poll-wait (bounded, real wall-clock
+/// deadline) for the applied batch's effect to become observable. The
+/// polling/sleeping is what makes that wait finite in practice; it is not
+/// what makes the test correct.
 ///
 /// Stops (without joining — see module docs) as soon as `shared.cancel` is
 /// observed, or once `stream` reports [`TryRecvResult::Terminated`] (any
-/// still-pending, not-yet-debounced batch is applied first, so a
-/// terminating stream never silently drops a real change).
+/// still-pending, not-yet-flushed batch is applied first, so a terminating
+/// stream never silently drops a real change).
 fn watch_worker_loop(
     shared: &Arc<Shared>,
     stream: WatchStream,
@@ -1372,6 +1414,10 @@ fn watch_worker_loop(
 ) {
     let mut pending: Vec<WatchEvent> = Vec::new();
     let mut last_event_at: Option<Instant> = None;
+    // `Some(instant)` once the current batch received its first event —
+    // what [`WATCH_MAX_BATCH_AGE`] is measured from. Reset alongside
+    // `last_event_at` whenever the batch flushes, by either backstop.
+    let mut batch_opened: Option<Instant> = None;
 
     loop {
         if shared.cancel.load(Ordering::SeqCst) {
@@ -1380,8 +1426,12 @@ fn watch_worker_loop(
 
         match stream.try_recv() {
             TryRecvResult::Event(Ok(event)) => {
+                let now = clock.now();
+                if pending.is_empty() {
+                    batch_opened = Some(now);
+                }
                 pending.push(event);
-                last_event_at = Some(clock.now());
+                last_event_at = Some(now);
             }
             TryRecvResult::Event(Err(err)) => {
                 lock_or_recover(&shared.errors).record(CoreError::from(err));
@@ -1395,11 +1445,16 @@ fn watch_worker_loop(
             TryRecvResult::Empty => {}
         }
 
-        if let Some(last) = last_event_at {
-            if clock.now().saturating_duration_since(last) >= DEBOUNCE {
-                apply_watch_batch(shared, provider, watched_path, std::mem::take(&mut pending));
-                last_event_at = None;
-            }
+        let trailing_edge_elapsed = last_event_at
+            .is_some_and(|last| clock.now().saturating_duration_since(last) >= DEBOUNCE);
+        let max_age_elapsed = batch_opened.is_some_and(|opened| {
+            clock.now().saturating_duration_since(opened) >= WATCH_MAX_BATCH_AGE
+        });
+
+        if trailing_edge_elapsed || max_age_elapsed {
+            apply_watch_batch(shared, provider, watched_path, std::mem::take(&mut pending));
+            last_event_at = None;
+            batch_opened = None;
         }
 
         thread::sleep(WATCH_POLL_TICK);
@@ -3363,6 +3418,95 @@ mod tests {
                 1,
                 "a Rescan-free batch must be patched in place — re-listing the \
                  directory is the Rescan escape hatch, not the normal path"
+            );
+        }
+
+        /// F73: the debounce is trailing-edge only — a batch applies once
+        /// `clock.now() - last_event_at >= DEBOUNCE`. Under sustained events
+        /// spaced BELOW `DEBOUNCE` (a watch storm), `last_event_at` keeps
+        /// resetting and that condition never fires, so `ListingUpdated`
+        /// delivery starves indefinitely. [`WATCH_MAX_BATCH_AGE`] is the
+        /// backstop: a non-empty batch flushes once it has been open that
+        /// long, however continuously events keep arriving.
+        ///
+        /// Every scripted gap here stays strictly below `DEBOUNCE`, so the
+        /// trailing-edge condition can never fire on its own — only the
+        /// backstop can flush this batch. The assertion fires the check
+        /// WHILE more events are still due to be scripted (`i + 1 <
+        /// names.len()`), proving delivery happens DURING sustained traffic,
+        /// not merely once the stream goes quiet or terminates (the
+        /// pre-fix, pre-F73 code only ever flushed on one of those two).
+        #[test]
+        fn sustained_sub_debounce_events_flush_via_max_batch_age_backstop() {
+            let path = VPath::parse("/docs").expect("path");
+            let names: Vec<String> = (0..14).map(|i| format!("f{i:02}.txt")).collect();
+            let initial = FakeVfs::builder().dir("/docs").build();
+            let mut current_builder = FakeVfs::builder().dir("/docs");
+            for name in &names {
+                current_builder = current_builder.file(&format!("/docs/{name}"), 1);
+            }
+            let current = current_builder.build();
+            let (provider, script) = two_phase(initial, current, &path);
+            let clock = LocalTestClock::new();
+
+            let session =
+                ListingSession::open_with_watch(provider, path.clone(), Arc::new(clock.clone()))
+                    .expect("open_with_watch must succeed");
+            assert!(
+                wait_for(|| session.is_complete(), POLL_TIMEOUT),
+                "initial enumeration never completed"
+            );
+            assert_eq!(session.len(), 0);
+
+            let gen_before = session.generation();
+
+            // Below DEBOUNCE (50ms), so the trailing-edge quiet condition
+            // never fires between two consecutive scripted events.
+            let step = DEBOUNCE - Duration::from_millis(10);
+            let mut fired_mid_stream = false;
+
+            for (i, name) in names.iter().enumerate() {
+                script.emit(WatchEvent {
+                    path: VPath::parse(&format!("/docs/{name}")).expect("path"),
+                    kind: WatchEventKind::Created,
+                });
+                // Real-time head start so the worker's poll drains this
+                // event into `pending` under the CURRENT (not-yet-advanced)
+                // clock value before time moves — same reasoning as
+                // `settle_then_advance_past_debounce`.
+                thread::sleep(WATCH_POLL_TICK * 4);
+                clock.advance(step);
+
+                if !fired_mid_stream
+                    && wait_for(
+                        || session.generation() > gen_before,
+                        Duration::from_millis(50),
+                    )
+                {
+                    fired_mid_stream = true;
+                    assert!(
+                        i + 1 < names.len(),
+                        "the backstop fired only once the loop stopped producing new \
+                         events — that is trailing-edge behavior, not a mid-stream backstop"
+                    );
+                }
+            }
+
+            assert!(
+                fired_mid_stream,
+                "a batch kept open by continuous sub-debounce-spaced events must still \
+                 flush once WATCH_MAX_BATCH_AGE elapses — a purely trailing-edge debounce \
+                 starves ListingUpdated delivery indefinitely under sustained traffic (F73)"
+            );
+
+            // Let the tail settle and confirm every scripted create actually
+            // landed — the backstop flush is a real domain side effect, not
+            // just a generation bump.
+            settle_then_advance_past_debounce(&clock);
+            assert!(
+                wait_for(|| session.len() == names.len(), POLL_TIMEOUT),
+                "every scripted create must eventually land once the stream settles, got {}",
+                session.len()
             );
         }
     }

@@ -4,12 +4,12 @@
 //! exercised through the built binary, exactly like `tests/bench.rs` does
 //! for `bench`.
 //!
-//! `copy-tree` (group 3) is registered now — see `tests/soak_copy_tree.rs`
-//! for its own coverage; `watch-storm`/`nav-leak`/`remote-transfer` (groups
-//! 4-6) are not registered yet. This group's own hidden `_selftest`
-//! subcommand drives the outcome/report/exit-code plumbing through the real
-//! CLI independently of any real scenario. See `src/soak.rs`'s module doc
-//! comment.
+//! `copy-tree` (group 3) and `watch-storm` (group 4) are registered now —
+//! see `tests/soak_copy_tree.rs` and `tests/soak_watch_storm.rs` for their
+//! own coverage; `nav-leak`/`remote-transfer` (groups 5-6) are not
+//! registered yet. This group's own hidden `_selftest` subcommand drives
+//! the outcome/report/exit-code plumbing through the real CLI independently
+//! of any real scenario. See `src/soak.rs`'s module doc comment.
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 
 use std::path::Path;
@@ -172,10 +172,11 @@ fn selftest_skip_prints_no_metric_line() {
 
 #[test]
 fn unregistered_named_scenario_fails_closed_not_skipped() {
-    // `copy-tree` (group 3) is real now — `watch-storm` (group 4) is not
-    // yet, and stands in for it here; see `tests/soak_copy_tree.rs` for
-    // `copy-tree`'s own coverage.
-    let output = run(&["soak", "watch-storm"]);
+    // `copy-tree` (group 3) and `watch-storm` (group 4) are real now —
+    // `nav-leak` (group 5) is not yet, and stands in for it here; see
+    // `tests/soak_copy_tree.rs`/`tests/soak_watch_storm.rs` for their own
+    // coverage.
+    let output = run(&["soak", "nav-leak"]);
     assert_ne!(
         exit_code(&output),
         EXIT_PASS,
@@ -203,8 +204,8 @@ fn unregistered_named_scenario_fails_closed_not_skipped() {
 fn unregistered_named_scenario_fails_closed_even_without_check() {
     // Unlike a real FAIL, "not implemented" is unconditional — `--check`
     // is not what makes this fail.
-    let with_check = run(&["soak", "watch-storm", "--check"]);
-    let without_check = run(&["soak", "watch-storm"]);
+    let with_check = run(&["soak", "nav-leak", "--check"]);
+    let without_check = run(&["soak", "nav-leak"]);
     assert_ne!(exit_code(&with_check), EXIT_PASS);
     assert_ne!(exit_code(&without_check), EXIT_PASS);
 }
@@ -214,19 +215,25 @@ fn unregistered_named_scenario_fails_closed_even_without_check() {
 
 #[test]
 fn soak_all_reports_every_scenario_not_implemented_and_fails() {
-    // `copy-tree` (group 3) is real now, so `soak all` (default smoke
-    // profile) actually runs it here rather than reporting it NOT
-    // IMPLEMENTED. Its own PASS/FAIL/report coverage lives in
-    // `tests/soak_copy_tree.rs`; this test only cares about the harness's
-    // NOT-IMPLEMENTED plumbing for the still-unregistered three, so it
-    // drives `copy-tree` at the same hidden micro entry count
-    // `soak_copy_tree.rs` uses — a real 100,000-entry smoke run here would
-    // turn this otherwise-instant plumbing test into a ~4-minute one inside
-    // the default `cargo test` suite (repo precedent: 100k-scale work runs
-    // as dedicated CI steps, never inside `cargo test --workspace`).
+    // `copy-tree` (group 3) and `watch-storm` (group 4) are real now, so
+    // `soak all` (default smoke profile) actually runs them here rather
+    // than reporting them NOT IMPLEMENTED. Their own PASS/FAIL/report
+    // coverage lives in `tests/soak_copy_tree.rs`/`tests/soak_watch_storm.rs`;
+    // this test only cares about the harness's NOT-IMPLEMENTED plumbing for
+    // the still-unregistered two, so it drives both real scenarios at
+    // their hidden micro/test-only scale — a real smoke-scale run of
+    // either (100,000 entries; a 20s storm) here would turn this otherwise-
+    // instant plumbing test into a multi-minute one inside the default
+    // `cargo test` suite (repo precedent: smoke/full-scale work runs as
+    // dedicated CI steps, never inside `cargo test --workspace`).
     let output = run_with_env(
         &["soak", "all"],
-        &[("HELM_SOAK_COPY_TREE_MICRO_ENTRIES", "300")],
+        &[
+            ("HELM_SOAK_COPY_TREE_MICRO_ENTRIES", "300"),
+            ("HELM_SOAK_WATCH_STORM_MICRO_STORM_MS", "1200"),
+            ("HELM_SOAK_WATCH_STORM_MICRO_SET_SIZE", "5"),
+            ("HELM_SOAK_WATCH_STORM_OP_DELAY_MICROS", "60000"),
+        ],
     );
     assert_ne!(exit_code(&output), EXIT_PASS);
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -234,7 +241,11 @@ fn soak_all_reports_every_scenario_not_implemented_and_fails() {
         stdout.contains("copy-tree:") && !stdout.contains("copy-tree: NOT IMPLEMENTED"),
         "`copy-tree` (group 3) must no longer be NOT IMPLEMENTED, got:\n{stdout}"
     );
-    for id in ["watch-storm", "nav-leak", "remote-transfer"] {
+    assert!(
+        stdout.contains("watch-storm:") && !stdout.contains("watch-storm: NOT IMPLEMENTED"),
+        "`watch-storm` (group 4) must no longer be NOT IMPLEMENTED, got:\n{stdout}"
+    );
+    for id in ["nav-leak", "remote-transfer"] {
         assert!(
             stdout.contains(id) && stdout.contains("NOT IMPLEMENTED"),
             "summary must name `{id}` as NOT IMPLEMENTED, got:\n{stdout}"

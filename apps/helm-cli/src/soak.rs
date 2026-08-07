@@ -33,6 +33,7 @@
 mod copy_tree;
 mod fixture;
 mod report;
+mod watch_storm;
 
 use std::path::PathBuf;
 
@@ -266,7 +267,10 @@ const SCENARIO_IDS: [&str; 4] = ["copy-tree", "watch-storm", "nav-leak", "remote
 /// [`find_scenario`] returns `None` for it and every dispatch path fails
 /// that id closed rather than fabricate a PASS.
 fn registry() -> Vec<Box<dyn Scenario>> {
-    vec![Box::new(copy_tree::CopyTreeScenario)]
+    vec![
+        Box::new(copy_tree::CopyTreeScenario),
+        Box::new(watch_storm::WatchStormScenario),
+    ]
 }
 
 fn find_scenario(id: &str) -> Option<Box<dyn Scenario>> {
@@ -819,12 +823,16 @@ mod tests {
         }
     }
 
-    /// `find_scenario` must fail closed for the three ids groups 4-6 still
-    /// own — `copy-tree` (this group) is registered now, see
-    /// `copy_tree_scenario_is_registered` below.
+    /// `find_scenario` must fail closed for the two ids groups 5-6 still
+    /// own — `copy-tree` (group 3) and `watch-storm` (this group) are
+    /// registered now, see `copy_tree_scenario_is_registered` and
+    /// `watch_storm_scenario_is_registered` below.
     #[test]
     fn unregistered_scenarios_are_not_found() {
-        for id in SCENARIO_IDS.iter().filter(|&&id| id != "copy-tree") {
+        for id in SCENARIO_IDS
+            .iter()
+            .filter(|&&id| id != "copy-tree" && id != "watch-storm")
+        {
             assert!(
                 find_scenario(id).is_none(),
                 "`{id}` must not be registered yet in this group"
@@ -839,6 +847,16 @@ mod tests {
         assert!(
             find_scenario("copy-tree").is_some(),
             "`copy-tree` must be registered once group 3 lands"
+        );
+    }
+
+    /// `watch-storm` (group 4) is real now: `find_scenario` must resolve
+    /// it too.
+    #[test]
+    fn watch_storm_scenario_is_registered() {
+        assert!(
+            find_scenario("watch-storm").is_some(),
+            "`watch-storm` must be registered once group 4 lands"
         );
     }
 
