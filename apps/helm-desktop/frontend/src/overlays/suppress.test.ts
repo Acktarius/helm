@@ -14,6 +14,7 @@ function closed(): OverlayChordState {
     confirmDeleteOpen: false,
     viewerOpen: false,
     findOpen: false,
+    multiRenameOpen: false,
   };
 }
 
@@ -33,6 +34,7 @@ describe("shouldSuppressChords", () => {
     ["permanent-delete confirmation", { confirmDeleteOpen: true }],
     ["viewer", { viewerOpen: true }],
     ["find", { findOpen: true }],
+    ["multi-rename", { multiRenameOpen: true }],
   ] as const)("suppresses chords while the %s owns focus", (_label, patch) => {
     expect(shouldSuppressChords({ ...closed(), ...patch })).toBe(true);
   });
@@ -54,7 +56,8 @@ describe("shouldSuppressChords", () => {
         state.locationsOpen ||
         state.settingsOpen ||
         state.viewerOpen ||
-        state.findOpen,
+        state.findOpen ||
+        state.multiRenameOpen,
     ).toBe(false);
   });
 
@@ -70,7 +73,8 @@ describe("shouldSuppressChords", () => {
         state.historyOpen ||
         state.settingsOpen ||
         state.viewerOpen ||
-        state.findOpen,
+        state.findOpen ||
+        state.multiRenameOpen,
     ).toBe(false);
   });
 
@@ -89,7 +93,8 @@ describe("shouldSuppressChords", () => {
         state.historyOpen ||
         state.locationsOpen ||
         state.viewerOpen ||
-        state.findOpen,
+        state.findOpen ||
+        state.multiRenameOpen,
     ).toBe(false);
   });
 
@@ -115,7 +120,8 @@ describe("shouldSuppressChords", () => {
         state.locationsOpen ||
         state.settingsOpen ||
         state.viewerOpen ||
-        state.findOpen,
+        state.findOpen ||
+        state.multiRenameOpen,
     ).toBe(false);
   });
 
@@ -137,7 +143,8 @@ describe("shouldSuppressChords", () => {
         state.locationsOpen ||
         state.settingsOpen ||
         state.confirmDeleteOpen ||
-        state.findOpen,
+        state.findOpen ||
+        state.multiRenameOpen,
     ).toBe(false);
   });
 
@@ -158,7 +165,31 @@ describe("shouldSuppressChords", () => {
         state.locationsOpen ||
         state.settingsOpen ||
         state.confirmDeleteOpen ||
-        state.viewerOpen,
+        state.viewerOpen ||
+        state.multiRenameOpen,
+    ).toBe(false);
+  });
+
+  /**
+   * Ctrl+M multi-rename — workspace chords must not leak while rule inputs
+   * / preview own focus. Same discriminating shape: multiRenameOpen alone
+   * is enough.
+   */
+  it("suppresses when only the multi-rename overlay is open", () => {
+    const state = closed();
+    state.multiRenameOpen = true;
+    expect(shouldSuppressChords(state)).toBe(true);
+    expect(
+      state.introOpen ||
+        state.namePromptOpen ||
+        state.paletteOpen ||
+        state.hotlistOpen ||
+        state.historyOpen ||
+        state.locationsOpen ||
+        state.settingsOpen ||
+        state.confirmDeleteOpen ||
+        state.viewerOpen ||
+        state.findOpen,
     ).toBe(false);
   });
 });

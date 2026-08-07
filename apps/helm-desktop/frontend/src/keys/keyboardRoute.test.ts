@@ -59,6 +59,7 @@ function closedOverlays(): Omit<OverlayChordState, "confirmDeleteOpen"> {
     settingsOpen: false,
     viewerOpen: false,
     findOpen: false,
+    multiRenameOpen: false,
   };
 }
 

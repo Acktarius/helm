@@ -29,6 +29,9 @@ export interface OverlayChordState {
   /** Alt+F7 find panel (phase-7-iii). Workspace chords must not leak while
    *  the form/results own focus. */
   findOpen: boolean;
+  /** Ctrl+M multi-rename dialog (phase-7-iii). Workspace chords must not
+   *  leak while rule inputs / preview own focus. */
+  multiRenameOpen: boolean;
 }
 
 /** True when workspace chords must not reach the resolver. */
@@ -43,6 +46,7 @@ export function shouldSuppressChords(state: OverlayChordState): boolean {
     state.settingsOpen ||
     state.confirmDeleteOpen ||
     state.viewerOpen ||
-    state.findOpen
+    state.findOpen ||
+    state.multiRenameOpen
   );
 }

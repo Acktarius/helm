@@ -48,6 +48,7 @@ import {
 import { shellOverlayForCommand } from "./overlays/routing";
 import { SettingsOverlay } from "./overlays/SettingsOverlay";
 import { FindOverlay } from "./overlays/FindOverlay";
+import { MultiRenameOverlay } from "./overlays/MultiRenameOverlay";
 import { ViewerOverlay } from "./overlays/ViewerOverlay";
 import { QuickView } from "./overlays/QuickView";
 import {
@@ -57,6 +58,7 @@ import {
   type QuickViewShellState,
 } from "./overlays/quickview";
 import { dismissFind } from "./overlays/find";
+import { dismissMultiRename } from "./overlays/multirename";
 import { dismissViewer, focusPaneRows, VIEW_WINDOW_LEN } from "./overlays/viewer";
 import { FilePanel } from "./panel/FilePanel";
 import { paneTestId } from "./panel/paneTestIds";
@@ -73,6 +75,7 @@ import {
   pickUnboundChord,
   type ConfigUiObservation,
   type FindAutorunObservation,
+  type MultiRenameAutorunObservation,
   type QuickViewAutorunObservation,
   type ViewerAutorunObservation,
 } from "./overlays/autorun-proof";
@@ -109,6 +112,16 @@ import {
   findAutorunRequested,
   reportFindResult,
 } from "./find-autorun";
+import {
+  MULTI_RENAME_AUTORUN_FILE_A,
+  MULTI_RENAME_AUTORUN_FILE_B,
+  MULTI_RENAME_AUTORUN_RENAMED_A,
+  MULTI_RENAME_AUTORUN_RENAMED_B,
+  MULTI_RENAME_AUTORUN_REPLACE,
+  MULTI_RENAME_AUTORUN_SEARCH,
+  multiRenameAutorunRequested,
+  reportMultiRenameResult,
+} from "./multirename-autorun";
 import type {
   PaneSnapshot,
   QueryResult,
@@ -341,6 +354,10 @@ function App(props: AppProps) {
   // Esc cancels via dismissFind(cancel:true); Close hides without cancel
   // so a later reopen can resume().
   const [findOpen, setFindOpen] = createSignal(false);
+  // Ctrl+M multi-rename dialog (phase-7-iii). Opened after
+  // `file.multi_rename.preview` executes; Close dismisses without a domain
+  // cancel (preview is read-only until Apply).
+  const [multiRenameOpen, setMultiRenameOpen] = createSignal(false);
   // Ctrl+Q quick-view (phase-7-iii): local enable + revision for inactive-pane
   // swap. Core owns the session; the shell only tracks chrome. NOT in
   // shouldSuppressChords — workspace chords stay live.
@@ -1292,6 +1309,221 @@ function App(props: AppProps) {
     await reportFindResult(observed);
   }
 
+  /**
+   * `HELM_UI_AUTORUN=multi-rename` (task 5.4): select the seeded pair, drive
+   * preview → apply → job settle → fresh listing → undo → fresh listing via
+   * real execute + Query paths — never the dialog open signal alone.
+   *
+   * Sequence:
+   * 1. Wait for workspace; select both seed files via `select.pattern`.
+   * 2. `execute("file.multi_rename.preview", rules)` + overlay routing.
+   * 3. `execute("file.multi_rename.apply", rules)`; poll Jobs until Completed.
+   * 4. Fresh ListWindow must list renamed basenames (not originals).
+   * 5. `execute("file.multi_rename.undo")`; poll Jobs; fresh ListWindow restores
+   *    originals; MultiRenamePreview undo slot spent.
+   */
+  async function runMultiRenameAutorun(): Promise<void> {
+    const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+    const deadline = performance.now() + 60_000;
+    const rules = {
+      search: MULTI_RENAME_AUTORUN_SEARCH,
+      replace: MULTI_RENAME_AUTORUN_REPLACE,
+    };
+    const observed: MultiRenameAutorunObservation = {
+      namesAfterApply: null,
+      namesAfterUndo: null,
+      applyJobCompleted: false,
+      undoSlotSpent: false,
+      expectedRenamed: [
+        MULTI_RENAME_AUTORUN_RENAMED_A,
+        MULTI_RENAME_AUTORUN_RENAMED_B,
+      ],
+      expectedOriginals: [
+        MULTI_RENAME_AUTORUN_FILE_A,
+        MULTI_RENAME_AUTORUN_FILE_B,
+      ],
+    };
+
+    const fail = async () => {
+      await reportMultiRenameResult(observed);
+    };
+
+    let tabId: number | null = null;
+    while (performance.now() < deadline) {
+      try {
+        const ws = await loadWorkspace();
+        const pane = ws.active_side === "left" ? ws.left : ws.right;
+        tabId = pane.active_tab;
+        break;
+      } catch {
+        await sleep(50);
+      }
+    }
+    if (tabId == null) {
+      console.error("multi-rename autorun: workspace never became ready");
+      await fail();
+      return;
+    }
+
+    // Wait until both seed files are listed.
+    while (performance.now() < deadline) {
+      try {
+        const listed = await query({
+          ListWindow: { tab: tabId, offset: 0, len: 500 },
+        });
+        if ("Window" in listed) {
+          const names = new Set(listed.Window.rows.map((r) => r.name));
+          if (
+            names.has(MULTI_RENAME_AUTORUN_FILE_A) &&
+            names.has(MULTI_RENAME_AUTORUN_FILE_B)
+          ) {
+            break;
+          }
+        }
+      } catch (err) {
+        console.error("multi-rename autorun: ListWindow while waiting for seed", err);
+      }
+      await sleep(50);
+    }
+
+    try {
+      await execute("select.pattern", {
+        pattern: "helm-multirename-*.txt",
+      });
+      handleExecutedCommand("select.pattern");
+    } catch (err) {
+      console.error("multi-rename autorun: select.pattern failed", err);
+      await fail();
+      return;
+    }
+
+    try {
+      await execute("file.multi_rename.preview", rules);
+      handleExecutedCommand("file.multi_rename.preview");
+    } catch (err) {
+      console.error("multi-rename autorun: preview failed", err);
+      await fail();
+      return;
+    }
+
+    while (!multiRenameOpen() && performance.now() < deadline) {
+      await sleep(50);
+    }
+    if (!multiRenameOpen()) {
+      console.error("multi-rename autorun: overlay never opened after preview");
+      await fail();
+      return;
+    }
+
+    try {
+      await execute("file.multi_rename.apply", rules);
+      handleExecutedCommand("file.multi_rename.apply");
+    } catch (err) {
+      console.error("multi-rename autorun: apply failed", err);
+      await fail();
+      return;
+    }
+
+    while (performance.now() < deadline) {
+      try {
+        const result = await query("Jobs");
+        if ("Jobs" in result) {
+          const mine = result.Jobs.filter((j) => j.verb === "multi-rename");
+          if (mine.some((j) => j.state === "Completed")) {
+            observed.applyJobCompleted = true;
+            break;
+          }
+          if (mine.some((j) => j.state === "Failed" || j.state === "Cancelled")) {
+            console.error("multi-rename autorun: apply job failed", mine);
+            await fail();
+            return;
+          }
+        }
+      } catch (err) {
+        console.error("multi-rename autorun: Jobs poll failed", err);
+      }
+      await sleep(50);
+    }
+    if (!observed.applyJobCompleted) {
+      console.error("multi-rename autorun: apply job never completed");
+      await fail();
+      return;
+    }
+
+    await sleep(100);
+    try {
+      const listed = await query({
+        ListWindow: { tab: tabId, offset: 0, len: 500 },
+      });
+      if (!("Window" in listed)) {
+        throw new Error(`expected Window, got ${Object.keys(listed)[0]}`);
+      }
+      observed.namesAfterApply = listed.Window.rows.map((r) => r.name);
+    } catch (err) {
+      console.error("multi-rename autorun: ListWindow after apply failed", err);
+      await fail();
+      return;
+    }
+
+    try {
+      await execute("file.multi_rename.undo");
+      handleExecutedCommand("file.multi_rename.undo");
+    } catch (err) {
+      console.error("multi-rename autorun: undo failed", err);
+      await fail();
+      return;
+    }
+
+    // Wait for undo job to settle (another multi-rename Completed after apply).
+    let undoSettled = false;
+    while (performance.now() < deadline) {
+      try {
+        const result = await query("Jobs");
+        if ("Jobs" in result) {
+          const mine = result.Jobs.filter((j) => j.verb === "multi-rename");
+          const completed = mine.filter((j) => j.state === "Completed");
+          if (completed.length >= 2) {
+            undoSettled = true;
+            break;
+          }
+        }
+      } catch (err) {
+        console.error("multi-rename autorun: Jobs poll after undo failed", err);
+      }
+      await sleep(50);
+    }
+    if (!undoSettled) {
+      // Soft: listing restore is the domain proof; still try listing.
+      console.warn("multi-rename autorun: undo job settle ambiguous; checking listing");
+    }
+
+    await sleep(100);
+    try {
+      const listed = await query({
+        ListWindow: { tab: tabId, offset: 0, len: 500 },
+      });
+      if (!("Window" in listed)) {
+        throw new Error(`expected Window, got ${Object.keys(listed)[0]}`);
+      }
+      observed.namesAfterUndo = listed.Window.rows.map((r) => r.name);
+    } catch (err) {
+      console.error("multi-rename autorun: ListWindow after undo failed", err);
+      await fail();
+      return;
+    }
+
+    try {
+      const preview = await query("MultiRenamePreview");
+      if ("MultiRenamePreview" in preview) {
+        observed.undoSlotSpent = !preview.MultiRenamePreview.undo_slot_armed;
+      }
+    } catch (err) {
+      console.error("multi-rename autorun: MultiRenamePreview after undo failed", err);
+    }
+
+    await reportMultiRenameResult(observed);
+  }
+
 
   async function submitNamedCommand(commandId: string, rawName: string) {
     const args = confirmedNameArgs(rawName);
@@ -1335,6 +1567,7 @@ function App(props: AppProps) {
     } else if (target === "settings") setSettingsOpen(true);
     else if (target === "viewer") setViewerOpen(true);
     else if (target === "find") setFindOpen(true);
+    else if (target === "multi-rename") setMultiRenameOpen(true);
   }
 
   /** Active pane side for focus restore after modal dismiss. */
@@ -1367,6 +1600,14 @@ function App(props: AppProps) {
       clearOpen: () => setFindOpen(false),
       focusPane: () => focusPaneRows(resolveActiveSide()),
       cancel: cancelled,
+    });
+  }
+
+  /** Multi-rename dismiss — clear signal and restore pane focus. */
+  function closeMultiRenameOverlay() {
+    void dismissMultiRename({
+      clearOpen: () => setMultiRenameOpen(false),
+      focusPane: () => focusPaneRows(resolveActiveSide()),
     });
   }
 
@@ -1451,6 +1692,7 @@ function App(props: AppProps) {
         settingsOpen: settingsOpen(),
         viewerOpen: viewerOpen(),
         findOpen: findOpen(),
+        multiRenameOpen: multiRenameOpen(),
       }),
       activeTab: activeTabId,
       gate: confirmDeleteGate,
@@ -1564,6 +1806,14 @@ function App(props: AppProps) {
     void findAutorunRequested().then((wanted) => {
       if (!wanted) return;
       void runFindAutorun();
+    });
+
+    // Task 5.4: HELM_UI_AUTORUN=multi-rename previews, applies, settles the
+    // job, verifies renamed listings, undoes, verifies restore — see
+    // `runMultiRenameAutorun`'s doc.
+    void multiRenameAutorunRequested().then((wanted) => {
+      if (!wanted) return;
+      void runMultiRenameAutorun();
     });
 
     // An acceptance run drives this same window: same assets, same code path,
@@ -1785,6 +2035,12 @@ function App(props: AppProps) {
           })()}
           resumeOnMount
           onClose={(cancelled) => closeFindOverlay(cancelled)}
+        />
+      </Show>
+      <Show when={multiRenameOpen()}>
+        <MultiRenameOverlay
+          resumeOnMount
+          onClose={() => closeMultiRenameOverlay()}
         />
       </Show>
       <JobPanel

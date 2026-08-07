@@ -129,6 +129,12 @@ pub(crate) const QUICK_VIEW_UI_OK: &str = "QUICK_VIEW_UI_OK";
 /// that the dialog opened. See [`report_find_result`].
 pub(crate) const FIND_UI_OK: &str = "FIND_UI_OK";
 
+/// Machine-readable success token for `HELM_UI_AUTORUN=multi-rename`
+/// (phase-7-iii-deferred-chrome, task 5.4): preview → apply → job settle →
+/// verify renamed entries via a fresh listing query → undo → verify restore
+/// — not merely that the dialog opened. See [`report_multi_rename_result`].
+pub(crate) const MULTI_RENAME_UI_OK: &str = "MULTI_RENAME_UI_OK";
+
 /// Basename the viewer autorun seeds under the workspace root for the
 /// scroll segment (many lines so `loadNextPage` / View offset advances).
 pub(crate) const VIEWER_AUTORUN_LARGE_FILE: &str = "helm-viewer-autorun-large.txt";
@@ -150,6 +156,13 @@ pub(crate) const FIND_AUTORUN_TARGET_FILE: &str = "helm-find-autorun-hit.txt";
 
 /// Decoy basename that must NOT match the find name pattern.
 pub(crate) const FIND_AUTORUN_DECOY_FILE: &str = "helm-find-autorun-decoy.md";
+
+/// Basename A for the multi-rename autorun discriminating pair.
+pub(crate) const MULTI_RENAME_AUTORUN_FILE_A: &str = "helm-multirename-a.txt";
+
+/// Basename B for the multi-rename autorun discriminating pair — must rename
+/// to a different destination than A.
+pub(crate) const MULTI_RENAME_AUTORUN_FILE_B: &str = "helm-multirename-b.txt";
 
 /// How many lines the large viewer fixture contains — enough for several
 /// `VIEW_WINDOW_LEN` (50) page advances; derived here so the seed and any
@@ -223,6 +236,10 @@ pub(crate) enum AutorunMode {
     /// fresh Workspace query, cancel, and require `NoFindSession` before
     /// printing [`FIND_UI_OK`].
     Find,
+    /// phase-7-iii-deferred-chrome task 5.4 (`HELM_UI_AUTORUN=multi-rename`):
+    /// select the seeded pair, preview → apply → settle job → verify renamed
+    /// listing → undo → verify restore before printing [`MULTI_RENAME_UI_OK`].
+    MultiRename,
 }
 
 /// How long the shell waits for the frontend's report before giving up.
@@ -306,6 +323,7 @@ pub(crate) fn autorun_mode() -> AutorunMode {
         Ok(value) if value == "viewer" => AutorunMode::Viewer,
         Ok(value) if value == "quick-view" => AutorunMode::QuickView,
         Ok(value) if value == "find" => AutorunMode::Find,
+        Ok(value) if value == "multi-rename" => AutorunMode::MultiRename,
         _ => AutorunMode::Off,
     }
 }
@@ -841,6 +859,54 @@ pub(crate) fn report_find_result(
     std::process::exit(i32::from(!ok));
 }
 
+/// Is this a multi-rename product-loop autorun (`HELM_UI_AUTORUN=multi-rename`)?
+#[tauri::command]
+pub(crate) fn multi_rename_autorun_requested() -> bool {
+    matches!(autorun_mode(), AutorunMode::MultiRename)
+}
+
+/// Receive what the frontend's multi-rename autorun observed — names after
+/// apply/undo from fresh listings, apply job completed, undo slot spent —
+/// print the machine-readable token, and exit.
+///
+/// `ok` is decided by the frontend (`multiRenameAutorunSucceeded` in
+/// `frontend/src/overlays/autorun-proof.ts`, unit-tested there); this module
+/// does not re-derive it.
+#[tauri::command]
+pub(crate) fn report_multi_rename_result(
+    ok: bool,
+    names_after_apply: Option<Vec<String>>,
+    names_after_undo: Option<Vec<String>>,
+    apply_job_completed: bool,
+    undo_slot_spent: bool,
+) {
+    let after_apply = names_after_apply
+        .as_ref()
+        .map(|n| n.join(","))
+        .unwrap_or_else(|| "none".to_owned());
+    let after_undo = names_after_undo
+        .as_ref()
+        .map(|n| n.join(","))
+        .unwrap_or_else(|| "none".to_owned());
+    if ok {
+        println!(
+            "{MULTI_RENAME_UI_OK} after_apply={after_apply} after_undo={after_undo} \
+             apply_done={apply_job_completed} undo_spent={undo_slot_spent}"
+        );
+    } else {
+        eprintln!(
+            "helm-desktop multi-rename autorun: multi-rename was not driven to a proven change \
+             (after_apply={after_apply}, after_undo={after_undo}, \
+             apply_done={apply_job_completed}, undo_spent={undo_slot_spent}) — the overlay may \
+             never have opened, apply may not have renamed via a fresh listing, or undo may \
+             not have restored originals"
+        );
+    }
+    use std::io::Write;
+    let _ = std::io::stdout().flush();
+    std::process::exit(i32::from(!ok));
+}
+
 pub(crate) fn seed_viewer_fixture(root: &std::path::Path) {
     let path = root.join(VIEWER_AUTORUN_LARGE_FILE);
     let mut body = String::with_capacity(VIEWER_AUTORUN_LARGE_LINES * 24);
@@ -897,6 +963,24 @@ pub(crate) fn seed_find_fixture(root: &std::path::Path) {
         if let Err(err) = std::fs::write(&path, body) {
             eprintln!(
                 "find autorun: could not seed {}: {err}",
+                path.display()
+            );
+        }
+    }
+}
+
+/// Seed the multi-rename autorun discriminating pair. Distinct basenames and
+/// bodies so a wrong-file rename or no-op apply cannot look green. Idempotent.
+pub(crate) fn seed_multi_rename_fixture(root: &std::path::Path) {
+    let pairs = [
+        (MULTI_RENAME_AUTORUN_FILE_A, "multirename-autorun-body-A\n"),
+        (MULTI_RENAME_AUTORUN_FILE_B, "multirename-autorun-body-B\n"),
+    ];
+    for (name, body) in pairs {
+        let path = root.join(name);
+        if let Err(err) = std::fs::write(&path, body) {
+            eprintln!(
+                "multi-rename autorun: could not seed {}: {err}",
                 path.display()
             );
         }
@@ -1029,6 +1113,9 @@ mod tests {
         std::env::set_var(AUTORUN_VAR, "find");
         assert_eq!(autorun_mode(), AutorunMode::Find);
 
+        std::env::set_var(AUTORUN_VAR, "multi-rename");
+        assert_eq!(autorun_mode(), AutorunMode::MultiRename);
+
         std::env::set_var(AUTORUN_VAR, "nope");
         assert_eq!(autorun_mode(), AutorunMode::Off);
 
@@ -1098,6 +1185,20 @@ mod tests {
         // look green by matching either alone.
         assert_ne!(FIND_AUTORUN_TARGET_FILE, FIND_AUTORUN_DECOY_FILE);
         assert_ne!(hit_body, decoy_body);
+    }
+
+    #[test]
+    fn seed_multi_rename_fixture_writes_discriminating_pair() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        seed_multi_rename_fixture(dir.path());
+        let a = std::fs::read_to_string(dir.path().join(MULTI_RENAME_AUTORUN_FILE_A))
+            .expect("file A must exist");
+        let b = std::fs::read_to_string(dir.path().join(MULTI_RENAME_AUTORUN_FILE_B))
+            .expect("file B must exist");
+        assert_ne!(MULTI_RENAME_AUTORUN_FILE_A, MULTI_RENAME_AUTORUN_FILE_B);
+        assert_ne!(a, b, "bodies must differ so path-only bugs are visible");
+        assert!(a.contains("multirename-autorun-body-A"));
+        assert!(b.contains("multirename-autorun-body-B"));
     }
 
     /// F23 / route 2 (Part B): `report_theme_cycle_result`'s wire format for

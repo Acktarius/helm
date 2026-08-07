@@ -31,6 +31,12 @@ describe("shellOverlayForCommand", () => {
     expect(shellOverlayForCommand("find.start")).toBe("find");
   });
 
+  it("opens multi-rename after file.multi_rename.preview", () => {
+    expect(shellOverlayForCommand("file.multi_rename.preview")).toBe(
+      "multi-rename",
+    );
+  });
+
   it("returns null for ordinary workspace commands", () => {
     expect(shellOverlayForCommand("nav.parent")).toBeNull();
     // ui.theme_cycle is a UI entry-point no-op too, but it re-applies the
@@ -58,6 +64,19 @@ describe("shellOverlayForCommand", () => {
     expect(shellOverlayForCommand("find.cancel")).toBeNull();
     expect(shellOverlayForCommand("find.cancel")).not.toBe("find");
     expect(shellOverlayForCommand("find.jump")).toBeNull();
+    // Discriminating loser: preview opens "multi-rename"; apply / undo /
+    // find / viewer must not.
+    expect(shellOverlayForCommand("nav.parent")).not.toBe("multi-rename");
+    expect(shellOverlayForCommand("find.start")).not.toBe("multi-rename");
+    expect(shellOverlayForCommand("view.open")).not.toBe("multi-rename");
+    expect(shellOverlayForCommand("file.multi_rename.apply")).toBeNull();
+    expect(shellOverlayForCommand("file.multi_rename.apply")).not.toBe(
+      "multi-rename",
+    );
+    expect(shellOverlayForCommand("file.multi_rename.undo")).toBeNull();
+    expect(shellOverlayForCommand("file.multi_rename.undo")).not.toBe(
+      "multi-rename",
+    );
   });
 });
 

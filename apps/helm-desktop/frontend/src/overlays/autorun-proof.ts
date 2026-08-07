@@ -288,3 +288,63 @@ export function findAutorunSucceeded(observed: FindAutorunObservation): boolean 
   }
   return observed.cancelledClearedSession;
 }
+
+/**
+ * What `HELM_UI_AUTORUN=multi-rename` observed after driving Ctrl+M /
+ * preview → apply → undo and re-reading core listings — never the overlay
+ * open signal alone.
+ */
+export interface MultiRenameAutorunObservation {
+  /** Basenames from a fresh ListWindow after apply settled. */
+  namesAfterApply: string[] | null;
+  /** Basenames from a fresh ListWindow after undo settled. */
+  namesAfterUndo: string[] | null;
+  /** True when Jobs reported the apply multi-rename job Completed. */
+  applyJobCompleted: boolean;
+  /**
+   * True when a fresh MultiRenamePreview after undo reports the undo slot
+   * spent (`undo_slot_armed === false`).
+   */
+  undoSlotSpent: boolean;
+  /** Expected renamed basenames (from the seed fixture constants). */
+  expectedRenamed: readonly string[];
+  /** Expected original basenames restored after undo. */
+  expectedOriginals: readonly string[];
+}
+
+/**
+ * Did `HELM_UI_AUTORUN=multi-rename` prove the loop via fresh listing queries?
+ *
+ * - `applyJobCompleted` — apply actually finished (not dialog-open alone).
+ * - `namesAfterApply` contains every expected renamed name and none of the
+ *   originals (discriminating: a no-op apply leaves originals).
+ * - `namesAfterUndo` contains every original and none of the renamed names.
+ * - `undoSlotSpent` — undo cleared the armed slot.
+ */
+export function multiRenameAutorunSucceeded(
+  observed: MultiRenameAutorunObservation,
+): boolean {
+  if (!observed.applyJobCompleted || !observed.undoSlotSpent) {
+    return false;
+  }
+  if (observed.namesAfterApply == null || observed.namesAfterUndo == null) {
+    return false;
+  }
+  const afterApply = new Set(observed.namesAfterApply);
+  const afterUndo = new Set(observed.namesAfterUndo);
+  for (const name of observed.expectedRenamed) {
+    if (!afterApply.has(name)) return false;
+    if (afterUndo.has(name)) return false;
+  }
+  for (const name of observed.expectedOriginals) {
+    if (afterApply.has(name)) return false;
+    if (!afterUndo.has(name)) return false;
+  }
+  // Discriminating: renamed destinations must differ from each other and
+  // from the originals so a collapse-to-one-name bug cannot pass.
+  if (observed.expectedRenamed.length < 2) return false;
+  if (new Set(observed.expectedRenamed).size !== observed.expectedRenamed.length) {
+    return false;
+  }
+  return true;
+}

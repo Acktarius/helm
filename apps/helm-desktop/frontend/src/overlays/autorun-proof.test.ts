@@ -11,10 +11,12 @@ import {
   pickThemeDifferingFrom,
   pickUnboundChord,
   findAutorunSucceeded,
+  multiRenameAutorunSucceeded,
   quickViewAutorunSucceeded,
   viewerAutorunSucceeded,
   type ConfigUiObservation,
   type FindAutorunObservation,
+  type MultiRenameAutorunObservation,
   type QuickViewAutorunObservation,
   type ViewerAutorunObservation,
 } from "./autorun-proof";
@@ -347,6 +349,60 @@ describe("findAutorunSucceeded", () => {
   it("fails when cancel left a live find session", () => {
     expect(
       findAutorunSucceeded({ ...observed, cancelledClearedSession: false }),
+    ).toBe(false);
+  });
+});
+
+describe("multiRenameAutorunSucceeded", () => {
+  const originals = ["helm-multirename-a.txt", "helm-multirename-b.txt"] as const;
+  const renamed = [
+    "helm-multirename-a.renamed",
+    "helm-multirename-b.renamed",
+  ] as const;
+
+  const observed: MultiRenameAutorunObservation = {
+    namesAfterApply: [...renamed, "unrelated.log"],
+    namesAfterUndo: [...originals, "unrelated.log"],
+    applyJobCompleted: true,
+    undoSlotSpent: true,
+    expectedRenamed: renamed,
+    expectedOriginals: originals,
+  };
+
+  it("passes when apply renamed and undo restored via fresh listings", () => {
+    // Discriminating: A ≠ B so a collapse-to-one-name bug cannot pass.
+    expect(renamed[0]).not.toBe(renamed[1]);
+    expect(originals[0]).not.toBe(renamed[0]);
+    expect(multiRenameAutorunSucceeded(observed)).toBe(true);
+  });
+
+  it("fails when apply never completed (dialog-open alone)", () => {
+    expect(
+      multiRenameAutorunSucceeded({ ...observed, applyJobCompleted: false }),
+    ).toBe(false);
+  });
+
+  it("fails when listing after apply still has originals", () => {
+    expect(
+      multiRenameAutorunSucceeded({
+        ...observed,
+        namesAfterApply: [...originals],
+      }),
+    ).toBe(false);
+  });
+
+  it("fails when undo did not restore originals", () => {
+    expect(
+      multiRenameAutorunSucceeded({
+        ...observed,
+        namesAfterUndo: [...renamed],
+      }),
+    ).toBe(false);
+  });
+
+  it("fails when the undo slot remained armed", () => {
+    expect(
+      multiRenameAutorunSucceeded({ ...observed, undoSlotSpent: false }),
     ).toBe(false);
   });
 });

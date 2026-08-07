@@ -34,11 +34,11 @@
 
 ## 5. Ctrl+M multi-rename dialog
 
-- [ ] 5.1 `multirename.ts` logic: rule state → preview dispatch → `MultiRenamePreview` re-query, per-row status mapping, apply gating, undo availability; vitest coverage
-- [ ] 5.2 `MultiRenameOverlay.tsx`: rule inputs, before→after rows with status styling (tokens only), Apply/Undo actions with honest disabled reasons, job progress via existing jobs surface
-- [ ] 5.3 Wire `file.multi_rename.preview` in routing/suppression/main.tsx over current selection
-- [ ] 5.4 Multi-rename autorun mode: preview → apply → job settle → verify renames via fresh listing query → undo → verify restore; token + reporter
-- [ ] 5.5 Playwright multi-rename specs: live preview updates, collision blocks apply, apply+undo round-trip
+- [x] 5.1 `multirename.ts` logic: rule state → preview dispatch → `MultiRenamePreview` re-query, per-row status mapping, apply gating, undo availability; vitest coverage
+- [x] 5.2 `MultiRenameOverlay.tsx`: rule inputs, before→after rows with status styling (tokens only), Apply/Undo actions with honest disabled reasons, job progress via existing jobs surface
+- [x] 5.3 Wire `file.multi_rename.preview` in routing/suppression/main.tsx over current selection
+- [x] 5.4 Multi-rename autorun mode: preview → apply → job settle → verify renames via fresh listing query → undo → verify restore; token + reporter
+- [x] 5.5 Playwright multi-rename specs: live preview updates, collision blocks apply, apply+undo round-trip
 
 ## 6. Connection manager
 
