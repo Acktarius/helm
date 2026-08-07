@@ -198,6 +198,11 @@ pub enum CoreError {
     /// active [`crate::ViewerSession`] on the workspace.
     #[error("no viewer session is active")]
     NoViewerSession,
+    /// `Query::QuickView` while quick-view mode is disabled (distinct from
+    /// [`Self::NoViewerSession`], which covers an enabled quick-view with no
+    /// preview session — e.g. cursor on a directory).
+    #[error("quick-view is disabled")]
+    QuickViewDisabled,
     /// `file.edit` ran with neither `VISUAL` nor `EDITOR` set to a non-empty
     /// program path.
     #[error("external editor not configured: {hint}")]
@@ -433,6 +438,22 @@ impl From<crate::SessionError> for CoreError {
 fn classify(err: &CoreError) -> (helm_api::ApiErrorKind, Option<String>, Option<&'static str>) {
     use helm_api::ApiErrorKind as Kind;
     match err {
+        CoreError::Vfs(VfsError::HostKeyUntrusted { host, port, .. }) => (
+            Kind::HostKeyUntrusted {
+                host: host.clone(),
+                port: *port,
+            },
+            Some(format!("{host}:{port}")),
+            Some("prompt to accept the new host key, then reconnect with accept-new"),
+        ),
+        CoreError::Vfs(VfsError::HostKeyMismatch { host, port, .. }) => (
+            Kind::HostKeyMismatch {
+                host: host.clone(),
+                port: *port,
+            },
+            Some(format!("{host}:{port}")),
+            Some("verify the server identity; do not overwrite a changed host key"),
+        ),
         CoreError::Vfs(inner) => (
             Kind::Vfs,
             vfs_target(inner),
@@ -565,6 +586,11 @@ fn classify(err: &CoreError) -> (helm_api::ApiErrorKind, Option<String>, Option<
             Kind::NoViewerSession,
             None,
             Some("open a file with view.open first"),
+        ),
+        CoreError::QuickViewDisabled => (
+            Kind::QuickViewDisabled,
+            None,
+            Some("enable quick-view with view.quick_toggle first"),
         ),
         CoreError::EditorNotConfigured { .. } => (
             Kind::EditorNotConfigured,
@@ -775,6 +801,77 @@ mod tests {
             1,
             "the parse phrasing must appear exactly once, got: {rendered}"
         );
+    }
+
+    /// Task 1.6: first-seen SSH host key must surface as a dedicated wire
+    /// kind carrying host+port — not the generic `ApiErrorKind::Vfs` bucket.
+    #[test]
+    fn host_key_untrusted_vfs_error_classifies_to_host_key_untrusted_kind() {
+        let host = "sftp.example".to_owned();
+        let port = 2222_u16;
+        let err = CoreError::Vfs(VfsError::HostKeyUntrusted {
+            host: host.clone(),
+            port,
+            fingerprint: "SHA256:fixture".to_owned(),
+        });
+        let api_err: helm_api::ApiError = err.into();
+        assert_eq!(
+            api_err.kind,
+            helm_api::ApiErrorKind::HostKeyUntrusted {
+                host: host.clone(),
+                port,
+            }
+        );
+        assert_ne!(
+            api_err.kind,
+            helm_api::ApiErrorKind::Vfs,
+            "untrusted host key must not collapse into generic Vfs"
+        );
+    }
+
+    /// Task 1.6: changed SSH host key is a distinct refusal kind from
+    /// first-seen untrusted (and from generic Vfs).
+    #[test]
+    fn host_key_mismatch_vfs_error_classifies_to_host_key_mismatch_kind() {
+        let host = "nas.local".to_owned();
+        let port = 22_u16;
+        let err = CoreError::Vfs(VfsError::HostKeyMismatch {
+            host: host.clone(),
+            port,
+            fingerprint: "SHA256:changed".to_owned(),
+        });
+        let api_err: helm_api::ApiError = err.into();
+        assert_eq!(
+            api_err.kind,
+            helm_api::ApiErrorKind::HostKeyMismatch {
+                host: host.clone(),
+                port,
+            }
+        );
+        assert_ne!(
+            api_err.kind,
+            helm_api::ApiErrorKind::Vfs,
+            "host key mismatch must not collapse into generic Vfs"
+        );
+        assert_ne!(
+            api_err.kind,
+            helm_api::ApiErrorKind::HostKeyUntrusted {
+                host: host.clone(),
+                port,
+            },
+            "mismatch and untrusted must be distinct kinds"
+        );
+    }
+
+    /// Task 1.6 guard: host-key special-cases must not swallow every Vfs
+    /// failure — a plain NotFound still maps to generic `Vfs`.
+    #[test]
+    fn other_vfs_errors_still_classify_as_generic_vfs() {
+        let path = "/missing".to_owned();
+        let err = CoreError::Vfs(VfsError::NotFound { path: path.clone() });
+        let api_err: helm_api::ApiError = err.into();
+        assert_eq!(api_err.kind, helm_api::ApiErrorKind::Vfs);
+        assert_eq!(api_err.target.as_deref(), Some(path.as_str()));
     }
 
     /// Every `CoreError` variant must classify to a DISTINCT `ApiErrorKind`

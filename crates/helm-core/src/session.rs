@@ -3432,7 +3432,7 @@ mod tests {
             assert_eq!(window.enumeration_phase, ApiEnumerationPhase::Failed);
             assert!(window.complete);
             assert_eq!(
-                window.listing_error.as_ref().map(|e| e.kind),
+                window.listing_error.as_ref().map(|e| e.kind.clone()),
                 Some(helm_api::ApiErrorKind::ListingTimeout)
             );
 

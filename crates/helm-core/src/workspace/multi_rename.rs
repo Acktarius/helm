@@ -30,6 +30,22 @@ impl Workspace {
         self.multi_rename_preview.as_deref()
     }
 
+    /// Undo availability for the wire preview query: `(slot_armed, apply_completed)`.
+    ///
+    /// Armed once apply has stored the undo slot. `apply_completed` is true only
+    /// when that slot's apply job reports [`JobState::Completed`] — matching the
+    /// gate in [`Self::undo_multi_rename`].
+    pub fn multi_rename_undo_availability(&self) -> (bool, bool) {
+        let Some(slot) = self.multi_rename_undo.as_ref() else {
+            return (false, false);
+        };
+        let completed = self
+            .engine()
+            .and_then(|engine| engine.job(slot.job_id))
+            .is_some_and(|summary| summary.state == JobState::Completed);
+        (true, completed)
+    }
+
     /// Compute preview for the active selection + rules; store on the workspace.
     pub(crate) fn run_multi_rename_preview(
         &mut self,

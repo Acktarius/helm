@@ -17,7 +17,9 @@ expression: rendered
     "query",
     "query_result_chord_resolution",
     "query_result_commands",
+    "query_result_connections",
     "query_result_cursor_path",
+    "query_result_find",
     "query_result_hotlist",
     "query_result_job",
     "query_result_job_errors",
@@ -25,9 +27,11 @@ expression: rendered
     "query_result_jobs",
     "query_result_keymap_rebound",
     "query_result_locations",
+    "query_result_multi_rename_preview",
     "query_result_session",
     "query_result_settings",
     "query_result_tab_history",
+    "query_result_view",
     "query_result_window",
     "query_result_workspace",
     "row",
@@ -61,7 +65,13 @@ expression: rendered
     "query_result_commands": {
       "$ref": "#/definitions/QueryResult"
     },
+    "query_result_connections": {
+      "$ref": "#/definitions/QueryResult"
+    },
     "query_result_cursor_path": {
+      "$ref": "#/definitions/QueryResult"
+    },
+    "query_result_find": {
       "$ref": "#/definitions/QueryResult"
     },
     "query_result_hotlist": {
@@ -85,6 +95,9 @@ expression: rendered
     "query_result_locations": {
       "$ref": "#/definitions/QueryResult"
     },
+    "query_result_multi_rename_preview": {
+      "$ref": "#/definitions/QueryResult"
+    },
     "query_result_session": {
       "$ref": "#/definitions/QueryResult"
     },
@@ -92,6 +105,9 @@ expression: rendered
       "$ref": "#/definitions/QueryResult"
     },
     "query_result_tab_history": {
+      "$ref": "#/definitions/QueryResult"
+    },
+    "query_result_view": {
       "$ref": "#/definitions/QueryResult"
     },
     "query_result_window": {
@@ -148,6 +164,64 @@ expression: rendered
           "enum": [
             "Vfs"
           ]
+        },
+        {
+          "description": "SSH host key is unknown (first-seen / TOFU decision point) — distinct from [`Self::Vfs`] so a frontend can prompt and re-dispatch with accept-new rather than treating it as a generic provider failure.",
+          "type": "object",
+          "required": [
+            "HostKeyUntrusted"
+          ],
+          "properties": {
+            "HostKeyUntrusted": {
+              "type": "object",
+              "required": [
+                "host",
+                "port"
+              ],
+              "properties": {
+                "host": {
+                  "description": "Hostname or IP that presented the key.",
+                  "type": "string"
+                },
+                "port": {
+                  "description": "TCP port of the SSH connection.",
+                  "type": "integer",
+                  "format": "uint16",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "SSH host key changed relative to known_hosts — a hard refusal, not a TOFU prompt ([`Self::HostKeyUntrusted`]).",
+          "type": "object",
+          "required": [
+            "HostKeyMismatch"
+          ],
+          "properties": {
+            "HostKeyMismatch": {
+              "type": "object",
+              "required": [
+                "host",
+                "port"
+              ],
+              "properties": {
+                "host": {
+                  "description": "Hostname or IP that presented the key.",
+                  "type": "string"
+                },
+                "port": {
+                  "description": "TCP port of the SSH connection.",
+                  "type": "integer",
+                  "format": "uint16",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
         },
         {
           "description": "A wire-level path failed to parse.",
@@ -343,6 +417,13 @@ expression: rendered
           "type": "string",
           "enum": [
             "NoViewerSession"
+          ]
+        },
+        {
+          "description": "`Query::QuickView` (or a quick-view command) ran while quick-view mode is disabled — distinct from [`Self::NoViewerSession`] (enabled but no preview file, e.g. directory cursor).",
+          "type": "string",
+          "enum": [
+            "QuickViewDisabled"
           ]
         },
         {
@@ -1056,6 +1137,76 @@ expression: rendered
         }
       ]
     },
+    "ConnectionInfo": {
+      "description": "One saved remote connection — answers part of [`Query::Connections`].\n\nNon-secret fields only (nickname, kind, host, port, username, remote root, auto-reconnect) plus status flags. Secrets MUST NEVER appear here.",
+      "type": "object",
+      "required": [
+        "auto_reconnect",
+        "connected",
+        "credential_present",
+        "host",
+        "kind",
+        "nickname",
+        "port",
+        "username"
+      ],
+      "properties": {
+        "auto_reconnect": {
+          "type": "boolean"
+        },
+        "connected": {
+          "description": "True when a remote [`LocationInfo`] matching this connection is mounted.",
+          "type": "boolean"
+        },
+        "credential_present": {
+          "description": "True when the keychain reports a credential for this account (no secret).",
+          "type": "boolean"
+        },
+        "host": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/definitions/ConnectionKind"
+        },
+        "nickname": {
+          "type": "string"
+        },
+        "port": {
+          "type": "integer",
+          "format": "uint16",
+          "minimum": 0.0
+        },
+        "remote_root": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "username": {
+          "type": "string"
+        }
+      }
+    },
+    "ConnectionKind": {
+      "description": "Connection kind on the wire (MVP: SFTP only).",
+      "oneOf": [
+        {
+          "description": "SFTP remote.",
+          "type": "string",
+          "enum": [
+            "sftp"
+          ]
+        }
+      ]
+    },
+    "DetectedEncoding": {
+      "description": "Encoding reported for text viewer windows.",
+      "type": "string",
+      "enum": [
+        "utf8",
+        "utf8-lossy"
+      ]
+    },
     "EnumerationPhase": {
       "description": "Lifecycle of a tab's provider enumeration — wire mirror of core's listing-deadline phase.\n\nQueryable via [`WindowResult::enumeration_phase`] so a remote frontend can show a spinner (Slow) or error (Failed) without in-process access to `ListingSession` (ADR-0004). Prefer this over [`WindowResult::complete`] alone: Failed also sets `complete = true`, so `complete` cannot distinguish a successful empty directory from a timed-out listing.",
       "oneOf": [
@@ -1207,6 +1358,30 @@ expression: rendered
           "additionalProperties": false
         }
       ]
+    },
+    "FindResult": {
+      "description": "Wire answer for [`Query::Find`].\n\nEmbeds the existing listing [`WindowResult`] (hit rows, total hit count, completeness, enumeration phase, listing_error) and adds the workspace find-results cursor — a separate concept from [`WindowResult::cursor_index`] (listing cursor within a tab view).",
+      "type": "object",
+      "required": [
+        "find_cursor",
+        "window"
+      ],
+      "properties": {
+        "find_cursor": {
+          "description": "Find-results cursor index used when `find.jump` omits an explicit index (workspace `find_cursor`).",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "window": {
+          "description": "Bounded window over current hits. `rows[*].name` is each hit's full path; `total` is the hit count so far; phase / complete / listing_error report walk progress.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/WindowResult"
+            }
+          ]
+        }
+      }
     },
     "HotlistEntry": {
       "description": "One named hotlist shortcut — answers part of [`Query::Hotlist`].",
@@ -1661,6 +1836,62 @@ expression: rendered
         }
       ]
     },
+    "MultiRenamePreviewResult": {
+      "description": "Wire answer for [`Query::MultiRenamePreview`].\n\nRows mirror core's last preview (source / destination / status). Undo flags report whether an apply has armed the single undo slot and whether that apply job has reached `Completed` (undo is only available then).",
+      "type": "object",
+      "required": [
+        "apply_job_completed",
+        "rows",
+        "undo_slot_armed"
+      ],
+      "properties": {
+        "apply_job_completed": {
+          "description": "True when the armed apply job's state is `Completed`. False when unarmed, or armed but the job is still running / incomplete.",
+          "type": "boolean"
+        },
+        "rows": {
+          "description": "Last preview rows; empty when no preview has been computed yet.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/MultiRenamePreviewRow"
+          }
+        },
+        "undo_slot_armed": {
+          "description": "True once `file.multi_rename.apply` has armed the undo slot.",
+          "type": "boolean"
+        }
+      }
+    },
+    "MultiRenamePreviewRow": {
+      "description": "One multi-rename preview row on the wire.",
+      "type": "object",
+      "required": [
+        "destination",
+        "source",
+        "status"
+      ],
+      "properties": {
+        "destination": {
+          "type": "string"
+        },
+        "source": {
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/definitions/MultiRenamePreviewStatus"
+        }
+      }
+    },
+    "MultiRenamePreviewStatus": {
+      "description": "Per-row preview status on the wire (kebab-case).",
+      "type": "string",
+      "enum": [
+        "ok",
+        "unchanged",
+        "collision",
+        "invalid"
+      ]
+    },
     "PaneSide": {
       "description": "Which pane a pane-targeted value refers to.\n\nMoved here from `helm-core` (Phase 2, group 7): it already appeared inside command argument payloads that cross the wire as JSON (e.g. `nav.open_in_other_pane`'s pane argument), so its schema was always part of the public surface even before `helm-api` had a copy of its own. `helm-core` re-exports this one definition (`pub use helm_api::PaneSide`) instead of keeping a second, parallel type with a boundary conversion — see the group-7 report for the reasoning.",
       "oneOf": [
@@ -1924,6 +2155,107 @@ expression: rendered
           "enum": [
             "CursorPath"
           ]
+        },
+        {
+          "description": "Bounded window over the active F3 viewer session — session metadata plus a mode-tagged payload (text lines / hex rows / image info). `len` is required — there is no unbounded viewer query (ADR-0002).\n\nRequires a live workspace with an open viewer session; refused with [`ApiErrorKind::NoWorkspace`] / [`ApiErrorKind::NoViewerSession`] otherwise.",
+          "type": "object",
+          "required": [
+            "View"
+          ],
+          "properties": {
+            "View": {
+              "type": "object",
+              "required": [
+                "len",
+                "offset"
+              ],
+              "properties": {
+                "len": {
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0.0
+                },
+                "offset": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Bounded window over the quick-view preview session (synced to the active cursor). Same answer shape as [`Self::View`] ([`QueryResult::View`]).\n\nRequires a live workspace. Refused with [`ApiErrorKind::QuickViewDisabled`] when quick-view mode is off; [`ApiErrorKind::NoViewerSession`] when enabled but no preview session exists (e.g. cursor on a directory).",
+          "type": "object",
+          "required": [
+            "QuickView"
+          ],
+          "properties": {
+            "QuickView": {
+              "type": "object",
+              "required": [
+                "len",
+                "offset"
+              ],
+              "properties": {
+                "len": {
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0.0
+                },
+                "offset": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Bounded window over the active find-files session — listing-shaped hit rows (each row's `name` is the hit's full path) plus progress metadata and the find-results cursor. `len` is required — there is no unbounded find query (ADR-0002).\n\nRequires a live workspace with an active find session; refused with [`ApiErrorKind::NoWorkspace`] / [`ApiErrorKind::NoFindSession`] otherwise.",
+          "type": "object",
+          "required": [
+            "Find"
+          ],
+          "properties": {
+            "Find": {
+              "type": "object",
+              "required": [
+                "len",
+                "offset"
+              ],
+              "properties": {
+                "len": {
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0.0
+                },
+                "offset": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Last computed multi-rename preview rows plus undo availability.\n\nUnarmed (no preview / no undo slot) answers with empty rows and `undo_slot_armed: false` / `apply_job_completed: false` — absence is data, not an error. Requires a live workspace ([`ApiErrorKind::NoWorkspace`] otherwise).",
+          "type": "string",
+          "enum": [
+            "MultiRenamePreview"
+          ]
+        },
+        {
+          "description": "Saved remote connections plus per-connection connected / credential presence flags — see [`ConnectionInfo`]. Non-secret fields only; passwords and keychain secrets MUST NOT appear in the payload.\n\nNo store (or an empty store) answers with an empty list — absence is data, not an error. Requires a live workspace ([`ApiErrorKind::NoWorkspace`] otherwise).",
+          "type": "string",
+          "enum": [
+            "Connections"
+          ]
         }
       ]
     },
@@ -2159,7 +2491,71 @@ expression: rendered
             }
           },
           "additionalProperties": false
+        },
+        {
+          "description": "Answers [`Query::View`] and [`Query::QuickView`] — session metadata plus a mode-tagged bounded window. Both queries share this shape so a frontend can render F3 and Ctrl+Q with one payload type.",
+          "type": "object",
+          "required": [
+            "View"
+          ],
+          "properties": {
+            "View": {
+              "$ref": "#/definitions/ViewResult"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Answers [`Query::Find`] — hit window plus find-results cursor.",
+          "type": "object",
+          "required": [
+            "Find"
+          ],
+          "properties": {
+            "Find": {
+              "$ref": "#/definitions/FindResult"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Answers [`Query::MultiRenamePreview`] — preview rows plus undo flags.",
+          "type": "object",
+          "required": [
+            "MultiRenamePreview"
+          ],
+          "properties": {
+            "MultiRenamePreview": {
+              "$ref": "#/definitions/MultiRenamePreviewResult"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Answers [`Query::Connections`] — saved connections with status flags.",
+          "type": "object",
+          "required": [
+            "Connections"
+          ],
+          "properties": {
+            "Connections": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/ConnectionInfo"
+              }
+            }
+          },
+          "additionalProperties": false
         }
+      ]
+    },
+    "ResolvedViewerMode": {
+      "description": "Resolved viewer mode on the wire — Auto is never present (detection has already picked Text / Hex / Image).",
+      "type": "string",
+      "enum": [
+        "text",
+        "hex",
+        "image"
       ]
     },
     "Row": {
@@ -2494,6 +2890,264 @@ expression: rendered
         },
         "theme": {
           "$ref": "#/definitions/ThemeChoice"
+        }
+      }
+    },
+    "ViewHexRow": {
+      "description": "One hex dump row.",
+      "type": "object",
+      "required": [
+        "ascii",
+        "hex",
+        "offset"
+      ],
+      "properties": {
+        "ascii": {
+          "type": "string"
+        },
+        "hex": {
+          "type": "string"
+        },
+        "offset": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        }
+      }
+    },
+    "ViewHexWindow": {
+      "description": "Bounded hex window (wire mirror of core `HexWindow`).",
+      "type": "object",
+      "required": [
+        "rows"
+      ],
+      "properties": {
+        "rows": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ViewHexRow"
+          }
+        }
+      }
+    },
+    "ViewImageFormat": {
+      "description": "Detected image container format.",
+      "type": "string",
+      "enum": [
+        "png",
+        "jpeg",
+        "gif",
+        "webp"
+      ]
+    },
+    "ViewImageInfo": {
+      "description": "Image metadata (+ optional preview bytes).",
+      "type": "object",
+      "required": [
+        "format",
+        "height",
+        "width"
+      ],
+      "properties": {
+        "format": {
+          "$ref": "#/definitions/ViewImageFormat"
+        },
+        "height": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "preview": {
+          "description": "Present only when the file is within the viewer's preview size cap.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "integer",
+            "format": "uint8",
+            "minimum": 0.0
+          }
+        },
+        "width": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        }
+      }
+    },
+    "ViewPayload": {
+      "description": "Mode-tagged window payload inside [`ViewResult`].",
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "Text"
+          ],
+          "properties": {
+            "Text": {
+              "$ref": "#/definitions/ViewTextWindow"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "Hex"
+          ],
+          "properties": {
+            "Hex": {
+              "$ref": "#/definitions/ViewHexWindow"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "Image"
+          ],
+          "properties": {
+            "Image": {
+              "$ref": "#/definitions/ViewImageInfo"
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "ViewResult": {
+      "description": "Wire answer for [`Query::View`] / [`Query::QuickView`].\n\nMirrors core's viewer session metadata + a mode-tagged window; DTOs live here (serde + schema) rather than on helm-core viewer types.",
+      "type": "object",
+      "required": [
+        "file_size",
+        "mode",
+        "path",
+        "payload"
+      ],
+      "properties": {
+        "encoding": {
+          "description": "Text encoding when known (text mode); `None` for hex/image.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/DetectedEncoding"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "file_size": {
+          "description": "File size in bytes from VFS metadata at open.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "mode": {
+          "description": "Resolved display mode (never Auto).",
+          "allOf": [
+            {
+              "$ref": "#/definitions/ResolvedViewerMode"
+            }
+          ]
+        },
+        "path": {
+          "description": "Absolute path of the open file.",
+          "type": "string"
+        },
+        "payload": {
+          "description": "Mode-tagged bounded payload for the requested window.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/ViewPayload"
+            }
+          ]
+        }
+      }
+    },
+    "ViewSyntaxKind": {
+      "description": "Span kind (advisory; no theme).",
+      "type": "string",
+      "enum": [
+        "keyword",
+        "comment",
+        "string"
+      ]
+    },
+    "ViewSyntaxSpan": {
+      "description": "Advisory syntax span over concatenated window text.",
+      "type": "object",
+      "required": [
+        "end",
+        "kind",
+        "start"
+      ],
+      "properties": {
+        "end": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0.0
+        },
+        "kind": {
+          "$ref": "#/definitions/ViewSyntaxKind"
+        },
+        "start": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0.0
+        }
+      }
+    },
+    "ViewTextLine": {
+      "description": "One decoded text line in a [`ViewTextWindow`].",
+      "type": "object",
+      "required": [
+        "byte_offset",
+        "line_index",
+        "text"
+      ],
+      "properties": {
+        "byte_offset": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "line_index": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "text": {
+          "type": "string"
+        }
+      }
+    },
+    "ViewTextWindow": {
+      "description": "Bounded text window (wire mirror of core `TextWindow`).",
+      "type": "object",
+      "required": [
+        "exhausted",
+        "lines",
+        "spans"
+      ],
+      "properties": {
+        "exhausted": {
+          "description": "True when no further lines exist past this window.",
+          "type": "boolean"
+        },
+        "lines": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ViewTextLine"
+          }
+        },
+        "spans": {
+          "description": "Best-effort syntax spans over the concatenated window text.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ViewSyntaxSpan"
+          }
         }
       }
     },

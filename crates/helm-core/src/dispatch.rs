@@ -65,20 +65,23 @@
 
 use helm_api::{
     ApiError, Category as ApiCategory, ChordResolution as ApiChordResolution, Command, CommandInfo,
-    Event, HotlistEntry, JobConflict, JobError, JobErrorWindow, JobInfo, JobProgress,
-    JobSubmission, LocationInfo, LocationKind as ApiLocationKind, PaneSide, PaneSnapshot, Query,
-    QueryResult, SortDirection as ApiSortDirection, SortKey as ApiSortKey, TabHistory, TabSnapshot,
-    VPathRepr, WorkspaceSnapshot,
+    ConnectionInfo, ConnectionKind as ApiConnectionKind, Event, HotlistEntry, JobConflict, JobError,
+    JobErrorWindow, JobInfo, JobProgress, JobSubmission, LocationInfo,
+    LocationKind as ApiLocationKind, PaneSide, PaneSnapshot, Query, QueryResult,
+    SortDirection as ApiSortDirection, SortKey as ApiSortKey, TabHistory, TabSnapshot, VPathRepr,
+    WorkspaceSnapshot,
 };
 use helm_vfs::{FileType, VPath};
 
 use crate::command::{phase2a_commands, Category as CoreCategory, Registry};
+use crate::connections::ConnectionKind as CoreConnectionKind;
 use crate::error::{CoreError, Result};
 use crate::keymap::{
     default_keymap_from_attached_stores, display_sequence, parse_chord_sequence, Binding, Chord,
     Keymap, KeymapSources, Resolution,
 };
 use crate::listing::{SortDirection as CoreSortDirection, SortKey as CoreSortKey};
+use crate::locations::sftp_location_id;
 use crate::workspace::{PaneColumn, Tab, TaggedEvent, Workspace, WorkspaceEvent};
 
 /// Map helm-api's wire [`ApiSortKey`] onto the engine's [`CoreSortKey`].
@@ -720,6 +723,228 @@ fn handle_query_core(
             let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
             Ok(QueryResult::CursorPath(cursor_path_snapshot(workspace)))
         }
+        Query::View { offset, len } => {
+            let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
+            Ok(QueryResult::View(view_query_result(
+                workspace,
+                ViewQueryTarget::Viewer,
+                offset,
+                len,
+            )?))
+        }
+        Query::QuickView { offset, len } => {
+            let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
+            if !workspace.quick_view_enabled() {
+                return Err(CoreError::QuickViewDisabled);
+            }
+            Ok(QueryResult::View(view_query_result(
+                workspace,
+                ViewQueryTarget::QuickView,
+                offset,
+                len,
+            )?))
+        }
+        Query::Find { offset, len } => {
+            let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
+            let window = workspace
+                .query_find_window(offset, len)
+                .ok_or(CoreError::NoFindSession)?;
+            Ok(QueryResult::Find(helm_api::FindResult {
+                window,
+                find_cursor: workspace.find_cursor() as u64,
+            }))
+        }
+        Query::MultiRenamePreview => {
+            let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
+            Ok(QueryResult::MultiRenamePreview(multi_rename_preview_result(
+                workspace,
+            )))
+        }
+        Query::Connections => {
+            let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
+            Ok(QueryResult::Connections(connections_snapshot(workspace)?))
+        }
+    }
+}
+
+/// Which viewer session a [`Query::View`] / [`Query::QuickView`] addresses.
+enum ViewQueryTarget {
+    Viewer,
+    QuickView,
+}
+
+/// Build [`helm_api::ViewResult`] from the workspace viewer or quick-view
+/// session: metadata from the session, payload from the mode-appropriate
+/// bounded window accessor. No session → [`CoreError::NoViewerSession`]
+/// (including quick-view enabled on a directory cursor with no preview).
+fn view_query_result(
+    workspace: &mut Workspace,
+    target: ViewQueryTarget,
+    offset: u64,
+    len: u32,
+) -> Result<helm_api::ViewResult> {
+    let (path, mode, encoding, file_size) = {
+        let session = match target {
+            ViewQueryTarget::Viewer => workspace.viewer_session(),
+            ViewQueryTarget::QuickView => workspace.quick_view_session(),
+        }
+        .ok_or(CoreError::NoViewerSession)?;
+        (
+            VPathRepr::from(session.path().display()),
+            to_api_resolved_viewer_mode(session.mode()),
+            session.encoding().map(to_api_detected_encoding),
+            session.file_size(),
+        )
+    };
+
+    let payload = match mode {
+        helm_api::ResolvedViewerMode::Text => {
+            let window = match target {
+                ViewQueryTarget::Viewer => workspace.query_view_text_window(offset, len)?,
+                ViewQueryTarget::QuickView => {
+                    workspace.query_quick_view_text_window(offset, len)?
+                }
+            };
+            helm_api::ViewPayload::Text(to_api_view_text_window(window))
+        }
+        helm_api::ResolvedViewerMode::Hex => {
+            let window = match target {
+                ViewQueryTarget::Viewer => workspace.query_view_hex_window(offset, len)?,
+                ViewQueryTarget::QuickView => workspace.query_quick_view_hex_window(offset, len)?,
+            };
+            helm_api::ViewPayload::Hex(to_api_view_hex_window(window))
+        }
+        helm_api::ResolvedViewerMode::Image => {
+            let info = match target {
+                ViewQueryTarget::Viewer => workspace.query_view_image_info()?,
+                ViewQueryTarget::QuickView => workspace.query_quick_view_image_info()?,
+            }
+            .ok_or_else(|| {
+                CoreError::Ops("viewer image mode has no image metadata".into())
+            })?;
+            helm_api::ViewPayload::Image(to_api_view_image_info(info))
+        }
+    };
+
+    Ok(helm_api::ViewResult {
+        path,
+        mode,
+        encoding,
+        file_size,
+        payload,
+    })
+}
+
+fn to_api_resolved_viewer_mode(mode: crate::viewer::ResolvedMode) -> helm_api::ResolvedViewerMode {
+    match mode {
+        crate::viewer::ResolvedMode::Text => helm_api::ResolvedViewerMode::Text,
+        crate::viewer::ResolvedMode::Hex => helm_api::ResolvedViewerMode::Hex,
+        crate::viewer::ResolvedMode::Image => helm_api::ResolvedViewerMode::Image,
+    }
+}
+
+fn to_api_detected_encoding(
+    encoding: crate::viewer::DetectedEncoding,
+) -> helm_api::DetectedEncoding {
+    match encoding {
+        crate::viewer::DetectedEncoding::Utf8 => helm_api::DetectedEncoding::Utf8,
+        crate::viewer::DetectedEncoding::Utf8Lossy => helm_api::DetectedEncoding::Utf8Lossy,
+    }
+}
+
+fn to_api_view_text_window(window: crate::viewer::TextWindow) -> helm_api::ViewTextWindow {
+    helm_api::ViewTextWindow {
+        lines: window
+            .lines
+            .into_iter()
+            .map(|line| helm_api::ViewTextLine {
+                line_index: line.line_index,
+                byte_offset: line.byte_offset,
+                text: line.text,
+            })
+            .collect(),
+        spans: window
+            .spans
+            .into_iter()
+            .map(|span| helm_api::ViewSyntaxSpan {
+                start: span.start,
+                end: span.end,
+                kind: to_api_view_syntax_kind(span.kind),
+            })
+            .collect(),
+        exhausted: window.exhausted,
+    }
+}
+
+fn to_api_view_syntax_kind(kind: crate::viewer::SyntaxKind) -> helm_api::ViewSyntaxKind {
+    match kind {
+        crate::viewer::SyntaxKind::Keyword => helm_api::ViewSyntaxKind::Keyword,
+        crate::viewer::SyntaxKind::Comment => helm_api::ViewSyntaxKind::Comment,
+        crate::viewer::SyntaxKind::String => helm_api::ViewSyntaxKind::String,
+    }
+}
+
+fn to_api_view_hex_window(window: crate::viewer::HexWindow) -> helm_api::ViewHexWindow {
+    helm_api::ViewHexWindow {
+        rows: window
+            .rows
+            .into_iter()
+            .map(|row| helm_api::ViewHexRow {
+                offset: row.offset,
+                hex: row.hex,
+                ascii: row.ascii,
+            })
+            .collect(),
+    }
+}
+
+fn to_api_view_image_info(info: crate::viewer::ImageInfo) -> helm_api::ViewImageInfo {
+    helm_api::ViewImageInfo {
+        format: to_api_view_image_format(info.format),
+        width: info.width,
+        height: info.height,
+        preview: info.preview,
+    }
+}
+
+fn to_api_view_image_format(format: crate::viewer::ImageFormat) -> helm_api::ViewImageFormat {
+    match format {
+        crate::viewer::ImageFormat::Png => helm_api::ViewImageFormat::Png,
+        crate::viewer::ImageFormat::Jpeg => helm_api::ViewImageFormat::Jpeg,
+        crate::viewer::ImageFormat::Gif => helm_api::ViewImageFormat::Gif,
+        crate::viewer::ImageFormat::Webp => helm_api::ViewImageFormat::Webp,
+    }
+}
+
+/// Build [`helm_api::MultiRenamePreviewResult`] from the workspace's last
+/// preview rows and undo slot / apply-job gate.
+fn multi_rename_preview_result(workspace: &Workspace) -> helm_api::MultiRenamePreviewResult {
+    let rows = workspace
+        .multi_rename_preview()
+        .unwrap_or(&[])
+        .iter()
+        .map(|row| helm_api::MultiRenamePreviewRow {
+            source: row.source.clone(),
+            destination: row.destination.clone(),
+            status: to_api_multi_rename_preview_status(row.status),
+        })
+        .collect();
+    let (undo_slot_armed, apply_job_completed) = workspace.multi_rename_undo_availability();
+    helm_api::MultiRenamePreviewResult {
+        rows,
+        undo_slot_armed,
+        apply_job_completed,
+    }
+}
+
+fn to_api_multi_rename_preview_status(
+    status: crate::PreviewStatus,
+) -> helm_api::MultiRenamePreviewStatus {
+    match status {
+        crate::PreviewStatus::Ok => helm_api::MultiRenamePreviewStatus::Ok,
+        crate::PreviewStatus::Unchanged => helm_api::MultiRenamePreviewStatus::Unchanged,
+        crate::PreviewStatus::Collision => helm_api::MultiRenamePreviewStatus::Collision,
+        crate::PreviewStatus::Invalid => helm_api::MultiRenamePreviewStatus::Invalid,
     }
 }
 
@@ -1010,6 +1235,58 @@ fn to_api_location_kind(kind: crate::LocationKind) -> ApiLocationKind {
         crate::LocationKind::Local => ApiLocationKind::Local,
         crate::LocationKind::Network => ApiLocationKind::Network,
         crate::LocationKind::Remote => ApiLocationKind::Remote,
+    }
+}
+
+/// Build the [`ConnectionInfo`] list for `Query::Connections` — saved entries
+/// plus connected / credential-present flags. Secrets never leave the
+/// credential store (`has` only). No store → empty list.
+fn connections_snapshot(workspace: &Workspace) -> Result<Vec<ConnectionInfo>> {
+    use helm_platform::credentials::{sftp_account, SFTP_SERVICE};
+    use std::collections::HashSet;
+
+    let saved = workspace.list_saved_connections()?;
+    let remote_ids: HashSet<String> = workspace
+        .list_locations(false)
+        .into_iter()
+        .filter(|loc| loc.kind == crate::LocationKind::Remote)
+        .map(|loc| loc.id)
+        .collect();
+
+    let mut out = Vec::with_capacity(saved.len());
+    for conn in saved {
+        let root_for_id = conn.remote_root.as_deref().unwrap_or("/");
+        let location_id = sftp_location_id(&conn.username, &conn.host, conn.port, root_for_id);
+        let connected = remote_ids.contains(&location_id);
+
+        let account = sftp_account(&conn.username, &conn.host, conn.port);
+        let credential_present = match workspace.credentials().has(SFTP_SERVICE, &account) {
+            Ok(present) => present,
+            Err(err) => {
+                return Err(CoreError::Vfs(helm_vfs::VfsError::Other {
+                    message: format!("credential store error: {err}"),
+                }));
+            }
+        };
+
+        out.push(ConnectionInfo {
+            nickname: conn.nickname,
+            kind: to_api_connection_kind(conn.kind),
+            host: conn.host,
+            port: conn.port,
+            username: conn.username,
+            remote_root: conn.remote_root,
+            auto_reconnect: conn.auto_reconnect,
+            connected,
+            credential_present,
+        });
+    }
+    Ok(out)
+}
+
+fn to_api_connection_kind(kind: CoreConnectionKind) -> ApiConnectionKind {
+    match kind {
+        CoreConnectionKind::Sftp => ApiConnectionKind::Sftp,
     }
 }
 
@@ -1862,6 +2139,210 @@ mod dispatch_tests {
         );
     }
 
+    /// frontend-api "Saved connections are readable": two saved connections,
+    /// credential for only one, one connected via the SFTP fixture — query
+    /// lists both with the right flags and never leaks the secret.
+    #[test]
+    fn query_connections_reports_status_credential_presence_and_hides_secrets() {
+        use crate::connections::{ConnectionKind, ConnectionStore, SavedConnection};
+        use crate::locations::sftp_location_id;
+        use crate::workspace::AutoReconnectOptions;
+        use helm_platform::credentials::{
+            sftp_account, CredentialStore, FakeCredentialStore, SFTP_SERVICE,
+        };
+        use helm_platform::drives::{
+            DriveCache, DriveEntry, DriveProbe, DriveSnapshot, VolumeKind,
+        };
+        use helm_vfs::sftp_fixture::{FixtureNode, FixtureServer, FIXTURE_PASS, FIXTURE_USER};
+        use std::path::PathBuf;
+        use std::sync::{Arc, Mutex};
+
+        struct FixedProbe {
+            snapshot: Mutex<DriveSnapshot>,
+        }
+        impl DriveProbe for FixedProbe {
+            fn probe(&self) -> DriveSnapshot {
+                self.snapshot.lock().expect("probe lock").clone()
+            }
+        }
+
+        let secret = "unique-secret-must-not-leak-xyzzy";
+        let server = FixtureServer::start(&[("conn-q.txt", FixtureNode::File(b"ok"))]);
+        let host = server.addr().ip().to_string();
+        let port = server.addr().port();
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let conn_store = ConnectionStore::at(dir.path().join("connections.toml"));
+        conn_store
+            .save(SavedConnection {
+                nickname: "live".to_owned(),
+                kind: ConnectionKind::Sftp,
+                host: host.clone(),
+                port,
+                username: FIXTURE_USER.to_owned(),
+                remote_root: Some("/".to_owned()),
+                auto_reconnect: false,
+            })
+            .expect("save live");
+        conn_store
+            .save(SavedConnection {
+                nickname: "cold".to_owned(),
+                kind: ConnectionKind::Sftp,
+                host: "cold.example".to_owned(),
+                port: 2222,
+                username: "cold-user".to_owned(),
+                remote_root: Some("/srv".to_owned()),
+                auto_reconnect: true,
+            })
+            .expect("save cold");
+
+        let probe = FixedProbe {
+            snapshot: Mutex::new(DriveSnapshot {
+                entries: vec![DriveEntry {
+                    root: PathBuf::from("/"),
+                    label: "/".to_owned(),
+                    kind: VolumeKind::System,
+                }],
+                errors: Vec::new(),
+            }),
+        };
+        let vfs = FakeVfs::builder().dir("/").build();
+        let mut ws = Workspace::new_with_drives(
+            mounts(vfs),
+            vp("/"),
+            vp("/"),
+            DriveCache::new(Box::new(probe)),
+        )
+        .expect("workspace must open");
+        wait_complete(ws.column(PaneSide::Left).active().session());
+        wait_complete(ws.column(PaneSide::Right).active().session());
+        ws.set_connection_store(conn_store);
+
+        let creds = Arc::new(FakeCredentialStore::new());
+        // Credential only for cold in the final query: seed live long enough
+        // to connect via the keychain path, then delete so has() is false.
+        let cold_account = sftp_account("cold-user", "cold.example", 2222);
+        creds
+            .set(SFTP_SERVICE, &cold_account, secret)
+            .expect("seed cold secret");
+        let live_account = sftp_account(FIXTURE_USER, &host, port);
+        creds
+            .set(SFTP_SERVICE, &live_account, FIXTURE_PASS)
+            .expect("seed live fixture password");
+        ws.set_credential_store(Arc::clone(&creds) as Arc<dyn CredentialStore>);
+
+        let expected_live_id = sftp_location_id(FIXTURE_USER, &host, port, "/");
+
+        ws.connect_saved(
+            "live",
+            &AutoReconnectOptions {
+                insecure_accept_any_host_key: true,
+                ..AutoReconnectOptions::default()
+            },
+        )
+        .expect("connect live via fixture");
+        assert!(
+            ws.list_locations(false)
+                .iter()
+                .any(|l| l.id == expected_live_id),
+            "fixture: connect_saved must register remote id {expected_live_id}"
+        );
+
+        creds
+            .delete(SFTP_SERVICE, &live_account)
+            .expect("drop live credential after connect");
+        let expected_cold_cred = creds
+            .has(SFTP_SERVICE, &cold_account)
+            .expect("cold has()");
+        let expected_live_cred = creds
+            .has(SFTP_SERVICE, &live_account)
+            .expect("live has()");
+        assert!(expected_cold_cred, "fixture: cold secret remains");
+        assert!(!expected_live_cred, "fixture: live credential deleted");
+
+        let registry = build_registry().expect("registry must build");
+        let keymap = test_keymap();
+        let result = handle_query(Some(&mut ws), &registry, &keymap, Query::Connections)
+            .expect("Query::Connections must succeed");
+        let infos = match result {
+            QueryResult::Connections(infos) => infos,
+            other => panic!("expected QueryResult::Connections, got {other:?}"),
+        };
+
+        assert_eq!(
+            infos.len(),
+            2,
+            "both saved connections must appear, got {infos:?}"
+        );
+        let live = infos
+            .iter()
+            .find(|c| c.nickname == "live")
+            .expect("live nickname");
+        let cold = infos
+            .iter()
+            .find(|c| c.nickname == "cold")
+            .expect("cold nickname");
+
+        assert_eq!(live.host, host);
+        assert_eq!(live.port, port);
+        assert_eq!(live.username, FIXTURE_USER);
+        assert_eq!(live.remote_root.as_deref(), Some("/"));
+        assert!(!live.auto_reconnect);
+        assert_eq!(live.kind, helm_api::ConnectionKind::Sftp);
+        assert!(
+            live.connected,
+            "live must be connected after connect_saved, got {live:?}"
+        );
+        assert_eq!(live.credential_present, expected_live_cred);
+
+        assert_eq!(cold.host, "cold.example");
+        assert_eq!(cold.port, 2222);
+        assert_eq!(cold.username, "cold-user");
+        assert_eq!(cold.remote_root.as_deref(), Some("/srv"));
+        assert!(cold.auto_reconnect);
+        assert!(!cold.connected, "cold must not be connected, got {cold:?}");
+        assert_eq!(cold.credential_present, expected_cold_cred);
+
+        // Discriminating: connected XOR credential_present across the two.
+        assert_ne!(live.connected, cold.connected);
+        assert_ne!(live.credential_present, cold.credential_present);
+        assert!(live.connected && !live.credential_present);
+        assert!(!cold.connected && cold.credential_present);
+
+        let json = serde_json::to_string(&QueryResult::Connections(infos.clone()))
+            .expect("serialize QueryResult::Connections");
+        assert!(
+            !json.contains(secret),
+            "cold secret must not appear in wire JSON: {json}"
+        );
+        assert!(
+            !json.contains(FIXTURE_PASS),
+            "fixture password must not appear in wire JSON: {json}"
+        );
+        assert!(
+            !json.contains("password") && !json.contains("secret"),
+            "payload must not name password/secret fields: {json}"
+        );
+    }
+
+    /// No connection store → empty success (same as `list_saved_connections`).
+    #[test]
+    fn query_connections_empty_without_store() {
+        let vfs = FakeVfs::builder().dir("/").build();
+        let mut ws = workspace(vfs, "/", "/");
+        let registry = build_registry().expect("registry must build");
+        let keymap = test_keymap();
+        assert!(ws.connection_store().is_none());
+        let result = handle_query(Some(&mut ws), &registry, &keymap, Query::Connections)
+            .expect("empty connections query must succeed");
+        match result {
+            QueryResult::Connections(infos) => {
+                assert!(infos.is_empty(), "expected empty list, got {infos:?}")
+            }
+            other => panic!("expected QueryResult::Connections, got {other:?}"),
+        }
+    }
+
     /// frontend-api "Tab history stacks are queryable": after navigations
     /// that fill the back stack, `Query::TabHistory` returns those paths in
     /// order (oldest first). Paths come from the navigations this fixture
@@ -1995,6 +2476,825 @@ mod dispatch_tests {
             result,
             QueryResult::CursorPath(None),
             "no cursor entry must answer None, not an empty/placeholder path"
+        );
+    }
+
+    fn set_cursor_named(ws: &mut Workspace, name: &str) {
+        let side = ws.active_side();
+        let tab = ws.column(side).active();
+        let total = tab.session().query_window(0, u32::MAX).total;
+        let mut found = None;
+        for i in 0..total {
+            if let Some(id) = tab.session().id_at(i) {
+                if tab.session().entry(id).map(|r| r.name).as_deref() == Some(name) {
+                    found = Some(id);
+                    break;
+                }
+            }
+        }
+        let id = found.unwrap_or_else(|| panic!("entry `{name}` not in listing"));
+        ws.column_mut(side).active_mut().set_cursor(Some(id));
+    }
+
+    fn expect_view(result: QueryResult) -> helm_api::ViewResult {
+        match result {
+            QueryResult::View(view) => view,
+            other => panic!("expected QueryResult::View, got {other:?}"),
+        }
+    }
+
+    /// Minimal valid 2×3 PNG (IHDR + IEND) — same fixture shape as the viewer
+    /// unit tests; dimensions are derived from these bytes, not hard-coded
+    /// expectations in isolation from the fixture.
+    fn minimal_png_2x3() -> Vec<u8> {
+        fn chunk(tag: &[u8; 4], data: &[u8]) -> Vec<u8> {
+            let mut out = Vec::new();
+            out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+            out.extend_from_slice(tag);
+            out.extend_from_slice(data);
+            let mut crc_input = Vec::with_capacity(4 + data.len());
+            crc_input.extend_from_slice(tag);
+            crc_input.extend_from_slice(data);
+            out.extend_from_slice(&crc32_png(&crc_input).to_be_bytes());
+            out
+        }
+
+        let mut png = Vec::new();
+        png.extend_from_slice(&[0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n']);
+        let mut ihdr = Vec::new();
+        ihdr.extend_from_slice(&2u32.to_be_bytes()); // width
+        ihdr.extend_from_slice(&3u32.to_be_bytes()); // height
+        ihdr.extend_from_slice(&[8, 2, 0, 0, 0]);
+        png.extend(chunk(b"IHDR", &ihdr));
+        png.extend(chunk(b"IEND", &[]));
+        png
+    }
+
+    fn crc32_png(data: &[u8]) -> u32 {
+        let mut crc: u32 = 0xFFFF_FFFF;
+        for &b in data {
+            crc ^= u32::from(b);
+            for _ in 0..8 {
+                let mask = if crc & 1 != 0 { 0xEDB8_8320 } else { 0 };
+                crc = (crc >> 1) ^ mask;
+            }
+        }
+        !crc
+    }
+
+    /// frontend-api: text window round-trip over `Query::View`.
+    #[test]
+    fn query_view_returns_bounded_text_window_and_session_meta() {
+        let line0 = "alpha-view-line";
+        let line1 = "bravo-view-line";
+        let body = format!("{line0}\n{line1}\n");
+        let expected_size = body.len() as u64;
+        let vfs = FakeVfs::builder()
+            .dir("/")
+            .file_with_content("/notes.txt", body)
+            .build();
+        let mut ws = workspace(vfs, "/", "/");
+        let registry = build_registry().expect("registry must build");
+        let keymap = test_keymap();
+
+        handle_command(
+            &mut ws,
+            &registry,
+            Command::Execute {
+                id: "view.open".into(),
+                args: serde_json::json!({ "path": "/notes.txt" }),
+            },
+        )
+        .expect("view.open");
+
+        let len = 1u32;
+        let result = handle_query(
+            Some(&mut ws),
+            &registry,
+            &keymap,
+            Query::View { offset: 0, len },
+        )
+        .expect("Query::View must succeed with an open session");
+        let view = expect_view(result);
+
+        assert_eq!(view.path.as_str(), "/notes.txt");
+        assert_eq!(view.mode, helm_api::ResolvedViewerMode::Text);
+        assert_eq!(view.encoding, Some(helm_api::DetectedEncoding::Utf8));
+        assert_eq!(view.file_size, expected_size);
+        match view.payload {
+            helm_api::ViewPayload::Text(window) => {
+                assert_eq!(
+                    window.lines.len(),
+                    len as usize,
+                    "window must honour the requested len bound"
+                );
+                assert_eq!(window.lines[0].text, line0);
+                assert_eq!(window.lines[0].line_index, 0);
+            }
+            other => panic!("expected Text payload, got {other:?}"),
+        }
+    }
+
+    /// frontend-api: hex window round-trip — only the requested row window.
+    #[test]
+    fn query_view_returns_hex_rows_for_requested_window_only() {
+        let bytes = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+        let vfs = FakeVfs::builder()
+            .dir("/")
+            .file_with_content("/bin.dat", bytes.as_slice())
+            .build();
+        let mut ws = workspace(vfs, "/", "/");
+        let registry = build_registry().expect("registry must build");
+        let keymap = test_keymap();
+
+        handle_command(
+            &mut ws,
+            &registry,
+            Command::Execute {
+                id: "view.open".into(),
+                args: serde_json::json!({ "path": "/bin.dat" }),
+            },
+        )
+        .expect("view.open");
+        handle_command(
+            &mut ws,
+            &registry,
+            Command::Execute {
+                id: "view.set_mode".into(),
+                args: serde_json::json!({ "mode": "hex" }),
+            },
+        )
+        .expect("view.set_mode hex");
+
+        let len = 1u32;
+        let view = expect_view(
+            handle_query(
+                Some(&mut ws),
+                &registry,
+                &keymap,
+                Query::View { offset: 0, len },
+            )
+            .expect("Query::View hex"),
+        );
+        assert_eq!(view.mode, helm_api::ResolvedViewerMode::Hex);
+        assert_eq!(view.file_size, bytes.len() as u64);
+        match view.payload {
+            helm_api::ViewPayload::Hex(window) => {
+                assert_eq!(window.rows.len(), len as usize);
+                assert_eq!(window.rows[0].offset, 0);
+                assert!(
+                    window.rows[0].ascii.contains('A'),
+                    "first hex row must reflect fixture bytes, ascii={:?}",
+                    window.rows[0].ascii
+                );
+            }
+            other => panic!("expected Hex payload, got {other:?}"),
+        }
+    }
+
+    /// frontend-api: image info round-trip; preview presence follows core's
+    /// default `ViewerOpenOptions::preview_max` vs fixture size.
+    #[test]
+    fn query_view_returns_image_format_dimensions_and_preview_cap() {
+        let png = minimal_png_2x3();
+        let expected_width = u32::from_be_bytes(png[16..20].try_into().expect("IHDR width"));
+        let expected_height = u32::from_be_bytes(png[20..24].try_into().expect("IHDR height"));
+        let expected_size = png.len() as u64;
+        let preview_max = crate::viewer::ViewerOpenOptions::default().preview_max;
+        let expect_preview = expected_size <= preview_max;
+
+        let vfs = FakeVfs::builder()
+            .dir("/")
+            .file_with_content("/tiny.png", png)
+            .build();
+        let mut ws = workspace(vfs, "/", "/");
+        let registry = build_registry().expect("registry must build");
+        let keymap = test_keymap();
+
+        handle_command(
+            &mut ws,
+            &registry,
+            Command::Execute {
+                id: "view.open".into(),
+                args: serde_json::json!({ "path": "/tiny.png", "mode": "image" }),
+            },
+        )
+        .expect("view.open image");
+
+        let view = expect_view(
+            handle_query(
+                Some(&mut ws),
+                &registry,
+                &keymap,
+                Query::View {
+                    offset: 0,
+                    len: 1,
+                },
+            )
+            .expect("Query::View image"),
+        );
+        assert_eq!(view.mode, helm_api::ResolvedViewerMode::Image);
+        assert_eq!(view.file_size, expected_size);
+        match view.payload {
+            helm_api::ViewPayload::Image(info) => {
+                assert_eq!(info.format, helm_api::ViewImageFormat::Png);
+                assert_eq!(info.width, expected_width);
+                assert_eq!(info.height, expected_height);
+                assert_eq!(
+                    info.preview.is_some(),
+                    expect_preview,
+                    "preview presence must follow preview_max vs fixture size"
+                );
+            }
+            other => panic!("expected Image payload, got {other:?}"),
+        }
+    }
+
+    /// frontend-api: no open viewer session → typed NoViewerSession.
+    #[test]
+    fn query_view_without_session_is_typed_no_viewer_session() {
+        let vfs = FakeVfs::builder().dir("/").build();
+        let mut ws = workspace(vfs, "/", "/");
+        let registry = build_registry().expect("registry must build");
+        let keymap = test_keymap();
+
+        let err = handle_query(
+            Some(&mut ws),
+            &registry,
+            &keymap,
+            Query::View {
+                offset: 0,
+                len: 10,
+            },
+        )
+        .expect_err("Query::View with no session must fail");
+        assert_eq!(err.kind, ApiErrorKind::NoViewerSession);
+    }
+
+    /// frontend-api: quick-view disabled → typed QuickViewDisabled (not Ok).
+    #[test]
+    fn query_quick_view_while_disabled_is_typed_quick_view_disabled() {
+        let vfs = FakeVfs::builder()
+            .dir("/")
+            .file_with_content("/a.txt", "x\n")
+            .build();
+        let mut ws = workspace(vfs, "/", "/");
+        let registry = build_registry().expect("registry must build");
+        let keymap = test_keymap();
+
+        assert!(!ws.quick_view_enabled());
+        let err = handle_query(
+            Some(&mut ws),
+            &registry,
+            &keymap,
+            Query::QuickView {
+                offset: 0,
+                len: 10,
+            },
+        )
+        .expect_err("Query::QuickView while disabled must fail");
+        assert_eq!(err.kind, ApiErrorKind::QuickViewDisabled);
+    }
+
+    /// frontend-api: quick-view follows the cursor after sync.
+    #[test]
+    fn query_quick_view_reflects_cursor_file_after_sync() {
+        let content_a = "qv-file-A\n";
+        let content_b = "qv-file-B\n";
+        let vfs = FakeVfs::builder()
+            .dir("/")
+            .file_with_content("/a.txt", content_a)
+            .file_with_content("/b.txt", content_b)
+            .build();
+        let mut ws = workspace(vfs, "/", "/");
+        let registry = build_registry().expect("registry must build");
+        let keymap = test_keymap();
+
+        set_cursor_named(&mut ws, "a.txt");
+        handle_command(
+            &mut ws,
+            &registry,
+            Command::Execute {
+                id: "view.quick_toggle".into(),
+                args: serde_json::Value::Null,
+            },
+        )
+        .expect("view.quick_toggle on");
+
+        let view_a = expect_view(
+            handle_query(
+                Some(&mut ws),
+                &registry,
+                &keymap,
+                Query::QuickView {
+                    offset: 0,
+                    len: 5,
+                },
+            )
+            .expect("QuickView for a.txt"),
+        );
+        assert_eq!(view_a.path.as_str(), "/a.txt");
+        match view_a.payload {
+            helm_api::ViewPayload::Text(window) => {
+                assert_eq!(window.lines[0].text, content_a.trim_end());
+            }
+            other => panic!("expected Text payload for a.txt, got {other:?}"),
+        }
+
+        set_cursor_named(&mut ws, "b.txt");
+        ws.sync_quick_view();
+
+        let view_b = expect_view(
+            handle_query(
+                Some(&mut ws),
+                &registry,
+                &keymap,
+                Query::QuickView {
+                    offset: 0,
+                    len: 5,
+                },
+            )
+            .expect("QuickView for b.txt"),
+        );
+        assert_eq!(view_b.path.as_str(), "/b.txt");
+        match view_b.payload {
+            helm_api::ViewPayload::Text(window) => {
+                assert_eq!(window.lines[0].text, content_b.trim_end());
+            }
+            other => panic!("expected Text payload for b.txt, got {other:?}"),
+        }
+    }
+
+    fn expect_find(result: QueryResult) -> helm_api::FindResult {
+        match result {
+            QueryResult::Find(find) => find,
+            other => panic!("expected QueryResult::Find, got {other:?}"),
+        }
+    }
+
+    fn wait_find_session(session: &crate::FindSession) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !session.is_complete() && Instant::now() < deadline {
+            std::thread::yield_now();
+        }
+        assert!(session.is_complete(), "find never completed");
+    }
+
+    /// frontend-api: bounded find window after a completed walk — rows, hit
+    /// count, phase/complete, and find_cursor from the fixture.
+    #[test]
+    fn query_find_returns_bounded_window_progress_and_find_cursor() {
+        let vfs = FakeVfs::builder()
+            .dir("/")
+            .dir("/search")
+            .file("/search/alpha.txt", 1)
+            .file("/search/bravo.txt", 1)
+            .file("/search/other.md", 1)
+            .file("/search/charlie.txt", 1)
+            .build();
+        let expected_hit_names: Vec<&str> = ["/search/alpha.txt", "/search/bravo.txt", "/search/charlie.txt"]
+            .into_iter()
+            .collect();
+        let expected_total = expected_hit_names.len() as u64;
+        let len = 2u32;
+
+        let mut ws = workspace(vfs, "/", "/");
+        let registry = build_registry().expect("registry must build");
+        let keymap = test_keymap();
+
+        handle_command(
+            &mut ws,
+            &registry,
+            Command::Execute {
+                id: "find.start".into(),
+                args: serde_json::json!({ "name": "*.txt", "root": "/search" }),
+            },
+        )
+        .expect("find.start");
+        wait_find_session(ws.find_session().expect("find session"));
+
+        let cursor_from_fixture = 1usize;
+        ws.set_find_cursor(cursor_from_fixture);
+
+        let find = expect_find(
+            handle_query(
+                Some(&mut ws),
+                &registry,
+                &keymap,
+                Query::Find { offset: 0, len },
+            )
+            .expect("Query::Find must succeed with an active session"),
+        );
+
+        assert!(
+            find.window.rows.len() <= len as usize,
+            "window must honour the requested len bound"
+        );
+        assert_eq!(
+            find.window.rows.len(),
+            len as usize,
+            "fixture has enough hits to fill the requested window"
+        );
+        assert_eq!(find.window.total, expected_total);
+        assert!(find.window.complete);
+        assert_eq!(
+            find.window.enumeration_phase,
+            helm_api::EnumerationPhase::Complete
+        );
+        assert_eq!(find.find_cursor, cursor_from_fixture as u64);
+
+        let returned: Vec<&str> = find.window.rows.iter().map(|r| r.name.as_str()).collect();
+        assert!(
+            returned.iter().all(|n| expected_hit_names.contains(n)),
+            "row names must be hit paths from the fixture; got {returned:?}"
+        );
+    }
+
+    /// frontend-api: mid-walk find query reports incomplete (no wall-clock sleep —
+    /// FakeVfs hang gate parks the root list until release).
+    #[test]
+    fn query_find_mid_walk_reports_incomplete() {
+        use helm_testkit::{FaultRule, OpKind};
+        use helm_vfs::VfsProvider;
+
+        let vfs = Arc::new(
+            FakeVfs::builder()
+                .dir("/")
+                .dir("/search")
+                .file("/search/a.txt", 1)
+                .file("/search/b.txt", 1)
+                .build(),
+        );
+        let mut table = MountTable::new();
+        table.mount(
+            VPath::from_segments(Vec::new()),
+            Arc::clone(&vfs) as Arc<dyn VfsProvider + Send + Sync>,
+        );
+        let mut ws = Workspace::new(table, vp("/"), vp("/")).expect("workspace must open");
+        wait_complete(ws.column(PaneSide::Left).active().session());
+        wait_complete(ws.column(PaneSide::Right).active().session());
+        let registry = build_registry().expect("registry must build");
+        let keymap = test_keymap();
+
+        let (rule, gate) = FaultRule::hang(OpKind::List);
+        vfs.schedule(rule.on_path(&vp("/search")));
+
+        handle_command(
+            &mut ws,
+            &registry,
+            Command::Execute {
+                id: "find.start".into(),
+                args: serde_json::json!({ "name": "*.txt", "root": "/search" }),
+            },
+        )
+        .expect("find.start");
+
+        assert!(
+            gate.wait_until_entered(Duration::from_secs(2)),
+            "find worker must enter the hung list"
+        );
+
+        let find = expect_find(
+            handle_query(
+                Some(&mut ws),
+                &registry,
+                &keymap,
+                Query::Find { offset: 0, len: 10 },
+            )
+            .expect("Query::Find mid-walk must answer"),
+        );
+        assert!(
+            !find.window.complete,
+            "hung walk must report incomplete; phase={:?}",
+            find.window.enumeration_phase
+        );
+        assert_ne!(
+            find.window.enumeration_phase,
+            helm_api::EnumerationPhase::Complete,
+            "incomplete walk must not claim Complete"
+        );
+        assert_ne!(
+            find.window.enumeration_phase,
+            helm_api::EnumerationPhase::Failed,
+            "hung list is not a failure"
+        );
+
+        gate.release();
+        wait_find_session(ws.find_session().expect("find session"));
+    }
+
+    /// frontend-api: failed/missing find root → Failed phase (and listing_error),
+    /// not a silent success.
+    #[test]
+    fn query_find_failed_root_reports_failed_phase() {
+        let vfs = FakeVfs::builder().dir("/").build();
+        let mut ws = workspace(vfs, "/", "/");
+        let registry = build_registry().expect("registry must build");
+        let keymap = test_keymap();
+
+        handle_command(
+            &mut ws,
+            &registry,
+            Command::Execute {
+                id: "find.start".into(),
+                args: serde_json::json!({ "name": "*.txt", "root": "/no-such-root" }),
+            },
+        )
+        .expect("find.start must return Ok; list errors land as Failed");
+        wait_find_session(ws.find_session().expect("find session"));
+
+        let find = expect_find(
+            handle_query(
+                Some(&mut ws),
+                &registry,
+                &keymap,
+                Query::Find { offset: 0, len: 10 },
+            )
+            .expect("Query::Find after failed root must answer"),
+        );
+        assert_eq!(
+            find.window.enumeration_phase,
+            helm_api::EnumerationPhase::Failed
+        );
+        assert!(find.window.complete, "Failed also sets complete");
+        assert!(
+            find.window.listing_error.is_some(),
+            "Failed find must expose listing_error on the window"
+        );
+        assert_eq!(find.window.total, 0);
+        assert!(find.window.rows.is_empty());
+    }
+
+    /// frontend-api: no active find session → typed NoFindSession.
+    #[test]
+    fn query_find_without_session_is_typed_no_find_session() {
+        let vfs = FakeVfs::builder().dir("/").build();
+        let mut ws = workspace(vfs, "/", "/");
+        let registry = build_registry().expect("registry must build");
+        let keymap = test_keymap();
+
+        let err = handle_query(
+            Some(&mut ws),
+            &registry,
+            &keymap,
+            Query::Find { offset: 0, len: 10 },
+        )
+        .expect_err("Query::Find with no session must fail");
+        assert_eq!(err.kind, ApiErrorKind::NoFindSession);
+    }
+
+    fn expect_multi_rename_preview(result: QueryResult) -> helm_api::MultiRenamePreviewResult {
+        match result {
+            QueryResult::MultiRenamePreview(preview) => preview,
+            other => panic!("expected QueryResult::MultiRenamePreview, got {other:?}"),
+        }
+    }
+
+    fn multi_rename_panel(vfs: Arc<FakeVfs>) -> (Workspace, Registry<Workspace>, Keymap) {
+        use helm_vfs::VfsProvider;
+
+        let provider = Arc::clone(&vfs) as Arc<dyn VfsProvider + Send + Sync>;
+        let mut table = MountTable::new();
+        table.mount(VPath::from_segments(Vec::new()), Arc::clone(&provider));
+        let mut ws = Workspace::new(table, vp("/left"), vp("/right")).expect("workspace");
+        wait_complete(ws.column(PaneSide::Left).active().session());
+        wait_complete(ws.column(PaneSide::Right).active().session());
+        let engine = helm_ops::Engine::new(provider, ws.job_event_sink());
+        ws.attach_engine(Arc::new(engine));
+        let registry = build_registry().expect("registry must build");
+        let keymap = test_keymap();
+        (ws, registry, keymap)
+    }
+
+    fn select_txt(ws: &mut Workspace, registry: &Registry<Workspace>) {
+        handle_command(
+            ws,
+            registry,
+            Command::Execute {
+                id: "select.pattern".into(),
+                args: serde_json::json!({ "pattern": "*.txt" }),
+            },
+        )
+        .expect("select.pattern");
+    }
+
+    /// frontend-api: unarmed multi-rename query — empty rows, undo flags false.
+    #[test]
+    fn query_multi_rename_preview_unarmed_is_empty_not_an_error() {
+        let vfs = FakeVfs::builder().dir("/left").dir("/right").build();
+        let mut ws = workspace(vfs, "/left", "/right");
+        let registry = build_registry().expect("registry must build");
+        let keymap = test_keymap();
+
+        let preview = expect_multi_rename_preview(
+            handle_query(
+                Some(&mut ws),
+                &registry,
+                &keymap,
+                Query::MultiRenamePreview,
+            )
+            .expect("unarmed MultiRenamePreview must succeed with empty data"),
+        );
+        assert!(preview.rows.is_empty(), "no preview yet → empty rows");
+        assert!(!preview.undo_slot_armed);
+        assert!(!preview.apply_job_completed);
+    }
+
+    /// frontend-api: after preview dispatch, wire rows match fixture
+    /// sources/destinations/statuses.
+    #[test]
+    fn query_multi_rename_preview_returns_rows_after_preview_command() {
+        let vfs = Arc::new(
+            FakeVfs::builder()
+                .dir("/left")
+                .dir("/right")
+                .file_with_content("/left/alpha.txt", b"a".to_vec())
+                .file_with_content("/left/beta.txt", b"b".to_vec())
+                .file_with_content("/left/gamma.log", b"g".to_vec())
+                .build(),
+        );
+        // Fixture-derived expectations: replace ".txt" → ".bak" on selected *.txt.
+        let expected: Vec<(&str, &str, helm_api::MultiRenamePreviewStatus)> = vec![
+            ("alpha.txt", "alpha.bak", helm_api::MultiRenamePreviewStatus::Ok),
+            ("beta.txt", "beta.bak", helm_api::MultiRenamePreviewStatus::Ok),
+        ];
+
+        let (mut ws, registry, keymap) = multi_rename_panel(vfs);
+        select_txt(&mut ws, &registry);
+        handle_command(
+            &mut ws,
+            &registry,
+            Command::Execute {
+                id: "file.multi_rename.preview".into(),
+                args: serde_json::json!({ "search": ".txt", "replace": ".bak" }),
+            },
+        )
+        .expect("preview");
+
+        let preview = expect_multi_rename_preview(
+            handle_query(
+                Some(&mut ws),
+                &registry,
+                &keymap,
+                Query::MultiRenamePreview,
+            )
+            .expect("MultiRenamePreview after preview command"),
+        );
+
+        assert_eq!(preview.rows.len(), expected.len());
+        for (row, (src, dst, status)) in preview.rows.iter().zip(expected.iter()) {
+            assert_eq!(row.source, *src);
+            assert_eq!(row.destination, *dst);
+            assert_eq!(row.status, *status);
+        }
+        assert!(!preview.undo_slot_armed, "preview alone does not arm undo");
+        assert!(!preview.apply_job_completed);
+    }
+
+    /// frontend-api: apply submitted but job incomplete → armed, not completed.
+    #[test]
+    fn query_multi_rename_preview_armed_incomplete_while_apply_hangs() {
+        use helm_testkit::{FaultRule, OpKind};
+        use helm_vfs::VfsProvider;
+
+        let vfs = Arc::new(
+            FakeVfs::builder()
+                .dir("/left")
+                .dir("/right")
+                .file_with_content("/left/alpha.txt", b"a".to_vec())
+                .file_with_content("/left/beta.txt", b"b".to_vec())
+                .build(),
+        );
+        let (rule, gate) = FaultRule::hang(OpKind::Rename);
+        vfs.schedule(rule.on_path(&vp("/left/alpha.txt")));
+
+        let provider = Arc::clone(&vfs) as Arc<dyn VfsProvider + Send + Sync>;
+        let mut table = MountTable::new();
+        table.mount(VPath::from_segments(Vec::new()), Arc::clone(&provider));
+        let mut ws = Workspace::new(table, vp("/left"), vp("/right")).expect("workspace");
+        wait_complete(ws.column(PaneSide::Left).active().session());
+        wait_complete(ws.column(PaneSide::Right).active().session());
+        let engine = helm_ops::Engine::new(provider, ws.job_event_sink());
+        ws.attach_engine(Arc::new(engine));
+        let registry = build_registry().expect("registry must build");
+        let keymap = test_keymap();
+
+        select_txt(&mut ws, &registry);
+        handle_command(
+            &mut ws,
+            &registry,
+            Command::Execute {
+                id: "file.multi_rename.apply".into(),
+                args: serde_json::json!({ "search": ".txt", "replace": ".bak" }),
+            },
+        )
+        .expect("apply must submit");
+
+        assert!(
+            gate.wait_until_entered(Duration::from_secs(5)),
+            "apply rename must enter the hang"
+        );
+
+        let preview = expect_multi_rename_preview(
+            handle_query(
+                Some(&mut ws),
+                &registry,
+                &keymap,
+                Query::MultiRenamePreview,
+            )
+            .expect("MultiRenamePreview mid-apply must answer"),
+        );
+        assert!(
+            preview.undo_slot_armed,
+            "apply submit arms the undo slot immediately"
+        );
+        assert!(
+            !preview.apply_job_completed,
+            "hung apply must report apply_job_completed=false"
+        );
+        assert!(
+            !preview.rows.is_empty(),
+            "apply stores preview rows; got {}",
+            preview.rows.len()
+        );
+
+        gate.release();
+        // Drain the job so the hang does not leak into other tests.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let jobs = match handle_query(Some(&mut ws), &registry, &keymap, Query::Jobs)
+                .expect("jobs")
+            {
+                QueryResult::Jobs(j) => j,
+                other => panic!("expected Jobs, got {other:?}"),
+            };
+            if jobs.iter().all(|j| j.state.is_terminal()) {
+                break;
+            }
+            assert!(Instant::now() < deadline, "apply never finished after release");
+            std::thread::yield_now();
+        }
+    }
+
+    /// frontend-api: after apply settles Completed → armed and completed.
+    #[test]
+    fn query_multi_rename_preview_armed_complete_after_apply_settles() {
+        let vfs = Arc::new(
+            FakeVfs::builder()
+                .dir("/left")
+                .dir("/right")
+                .file_with_content("/left/alpha.txt", b"a".to_vec())
+                .file_with_content("/left/beta.txt", b"b".to_vec())
+                .build(),
+        );
+        let (mut ws, registry, keymap) = multi_rename_panel(vfs);
+        select_txt(&mut ws, &registry);
+        handle_command(
+            &mut ws,
+            &registry,
+            Command::Execute {
+                id: "file.multi_rename.apply".into(),
+                args: serde_json::json!({ "search": ".txt", "replace": ".bak" }),
+            },
+        )
+        .expect("apply");
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let jobs = match handle_query(Some(&mut ws), &registry, &keymap, Query::Jobs)
+                .expect("jobs")
+            {
+                QueryResult::Jobs(j) => j,
+                other => panic!("expected Jobs, got {other:?}"),
+            };
+            if jobs
+                .iter()
+                .any(|j| j.verb == "multi-rename" && j.state == helm_api::JobState::Completed)
+            {
+                break;
+            }
+            assert!(Instant::now() < deadline, "apply never completed");
+            std::thread::yield_now();
+        }
+
+        let preview = expect_multi_rename_preview(
+            handle_query(
+                Some(&mut ws),
+                &registry,
+                &keymap,
+                Query::MultiRenamePreview,
+            )
+            .expect("MultiRenamePreview after completed apply"),
+        );
+        assert!(preview.undo_slot_armed);
+        assert!(
+            preview.apply_job_completed,
+            "Completed apply job must set apply_job_completed"
+        );
+        assert_eq!(
+            preview.rows.len(),
+            2,
+            "fixture selected two .txt files; rows must survive apply"
         );
     }
 
@@ -2259,6 +3559,42 @@ mod dispatch_tests {
 
         let err = handle_query(None, &registry, &keymap, Query::CursorPath)
             .expect_err("Query::CursorPath must require a live workspace");
+        assert_eq!(err.kind, ApiErrorKind::NoWorkspace);
+
+        let err = handle_query(
+            None,
+            &registry,
+            &keymap,
+            Query::View {
+                offset: 0,
+                len: 10,
+            },
+        )
+        .expect_err("Query::View must require a live workspace");
+        assert_eq!(err.kind, ApiErrorKind::NoWorkspace);
+
+        let err = handle_query(
+            None,
+            &registry,
+            &keymap,
+            Query::QuickView {
+                offset: 0,
+                len: 10,
+            },
+        )
+        .expect_err("Query::QuickView must require a live workspace");
+        assert_eq!(err.kind, ApiErrorKind::NoWorkspace);
+
+        let err = handle_query(None, &registry, &keymap, Query::Find { offset: 0, len: 10 })
+            .expect_err("Query::Find must require a live workspace");
+        assert_eq!(err.kind, ApiErrorKind::NoWorkspace);
+
+        let err = handle_query(None, &registry, &keymap, Query::MultiRenamePreview)
+            .expect_err("Query::MultiRenamePreview must require a live workspace");
+        assert_eq!(err.kind, ApiErrorKind::NoWorkspace);
+
+        let err = handle_query(None, &registry, &keymap, Query::Connections)
+            .expect_err("Query::Connections must require a live workspace");
         assert_eq!(err.kind, ApiErrorKind::NoWorkspace);
 
         let err = handle_query(None, &registry, &keymap, list_window(TabId::new(0), 0, 10))
