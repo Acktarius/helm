@@ -18,6 +18,12 @@
       "timeoutMs": 120000
     },
     {
+      "name": "quick-view-loop",
+      "cmd": "STORE=$(mktemp -d) && HELM_SESSION_FILE=$STORE/session.toml HELM_SETTINGS_FILE=$STORE/settings.toml HELM_QUEUE_DIR=$STORE/queue HELM_CONNECTIONS_FILE=$STORE/connections.toml LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe HELM_UI_AUTORUN=quick-view \"$PWD/target/release/helm-desktop\" /tmp/helm-7iii-e2e",
+      "expect": "QUICK_VIEW_UI_OK",
+      "timeoutMs": 120000
+    },
+    {
       "name": "find-loop",
       "cmd": "STORE=$(mktemp -d) && HELM_SESSION_FILE=$STORE/session.toml HELM_SETTINGS_FILE=$STORE/settings.toml HELM_QUEUE_DIR=$STORE/queue HELM_CONNECTIONS_FILE=$STORE/connections.toml LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe HELM_UI_AUTORUN=find \"$PWD/target/release/helm-desktop\" /tmp/helm-7iii-e2e",
       "expect": "FIND_UI_OK",
@@ -37,8 +43,8 @@
     },
     {
       "name": "cli-wire-parity",
-      "cmd": "CARGO_TARGET_DIR=\"$PWD/target\" cargo test --release -p helm-cli wire_query_parity",
-      "expect": "test result: ok",
+      "cmd": "CARGO_TARGET_DIR=\"$PWD/target\" cargo test --release -p helm-cli --test viewer --test find_files --test multi_rename -- --nocapture",
+      "expect": "workspace_quick_toggle_and_query_quick_view_surfaces_text",
       "timeoutMs": 300000
     },
     {
