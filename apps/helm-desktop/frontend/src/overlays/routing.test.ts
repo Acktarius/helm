@@ -23,6 +23,26 @@ describe("shellOverlayForCommand", () => {
     expect(shellOverlayForCommand("ui.settings_open")).toBe("settings");
   });
 
+  it("opens the viewer after view.open", () => {
+    expect(shellOverlayForCommand("view.open")).toBe("viewer");
+  });
+
+  it("opens the find panel after find.start", () => {
+    expect(shellOverlayForCommand("find.start")).toBe("find");
+  });
+
+  it("opens multi-rename after file.multi_rename.preview", () => {
+    expect(shellOverlayForCommand("file.multi_rename.preview")).toBe(
+      "multi-rename",
+    );
+  });
+
+  it("opens connections after connections.manager_open", () => {
+    expect(shellOverlayForCommand("connections.manager_open")).toBe(
+      "connections",
+    );
+  });
+
   it("returns null for ordinary workspace commands", () => {
     expect(shellOverlayForCommand("nav.parent")).toBeNull();
     // ui.theme_cycle is a UI entry-point no-op too, but it re-applies the
@@ -34,6 +54,47 @@ describe("shellOverlayForCommand", () => {
     // and settings must not resolve to "locations" either.
     expect(shellOverlayForCommand("panel.drive_menu")).not.toBe("settings");
     expect(shellOverlayForCommand("ui.settings_open")).not.toBe("locations");
+    // Discriminating loser: view.open opens "viewer"; parent / settings /
+    // view.close must not. view.close is a dismiss command, not an open target.
+    expect(shellOverlayForCommand("nav.parent")).not.toBe("viewer");
+    expect(shellOverlayForCommand("ui.settings_open")).not.toBe("viewer");
+    expect(shellOverlayForCommand("view.close")).toBeNull();
+    expect(shellOverlayForCommand("view.close")).not.toBe("viewer");
+    // Ctrl+Q quick-view is a pane content swap (task 3.2), not a shell overlay.
+    expect(shellOverlayForCommand("view.quick_toggle")).toBeNull();
+    expect(shellOverlayForCommand("view.quick_toggle")).not.toBe("viewer");
+    // Discriminating loser: find.start opens "find"; cancel / jump / viewer
+    // must not. find.cancel is a dismiss command, not an open target.
+    expect(shellOverlayForCommand("nav.parent")).not.toBe("find");
+    expect(shellOverlayForCommand("view.open")).not.toBe("find");
+    expect(shellOverlayForCommand("find.cancel")).toBeNull();
+    expect(shellOverlayForCommand("find.cancel")).not.toBe("find");
+    expect(shellOverlayForCommand("find.jump")).toBeNull();
+    // Discriminating loser: preview opens "multi-rename"; apply / undo /
+    // find / viewer must not.
+    expect(shellOverlayForCommand("nav.parent")).not.toBe("multi-rename");
+    expect(shellOverlayForCommand("find.start")).not.toBe("multi-rename");
+    expect(shellOverlayForCommand("view.open")).not.toBe("multi-rename");
+    expect(shellOverlayForCommand("file.multi_rename.apply")).toBeNull();
+    expect(shellOverlayForCommand("file.multi_rename.apply")).not.toBe(
+      "multi-rename",
+    );
+    expect(shellOverlayForCommand("file.multi_rename.undo")).toBeNull();
+    expect(shellOverlayForCommand("file.multi_rename.undo")).not.toBe(
+      "multi-rename",
+    );
+    // Discriminating loser: manager_open opens "connections"; connect /
+    // save / settings / multi-rename must not.
+    expect(shellOverlayForCommand("nav.parent")).not.toBe("connections");
+    expect(shellOverlayForCommand("ui.settings_open")).not.toBe("connections");
+    expect(shellOverlayForCommand("file.multi_rename.preview")).not.toBe(
+      "connections",
+    );
+    expect(shellOverlayForCommand("connections.connect")).toBeNull();
+    expect(shellOverlayForCommand("connections.connect")).not.toBe(
+      "connections",
+    );
+    expect(shellOverlayForCommand("connections.save")).toBeNull();
   });
 });
 
@@ -47,5 +108,6 @@ describe("shouldExecuteFromPalette", () => {
     expect(shouldExecuteFromPalette("nav.history_list")).toBe(true);
     expect(shouldExecuteFromPalette("nav.parent")).toBe(true);
     expect(shouldExecuteFromPalette("ui.settings_open")).toBe(true);
+    expect(shouldExecuteFromPalette("connections.manager_open")).toBe(true);
   });
 });

@@ -173,3 +173,217 @@ export function configUiAutorunSucceeded(observed: ConfigUiObservation): boolean
     observed.resolvedTo === observed.command;
   return themeMoved && themeReachedDom && rebindLanded;
 }
+
+/**
+ * What `HELM_UI_AUTORUN=viewer` observed after driving F3/`view.open` and
+ * re-reading core — never the overlay's open signal alone.
+ */
+export interface ViewerAutorunObservation {
+  /** Payload kind from a fresh `Query::View` after open; `null` if none. */
+  openedPayloadKind: "text" | "hex" | "image" | null;
+  /** Resolved mode from a fresh `Query::View` after `view.set_mode` hex. */
+  modeAfterSwitch: "hex" | null;
+  /** Fresh `Query::View` after dismiss failed with `NoViewerSession`. */
+  closedClearedSession: boolean;
+  /** Frame intervals sampled while paging the large fixture through View. */
+  scrollFrameCount: number;
+  /** Successful View page advances during the scroll segment. */
+  scrollPages: number;
+}
+
+/**
+ * Did `HELM_UI_AUTORUN=viewer` prove the viewer loop via fresh core re-queries?
+ *
+ * - `openedPayloadKind !== null` — a real View window arrived; dialog-open
+ *   alone must never pass.
+ * - `modeAfterSwitch === "hex"` — `view.set_mode` + re-query landed hex.
+ * - `closedClearedSession` — after dismiss, View fails with NoViewerSession.
+ * - `scrollFrameCount > 0` and `scrollPages > 0` — the scroll segment ran
+ *   windowed View reads (not a no-op timer).
+ */
+export function viewerAutorunSucceeded(observed: ViewerAutorunObservation): boolean {
+  return (
+    observed.openedPayloadKind !== null &&
+    observed.modeAfterSwitch === "hex" &&
+    observed.closedClearedSession &&
+    observed.scrollFrameCount > 0 &&
+    observed.scrollPages > 0
+  );
+}
+
+/**
+ * What `HELM_UI_AUTORUN=quick-view` observed after driving Ctrl+Q /
+ * `view.quick_toggle` and re-reading core — never the local enable flag alone.
+ */
+export interface QuickViewAutorunObservation {
+  /** Path from a fresh `Query::QuickView` after enable; `null` if none. */
+  pathAfterEnable: string | null;
+  /** Path from a fresh `Query::QuickView` after cursor move; `null` if none. */
+  pathAfterCursorMove: string | null;
+  /** Fresh `Query::QuickView` after toggle-off failed with `QuickViewDisabled`. */
+  disabledAfterToggleOff: boolean;
+}
+
+/**
+ * Did `HELM_UI_AUTORUN=quick-view` prove the loop via fresh core re-queries?
+ *
+ * - `pathAfterEnable !== null` — a real QuickView session arrived; flipping
+ *   the local shell flag alone must never pass.
+ * - `pathAfterCursorMove !== null` and differs from `pathAfterEnable` — cursor
+ *   move synced the session to another file (discriminating fixture).
+ * - `disabledAfterToggleOff` — after toggle-off, QuickView fails with
+ *   `QuickViewDisabled`.
+ */
+export function quickViewAutorunSucceeded(observed: QuickViewAutorunObservation): boolean {
+  return (
+    observed.pathAfterEnable !== null &&
+    observed.pathAfterCursorMove !== null &&
+    observed.pathAfterCursorMove !== observed.pathAfterEnable &&
+    observed.disabledAfterToggleOff
+  );
+}
+
+/**
+ * What `HELM_UI_AUTORUN=find` observed after driving Alt+F7 / `find.start`
+ * and re-reading core — never the overlay's open signal alone.
+ */
+export interface FindAutorunObservation {
+  /** Hit count from a fresh `Query::Find` after the walk completed. */
+  hitCountAfterComplete: number | null;
+  /** Absolute path of the jumped hit (from the Find window before jump). */
+  jumpedHitPath: string | null;
+  /**
+   * Cursor entry basename from a fresh `Query::Workspace` after jump —
+   * must equal the jumped hit's leaf name.
+   */
+  cursorNameAfterJump: string | null;
+  /** Fresh Find after Esc-cancel failed with `NoFindSession`. */
+  cancelledClearedSession: boolean;
+}
+
+/**
+ * Did `HELM_UI_AUTORUN=find` prove the find loop via fresh core re-queries?
+ *
+ * - `hitCountAfterComplete > 0` — form start + poll completed with real hits;
+ *   dialog-open alone must never pass.
+ * - `jumpedHitPath` and `cursorNameAfterJump` agree on the leaf — `find.jump`
+ *   landed the pane cursor (discriminating: a no-op jump leaves cursor null
+ *   or on a different name).
+ * - `cancelledClearedSession` — after dismiss-with-cancel, Find fails with
+ *   `NoFindSession`.
+ */
+export function findAutorunSucceeded(observed: FindAutorunObservation): boolean {
+  if (
+    observed.hitCountAfterComplete == null ||
+    observed.hitCountAfterComplete <= 0
+  ) {
+    return false;
+  }
+  if (observed.jumpedHitPath == null || observed.cursorNameAfterJump == null) {
+    return false;
+  }
+  const leaf = observed.jumpedHitPath.split(/[/\\]/).filter(Boolean).pop() ?? "";
+  if (leaf === "" || leaf !== observed.cursorNameAfterJump) {
+    return false;
+  }
+  return observed.cancelledClearedSession;
+}
+
+/**
+ * What `HELM_UI_AUTORUN=multi-rename` observed after driving Ctrl+M /
+ * preview → apply → undo and re-reading core listings — never the overlay
+ * open signal alone.
+ */
+export interface MultiRenameAutorunObservation {
+  /** Basenames from a fresh ListWindow after apply settled. */
+  namesAfterApply: string[] | null;
+  /** Basenames from a fresh ListWindow after undo settled. */
+  namesAfterUndo: string[] | null;
+  /** True when Jobs reported the apply multi-rename job Completed. */
+  applyJobCompleted: boolean;
+  /**
+   * True when a fresh MultiRenamePreview after undo reports the undo slot
+   * spent (`undo_slot_armed === false`).
+   */
+  undoSlotSpent: boolean;
+  /** Expected renamed basenames (from the seed fixture constants). */
+  expectedRenamed: readonly string[];
+  /** Expected original basenames restored after undo. */
+  expectedOriginals: readonly string[];
+}
+
+/**
+ * Did `HELM_UI_AUTORUN=multi-rename` prove the loop via fresh listing queries?
+ *
+ * - `applyJobCompleted` — apply actually finished (not dialog-open alone).
+ * - `namesAfterApply` contains every expected renamed name and none of the
+ *   originals (discriminating: a no-op apply leaves originals).
+ * - `namesAfterUndo` contains every original and none of the renamed names.
+ * - `undoSlotSpent` — undo cleared the armed slot.
+ */
+export function multiRenameAutorunSucceeded(
+  observed: MultiRenameAutorunObservation,
+): boolean {
+  if (!observed.applyJobCompleted || !observed.undoSlotSpent) {
+    return false;
+  }
+  if (observed.namesAfterApply == null || observed.namesAfterUndo == null) {
+    return false;
+  }
+  const afterApply = new Set(observed.namesAfterApply);
+  const afterUndo = new Set(observed.namesAfterUndo);
+  for (const name of observed.expectedRenamed) {
+    if (!afterApply.has(name)) return false;
+    if (afterUndo.has(name)) return false;
+  }
+  for (const name of observed.expectedOriginals) {
+    if (afterApply.has(name)) return false;
+    if (!afterUndo.has(name)) return false;
+  }
+  // Discriminating: renamed destinations must differ from each other and
+  // from the originals so a collapse-to-one-name bug cannot pass.
+  if (observed.expectedRenamed.length < 2) return false;
+  if (new Set(observed.expectedRenamed).size !== observed.expectedRenamed.length) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * What `HELM_UI_AUTORUN=connections` observed after driving the manager
+ * through save → first-time connect + TOFU → listing → disconnect → delete
+ * plus a host-key-mismatch refusal — never overlay-open alone.
+ */
+export interface ConnectionsAutorunObservation {
+  saved: boolean;
+  tofuAccepted: boolean;
+  connected: boolean;
+  credentialPresent: boolean;
+  /** True when a fresh ListWindow through the connected remote saw the marker. */
+  remoteListingOk: boolean;
+  disconnected: boolean;
+  deleted: boolean;
+  /** True when mismatch surfaced as a refusal (no accept affordance). */
+  mismatchRefused: boolean;
+}
+
+/**
+ * Did `HELM_UI_AUTORUN=connections` prove the full auth-aware loop?
+ *
+ * Every flag must be true — a connect that skipped TOFU, skipped listing,
+ * or treated mismatch as acceptable cannot pass.
+ */
+export function connectionsAutorunSucceeded(
+  observed: ConnectionsAutorunObservation,
+): boolean {
+  return (
+    observed.saved &&
+    observed.tofuAccepted &&
+    observed.connected &&
+    observed.credentialPresent &&
+    observed.remoteListingOk &&
+    observed.disconnected &&
+    observed.deleted &&
+    observed.mismatchRefused
+  );
+}

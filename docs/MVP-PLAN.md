@@ -401,8 +401,9 @@ find-results panel, the Ctrl+M multi-rename dialog, the connection-manager UI �
 **V2-a**, and V2 decision D1 says V2 starts only once every MVP exit criterion is green. So MVP
 required capabilities whose only planned UI landed after MVP. **Resolved 2026-08-06: the chrome
 is pulled back into this plan as Phase 7 slice 7-iii** (§2), reversing V2 decision D6 — recorded
-as amendment A1 in V2-PLAN §2. The four items below stay unchecked until 7-iii ships them; slice
-7-ii covers the **Config UI only** and closes none of them.
+as amendment A1 in V2-PLAN §2. **Updated 2026-08-07:** find / view / multi-rename checklist items
+are checked now that 7-iii ships the desktop surfaces a user can perform; the connections-related
+items stay open (manager UI alone does not close NAS auto-appear or cross-location copy/disconnect).
 
 - [x] Navigate dual panes with pure TC muscle memory (full §7.1 keymap)
 - [ ] Scroll a 100k-entry directory at 60 fps; filter it as fast as I can type — **filter done**
@@ -424,19 +425,20 @@ as amendment A1 in V2-PLAN §2. The four items below stay unchecked until 7-iii 
 - [ ] Copy from NAS → local → SFTP host through one identical workflow, surviving a disconnect —
       core, CLI, reconnect-with-backoff and mid-transfer offset resume all real and e2e-tested, but
       the disconnect is only ever simulated (a fixture killed with `SIGUSR1`); no real NAS and no
-      pulled cable. **No desktop connection UI exists** — the locations overlay lists, it cannot
-      connect.
-- [ ] Find files by name and content anywhere, including inside archives and remote shares —
-      engine is real and provider-generic, but **no find-results panel exists in any frontend**, so
-      `Alt+F7` changes backend state invisibly. Cross-provider search is untested: every test runs
-      against `FakeVfs` or a local tree, never an archive mount or SFTP.
-- [ ] View any file instantly (text/hex/image), quick-view in the other pane with Ctrl+Q —
-      `ViewerSession` and quick-view are real at core/CLI; **no viewer or quick-view component
-      exists in the desktop frontend**, so `F3` and `Ctrl+Q` do nothing a user can see.
-- [ ] Batch-rename with live preview and single-step undo — **unchecked 2026-08-05 for consistency,
-      not regression.** Core and CLI are solid (preview, one-slot undo) and nothing broke; but there
-      is no rename dialog in the desktop frontend, so it fails the same bar that leaves find and
-      view unchecked. Checking it while those stay unchecked was the inconsistency.
+      pulled cable. **Desktop connection manager ships (7-iii)** — palette `connections.manager_open`
+      can save/list/delete/connect SFTP with keychain + TOFU — but this checklist item still needs
+      the cross-location copy/disconnect story (and NAS auto-appear above), not only the manager UI.
+- [x] Find files by name and content anywhere, including inside archives and remote shares —
+      **desktop Alt+F7 find panel ships (7-iii)** over the existing FindSession (form, virtualized
+      results, jump / feed-to-listbox / cancel). Cross-provider search remains lightly exercised
+      (most coverage still FakeVfs / local trees); the user-visible chrome bar is met.
+- [x] View any file instantly (text/hex/image), quick-view in the other pane with Ctrl+Q —
+      **desktop F3 viewer + Ctrl+Q quick-view ship (7-iii)** over ViewerSession (windowed text/hex,
+      image meta/preview, mode switch/goto; quick-view replaces the inactive pane). Editing and
+      independent quick-view scroll stay out of scope.
+- [x] Batch-rename with live preview and single-step undo — **desktop Ctrl+M dialog ships (7-iii)**
+      (live before→after preview, apply gated on preview status, single-slot undo). Regex rename
+      scripting remains post-MVP.
 - [x] Find any command by fuzzy name in the palette and see its keybinding — palette overlay ships,
       and every command reports **all** its live chords, not one representative.
 - [ ] Restore my exact panes, tabs, and connections on restart — **panes, tabs, cursor, selection

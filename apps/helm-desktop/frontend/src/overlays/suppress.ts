@@ -23,6 +23,18 @@ export interface OverlayChordState {
    *  a cursor/selection chord would move what the confirmed delete then
    *  resolves to — see `keys/confirmDelete.ts`. */
   confirmDeleteOpen: boolean;
+  /** F3 viewer modal (phase-7-iii). Workspace chords must not leak while
+   *  it owns focus. Quick-view (Ctrl+Q) is a pane swap, not this flag. */
+  viewerOpen: boolean;
+  /** Alt+F7 find panel (phase-7-iii). Workspace chords must not leak while
+   *  the form/results own focus. */
+  findOpen: boolean;
+  /** Ctrl+M multi-rename dialog (phase-7-iii). Workspace chords must not
+   *  leak while rule inputs / preview own focus. */
+  multiRenameOpen: boolean;
+  /** Connection manager overlay (phase-7-iii). Palette-opened; workspace
+   *  chords must not leak while the form / list / TOFU prompt own focus. */
+  connectionsOpen: boolean;
 }
 
 /** True when workspace chords must not reach the resolver. */
@@ -35,6 +47,10 @@ export function shouldSuppressChords(state: OverlayChordState): boolean {
     state.historyOpen ||
     state.locationsOpen ||
     state.settingsOpen ||
-    state.confirmDeleteOpen
+    state.confirmDeleteOpen ||
+    state.viewerOpen ||
+    state.findOpen ||
+    state.multiRenameOpen ||
+    state.connectionsOpen
   );
 }

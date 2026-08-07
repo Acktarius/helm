@@ -103,6 +103,78 @@ pub(crate) const LOCATIONS_MENU_UI_OK: &str = "LOCATIONS_MENU_UI_OK";
 /// green). See [`report_config_ui_result`].
 pub(crate) const CONFIG_UI_OK: &str = "CONFIG_UI_OK";
 
+/// Machine-readable success token for `HELM_UI_AUTORUN=viewer`
+/// (phase-7-iii-deferred-chrome, task 2.4): the viewer opened through
+/// `execute("view.open")` (F3's command), a fresh `Query::View` returned a
+/// real payload, `view.set_mode` hex re-queried as hex, a scroll segment
+/// paged the large fixture through bounded View windows while sampling
+/// frames, and after dismiss a fresh View failed with `NoViewerSession` —
+/// not merely that the dialog opened. See [`report_viewer_result`].
+pub(crate) const VIEWER_UI_OK: &str = "VIEWER_UI_OK";
+
+/// Machine-readable success token for `HELM_UI_AUTORUN=quick-view`
+/// (phase-7-iii-deferred-chrome, task 3.3): quick-view enabled through
+/// `execute("view.quick_toggle")`, a fresh `Query::QuickView` returned the
+/// cursor file, cursor move synced a *different* path on a fresh QuickView,
+/// and after toggle-off a fresh QuickView failed with `QuickViewDisabled` —
+/// not merely that the inactive pane swapped locally. See
+/// [`report_quick_view_result`].
+pub(crate) const QUICK_VIEW_UI_OK: &str = "QUICK_VIEW_UI_OK";
+
+/// Machine-readable success token for `HELM_UI_AUTORUN=find`
+/// (phase-7-iii-deferred-chrome, task 4.4): find started through
+/// `execute("find.start")`, a fresh `Query::Find` reached complete with
+/// hits, `find.jump` landed the pane cursor on the hit (fresh Workspace),
+/// and after cancel a fresh Find failed with `NoFindSession` — not merely
+/// that the dialog opened. See [`report_find_result`].
+pub(crate) const FIND_UI_OK: &str = "FIND_UI_OK";
+
+/// Machine-readable success token for `HELM_UI_AUTORUN=multi-rename`
+/// (phase-7-iii-deferred-chrome, task 5.4): preview → apply → job settle →
+/// verify renamed entries via a fresh listing query → undo → verify restore
+/// — not merely that the dialog opened. See [`report_multi_rename_result`].
+pub(crate) const MULTI_RENAME_UI_OK: &str = "MULTI_RENAME_UI_OK";
+
+/// Machine-readable success token for `HELM_UI_AUTORUN=connections`
+/// (phase-7-iii task 6.4). Printed only when save → first-time connect +
+/// TOFU accept → connected + remote listing → disconnect → delete all
+/// verified via fresh queries, and host-key-mismatch refusal observed.
+pub(crate) const CONNECTIONS_UI_OK: &str = "CONNECTIONS_UI_OK";
+
+/// Basename the viewer autorun seeds under the workspace root for the
+/// scroll segment (many lines so `loadNextPage` / View offset advances).
+pub(crate) const VIEWER_AUTORUN_LARGE_FILE: &str = "helm-viewer-autorun-large.txt";
+
+/// Basename A for the quick-view autorun discriminating pair — enable lands
+/// here; cursor move must leave this path.
+pub(crate) const QUICKVIEW_AUTORUN_FILE_A: &str = "helm-quickview-autorun-a.txt";
+
+/// Basename B for the quick-view autorun discriminating pair — after
+/// `cursor.to` / Down, a fresh QuickView must name this file (not A).
+pub(crate) const QUICKVIEW_AUTORUN_FILE_B: &str = "helm-quickview-autorun-b.txt";
+
+/// Seed directory under the workspace root for the find autorun fixture tree.
+pub(crate) const FIND_AUTORUN_SEED_DIR: &str = "helm-find-autorun";
+
+/// Basename the find autorun jumps to — name pattern matches only this file
+/// under the seed dir (discriminating loser: a decoy with a different name).
+pub(crate) const FIND_AUTORUN_TARGET_FILE: &str = "helm-find-autorun-hit.txt";
+
+/// Decoy basename that must NOT match the find name pattern.
+pub(crate) const FIND_AUTORUN_DECOY_FILE: &str = "helm-find-autorun-decoy.md";
+
+/// Basename A for the multi-rename autorun discriminating pair.
+pub(crate) const MULTI_RENAME_AUTORUN_FILE_A: &str = "helm-multirename-a.txt";
+
+/// Basename B for the multi-rename autorun discriminating pair — must rename
+/// to a different destination than A.
+pub(crate) const MULTI_RENAME_AUTORUN_FILE_B: &str = "helm-multirename-b.txt";
+
+/// How many lines the large viewer fixture contains — enough for several
+/// `VIEW_WINDOW_LEN` (50) page advances; derived here so the seed and any
+/// test that checks the file agree without a brief-typed magic number.
+pub(crate) const VIEWER_AUTORUN_LARGE_LINES: usize = 400;
+
 /// Set to `1` on a host whose graphics can be trusted to time a frame — bare
 /// metal with real acceleration. Absent means "measure and report, do not
 /// enforce".
@@ -152,6 +224,33 @@ pub(crate) enum AutorunMode {
     /// and so proves nothing about whether a person at the window can reach
     /// the theme.
     ConfigUi,
+    /// phase-7-iii-deferred-chrome task 2.4 (`HELM_UI_AUTORUN=viewer`): open
+    /// the viewer via `view.open`, re-query `Query::View`, switch mode,
+    /// scroll the large seeded fixture through windowed View reads while
+    /// sampling frames, close, and require a fresh View to fail with
+    /// `NoViewerSession` before printing [`VIEWER_UI_OK`].
+    Viewer,
+    /// phase-7-iii-deferred-chrome task 3.3 (`HELM_UI_AUTORUN=quick-view`):
+    /// enable via `view.quick_toggle`, re-query `Query::QuickView`, move the
+    /// cursor to the other seeded fixture, require a fresh QuickView path to
+    /// change, toggle off, and require `QuickViewDisabled` before printing
+    /// [`QUICK_VIEW_UI_OK`].
+    QuickView,
+    /// phase-7-iii-deferred-chrome task 4.4 (`HELM_UI_AUTORUN=find`): start
+    /// find via `find.start` on the seeded fixture tree, poll `Query::Find`
+    /// to completion, jump a hit, require the pane cursor on that hit via a
+    /// fresh Workspace query, cancel, and require `NoFindSession` before
+    /// printing [`FIND_UI_OK`].
+    Find,
+    /// phase-7-iii-deferred-chrome task 5.4 (`HELM_UI_AUTORUN=multi-rename`):
+    /// select the seeded pair, preview → apply → settle job → verify renamed
+    /// listing → undo → verify restore before printing [`MULTI_RENAME_UI_OK`].
+    MultiRename,
+    /// phase-7-iii-deferred-chrome task 6.4 (`HELM_UI_AUTORUN=connections`):
+    /// save → first-time connect + TOFU accept → connected + remote listing
+    /// → disconnect → delete, plus host-key-mismatch refusal, before printing
+    /// [`CONNECTIONS_UI_OK`].
+    Connections,
 }
 
 /// How long the shell waits for the frontend's report before giving up.
@@ -232,6 +331,11 @@ pub(crate) fn autorun_mode() -> AutorunMode {
         Ok(value) if value == "overlays" => AutorunMode::Overlays,
         Ok(value) if value == "locations-menu" => AutorunMode::LocationsMenu,
         Ok(value) if value == "config-ui" => AutorunMode::ConfigUi,
+        Ok(value) if value == "viewer" => AutorunMode::Viewer,
+        Ok(value) if value == "quick-view" => AutorunMode::QuickView,
+        Ok(value) if value == "find" => AutorunMode::Find,
+        Ok(value) if value == "multi-rename" => AutorunMode::MultiRename,
+        Ok(value) if value == "connections" => AutorunMode::Connections,
         _ => AutorunMode::Off,
     }
 }
@@ -619,6 +723,283 @@ pub(crate) fn report_config_ui_result(
     std::process::exit(i32::from(!ok));
 }
 
+/// Is this a viewer product-loop autorun (`HELM_UI_AUTORUN=viewer`)?
+///
+/// Separate from every other `*_autorun_requested` query for the reason they
+/// are all separate from each other: each contract is "run exactly this
+/// scenario", and a frontend answered `true` by the wrong one would drive the
+/// wrong script against a window set up for something else.
+#[tauri::command]
+pub(crate) fn viewer_autorun_requested() -> bool {
+    matches!(autorun_mode(), AutorunMode::Viewer)
+}
+
+/// Receive what the frontend's viewer autorun observed — payload after open,
+/// mode after `view.set_mode` hex, whether close cleared the session, scroll
+/// page count, and frame samples — print the machine-readable token, and exit.
+///
+/// `ok` is decided by the frontend (`viewerAutorunSucceeded` in
+/// `frontend/src/overlays/autorun-proof.ts`, unit-tested there); this module
+/// does not re-derive it. Frame percentiles travel on the success line so the
+/// relative baseline gate (task 7.x) can compare them later.
+#[tauri::command]
+pub(crate) fn report_viewer_result(
+    ok: bool,
+    opened_payload_kind: Option<String>,
+    mode_after_switch: Option<String>,
+    closed_cleared_session: bool,
+    scroll_frame_count: u64,
+    scroll_pages: u64,
+    frame_ms: Vec<f64>,
+) {
+    let opened = opened_payload_kind.as_deref().unwrap_or("none");
+    let mode = mode_after_switch.as_deref().unwrap_or("none");
+    let frame_p50 = percentile(&frame_ms, 50.0);
+    let frame_p95 = percentile(&frame_ms, 95.0);
+    if ok {
+        println!(
+            "{VIEWER_UI_OK} opened={opened} mode_after={mode} closed={closed_cleared_session} \
+             scroll_pages={scroll_pages} scroll_frames={scroll_frame_count} \
+             frame_p50_ms={frame_p50:.2} frame_p95_ms={frame_p95:.2}"
+        );
+    } else {
+        eprintln!(
+            "helm-desktop viewer autorun: the viewer was not driven to a proven change \
+             (opened={opened}, mode_after={mode}, closed={closed_cleared_session}, \
+             scroll_pages={scroll_pages}, scroll_frames={scroll_frame_count}, \
+             frame_p50_ms={frame_p50:.2}, frame_p95_ms={frame_p95:.2}) — the overlay may \
+             never have opened, View may not have returned a payload, set_mode may not \
+             have landed, the scroll segment may have skipped View pages, or close may \
+             have left a live session"
+        );
+    }
+    use std::io::Write;
+    let _ = std::io::stdout().flush();
+    std::process::exit(i32::from(!ok));
+}
+
+/// Is this a quick-view product-loop autorun (`HELM_UI_AUTORUN=quick-view`)?
+///
+/// Separate from [`viewer_autorun_requested`] and every other
+/// `*_autorun_requested` query: each contract is "run exactly this scenario".
+#[tauri::command]
+pub(crate) fn quick_view_autorun_requested() -> bool {
+    matches!(autorun_mode(), AutorunMode::QuickView)
+}
+
+/// Receive what the frontend's quick-view autorun observed — path after
+/// enable, path after cursor move, whether toggle-off yielded
+/// `QuickViewDisabled` — print the machine-readable token, and exit.
+///
+/// `ok` is decided by the frontend (`quickViewAutorunSucceeded` in
+/// `frontend/src/overlays/autorun-proof.ts`, unit-tested there); this module
+/// does not re-derive it.
+#[tauri::command]
+pub(crate) fn report_quick_view_result(
+    ok: bool,
+    path_after_enable: Option<String>,
+    path_after_cursor_move: Option<String>,
+    disabled_after_toggle_off: bool,
+) {
+    let enabled = path_after_enable.as_deref().unwrap_or("none");
+    let moved = path_after_cursor_move.as_deref().unwrap_or("none");
+    if ok {
+        println!(
+            "{QUICK_VIEW_UI_OK} path_after_enable={enabled} path_after_move={moved} \
+             disabled={disabled_after_toggle_off}"
+        );
+    } else {
+        eprintln!(
+            "helm-desktop quick-view autorun: quick-view was not driven to a proven change \
+             (path_after_enable={enabled}, path_after_move={moved}, \
+             disabled={disabled_after_toggle_off}) — the toggle may never have opened a \
+             session, cursor move may not have synced QuickView, or toggle-off may have \
+             left a live preview"
+        );
+    }
+    use std::io::Write;
+    let _ = std::io::stdout().flush();
+    std::process::exit(i32::from(!ok));
+}
+
+/// Seed the large text fixture the viewer-scroll segment pages through.
+///
+/// Runs synchronously at setup so the listing already contains the file when
+/// the frontend opens. Line count is [`VIEWER_AUTORUN_LARGE_LINES`] — enough
+/// for several bounded `Query::View` windows. Idempotent overwrite.
+/// Is this a find product-loop autorun (`HELM_UI_AUTORUN=find`)?
+///
+/// Separate from every other `*_autorun_requested` query: each contract is
+/// "run exactly this scenario".
+#[tauri::command]
+pub(crate) fn find_autorun_requested() -> bool {
+    matches!(autorun_mode(), AutorunMode::Find)
+}
+
+/// Receive what the frontend's find autorun observed — hit count after
+/// complete, jumped path, cursor after jump, whether cancel cleared the
+/// session — print the machine-readable token, and exit.
+///
+/// `ok` is decided by the frontend (`findAutorunSucceeded` in
+/// `frontend/src/overlays/autorun-proof.ts`, unit-tested there); this module
+/// does not re-derive it.
+#[tauri::command]
+pub(crate) fn report_find_result(
+    ok: bool,
+    hit_count_after_complete: Option<u64>,
+    jumped_hit_path: Option<String>,
+    cursor_name_after_jump: Option<String>,
+    cancelled_cleared_session: bool,
+) {
+    let hits = hit_count_after_complete
+        .map(|n| n.to_string())
+        .unwrap_or_else(|| "none".to_owned());
+    let jumped = jumped_hit_path.as_deref().unwrap_or("none");
+    let cursor = cursor_name_after_jump.as_deref().unwrap_or("none");
+    if ok {
+        println!(
+            "{FIND_UI_OK} hits={hits} jumped={jumped} cursor={cursor} \
+             cancelled={cancelled_cleared_session}"
+        );
+    } else {
+        eprintln!(
+            "helm-desktop find autorun: find was not driven to a proven change              (hits={hits}, jumped={jumped}, cursor={cursor},              cancelled={cancelled_cleared_session}) — the overlay may never              have opened, Find may not have completed with hits, jump may not              have landed the cursor, or cancel may have left a live session"
+        );
+    }
+    use std::io::Write;
+    let _ = std::io::stdout().flush();
+    std::process::exit(i32::from(!ok));
+}
+
+/// Is this a multi-rename product-loop autorun (`HELM_UI_AUTORUN=multi-rename`)?
+#[tauri::command]
+pub(crate) fn multi_rename_autorun_requested() -> bool {
+    matches!(autorun_mode(), AutorunMode::MultiRename)
+}
+
+/// Receive what the frontend's multi-rename autorun observed — names after
+/// apply/undo from fresh listings, apply job completed, undo slot spent —
+/// print the machine-readable token, and exit.
+///
+/// `ok` is decided by the frontend (`multiRenameAutorunSucceeded` in
+/// `frontend/src/overlays/autorun-proof.ts`, unit-tested there); this module
+/// does not re-derive it.
+#[tauri::command]
+pub(crate) fn report_multi_rename_result(
+    ok: bool,
+    names_after_apply: Option<Vec<String>>,
+    names_after_undo: Option<Vec<String>>,
+    apply_job_completed: bool,
+    undo_slot_spent: bool,
+) {
+    let after_apply = names_after_apply
+        .as_ref()
+        .map(|n| n.join(","))
+        .unwrap_or_else(|| "none".to_owned());
+    let after_undo = names_after_undo
+        .as_ref()
+        .map(|n| n.join(","))
+        .unwrap_or_else(|| "none".to_owned());
+    if ok {
+        println!(
+            "{MULTI_RENAME_UI_OK} after_apply={after_apply} after_undo={after_undo} \
+             apply_done={apply_job_completed} undo_spent={undo_slot_spent}"
+        );
+    } else {
+        eprintln!(
+            "helm-desktop multi-rename autorun: multi-rename was not driven to a proven change \
+             (after_apply={after_apply}, after_undo={after_undo}, \
+             apply_done={apply_job_completed}, undo_spent={undo_slot_spent}) — the overlay may \
+             never have opened, apply may not have renamed via a fresh listing, or undo may \
+             not have restored originals"
+        );
+    }
+    use std::io::Write;
+    let _ = std::io::stdout().flush();
+    std::process::exit(i32::from(!ok));
+}
+
+pub(crate) fn seed_viewer_fixture(root: &std::path::Path) {
+    let path = root.join(VIEWER_AUTORUN_LARGE_FILE);
+    let mut body = String::with_capacity(VIEWER_AUTORUN_LARGE_LINES * 24);
+    for i in 0..VIEWER_AUTORUN_LARGE_LINES {
+        // Distinct per-line content so a bug that duplicated one line cannot
+        // look like a full window (discriminating fixture).
+        body.push_str(&format!("viewer-autorun-line-{i:04}\n"));
+    }
+    if let Err(err) = std::fs::write(&path, body) {
+        eprintln!(
+            "viewer autorun: could not seed {}: {err}",
+            path.display()
+        );
+    }
+}
+
+/// Seed the discriminating A/B pair the quick-view autorun enables on and
+/// moves between. Distinct basenames *and* distinct bodies so a bug that
+/// synced the wrong file (or never re-queried) cannot look green by matching
+/// either name alone or identical content. Idempotent overwrite.
+pub(crate) fn seed_quickview_fixture(root: &std::path::Path) {
+    let pairs = [
+        (QUICKVIEW_AUTORUN_FILE_A, "quickview-autorun-body-A\n"),
+        (QUICKVIEW_AUTORUN_FILE_B, "quickview-autorun-body-B\n"),
+    ];
+    for (name, body) in pairs {
+        let path = root.join(name);
+        if let Err(err) = std::fs::write(&path, body) {
+            eprintln!(
+                "quick-view autorun: could not seed {}: {err}",
+                path.display()
+            );
+        }
+    }
+}
+
+/// Seed the find-autorun fixture tree: a subdirectory with one matching hit
+/// and one discriminating decoy. Idempotent overwrite.
+pub(crate) fn seed_find_fixture(root: &std::path::Path) {
+    let dir = root.join(FIND_AUTORUN_SEED_DIR);
+    if let Err(err) = std::fs::create_dir_all(&dir) {
+        eprintln!(
+            "find autorun: could not create {}: {err}",
+            dir.display()
+        );
+        return;
+    }
+    let pairs = [
+        (FIND_AUTORUN_TARGET_FILE, "find-autorun-hit-body\n"),
+        (FIND_AUTORUN_DECOY_FILE, "find-autorun-decoy-body\n"),
+    ];
+    for (name, body) in pairs {
+        let path = dir.join(name);
+        if let Err(err) = std::fs::write(&path, body) {
+            eprintln!(
+                "find autorun: could not seed {}: {err}",
+                path.display()
+            );
+        }
+    }
+}
+
+/// Seed the multi-rename autorun discriminating pair. Distinct basenames and
+/// bodies so a wrong-file rename or no-op apply cannot look green. Idempotent.
+pub(crate) fn seed_multi_rename_fixture(root: &std::path::Path) {
+    let pairs = [
+        (MULTI_RENAME_AUTORUN_FILE_A, "multirename-autorun-body-A\n"),
+        (MULTI_RENAME_AUTORUN_FILE_B, "multirename-autorun-body-B\n"),
+    ];
+    for (name, body) in pairs {
+        let path = root.join(name);
+        if let Err(err) = std::fs::write(&path, body) {
+            eprintln!(
+                "multi-rename autorun: could not seed {}: {err}",
+                path.display()
+            );
+        }
+    }
+}
+
+
 /// Receive the frontend's measurements, judge them, print, and exit.
 ///
 /// Exits the process directly rather than returning: this *is* the run, and
@@ -735,6 +1116,21 @@ mod tests {
         std::env::set_var(AUTORUN_VAR, "config-ui");
         assert_eq!(autorun_mode(), AutorunMode::ConfigUi);
 
+        std::env::set_var(AUTORUN_VAR, "viewer");
+        assert_eq!(autorun_mode(), AutorunMode::Viewer);
+
+        std::env::set_var(AUTORUN_VAR, "quick-view");
+        assert_eq!(autorun_mode(), AutorunMode::QuickView);
+
+        std::env::set_var(AUTORUN_VAR, "find");
+        assert_eq!(autorun_mode(), AutorunMode::Find);
+
+        std::env::set_var(AUTORUN_VAR, "multi-rename");
+        assert_eq!(autorun_mode(), AutorunMode::MultiRename);
+
+        std::env::set_var(AUTORUN_VAR, "connections");
+        assert_eq!(autorun_mode(), AutorunMode::Connections);
+
         std::env::set_var(AUTORUN_VAR, "nope");
         assert_eq!(autorun_mode(), AutorunMode::Off);
 
@@ -742,6 +1138,82 @@ mod tests {
             Some(value) => std::env::set_var(AUTORUN_VAR, value),
             None => std::env::remove_var(AUTORUN_VAR),
         }
+    }
+
+    /// Task 2.4: the large scroll fixture's line count comes from the seed
+    /// constant, not a brief-typed number — so a drift between seed and
+    /// expected page budget cannot silently pass.
+    #[test]
+    fn seed_viewer_fixture_writes_the_configured_line_count() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        seed_viewer_fixture(dir.path());
+        let path = dir.path().join(VIEWER_AUTORUN_LARGE_FILE);
+        let body = std::fs::read_to_string(&path).expect("seeded file must exist");
+        let lines: Vec<&str> = body.lines().collect();
+        assert_eq!(
+            lines.len(),
+            VIEWER_AUTORUN_LARGE_LINES,
+            "seed must write exactly VIEWER_AUTORUN_LARGE_LINES lines"
+        );
+        // Discriminating: first ≠ last so a duplicate-line bug cannot match
+        // a length-only check.
+        assert_ne!(lines.first(), lines.last());
+        assert!(lines[0].contains("viewer-autorun-line-0000"));
+        assert!(
+            lines
+                .last()
+                .is_some_and(|l| l.contains(&format!(
+                    "viewer-autorun-line-{:04}",
+                    VIEWER_AUTORUN_LARGE_LINES - 1
+                )))
+        );
+    }
+
+    /// Task 3.3: A and B fixtures differ in both basename and body so a
+    /// cursor-sync bug cannot pass against identical candidates.
+    #[test]
+    fn seed_quickview_fixture_writes_discriminating_pair() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        seed_quickview_fixture(dir.path());
+        let a = std::fs::read_to_string(dir.path().join(QUICKVIEW_AUTORUN_FILE_A))
+            .expect("file A must exist");
+        let b = std::fs::read_to_string(dir.path().join(QUICKVIEW_AUTORUN_FILE_B))
+            .expect("file B must exist");
+        assert_ne!(QUICKVIEW_AUTORUN_FILE_A, QUICKVIEW_AUTORUN_FILE_B);
+        assert_ne!(a, b, "bodies must differ so path-only bugs are visible");
+        assert!(a.contains("quickview-autorun-body-A"));
+        assert!(b.contains("quickview-autorun-body-B"));
+    }
+
+    #[test]
+    fn seed_find_fixture_writes_hit_and_decoy() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        seed_find_fixture(dir.path());
+        let seed = dir.path().join(FIND_AUTORUN_SEED_DIR);
+        let hit = seed.join(FIND_AUTORUN_TARGET_FILE);
+        let decoy = seed.join(FIND_AUTORUN_DECOY_FILE);
+        let hit_body = std::fs::read_to_string(&hit).expect("hit must exist");
+        let decoy_body = std::fs::read_to_string(&decoy).expect("decoy must exist");
+        assert!(hit_body.contains("find-autorun-hit-body"));
+        assert!(decoy_body.contains("find-autorun-decoy-body"));
+        // Discriminating: names and bodies differ so a wrong-file jump cannot
+        // look green by matching either alone.
+        assert_ne!(FIND_AUTORUN_TARGET_FILE, FIND_AUTORUN_DECOY_FILE);
+        assert_ne!(hit_body, decoy_body);
+    }
+
+    #[test]
+    fn seed_multi_rename_fixture_writes_discriminating_pair() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        seed_multi_rename_fixture(dir.path());
+        let a = std::fs::read_to_string(dir.path().join(MULTI_RENAME_AUTORUN_FILE_A))
+            .expect("file A must exist");
+        let b = std::fs::read_to_string(dir.path().join(MULTI_RENAME_AUTORUN_FILE_B))
+            .expect("file B must exist");
+        assert_ne!(MULTI_RENAME_AUTORUN_FILE_A, MULTI_RENAME_AUTORUN_FILE_B);
+        assert_ne!(a, b, "bodies must differ so path-only bugs are visible");
+        assert!(a.contains("multirename-autorun-body-A"));
+        assert!(b.contains("multirename-autorun-body-B"));
     }
 
     /// F23 / route 2 (Part B): `report_theme_cycle_result`'s wire format for

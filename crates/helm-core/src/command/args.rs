@@ -184,6 +184,29 @@ mod tests {
     }
 
     #[test]
+    fn find_start_args_accept_null_and_empty_object() {
+        let from_null: FindStartArgs =
+            serde_json::from_value(serde_json::Value::Null).expect("null");
+        assert_eq!(from_null, FindStartArgs::default());
+        assert_eq!(from_null.name, "");
+        assert!(from_null.content.is_none());
+        assert!(from_null.root.is_none());
+        let from_obj: FindStartArgs =
+            serde_json::from_value(serde_json::json!({})).expect("empty object");
+        assert_eq!(from_obj, FindStartArgs::default());
+        // Discriminating: an explicit name must survive — null defaults must
+        // not erase a real pattern.
+        let with_name: FindStartArgs = serde_json::from_value(serde_json::json!({
+            "name": "*.txt",
+            "root": "/search"
+        }))
+        .expect("named");
+        assert_eq!(with_name.name, "*.txt");
+        assert_eq!(with_name.root.as_deref(), Some("/search"));
+        assert_ne!(with_name.name, from_null.name);
+    }
+
+    #[test]
     fn delete_permanent_args_accept_null_and_empty_object_as_unconfirmed() {
         let from_null: DeletePermanentArgs =
             serde_json::from_value(serde_json::Value::Null).expect("null");
@@ -593,9 +616,14 @@ pub struct ConnectionsConnectArgs {
 ///
 /// `name` is the quick-filter name pattern (empty + `content` = scan all
 /// regular files). `root` defaults to the active pane path when omitted.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+///
+/// Deserializes from JSON `null` as well as `{}` so the Alt+F7 keymap chord
+/// (no fixed args) can dispatch without a dialog — same reason as
+/// [`ViewOpenArgs`] / [`MultiRenameArgs`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct FindStartArgs {
     /// Name pattern (substring or `*`/`?` glob), same as panel quick filter.
+    #[serde(default)]
     pub name: String,
     /// Optional UTF-8 content substring. Empty / omitted disables content search.
     #[serde(default)]
@@ -603,6 +631,41 @@ pub struct FindStartArgs {
     /// Optional walk root as a display path. Omitted → active pane path.
     #[serde(default)]
     pub root: Option<String>,
+}
+
+impl Default for FindStartArgs {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            content: None,
+            root: None,
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for FindStartArgs {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct Raw {
+            #[serde(default)]
+            name: String,
+            #[serde(default)]
+            content: Option<String>,
+            #[serde(default)]
+            root: Option<String>,
+        }
+        let raw = Option::<Raw>::deserialize(deserializer)?;
+        Ok(match raw {
+            None => Self::default(),
+            Some(r) => Self {
+                name: r.name,
+                content: r.content,
+                root: r.root,
+            },
+        })
+    }
 }
 
 /// Jump from a find hit into the active pane (`find.jump`).

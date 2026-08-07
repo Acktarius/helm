@@ -10,7 +10,17 @@ import {
   pickRebindableCommand,
   pickThemeDifferingFrom,
   pickUnboundChord,
+  findAutorunSucceeded,
+  multiRenameAutorunSucceeded,
+  connectionsAutorunSucceeded,
+  quickViewAutorunSucceeded,
+  viewerAutorunSucceeded,
   type ConfigUiObservation,
+  type FindAutorunObservation,
+  type MultiRenameAutorunObservation,
+  type ConnectionsAutorunObservation,
+  type QuickViewAutorunObservation,
+  type ViewerAutorunObservation,
 } from "./autorun-proof";
 
 describe("overlaysAutorunSucceeded", () => {
@@ -231,5 +241,200 @@ describe("configUiAutorunSucceeded", () => {
 
   it("fails when no chord could be chosen, even with the command still resolving", () => {
     expect(configUiAutorunSucceeded({ ...observed, chord: "" })).toBe(false);
+  });
+});
+
+describe("viewerAutorunSucceeded", () => {
+  /** Passing observation — each failure case spoils exactly one field. */
+  const observed: ViewerAutorunObservation = {
+    openedPayloadKind: "text",
+    modeAfterSwitch: "hex",
+    closedClearedSession: true,
+    scrollFrameCount: 12,
+    scrollPages: 3,
+  };
+
+  it("passes when open, mode switch, close, and scroll all re-queried from core", () => {
+    expect(viewerAutorunSucceeded(observed)).toBe(true);
+  });
+
+  it("fails when the viewer never produced a View payload (dialog-open alone)", () => {
+    expect(viewerAutorunSucceeded({ ...observed, openedPayloadKind: null })).toBe(false);
+  });
+
+  it("fails when mode switch did not land as hex on a fresh View query", () => {
+    expect(viewerAutorunSucceeded({ ...observed, modeAfterSwitch: null })).toBe(false);
+  });
+
+  it("fails when close left a live session (View still answers)", () => {
+    expect(viewerAutorunSucceeded({ ...observed, closedClearedSession: false })).toBe(false);
+  });
+
+  it("fails when the scroll segment collected no frame samples", () => {
+    expect(viewerAutorunSucceeded({ ...observed, scrollFrameCount: 0 })).toBe(false);
+  });
+
+  it("fails when the scroll segment never advanced a View page", () => {
+    expect(viewerAutorunSucceeded({ ...observed, scrollPages: 0 })).toBe(false);
+  });
+});
+
+describe("quickViewAutorunSucceeded", () => {
+  /**
+   * Discriminating fixture: enable path and move path are different basenames
+   * so a bug that never moved the cursor (or never re-queried) cannot pass by
+   * echoing the same path twice.
+   */
+  const observed: QuickViewAutorunObservation = {
+    pathAfterEnable: "/tmp/e2e/helm-quickview-autorun-a.txt",
+    pathAfterCursorMove: "/tmp/e2e/helm-quickview-autorun-b.txt",
+    disabledAfterToggleOff: true,
+  };
+
+  it("passes when enable, cursor sync, and disable all re-queried from core", () => {
+    expect(quickViewAutorunSucceeded(observed)).toBe(true);
+  });
+
+  it("fails when enable never produced a QuickView path (toggle-only / no session)", () => {
+    expect(quickViewAutorunSucceeded({ ...observed, pathAfterEnable: null })).toBe(false);
+  });
+
+  it("fails when cursor move did not sync a new QuickView path", () => {
+    expect(quickViewAutorunSucceeded({ ...observed, pathAfterCursorMove: null })).toBe(false);
+  });
+
+  it("fails when cursor move left the same path (no sync / wrong file)", () => {
+    // Guard: both paths equal — cursor.to never landed or QuickView was stale.
+    expect(
+      quickViewAutorunSucceeded({
+        ...observed,
+        pathAfterCursorMove: observed.pathAfterEnable,
+      }),
+    ).toBe(false);
+  });
+
+  it("fails when toggle-off left quick-view answering (not QuickViewDisabled)", () => {
+    expect(
+      quickViewAutorunSucceeded({ ...observed, disabledAfterToggleOff: false }),
+    ).toBe(false);
+  });
+});
+
+describe("findAutorunSucceeded", () => {
+  const observed: FindAutorunObservation = {
+    hitCountAfterComplete: 2,
+    jumpedHitPath: "/tmp/helm-find-autorun/alpha.txt",
+    cursorNameAfterJump: "alpha.txt",
+    cancelledClearedSession: true,
+  };
+
+  it("passes when complete hits, jump cursor, and cancel all re-queried from core", () => {
+    expect(findAutorunSucceeded(observed)).toBe(true);
+  });
+
+  it("fails when find never produced hits (dialog-open alone)", () => {
+    expect(findAutorunSucceeded({ ...observed, hitCountAfterComplete: null })).toBe(false);
+    expect(findAutorunSucceeded({ ...observed, hitCountAfterComplete: 0 })).toBe(false);
+  });
+
+  it("fails when jump did not land the cursor on the hit leaf", () => {
+    // Discriminating loser: different basename so a sticky cursor cannot pass.
+    expect(
+      findAutorunSucceeded({
+        ...observed,
+        cursorNameAfterJump: "other.txt",
+      }),
+    ).toBe(false);
+    expect(findAutorunSucceeded({ ...observed, cursorNameAfterJump: null })).toBe(false);
+  });
+
+  it("fails when cancel left a live find session", () => {
+    expect(
+      findAutorunSucceeded({ ...observed, cancelledClearedSession: false }),
+    ).toBe(false);
+  });
+});
+
+describe("multiRenameAutorunSucceeded", () => {
+  const originals = ["helm-multirename-a.txt", "helm-multirename-b.txt"] as const;
+  const renamed = [
+    "helm-multirename-a.renamed",
+    "helm-multirename-b.renamed",
+  ] as const;
+
+  const observed: MultiRenameAutorunObservation = {
+    namesAfterApply: [...renamed, "unrelated.log"],
+    namesAfterUndo: [...originals, "unrelated.log"],
+    applyJobCompleted: true,
+    undoSlotSpent: true,
+    expectedRenamed: renamed,
+    expectedOriginals: originals,
+  };
+
+  it("passes when apply renamed and undo restored via fresh listings", () => {
+    // Discriminating: A ≠ B so a collapse-to-one-name bug cannot pass.
+    expect(renamed[0]).not.toBe(renamed[1]);
+    expect(originals[0]).not.toBe(renamed[0]);
+    expect(multiRenameAutorunSucceeded(observed)).toBe(true);
+  });
+
+  it("fails when apply never completed (dialog-open alone)", () => {
+    expect(
+      multiRenameAutorunSucceeded({ ...observed, applyJobCompleted: false }),
+    ).toBe(false);
+  });
+
+  it("fails when listing after apply still has originals", () => {
+    expect(
+      multiRenameAutorunSucceeded({
+        ...observed,
+        namesAfterApply: [...originals],
+      }),
+    ).toBe(false);
+  });
+
+  it("fails when undo did not restore originals", () => {
+    expect(
+      multiRenameAutorunSucceeded({
+        ...observed,
+        namesAfterUndo: [...renamed],
+      }),
+    ).toBe(false);
+  });
+
+  it("fails when the undo slot remained armed", () => {
+    expect(
+      multiRenameAutorunSucceeded({ ...observed, undoSlotSpent: false }),
+    ).toBe(false);
+  });
+});
+
+describe("connectionsAutorunSucceeded", () => {
+  const good: ConnectionsAutorunObservation = {
+    saved: true,
+    tofuAccepted: true,
+    connected: true,
+    credentialPresent: true,
+    remoteListingOk: true,
+    disconnected: true,
+    deleted: true,
+    mismatchRefused: true,
+  };
+
+  it("passes only when every loop flag is true", () => {
+    expect(connectionsAutorunSucceeded(good)).toBe(true);
+  });
+
+  it.each([
+    ["saved", { saved: false }],
+    ["tofuAccepted", { tofuAccepted: false }],
+    ["connected", { connected: false }],
+    ["credentialPresent", { credentialPresent: false }],
+    ["remoteListingOk", { remoteListingOk: false }],
+    ["disconnected", { disconnected: false }],
+    ["deleted", { deleted: false }],
+    ["mismatchRefused", { mismatchRefused: false }],
+  ] as const)("fails when %s is false", (_label, patch) => {
+    expect(connectionsAutorunSucceeded({ ...good, ...patch })).toBe(false);
   });
 });

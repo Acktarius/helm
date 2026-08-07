@@ -19,6 +19,7 @@
 //! | [`state`] | the one `Workspace`, queue attach, and the lock around it |
 //! | [`queue_dir`] | durable queue path policy (`HELM_QUEUE_DIR` / platform default) |
 //! | [`settings_file`] | settings file path policy (`HELM_SETTINGS_FILE` / platform default) |
+//! | [`connections_file`] | connections file path policy (`HELM_CONNECTIONS_FILE` / platform default) |
 //! | [`keymap_file`] | keymap override file path policy (`HELM_KEYMAP_FILE` / platform default) |
 //! | [`session_file`] | session file path policy (`HELM_SESSION_FILE` / platform default) |
 //! | [`bridge`] | the only place the renderer meets `helm-api` — forwards, never decides |
@@ -29,6 +30,8 @@
 
 mod acceptance;
 mod bridge;
+mod connections_autorun;
+mod connections_file;
 mod e2e_bridge;
 mod error;
 mod events;
@@ -72,8 +75,26 @@ pub fn run(root: Option<PathBuf>) -> Result<(), ShellError> {
         None => std::env::current_dir()
             .map_err(|err| ShellError::Startup(format!("no working directory: {err}")))?,
     };
-    let state = ShellState::open(&root)?;
     let mode = acceptance::autorun_mode();
+    // Connections autorun must prepare the SFTP fixture + isolated store
+    // *before* ShellState::open attaches them.
+    if matches!(mode, acceptance::AutorunMode::Connections) {
+        connections_autorun::prepare_before_shell_open()
+            .map_err(ShellError::Startup)?;
+    }
+    // Surface fixtures must land *before* ShellState::open so the initial
+    // listing already contains them. Seeding in `.setup` (after open) races
+    // the watch/rescan path and makes autoruns time out looking for files
+    // that only appear later — or never, when session restore pointed panes
+    // elsewhere.
+    match mode {
+        acceptance::AutorunMode::Viewer => acceptance::seed_viewer_fixture(&root),
+        acceptance::AutorunMode::QuickView => acceptance::seed_quickview_fixture(&root),
+        acceptance::AutorunMode::Find => acceptance::seed_find_fixture(&root),
+        acceptance::AutorunMode::MultiRename => acceptance::seed_multi_rename_fixture(&root),
+        _ => {}
+    }
+    let state = ShellState::open(&root)?;
 
     let builder = tauri::Builder::default()
         .manage(state)
@@ -133,6 +154,16 @@ pub fn run(root: Option<PathBuf>) -> Result<(), ShellError> {
                     // `report_config_ui_result`.
                     acceptance::spawn_watchdog();
                 }
+                acceptance::AutorunMode::Viewer
+                | acceptance::AutorunMode::QuickView
+                | acceptance::AutorunMode::Find
+                | acceptance::AutorunMode::MultiRename
+                | acceptance::AutorunMode::Connections => {
+                    // Fixtures seeded before ShellState::open (above). Frontend
+                    // drives the product loop and reports via the matching
+                    // `report_*_result` command.
+                    acceptance::spawn_watchdog();
+                }
                 acceptance::AutorunMode::Off => {}
             }
             Ok(())
@@ -153,7 +184,18 @@ pub fn run(root: Option<PathBuf>) -> Result<(), ShellError> {
             acceptance::locations_menu_autorun_requested,
             acceptance::report_locations_menu_result,
             acceptance::config_ui_autorun_requested,
-            acceptance::report_config_ui_result
+            acceptance::report_config_ui_result,
+            acceptance::viewer_autorun_requested,
+            acceptance::report_viewer_result,
+            acceptance::quick_view_autorun_requested,
+            acceptance::report_quick_view_result,
+            acceptance::find_autorun_requested,
+            acceptance::report_find_result,
+            acceptance::multi_rename_autorun_requested,
+            acceptance::report_multi_rename_result,
+            connections_autorun::connections_autorun_requested,
+            connections_autorun::connections_autorun_fixture,
+            connections_autorun::report_connections_result
         ]);
 
     // Playwright control server — only compiled in for e2e/CI builds.

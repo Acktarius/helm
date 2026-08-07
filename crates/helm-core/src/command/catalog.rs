@@ -568,6 +568,15 @@ pub fn phase2a_commands() -> Vec<CommandMeta> {
             Category::Ui,
             None,
         ),
+        // Phase 7-iii task 6.3: connection manager overlay entry point
+        // (ADR-0051 shape — successful no-op; shell opens the overlay after
+        // execute). No default binding — V2 D12 / palette-reachable only.
+        CommandMeta::new::<NoArgs>(
+            CommandId::new("connections.manager_open"),
+            "Open Connection Manager",
+            Category::Ui,
+            None,
+        ),
     ]
 }
 
@@ -1301,6 +1310,34 @@ mod tests {
         assert!(
             ranked.iter().any(|m| m.id.as_str() == "ui.settings_open"),
             "fuzzy must find ui.settings_open for a subsequence of its title"
+        );
+    }
+
+    /// Phase 7-iii task 6.3: `connections.manager_open` is the registered
+    /// command id the connection manager overlay routes through (ADR-0051
+    /// shape — successful no-op; shell opens overlay after execute).
+    /// `NoArgs`, `Ui` category, deliberately NO default binding (V2 D12).
+    #[test]
+    fn connections_manager_open_is_enumerable_with_no_args_and_no_default_binding() {
+        let registry = build_registry();
+        let meta = registry
+            .enumerate()
+            .into_iter()
+            .find(|m| m.id.as_str() == "connections.manager_open")
+            .expect("connections.manager_open must be registered");
+        assert_eq!(meta.title, "Open Connection Manager");
+        assert_eq!(meta.category, Category::Ui);
+        assert_eq!(meta.default_binding, None);
+        let no_args_schema =
+            schemars::gen::SchemaGenerator::default().into_root_schema_for::<NoArgs>();
+        assert_eq!(meta.args_schema, no_args_schema);
+
+        let ranked = registry.fuzzy_match("Connection Manager");
+        assert!(
+            ranked
+                .iter()
+                .any(|m| m.id.as_str() == "connections.manager_open"),
+            "fuzzy must find connections.manager_open for a subsequence of its title"
         );
     }
 

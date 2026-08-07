@@ -578,8 +578,11 @@ browse).
 Nicknamed SFTP remotes persist as a small TOML file under the platform data
 dir — **not** passwords (those stay in the OS keychain; ADR-0037 / ADR-0040).
 Command ids `connections.list` / `connections.save` / `connections.delete` /
-`connections.connect` are palette-ready; heavy desktop/TUI chrome is deferred
-post-MVP.
+`connections.connect` are palette-ready. **Desktop chrome (Phase 7-iii):** the
+connection manager overlay opens from the palette via `connections.manager_open`
+(no default chord) — list with connected/credential badges, save/edit/delete,
+connect with keychain or first-time password, structural TOFU accept / host-key
+mismatch refusal. TUI chrome remains deferred.
 
 **Store path:** default `data_dir()/connections.toml`. Override with
 `--store` on `helm-cli connections …`, or `--connections-store` on
@@ -636,7 +639,8 @@ Product loop:
 (`forge e2e run`).
 
 Status: **shipped** (TOML store + commands + CLI + auto-reconnect + fixture e2e).
-UI chrome deferred post-MVP.
+**Desktop connection manager (Phase 7-iii):** see the chrome note at the top of
+this section; TUI chrome remains deferred.
 
 ### Find files (Phase 6 slice 6a — CLI/core)
 
@@ -648,7 +652,8 @@ streaming hits into a workspace `FindSession` that exposes the same bounded
 
 Default keymap: **`Alt+F7` → `find.start`**. Command ids
 `find.start` / `find.cancel` / `find.jump` / `find.feed_to_listbox` are
-palette-ready; heavy desktop/TUI results chrome is deferred post-MVP.
+palette-ready. **Desktop find panel (Phase 7-iii):** `Alt+F7` opens the results
+overlay; TUI chrome remains deferred.
 
 **Name pattern:** same quick-filter semantics as panel filter — case-insensitive
 substring, or `*`/`?` glob when wildcards are present. Empty `--name` with
@@ -682,7 +687,9 @@ listed for `find.jump`. Product loop:
 (`forge e2e run`).
 
 Status: **shipped** (FindSession + commands + Alt+F7 + `helm-cli find` +
-fixture e2e). UI chrome deferred post-MVP.
+fixture e2e). **Desktop find panel (Phase 7-iii):** `Alt+F7` opens the results
+overlay (form, virtualized hits, jump / feed-to-listbox / cancel); TUI chrome
+remains deferred.
 
 ### Internal viewer (Phase 6 slice 6b — CLI/core)
 
@@ -699,9 +706,10 @@ window-local only.
 Default keymap: **`F3` → `view.open`** (distinct from `Ctrl+F3` →
 `view.sort`). Command ids `view.open` / `view.close` / `view.set_mode` /
 `view.goto` are palette-ready. `view.open` with omitted path opens the
-active-pane cursor file; omitted mode → auto. Desktop/TUI viewer UI chrome
-remains deferred post-MVP (Ctrl+Q quick view is shipped at CLI/core — see
-§ Quick view).
+active-pane cursor file; omitted mode → auto. **Desktop viewer chrome
+(Phase 7-iii):** `F3` opens a modal viewer (text/hex/image, windowed reads,
+mode switch + goto); `Ctrl+Q` toggles quick-view in the inactive pane. TUI
+chrome remains deferred (CLI/core quick-view: § Quick view).
 
 **CLI one-shot** (opens a workspace, runs `view.open`, prints a bounded
 window; `--offset` / `--len` as on `ls`):
@@ -733,7 +741,8 @@ Product loop: `openspec/changes/archive/2026-08-02-phase-6-viewer/scripts/e2e-vi
 the CLI e2e asserts a bounded first window on a moderately large real file.
 
 Status: **shipped** (ViewerSession + commands + F3 + `helm-cli view` +
-fixture e2e). UI chrome deferred post-MVP.
+fixture e2e). **Desktop viewer chrome (Phase 7-iii):** see § above; TUI remains
+deferred.
 
 ### Quick view (Phase 6 slice 6c — CLI/core)
 
@@ -747,8 +756,8 @@ uses a dedicated `ViewerSession` independent of F3 (`view.open` /
 Default keymap: **`Ctrl+Q` → `view.quick_toggle`**. While enabled, cursor
 moves on the active pane **live-sync** the preview to the new path
 (directories keep quick view on but clear the file preview). Command id
-`view.quick_toggle` is palette-ready; desktop/TUI inactive-pane chrome
-remains deferred post-MVP.
+`view.quick_toggle` is palette-ready. **Desktop quick-view (Phase 7-iii):**
+`Ctrl+Q` swaps the inactive pane to the preview; TUI chrome remains deferred.
 
 **Workspace session:**
 
@@ -770,7 +779,7 @@ Product loop (until archive):
 (`forge e2e run`).
 
 Status: **shipped** (quick-view overlay + Ctrl+Q + `query quick-view` +
-fixture e2e). UI chrome deferred post-MVP.
+fixture e2e). Desktop chrome noted above; TUI remains deferred.
 
 ### External editor (Phase 6 slice 6d — CLI/core)
 
@@ -910,8 +919,9 @@ Product loop:
 (`forge e2e run`).
 
 Status: **shipped** (preview module + MultiRename job + commands + Ctrl+M +
-`helm-cli multi-rename` + undo slot + fixture e2e). UI chrome deferred
-post-MVP.
+`helm-cli multi-rename` + undo slot + fixture e2e). **Desktop multi-rename
+dialog (Phase 7-iii):** `Ctrl+M` opens live before→after preview with apply /
+single-slot undo; TUI chrome remains deferred.
 
 ### SFTP remotes (Phase 5 Tier 2 browse + transfer + reconnect + credentials)
 
@@ -1296,13 +1306,31 @@ HELM_QUEUE_DIR=$PWD/target/e2e-3b/queue HELM_UI_AUTORUN=queue-restart \
 
 # Phase 2B-ii overlays smoke (palette.open → hotlist.add → Query::Hotlist)
 HELM_UI_AUTORUN=overlays ./target/release/helm-desktop /some/directory
+
+# Phase 7-iii surface product loops (success tokens from fresh core re-queries).
+# Isolate HELM_SESSION_FILE (and friends) so a developer session.toml cannot
+# restore panes away from the fixture root — same pattern as Playwright e2e.
+STORE=$(mktemp -d)
+export HELM_SESSION_FILE=$STORE/session.toml HELM_SETTINGS_FILE=$STORE/settings.toml \
+       HELM_QUEUE_DIR=$STORE/queue HELM_CONNECTIONS_FILE=$STORE/connections.toml
+HELM_UI_AUTORUN=viewer ./target/release/helm-desktop /some/directory
+HELM_UI_AUTORUN=quick-view ./target/release/helm-desktop /some/directory
+HELM_UI_AUTORUN=find ./target/release/helm-desktop /tmp/helm-find-fixture
+HELM_UI_AUTORUN=multi-rename ./target/release/helm-desktop /tmp/helm-rename-fixture
+HELM_UI_AUTORUN=connections ./target/release/helm-desktop /some/directory
+
+# Relative perf gate — compare acceptance + viewer-scroll p95 vs committed baseline
+# (tolerance max(+25%, +2 ms); one automatic re-run). Does not set HELM_UI_TRUST_TIMING.
+# Isolates session/settings stores itself.
+node apps/helm-desktop/frontend/scripts/check-perf-baseline.mjs --report-from-autorun
 ```
 
 `HELM_UI_AUTORUN=1` opens the window, times 60 windowed queries with the main thread idle, scrolls
 600 frames at a fixed rate, prints one machine-readable `HELM_UI_RESULT` line, and exits non-zero
 if anything structural failed. Frame times are **only** enforced where `HELM_UI_TRUST_TIMING=1`
 says the host has trustworthy graphics — see [MVP-PLAN.md](MVP-PLAN.md) risk R9, which remains
-open.
+open. Relative regressions against `apps/helm-desktop/perf-baseline.json` are a separate CI gate
+(software-rasteriser baseline; not R9 evidence).
 
 `HELM_UI_AUTORUN=queue` / `queue-restart` drive the attached engine through the same command path
 as the bridge and print `QUEUE_UI_OK` / `SHOW_AND_WAIT_OK` when the domain side effects hold.
@@ -1310,6 +1338,11 @@ as the bridge and print `QUEUE_UI_OK` / `SHOW_AND_WAIT_OK` when the domain side 
 `HELM_UI_AUTORUN=overlays` opens the command palette via `palette.open`, executes `hotlist.add`
 as a palette pick, and prints `OVERLAYS_UI_OK` only when a fresh `Query::Hotlist` shows growth
 (dialog-open alone is not enough).
+
+`HELM_UI_AUTORUN=viewer` / `find` / `multi-rename` / `connections` / `quick-view` drive each
+7-iii surface through the real command path and print `VIEWER_UI_OK` / `FIND_UI_OK` /
+`MULTI_RENAME_UI_OK` / `CONNECTIONS_UI_OK` / `QUICK_VIEW_UI_OK` only when a fresh core query
+confirms the side effect (viewer includes a scroll-segment frame percentile report).
 
 ### Playwright smoke (real webview)
 

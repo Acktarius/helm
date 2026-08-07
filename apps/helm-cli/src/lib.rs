@@ -74,9 +74,11 @@ use std::time::{Duration, Instant};
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use helm_api::{
-    ApiError, ChordResolution, Command, ConflictDecision, ConflictPolicy, EnumerationPhase, Event,
-    JobId, JobInfo, JobState, JobSubmission, PaneSide, Query, QueryResult,
-    SortDirection as ApiSortDirection, SortKey as ApiSortKey, TabId, VPathRepr, WindowResult,
+    ApiError, ApiErrorKind, ChordResolution, Command, ConflictDecision, ConflictPolicy,
+    ConnectionInfo, EnumerationPhase, Event, JobId, JobInfo, JobState, JobSubmission, PaneSide,
+    Query, QueryResult, SortDirection as ApiSortDirection, SortKey as ApiSortKey, TabId,
+    ViewHexWindow, ViewImageFormat, ViewImageInfo, ViewPayload, ViewResult, ViewTextWindow,
+    VPathRepr, WindowResult,
 };
 #[cfg(feature = "dev-fixtures")]
 use helm_core::list_window;
@@ -85,8 +87,7 @@ use helm_core::ListingSession;
 use helm_core::{
     build_registry, candidate_from_service, default_keymap_with_user_overrides, handle_command,
     handle_query, locations_from_snapshot, to_api_event, AutoReconnectOptions, ConnectionKind,
-    ConnectionStore, DiscoveredKind, HexWindow, ImageFormat, ImageInfo, Keymap, LocationKind,
-    Registry, ResolvedMode, SavedConnection, TextWindow, Workspace,
+    ConnectionStore, DiscoveredKind, Keymap, LocationKind, Registry, SavedConnection, Workspace,
 };
 use helm_platform::credentials::{
     sftp_account, CredentialStore, FakeCredentialStore, SFTP_SERVICE,
@@ -2337,10 +2338,17 @@ pub fn run_find(
     )
     .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
     wait_find_ready(&ws)?;
-    let window = ws
-        .query_find_window(offset, len)
-        .ok_or_else(|| CliError::Msg("find session missing after find.start".into()))?;
-    Ok(format_window(&window))
+    let result = handle_query(
+        Some(&mut ws),
+        &ctx.registry,
+        &ctx.keymap,
+        Query::Find { offset, len },
+    )
+    .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
+    match result {
+        QueryResult::Find(find) => Ok(format_window(&find.window)),
+        other => unreachable!("Query::Find always answers with QueryResult::Find, got {other:?}"),
+    }
 }
 
 /// Map a parsed `--mode` onto the `view.open` wire value.
@@ -2391,7 +2399,7 @@ pub fn run_view(
         },
     )
     .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
-    format_active_view(&mut ws, offset, len)
+    format_active_view(&mut ws, &ctx, offset, len)
 }
 
 /// Open `path` in the configured external editor via `file.edit`.
@@ -2564,77 +2572,83 @@ pub fn run_multi_rename(
     Ok(())
 }
 
-/// Format the active viewer session's window (text / hex / image meta).
-fn format_active_view(ws: &mut Workspace, offset: u64, len: u32) -> Result<String, CliError> {
-    let mode = ws
-        .viewer_session()
-        .ok_or_else(|| {
-            CliError::Msg(
-                "query view: no active viewer session (open one with exec view.open / helm-cli view)"
-                    .into(),
-            )
-        })?
-        .mode();
-    match mode {
-        ResolvedMode::Text => {
-            let window = ws
-                .query_view_text_window(offset, len)
-                .map_err(|e| CliError::Msg(e.to_string()))?;
-            Ok(format_text_window(&window))
-        }
-        ResolvedMode::Hex => {
-            let window = ws
-                .query_view_hex_window(offset, len)
-                .map_err(|e| CliError::Msg(e.to_string()))?;
-            Ok(format_hex_window(&window))
-        }
-        ResolvedMode::Image => {
-            let info = ws
-                .query_view_image_info()
-                .map_err(|e| CliError::Msg(e.to_string()))?
-                .ok_or_else(|| CliError::Msg("view: no image metadata for this file".into()))?;
-            Ok(format_image_info(&info))
+/// Format the active viewer session's window through [`Query::View`].
+fn format_active_view(
+    ws: &mut Workspace,
+    ctx: &DispatchContext,
+    offset: u64,
+    len: u32,
+) -> Result<String, CliError> {
+    let result = handle_query(
+        Some(ws),
+        &ctx.registry,
+        &ctx.keymap,
+        Query::View { offset, len },
+    )
+    .map_err(|e| map_view_query_error(&e, ViewQueryKind::Viewer))?;
+    match result {
+        QueryResult::View(view) => format_view_result(&view),
+        other => unreachable!("Query::View always answers with QueryResult::View, got {other:?}"),
+    }
+}
+
+/// Format the quick-view preview session through [`Query::QuickView`].
+fn format_quick_view(
+    ws: &mut Workspace,
+    ctx: &DispatchContext,
+    offset: u64,
+    len: u32,
+) -> Result<String, CliError> {
+    let result = handle_query(
+        Some(ws),
+        &ctx.registry,
+        &ctx.keymap,
+        Query::QuickView { offset, len },
+    )
+    .map_err(|e| map_view_query_error(&e, ViewQueryKind::QuickView))?;
+    match result {
+        QueryResult::View(view) => format_view_result(&view),
+        other => {
+            unreachable!("Query::QuickView always answers with QueryResult::View, got {other:?}")
         }
     }
 }
 
-/// Format the quick-view preview session (same shapes as [`format_active_view`]).
-fn format_quick_view(ws: &mut Workspace, offset: u64, len: u32) -> Result<String, CliError> {
-    let mode = ws
-        .quick_view_session()
-        .ok_or_else(|| {
-            CliError::Msg(
-                "query quick-view: no quick-view preview session (enable with exec view.quick_toggle on a readable file)"
-                    .into(),
-            )
-        })?
-        .mode();
-    match mode {
-        ResolvedMode::Text => {
-            let window = ws
-                .query_quick_view_text_window(offset, len)
-                .map_err(|e| CliError::Msg(e.to_string()))?;
-            Ok(format_text_window(&window))
-        }
-        ResolvedMode::Hex => {
-            let window = ws
-                .query_quick_view_hex_window(offset, len)
-                .map_err(|e| CliError::Msg(e.to_string()))?;
-            Ok(format_hex_window(&window))
-        }
-        ResolvedMode::Image => {
-            let info = ws
-                .query_quick_view_image_info()
-                .map_err(|e| CliError::Msg(e.to_string()))?
-                .ok_or_else(|| {
-                    CliError::Msg("quick-view: no image metadata for this file".into())
-                })?;
-            Ok(format_image_info(&info))
-        }
+/// Which viewer query produced a typed refusal — used to keep the CLI's
+/// historical "query view:" / "query quick-view:" error prose for the cases
+/// existing scripts already recognize.
+enum ViewQueryKind {
+    Viewer,
+    QuickView,
+}
+
+fn map_view_query_error(err: &ApiError, kind: ViewQueryKind) -> CliError {
+    match (kind, &err.kind) {
+        (ViewQueryKind::Viewer, ApiErrorKind::NoViewerSession) => CliError::Msg(
+            "query view: no active viewer session (open one with exec view.open / helm-cli view)"
+                .into(),
+        ),
+        (
+            ViewQueryKind::QuickView,
+            ApiErrorKind::NoViewerSession | ApiErrorKind::QuickViewDisabled,
+        ) => CliError::Msg(
+            "query quick-view: no quick-view preview session (enable with exec view.quick_toggle on a readable file)"
+                .into(),
+        ),
+        _ => CliError::Msg(describe_api_error(err)),
     }
 }
 
-fn format_text_window(window: &TextWindow) -> String {
+/// Format a wire [`ViewResult`] into the CLI's text / hex / image stdout shapes.
+fn format_view_result(view: &ViewResult) -> Result<String, CliError> {
+    match &view.payload {
+        ViewPayload::Text(window) => Ok(format_api_text_window(window)),
+        ViewPayload::Hex(window) => Ok(format_api_hex_window(window)),
+        ViewPayload::Image(info) => Ok(format_api_image_info(info)),
+    }
+}
+
+fn format_api_text_window(window: &ViewTextWindow) -> String {
     let mut out = String::new();
     for line in &window.lines {
         // 1-based line numbers for greppable e2e / human output.
@@ -2643,7 +2657,7 @@ fn format_text_window(window: &TextWindow) -> String {
     out
 }
 
-fn format_hex_window(window: &HexWindow) -> String {
+fn format_api_hex_window(window: &ViewHexWindow) -> String {
     let mut out = String::new();
     for row in &window.rows {
         out.push_str(&format!(
@@ -2654,21 +2668,21 @@ fn format_hex_window(window: &HexWindow) -> String {
     out
 }
 
-fn format_image_info(info: &ImageInfo) -> String {
+fn format_api_image_info(info: &ViewImageInfo) -> String {
     format!(
         "format={} width={} height={}\n",
-        image_format_name(info.format),
+        api_image_format_name(info.format),
         info.width,
         info.height
     )
 }
 
-fn image_format_name(format: ImageFormat) -> &'static str {
+fn api_image_format_name(format: ViewImageFormat) -> &'static str {
     match format {
-        ImageFormat::Png => "png",
-        ImageFormat::Jpeg => "jpeg",
-        ImageFormat::Gif => "gif",
-        ImageFormat::Webp => "webp",
+        ViewImageFormat::Png => "png",
+        ViewImageFormat::Jpeg => "jpeg",
+        ViewImageFormat::Gif => "gif",
+        ViewImageFormat::Webp => "webp",
     }
 }
 
@@ -3404,14 +3418,16 @@ fn print_location(loc: &helm_core::Location) {
 /// - `query locations` — one `location: id=… kind=… label=… root=…` line per
 ///   Location via [`Query::Locations`] (not the discarding `locations.list`
 ///   command handler).
-/// - `query find` — one full VPath per line from the active find session
-///   (`Workspace::query_find_window`); errors when no session is active.
+/// - `query find` — one full VPath per line from the active find session via
+///   [`Query::Find`]; errors when no session is active.
 ///   After `exec find.start`, the session waits for find completion before
 ///   the next directive (same budget as listing wait).
-/// - `query view` — text / hex / image meta from the active viewer session
-///   (uses the offset last set by `exec view.goto`, default 0; window length 50)
-/// - `query quick-view` — same shapes from the quick-view preview session
-///   (offset 0; window length 50); errors when quick view has no preview
+/// - `query view` — text / hex / image meta from the active viewer session via
+///   [`Query::View`] (uses the offset last set by `exec view.goto`, default 0;
+///   window length 50)
+/// - `query quick-view` — same shapes from the quick-view preview session via
+///   [`Query::QuickView`] (offset 0; window length 50); errors when quick view
+///   has no preview
 /// - `query tab-history` — active tab back/forward stacks via
 ///   [`Query::TabHistory`] (`back: <path>` / `forward: <path>` per entry, or
 ///   `(none)` when empty)
@@ -3613,12 +3629,31 @@ pub fn run_workspace(
                 print!("{}", format_locations(&mut ws, &ctx)?);
             }
             Directive::QueryFind => {
-                let window = ws.query_find_window(0, u32::MAX).ok_or_else(|| {
-                    CliError::Msg(
-                        "query find: no active find session (start one with exec find.start)"
-                            .into(),
-                    )
+                let result = handle_query(
+                    Some(&mut ws),
+                    &ctx.registry,
+                    &ctx.keymap,
+                    Query::Find {
+                        offset: 0,
+                        len: u32::MAX,
+                    },
+                )
+                .map_err(|e| {
+                    if matches!(e.kind, ApiErrorKind::NoFindSession) {
+                        CliError::Msg(
+                            "query find: no active find session (start one with exec find.start)"
+                                .into(),
+                        )
+                    } else {
+                        CliError::Msg(describe_api_error(&e))
+                    }
                 })?;
+                let window = match result {
+                    QueryResult::Find(find) => find.window,
+                    other => unreachable!(
+                        "Query::Find always answers with QueryResult::Find, got {other:?}"
+                    ),
+                };
                 if window.enumeration_phase == EnumerationPhase::Failed {
                     let detail = match window.listing_error.as_ref() {
                         Some(err) => describe_api_error(err),
@@ -3630,11 +3665,11 @@ pub fn run_workspace(
             }
             Directive::QueryView => {
                 let offset = ws.viewer_offset();
-                let out = format_active_view(&mut ws, offset, 50)?;
+                let out = format_active_view(&mut ws, &ctx, offset, 50)?;
                 print!("{out}");
             }
             Directive::QueryQuickView => {
-                let out = format_quick_view(&mut ws, 0, 50)?;
+                let out = format_quick_view(&mut ws, &ctx, 0, 50)?;
                 print!("{out}");
             }
             Directive::QueryTabHistory => {
@@ -3758,27 +3793,37 @@ fn session_store_from_flag(store: Option<PathBuf>) -> Result<helm_core::SessionS
     }
 }
 
-fn print_saved_connection(c: &SavedConnection) {
+/// Format one saved connection for `connections list` stdout from the wire
+/// [`ConnectionInfo`] shape. Status flags (`connected`, `credential_present`)
+/// are intentionally omitted — the CLI list line predates them and scripts
+/// assert the nickname/host/port/user fields only.
+fn format_connection_info(c: &ConnectionInfo) -> String {
     let remote_root = c.remote_root.as_deref().unwrap_or("/");
-    println!(
-        "connection: nickname={} kind={} host={} port={} user={} remote_root={} auto_reconnect={}",
-        c.nickname,
-        c.kind.as_str(),
-        c.host,
-        c.port,
-        c.username,
-        remote_root,
-        c.auto_reconnect
-    );
+    let kind = match c.kind {
+        helm_api::ConnectionKind::Sftp => "sftp",
+    };
+    format!(
+        "connection: nickname={} kind={} host={} port={} user={} remote_root={} auto_reconnect={}\n",
+        c.nickname, kind, c.host, c.port, c.username, remote_root, c.auto_reconnect
+    )
 }
 
 /// Drive `helm-cli connections` subcommands.
 pub fn run_connections(action: ConnectionsAction) -> Result<(), CliError> {
     match action {
         ConnectionsAction::List { store } => {
-            let store = connection_store_from_flag(store)?;
-            for c in store.list()? {
-                print_saved_connection(&c);
+            let (mut ws, ctx, _root) = open_connections_workspace(store)?;
+            let result =
+                handle_query(Some(&mut ws), &ctx.registry, &ctx.keymap, Query::Connections)
+                    .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
+            let infos = match result {
+                QueryResult::Connections(infos) => infos,
+                other => unreachable!(
+                    "Query::Connections always answers with QueryResult::Connections, got {other:?}"
+                ),
+            };
+            for c in &infos {
+                print!("{}", format_connection_info(c));
             }
             Ok(())
         }
@@ -3962,6 +4007,23 @@ pub fn run_settings_set(
     )
     .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
     Ok(format!("set: {field}={value}\n"))
+}
+
+/// A short-lived workspace on a temp root with the connections store attached
+/// — `Query::Connections` dispatch against it (same pattern as
+/// [`open_settings_workspace`]).
+fn open_connections_workspace(
+    store: Option<PathBuf>,
+) -> Result<(Workspace, DispatchContext, tempfile::TempDir), CliError> {
+    let root = tempfile::tempdir()
+        .map_err(|e| CliError::Msg(format!("temp root for connections list: {e}")))?;
+    let marker = root.path().join(".helm-cli-root");
+    std::fs::write(&marker, b"")?;
+    let conn_store = connection_store_from_flag(store)?;
+    let (mut ws, ctx) =
+        open_workspace_pair_with_drives(root.path(), DriveCache::native(), None)?;
+    ws.set_connection_store(conn_store);
+    Ok((ws, ctx, root))
 }
 
 /// A short-lived workspace on a temp root with the settings store attached
@@ -7637,5 +7699,141 @@ mod tests {
             Some(v) => std::env::set_var("HELM_TERMINAL", v),
             None => std::env::remove_var("HELM_TERMINAL"),
         }
+    }
+
+    /// Task 1.8: wire `ViewResult` text payload must keep the greppable
+    /// `L0001:` stdout contract that workspace `query view` / `helm-cli view`
+    /// already ship.
+    #[test]
+    fn format_view_result_text_keeps_l0001_line_contract() {
+        use helm_api::{
+            DetectedEncoding, ResolvedViewerMode, ViewPayload, ViewResult, ViewTextLine,
+            ViewTextWindow, VPathRepr,
+        };
+        let view = ViewResult {
+            path: VPathRepr::from("/tmp/a.txt"),
+            mode: ResolvedViewerMode::Text,
+            encoding: Some(DetectedEncoding::Utf8),
+            file_size: 12,
+            payload: ViewPayload::Text(ViewTextWindow {
+                lines: vec![
+                    ViewTextLine {
+                        line_index: 0,
+                        byte_offset: 0,
+                        text: "alpha".into(),
+                    },
+                    ViewTextLine {
+                        line_index: 1,
+                        byte_offset: 6,
+                        text: "beta".into(),
+                    },
+                ],
+                spans: vec![],
+                exhausted: true,
+            }),
+        };
+        let out = format_view_result(&view).expect("text view formats");
+        assert_eq!(out, "L0001: alpha\nL0002: beta\n");
+    }
+
+    /// Discriminating hex fixture: wrong row formatting would still produce
+    /// *some* hex-looking line — assert the exact offset/hex/ascii shape.
+    #[test]
+    fn format_view_result_hex_keeps_offset_hex_ascii_contract() {
+        use helm_api::{
+            ResolvedViewerMode, ViewHexRow, ViewHexWindow, ViewPayload, ViewResult, VPathRepr,
+        };
+        let view = ViewResult {
+            path: VPathRepr::from("/tmp/b.bin"),
+            mode: ResolvedViewerMode::Hex,
+            encoding: None,
+            file_size: 4,
+            payload: ViewPayload::Hex(ViewHexWindow {
+                rows: vec![ViewHexRow {
+                    offset: 0x10,
+                    hex: "61 62".into(),
+                    ascii: "ab".into(),
+                }],
+            }),
+        };
+        let out = format_view_result(&view).expect("hex view formats");
+        assert_eq!(out, "00000010  61 62  |ab|\n");
+    }
+
+    /// Image meta must keep `format= width= height=` — not dump preview bytes.
+    #[test]
+    fn format_view_result_image_keeps_meta_contract() {
+        use helm_api::{
+            ResolvedViewerMode, ViewImageFormat, ViewImageInfo, ViewPayload, ViewResult, VPathRepr,
+        };
+        let view = ViewResult {
+            path: VPathRepr::from("/tmp/c.png"),
+            mode: ResolvedViewerMode::Image,
+            encoding: None,
+            file_size: 64,
+            payload: ViewPayload::Image(ViewImageInfo {
+                format: ViewImageFormat::Png,
+                width: 2,
+                height: 3,
+                preview: Some(vec![1, 2, 3]),
+            }),
+        };
+        let out = format_view_result(&view).expect("image view formats");
+        assert_eq!(out, "format=png width=2 height=3\n");
+        assert!(
+            !out.contains('\u{0001}'),
+            "preview bytes must never appear in CLI stdout"
+        );
+    }
+
+    /// `connections list` stdout must stay the same shape when sourced from
+    /// `ConnectionInfo` (wire) instead of `SavedConnection` (in-process).
+    /// Status flags are intentionally omitted from the printed line.
+    #[test]
+    fn format_connection_info_matches_legacy_list_line() {
+        use helm_api::{ConnectionInfo, ConnectionKind};
+        let info = ConnectionInfo {
+            nickname: "lab".into(),
+            kind: ConnectionKind::Sftp,
+            host: "sftp.example".into(),
+            port: 2222,
+            username: "alice".into(),
+            remote_root: Some("/data".into()),
+            auto_reconnect: true,
+            connected: true,
+            credential_present: true,
+        };
+        let out = format_connection_info(&info);
+        assert_eq!(
+            out,
+            "connection: nickname=lab kind=sftp host=sftp.example port=2222 user=alice \
+             remote_root=/data auto_reconnect=true\n"
+        );
+        assert!(
+            !out.contains("connected=") && !out.contains("credential"),
+            "list line must not grow status flags (stdout contract)"
+        );
+    }
+
+    /// Default remote_root when absent is `/` — same as print_saved_connection.
+    #[test]
+    fn format_connection_info_defaults_remote_root_to_slash() {
+        use helm_api::{ConnectionInfo, ConnectionKind};
+        let info = ConnectionInfo {
+            nickname: "n".into(),
+            kind: ConnectionKind::Sftp,
+            host: "h".into(),
+            port: 22,
+            username: "u".into(),
+            remote_root: None,
+            auto_reconnect: false,
+            connected: false,
+            credential_present: false,
+        };
+        let out = format_connection_info(&info);
+        assert!(
+            out.contains("remote_root=/ "),
+            "absent remote_root must print `/`, got: {out}"
+        );
     }
 }

@@ -528,7 +528,31 @@ jobs:
               open(os.path.join(root, f"entry_{i:06d}.dat"), "w").write("x" * (i % 97))
           PY
           cargo build --release -p helm-desktop
-          xvfb-run -a ./target/release/helm-desktop "$target"
+          # Isolate session/settings so a runner-local session.toml cannot
+          # restore panes away from the fixture root (same as Playwright helpers).
+          store="$(mktemp -d)"
+          HELM_SESSION_FILE="$store/session.toml" \
+          HELM_SETTINGS_FILE="$store/settings.toml" \
+          HELM_QUEUE_DIR="$store/queue" \
+            xvfb-run -a ./target/release/helm-desktop "$target"
+
+      # -- Relative perf gate (phase-7-iii / shell-acceptance). Compares
+      # acceptance + viewer-scroll p95s against apps/helm-desktop/perf-baseline.json
+      # with tolerance max(+25%, +2 ms) and one automatic re-run. Does NOT set
+      # HELM_UI_TRUST_TIMING — absolute frame budgets stay reported-not-enforced
+      # on CI runners (software rasteriser), exactly as the step above.
+      - name: Desktop relative perf baseline compare
+        if: matrix.os == 'ubuntu-latest'
+        env:
+          LIBGL_ALWAYS_SOFTWARE: "1"
+          GALLIUM_DRIVER: llvmpipe
+        run: |
+          set -euo pipefail
+          # Binary already built by the acceptance step; xvfb for the same
+          # headless reason. Script re-runs acceptance + viewer autorun once
+          # (and once more on regression) against the committed baseline.
+          # Isolates HELM_SESSION_FILE internally (see check-perf-baseline.mjs).
+          xvfb-run -a node apps/helm-desktop/frontend/scripts/check-perf-baseline.mjs --report-from-autorun
 
       # -- Playwright smoke against the real WebKitGTK webview (Phase 2B-ii).
       # Complementary to HELM_UI_AUTORUN above — does not replace it. Builds

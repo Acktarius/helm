@@ -10,7 +10,7 @@ import { render } from "solid-js/web";
 import { createStore } from "solid-js/store";
 import { createResource, createSignal, ErrorBoundary, For, onMount, Show } from "solid-js";
 
-import { dispatch, execute, query, queueStatus } from "./api";
+import { dispatch, execute, query, queueStatus, CoreError } from "./api";
 import { autorunRequested, runAcceptance } from "./acceptance";
 import { onJobUpdated, onListingInvalidated } from "./events";
 import {
@@ -47,6 +47,31 @@ import {
 } from "./overlays/diagnostics";
 import { shellOverlayForCommand } from "./overlays/routing";
 import { SettingsOverlay } from "./overlays/SettingsOverlay";
+import { FindOverlay } from "./overlays/FindOverlay";
+import { MultiRenameOverlay } from "./overlays/MultiRenameOverlay";
+import { ViewerOverlay } from "./overlays/ViewerOverlay";
+import { QuickView } from "./overlays/QuickView";
+import {
+  applyQuickViewShellCommand,
+  paneShowsQuickView,
+  QUICKVIEW_WINDOW_LEN,
+  type QuickViewShellState,
+} from "./overlays/quickview";
+import { dismissFind } from "./overlays/find";
+import { dismissMultiRename } from "./overlays/multirename";
+import {
+  canAcceptHostKey,
+  createConnectionsController,
+  dismissConnections,
+  sftpLocationId,
+} from "./overlays/connections";
+import { ConnectionsOverlay } from "./overlays/ConnectionsOverlay";
+import {
+  connectionsAutorunRequested,
+  loadConnectionsAutorunFixture,
+  reportConnectionsResult,
+} from "./connections-autorun";
+import { dismissViewer, focusPaneRows, VIEW_WINDOW_LEN } from "./overlays/viewer";
 import { FilePanel } from "./panel/FilePanel";
 import { paneTestId } from "./panel/paneTestIds";
 import { ConflictCard } from "./queue/ConflictCard";
@@ -61,6 +86,11 @@ import {
   pickThemeDifferingFrom,
   pickUnboundChord,
   type ConfigUiObservation,
+  type FindAutorunObservation,
+  type MultiRenameAutorunObservation,
+  type ConnectionsAutorunObservation,
+  type QuickViewAutorunObservation,
+  type ViewerAutorunObservation,
 } from "./overlays/autorun-proof";
 import { loadTheme, selectTheme, THEME_OPTIONS } from "./overlays/appearance";
 import { loadKeymapCommands, rebindChord } from "./overlays/keymap";
@@ -77,10 +107,39 @@ import {
   reportLocationsMenuResult,
 } from "./locations-menu-autorun";
 import { reportThemeCycleResult, themeCycleAutorunRequested } from "./theme-cycle-autorun";
+import {
+  VIEWER_AUTORUN_LARGE_FILE,
+  reportViewerResult,
+  viewerAutorunRequested,
+} from "./viewer-autorun";
+import {
+  QUICKVIEW_AUTORUN_FILE_A,
+  QUICKVIEW_AUTORUN_FILE_B,
+  quickViewAutorunRequested,
+  reportQuickViewResult,
+} from "./quickview-autorun";
+import {
+  FIND_AUTORUN_NAME_PATTERN,
+  FIND_AUTORUN_SEED_DIR,
+  FIND_AUTORUN_TARGET_FILE,
+  findAutorunRequested,
+  reportFindResult,
+} from "./find-autorun";
+import {
+  MULTI_RENAME_AUTORUN_FILE_A,
+  MULTI_RENAME_AUTORUN_FILE_B,
+  MULTI_RENAME_AUTORUN_RENAMED_A,
+  MULTI_RENAME_AUTORUN_RENAMED_B,
+  MULTI_RENAME_AUTORUN_REPLACE,
+  MULTI_RENAME_AUTORUN_SEARCH,
+  multiRenameAutorunRequested,
+  reportMultiRenameResult,
+} from "./multirename-autorun";
 import type {
   PaneSnapshot,
   QueryResult,
   SettingsSnapshot,
+  ViewResult,
   WorkspaceSnapshot,
 } from "./generated/api";
 import "./styles/tokens.css";
@@ -142,6 +201,15 @@ async function loadWorkspace(): Promise<WorkspaceSnapshot> {
   return result.Workspace;
 }
 
+/** Which mode-tagged payload a fresh `Query::View` carried — null if empty. */
+function viewPayloadKind(view: ViewResult): "text" | "hex" | "image" | null {
+  const { payload } = view;
+  if ("Text" in payload) return "text";
+  if ("Hex" in payload) return "hex";
+  if ("Image" in payload) return "image";
+  return null;
+}
+
 /**
  * Read the persisted theme and set `data-theme` on `<html>`.
  *
@@ -192,6 +260,9 @@ function Pane(props: {
   pane: PaneSnapshot;
   active: boolean;
   revisionOf: (tab: number) => number;
+  /** Ctrl+Q: replace listing with quick-view in the inactive pane. */
+  showQuickView: boolean;
+  quickViewRevision: number;
 }) {
   const activeTab = () => props.pane.tabs.find((tab) => tab.tab === props.pane.active_tab);
 
@@ -232,12 +303,19 @@ function Pane(props: {
         }
       >
         {(tab) => (
-          <FilePanel
-            tab={tab().tab}
-            total={tab().total}
-            revision={props.revisionOf(tab().tab)}
-            side={props.pane.side}
-          />
+          <Show
+            when={props.showQuickView}
+            fallback={
+              <FilePanel
+                tab={tab().tab}
+                total={tab().total}
+                revision={props.revisionOf(tab().tab)}
+                side={props.pane.side}
+              />
+            }
+          >
+            <QuickView revision={props.quickViewRevision} />
+          </Show>
         )}
       </Show>
     </section>
@@ -282,6 +360,27 @@ function App(props: AppProps) {
   // groups 4-7's own tasks). Same mutual-exclusion / chord-suppression
   // membership as the other discoverability overlays.
   const [settingsOpen, setSettingsOpen] = createSignal(false);
+  // F3 viewer modal (phase-7-iii). Opened after `view.open` executes; closed
+  // via dismissViewer (Esc / Close / re-F3) which also runs `view.close`.
+  const [viewerOpen, setViewerOpen] = createSignal(false);
+  // Alt+F7 find panel (phase-7-iii). Opened after `find.start` executes;
+  // Esc cancels via dismissFind(cancel:true); Close hides without cancel
+  // so a later reopen can resume().
+  const [findOpen, setFindOpen] = createSignal(false);
+  // Ctrl+M multi-rename dialog (phase-7-iii). Opened after
+  // `file.multi_rename.preview` executes; Close dismisses without a domain
+  // cancel (preview is read-only until Apply).
+  const [multiRenameOpen, setMultiRenameOpen] = createSignal(false);
+  // Connection manager (phase-7-iii). Palette-opened via connections.manager_open;
+  // no default chord (V2 D12).
+  const [connectionsOpen, setConnectionsOpen] = createSignal(false);
+  // Ctrl+Q quick-view (phase-7-iii): local enable + revision for inactive-pane
+  // swap. Core owns the session; the shell only tracks chrome. NOT in
+  // shouldSuppressChords — workspace chords stay live.
+  const [quickView, setQuickView] = createSignal<QuickViewShellState>({
+    enabled: false,
+    revision: 0,
+  });
   // The permanent-delete confirmation core asked for (group 7); null = no
   // prompt. Written only by `confirmDeleteGate` below, never directly — the
   // gate is what keeps "one prompt, one answer" true.
@@ -706,6 +805,742 @@ function App(props: AppProps) {
     await reportConfigUiResult(observed);
   }
 
+  /**
+   * `HELM_UI_AUTORUN=viewer` (task 2.4): open the viewer through the real
+   * `view.open` execute + shell routing path (F3's command), then prove the
+   * loop via **fresh `Query::View` re-queries** — never the dialog's open
+   * signal alone.
+   *
+   * Sequence:
+   * 1. Wait for workspace; place the cursor on the large seeded fixture.
+   * 2. `execute("view.open")` + overlay routing; wait until `viewerOpen`.
+   * 3. Fresh View at offset 0 — require a real text/hex/image payload.
+   * 4. `view.set_mode` hex + fresh View — require hex mode.
+   * 5. Scroll segment: page further View windows while sampling rAF frames
+   *    (viewer-scroll percentiles for the relative baseline gate).
+   * 6. Dismiss via the same path Esc uses; require a fresh View to fail with
+   *    `NoViewerSession`.
+   */
+  async function runViewerAutorun(): Promise<void> {
+    const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+    const deadline = performance.now() + 60_000;
+    const frameMs: number[] = [];
+    const observed: ViewerAutorunObservation = {
+      openedPayloadKind: null,
+      modeAfterSwitch: null,
+      closedClearedSession: false,
+      scrollFrameCount: 0,
+      scrollPages: 0,
+    };
+
+    const fail = async () => {
+      observed.scrollFrameCount = frameMs.length;
+      await reportViewerResult(observed, frameMs);
+    };
+
+    // --- wait for workspace + place cursor on the seeded large file ---
+    let tabId: number | null = null;
+    while (performance.now() < deadline) {
+      try {
+        const ws = await loadWorkspace();
+        const pane = ws.active_side === "left" ? ws.left : ws.right;
+        tabId = pane.active_tab;
+        break;
+      } catch {
+        await sleep(50);
+      }
+    }
+    if (tabId == null) {
+      console.error("viewer autorun: workspace never became ready");
+      await fail();
+      return;
+    }
+
+    let fileIndex: number | null = null;
+    while (fileIndex == null && performance.now() < deadline) {
+      try {
+        const listed = await query({
+          ListWindow: { tab: tabId, offset: 0, len: 500 },
+        });
+        if ("Window" in listed) {
+          const idx = listed.Window.rows.findIndex(
+            (row) => row.name === VIEWER_AUTORUN_LARGE_FILE && !row.is_dir,
+          );
+          if (idx >= 0) fileIndex = idx;
+        }
+      } catch (err) {
+        console.error("viewer autorun: ListWindow failed while finding fixture", err);
+      }
+      if (fileIndex == null) await sleep(50);
+    }
+    if (fileIndex == null) {
+      console.error(
+        `viewer autorun: seeded fixture ${VIEWER_AUTORUN_LARGE_FILE} never appeared in the listing`,
+      );
+      await fail();
+      return;
+    }
+
+    try {
+      await execute("cursor.to", { index: fileIndex });
+      handleExecutedCommand("cursor.to");
+    } catch (err) {
+      console.error("viewer autorun: cursor.to on fixture failed", err);
+      await fail();
+      return;
+    }
+
+    // --- open via the real view.open path (same as F3) ---
+    try {
+      await execute("view.open");
+    } catch (err) {
+      console.error("viewer autorun: execute(\"view.open\") failed", err);
+      await fail();
+      return;
+    }
+    handleExecutedCommand("view.open");
+
+    while (!viewerOpen() && performance.now() < deadline) {
+      await sleep(50);
+    }
+    if (!viewerOpen()) {
+      console.error("viewer autorun: viewer never opened after view.open");
+      await fail();
+      return;
+    }
+
+    // Give ViewerOverlay's initial loadWindow a moment, then re-query fresh.
+    await sleep(100);
+
+    try {
+      const result = await query({ View: { offset: 0, len: VIEW_WINDOW_LEN } });
+      if (!("View" in result)) {
+        throw new Error(`expected a View result, got ${Object.keys(result)[0]}`);
+      }
+      observed.openedPayloadKind = viewPayloadKind(result.View);
+    } catch (err) {
+      console.error("viewer autorun: fresh Query::View after open failed", err);
+      await fail();
+      return;
+    }
+
+    // --- mode switch via view.set_mode + fresh View ---
+    try {
+      await execute("view.set_mode", { mode: "hex" });
+    } catch (err) {
+      console.error("viewer autorun: execute(\"view.set_mode\") failed", err);
+      await fail();
+      return;
+    }
+    try {
+      const result = await query({ View: { offset: 0, len: VIEW_WINDOW_LEN } });
+      if (!("View" in result)) {
+        throw new Error(`expected a View result, got ${Object.keys(result)[0]}`);
+      }
+      if (result.View.mode === "hex" && "Hex" in result.View.payload) {
+        observed.modeAfterSwitch = "hex";
+      }
+    } catch (err) {
+      console.error("viewer autorun: fresh Query::View after set_mode failed", err);
+      await fail();
+      return;
+    }
+
+    // --- scroll segment: page View windows while sampling rAF frames ---
+    const SCROLL_PAGES = 4;
+    let offset = VIEW_WINDOW_LEN;
+    for (let page = 0; page < SCROLL_PAGES && performance.now() < deadline; page += 1) {
+      const before = performance.now();
+      await new Promise<void>((resolve) => {
+        requestAnimationFrame(() => resolve());
+      });
+      frameMs.push(performance.now() - before);
+      try {
+        const result = await query({ View: { offset, len: VIEW_WINDOW_LEN } });
+        if ("View" in result) {
+          observed.scrollPages += 1;
+        }
+      } catch (err) {
+        console.error("viewer autorun: scroll View page failed", err);
+      }
+      const afterQuery = performance.now();
+      frameMs.push(afterQuery - before);
+      offset += VIEW_WINDOW_LEN;
+    }
+    // Extra frame samples so percentiles are stable (same idea as acceptance.ts).
+    for (let i = 0; i < 60 && performance.now() < deadline; i += 1) {
+      const t0 = performance.now();
+      await new Promise<void>((resolve) => {
+        requestAnimationFrame(() => resolve());
+      });
+      frameMs.push(performance.now() - t0);
+    }
+    observed.scrollFrameCount = frameMs.length;
+
+    // --- dismiss + require NoViewerSession on a fresh View ---
+    closeViewerOverlay();
+    while (viewerOpen() && performance.now() < deadline) {
+      await sleep(50);
+    }
+    // dismissViewer is async; give view.close a beat to land.
+    await sleep(100);
+    try {
+      await query({ View: { offset: 0, len: VIEW_WINDOW_LEN } });
+      console.error("viewer autorun: Query::View still succeeded after close");
+    } catch (err) {
+      if (err instanceof CoreError && err.api.kind === "NoViewerSession") {
+        observed.closedClearedSession = true;
+      } else {
+        console.error("viewer autorun: close failed with unexpected error", err);
+      }
+    }
+
+    await reportViewerResult(observed, frameMs);
+  }
+
+  /**
+   * `HELM_UI_AUTORUN=quick-view` (task 3.3): enable quick-view through the
+   * real `view.quick_toggle` execute path (Ctrl+Q's command), then prove the
+   * loop via **fresh `Query::QuickView` re-queries** — never the local
+   * `showQuickView` shell flag alone.
+   *
+   * Sequence:
+   * 1. Wait for workspace; place the cursor on seeded fixture A.
+   * 2. `execute("view.quick_toggle")` + shell enable; fresh QuickView → path A.
+   * 3. `cursor.to` fixture B; fresh QuickView → path B (must differ from A).
+   * 4. Toggle off; require a fresh QuickView to fail with `QuickViewDisabled`.
+   */
+  async function runQuickViewAutorun(): Promise<void> {
+    const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+    const deadline = performance.now() + 60_000;
+    const observed: QuickViewAutorunObservation = {
+      pathAfterEnable: null,
+      pathAfterCursorMove: null,
+      disabledAfterToggleOff: false,
+    };
+
+    const fail = async () => {
+      await reportQuickViewResult(observed);
+    };
+
+    let tabId: number | null = null;
+    while (performance.now() < deadline) {
+      try {
+        const ws = await loadWorkspace();
+        const pane = ws.active_side === "left" ? ws.left : ws.right;
+        tabId = pane.active_tab;
+        break;
+      } catch {
+        await sleep(50);
+      }
+    }
+    if (tabId == null) {
+      console.error("quick-view autorun: workspace never became ready");
+      await fail();
+      return;
+    }
+
+    const findIndex = async (name: string): Promise<number | null> => {
+      while (performance.now() < deadline) {
+        try {
+          const listed = await query({
+            ListWindow: { tab: tabId!, offset: 0, len: 500 },
+          });
+          if ("Window" in listed) {
+            const idx = listed.Window.rows.findIndex(
+              (row) => row.name === name && !row.is_dir,
+            );
+            if (idx >= 0) return idx;
+          }
+        } catch (err) {
+          console.error("quick-view autorun: ListWindow failed while finding fixture", err);
+        }
+        await sleep(50);
+      }
+      return null;
+    };
+
+    const indexA = await findIndex(QUICKVIEW_AUTORUN_FILE_A);
+    if (indexA == null) {
+      console.error(
+        `quick-view autorun: seeded fixture ${QUICKVIEW_AUTORUN_FILE_A} never appeared`,
+      );
+      await fail();
+      return;
+    }
+
+    try {
+      await execute("cursor.to", { index: indexA });
+      handleExecutedCommand("cursor.to");
+    } catch (err) {
+      console.error("quick-view autorun: cursor.to on fixture A failed", err);
+      await fail();
+      return;
+    }
+
+    // --- enable via the real view.quick_toggle path (same as Ctrl+Q) ---
+    try {
+      await execute("view.quick_toggle");
+    } catch (err) {
+      console.error("quick-view autorun: execute(\"view.quick_toggle\") failed", err);
+      await fail();
+      return;
+    }
+    handleExecutedCommand("view.quick_toggle");
+
+    // Give QuickView's initial load a moment, then re-query fresh.
+    await sleep(100);
+
+    try {
+      const result = await query({
+        QuickView: { offset: 0, len: QUICKVIEW_WINDOW_LEN },
+      });
+      if (!("View" in result)) {
+        throw new Error(`expected a View result, got ${Object.keys(result)[0]}`);
+      }
+      observed.pathAfterEnable = result.View.path;
+    } catch (err) {
+      console.error("quick-view autorun: fresh Query::QuickView after enable failed", err);
+      await fail();
+      return;
+    }
+
+    // --- move cursor to fixture B; core syncs quick-view on land ---
+    const indexB = await findIndex(QUICKVIEW_AUTORUN_FILE_B);
+    if (indexB == null) {
+      console.error(
+        `quick-view autorun: seeded fixture ${QUICKVIEW_AUTORUN_FILE_B} never appeared`,
+      );
+      await fail();
+      return;
+    }
+    try {
+      await execute("cursor.to", { index: indexB });
+      handleExecutedCommand("cursor.to");
+    } catch (err) {
+      console.error("quick-view autorun: cursor.to on fixture B failed", err);
+      await fail();
+      return;
+    }
+    await sleep(100);
+
+    try {
+      const result = await query({
+        QuickView: { offset: 0, len: QUICKVIEW_WINDOW_LEN },
+      });
+      if (!("View" in result)) {
+        throw new Error(`expected a View result, got ${Object.keys(result)[0]}`);
+      }
+      observed.pathAfterCursorMove = result.View.path;
+    } catch (err) {
+      console.error("quick-view autorun: fresh Query::QuickView after cursor move failed", err);
+      await fail();
+      return;
+    }
+
+    // --- toggle off; require QuickViewDisabled ---
+    try {
+      await execute("view.quick_toggle");
+    } catch (err) {
+      console.error("quick-view autorun: execute(\"view.quick_toggle\") off failed", err);
+      await fail();
+      return;
+    }
+    handleExecutedCommand("view.quick_toggle");
+    await sleep(100);
+
+    try {
+      await query({ QuickView: { offset: 0, len: QUICKVIEW_WINDOW_LEN } });
+      console.error("quick-view autorun: Query::QuickView still succeeded after disable");
+    } catch (err) {
+      if (err instanceof CoreError && err.api.kind === "QuickViewDisabled") {
+        observed.disabledAfterToggleOff = true;
+      } else {
+        console.error("quick-view autorun: disable failed with unexpected error", err);
+      }
+    }
+
+    await reportQuickViewResult(observed);
+  }
+
+  /**
+   * `HELM_UI_AUTORUN=find` (task 4.4): start find through the real
+   * `find.start` execute + shell routing path (Alt+F7's command), then prove
+   * the loop via **fresh `Query::Find` / Workspace re-queries** — never the
+   * dialog's open signal alone.
+   *
+   * Sequence:
+   * 1. Wait for workspace; note active pane root (seed dir is under it).
+   * 2. `execute("find.start", {name, root})` + overlay routing; wait until
+   *    `findOpen`.
+   * 3. Poll fresh Find until complete; require hit count > 0 and the seeded
+   *    target among rows.
+   * 4. `find.jump` on that hit; fresh Workspace cursor name must equal the
+   *    hit leaf.
+   * 5. Dismiss with cancel; require a fresh Find to fail with `NoFindSession`.
+   */
+  async function runFindAutorun(): Promise<void> {
+    const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+    const deadline = performance.now() + 60_000;
+    const observed: FindAutorunObservation = {
+      hitCountAfterComplete: null,
+      jumpedHitPath: null,
+      cursorNameAfterJump: null,
+      cancelledClearedSession: false,
+    };
+
+    const fail = async () => {
+      await reportFindResult(observed);
+    };
+
+    let rootPath: string | null = null;
+    while (performance.now() < deadline) {
+      try {
+        const ws = await loadWorkspace();
+        rootPath = activePanePath(ws, ws.active_side === "right" ? "right" : "left");
+        if (rootPath) break;
+      } catch {
+        await sleep(50);
+      }
+    }
+    if (rootPath == null) {
+      console.error("find autorun: workspace never became ready");
+      await fail();
+      return;
+    }
+
+    const findRoot = `${rootPath.replace(/\/$/, "")}/${FIND_AUTORUN_SEED_DIR}`;
+
+    // --- start via the real find.start path (same as Alt+F7 + form) ---
+    try {
+      await execute("find.start", {
+        name: FIND_AUTORUN_NAME_PATTERN,
+        root: findRoot,
+      });
+    } catch (err) {
+      console.error('find autorun: execute("find.start") failed', err);
+      await fail();
+      return;
+    }
+    handleExecutedCommand("find.start");
+
+    while (!findOpen() && performance.now() < deadline) {
+      await sleep(50);
+    }
+    if (!findOpen()) {
+      console.error("find autorun: find panel never opened after find.start");
+      await fail();
+      return;
+    }
+
+    // --- poll fresh Find until complete ---
+    let jumpedIndex: number | null = null;
+    while (performance.now() < deadline) {
+      try {
+        const result = await query({ Find: { offset: 0, len: 50 } });
+        if (!("Find" in result)) {
+          throw new Error(`expected a Find result, got ${Object.keys(result)[0]}`);
+        }
+        const find = result.Find;
+        if (find.window.complete) {
+          if (find.window.enumeration_phase === "Failed") {
+            console.error(
+              "find autorun: Find completed as Failed",
+              find.window.listing_error,
+            );
+            await fail();
+            return;
+          }
+          observed.hitCountAfterComplete = find.window.total;
+          const idx = find.window.rows.findIndex((row) =>
+            row.name.endsWith(FIND_AUTORUN_TARGET_FILE),
+          );
+          if (idx >= 0) {
+            jumpedIndex = idx;
+            observed.jumpedHitPath = find.window.rows[idx]!.name;
+          } else {
+            console.error(
+              `find autorun: completed Find never listed ${FIND_AUTORUN_TARGET_FILE}`,
+              find.window.rows.map((r) => r.name),
+            );
+            await fail();
+            return;
+          }
+          break;
+        }
+      } catch (err) {
+        console.error("find autorun: fresh Query::Find while polling failed", err);
+      }
+      await sleep(100);
+    }
+    if (jumpedIndex == null || observed.jumpedHitPath == null) {
+      console.error("find autorun: Find never completed with the seeded hit");
+      await fail();
+      return;
+    }
+
+    // --- jump + fresh Workspace cursor ---
+    try {
+      await execute("find.jump", { index: jumpedIndex });
+      handleExecutedCommand("find.jump");
+    } catch (err) {
+      console.error('find autorun: execute("find.jump") failed', err);
+      await fail();
+      return;
+    }
+    await sleep(150);
+    try {
+      const result = await query("CursorPath");
+      if (!("CursorPath" in result)) {
+        throw new Error(`expected CursorPath, got ${Object.keys(result)[0]}`);
+      }
+      const path = result.CursorPath;
+      observed.cursorNameAfterJump =
+        path != null
+          ? (path.split(/[/\\]/).filter(Boolean).pop() ?? null)
+          : null;
+    } catch (err) {
+      console.error("find autorun: fresh CursorPath after jump failed", err);
+      await fail();
+      return;
+    }
+
+    // --- cancel + require NoFindSession ---
+    closeFindOverlay(true);
+    while (findOpen() && performance.now() < deadline) {
+      await sleep(50);
+    }
+    await sleep(100);
+    try {
+      await query({ Find: { offset: 0, len: 50 } });
+      console.error("find autorun: Query::Find still succeeded after cancel");
+    } catch (err) {
+      if (err instanceof CoreError && err.api.kind === "NoFindSession") {
+        observed.cancelledClearedSession = true;
+      } else {
+        console.error("find autorun: cancel failed with unexpected error", err);
+      }
+    }
+
+    await reportFindResult(observed);
+  }
+
+  /**
+   * `HELM_UI_AUTORUN=multi-rename` (task 5.4): select the seeded pair, drive
+   * preview → apply → job settle → fresh listing → undo → fresh listing via
+   * real execute + Query paths — never the dialog open signal alone.
+   *
+   * Sequence:
+   * 1. Wait for workspace; select both seed files via `select.pattern`.
+   * 2. `execute("file.multi_rename.preview", rules)` + overlay routing.
+   * 3. `execute("file.multi_rename.apply", rules)`; poll Jobs until Completed.
+   * 4. Fresh ListWindow must list renamed basenames (not originals).
+   * 5. `execute("file.multi_rename.undo")`; poll Jobs; fresh ListWindow restores
+   *    originals; MultiRenamePreview undo slot spent.
+   */
+  async function runMultiRenameAutorun(): Promise<void> {
+    const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+    const deadline = performance.now() + 60_000;
+    const rules = {
+      search: MULTI_RENAME_AUTORUN_SEARCH,
+      replace: MULTI_RENAME_AUTORUN_REPLACE,
+    };
+    const observed: MultiRenameAutorunObservation = {
+      namesAfterApply: null,
+      namesAfterUndo: null,
+      applyJobCompleted: false,
+      undoSlotSpent: false,
+      expectedRenamed: [
+        MULTI_RENAME_AUTORUN_RENAMED_A,
+        MULTI_RENAME_AUTORUN_RENAMED_B,
+      ],
+      expectedOriginals: [
+        MULTI_RENAME_AUTORUN_FILE_A,
+        MULTI_RENAME_AUTORUN_FILE_B,
+      ],
+    };
+
+    const fail = async () => {
+      await reportMultiRenameResult(observed);
+    };
+
+    let tabId: number | null = null;
+    while (performance.now() < deadline) {
+      try {
+        const ws = await loadWorkspace();
+        const pane = ws.active_side === "left" ? ws.left : ws.right;
+        tabId = pane.active_tab;
+        break;
+      } catch {
+        await sleep(50);
+      }
+    }
+    if (tabId == null) {
+      console.error("multi-rename autorun: workspace never became ready");
+      await fail();
+      return;
+    }
+
+    // Wait until both seed files are listed.
+    while (performance.now() < deadline) {
+      try {
+        const listed = await query({
+          ListWindow: { tab: tabId, offset: 0, len: 500 },
+        });
+        if ("Window" in listed) {
+          const names = new Set(listed.Window.rows.map((r) => r.name));
+          if (
+            names.has(MULTI_RENAME_AUTORUN_FILE_A) &&
+            names.has(MULTI_RENAME_AUTORUN_FILE_B)
+          ) {
+            break;
+          }
+        }
+      } catch (err) {
+        console.error("multi-rename autorun: ListWindow while waiting for seed", err);
+      }
+      await sleep(50);
+    }
+
+    try {
+      await execute("select.pattern", {
+        pattern: "helm-multirename-*.txt",
+      });
+      handleExecutedCommand("select.pattern");
+    } catch (err) {
+      console.error("multi-rename autorun: select.pattern failed", err);
+      await fail();
+      return;
+    }
+
+    try {
+      await execute("file.multi_rename.preview", rules);
+      handleExecutedCommand("file.multi_rename.preview");
+    } catch (err) {
+      console.error("multi-rename autorun: preview failed", err);
+      await fail();
+      return;
+    }
+
+    while (!multiRenameOpen() && performance.now() < deadline) {
+      await sleep(50);
+    }
+    if (!multiRenameOpen()) {
+      console.error("multi-rename autorun: overlay never opened after preview");
+      await fail();
+      return;
+    }
+
+    try {
+      await execute("file.multi_rename.apply", rules);
+      handleExecutedCommand("file.multi_rename.apply");
+    } catch (err) {
+      console.error("multi-rename autorun: apply failed", err);
+      await fail();
+      return;
+    }
+
+    while (performance.now() < deadline) {
+      try {
+        const result = await query("Jobs");
+        if ("Jobs" in result) {
+          const mine = result.Jobs.filter((j) => j.verb === "multi-rename");
+          if (mine.some((j) => j.state === "Completed")) {
+            observed.applyJobCompleted = true;
+            break;
+          }
+          if (mine.some((j) => j.state === "Failed" || j.state === "Cancelled")) {
+            console.error("multi-rename autorun: apply job failed", mine);
+            await fail();
+            return;
+          }
+        }
+      } catch (err) {
+        console.error("multi-rename autorun: Jobs poll failed", err);
+      }
+      await sleep(50);
+    }
+    if (!observed.applyJobCompleted) {
+      console.error("multi-rename autorun: apply job never completed");
+      await fail();
+      return;
+    }
+
+    await sleep(100);
+    try {
+      const listed = await query({
+        ListWindow: { tab: tabId, offset: 0, len: 500 },
+      });
+      if (!("Window" in listed)) {
+        throw new Error(`expected Window, got ${Object.keys(listed)[0]}`);
+      }
+      observed.namesAfterApply = listed.Window.rows.map((r) => r.name);
+    } catch (err) {
+      console.error("multi-rename autorun: ListWindow after apply failed", err);
+      await fail();
+      return;
+    }
+
+    try {
+      await execute("file.multi_rename.undo");
+      handleExecutedCommand("file.multi_rename.undo");
+    } catch (err) {
+      console.error("multi-rename autorun: undo failed", err);
+      await fail();
+      return;
+    }
+
+    // Wait for undo job to settle (another multi-rename Completed after apply).
+    let undoSettled = false;
+    while (performance.now() < deadline) {
+      try {
+        const result = await query("Jobs");
+        if ("Jobs" in result) {
+          const mine = result.Jobs.filter((j) => j.verb === "multi-rename");
+          const completed = mine.filter((j) => j.state === "Completed");
+          if (completed.length >= 2) {
+            undoSettled = true;
+            break;
+          }
+        }
+      } catch (err) {
+        console.error("multi-rename autorun: Jobs poll after undo failed", err);
+      }
+      await sleep(50);
+    }
+    if (!undoSettled) {
+      // Soft: listing restore is the domain proof; still try listing.
+      console.warn("multi-rename autorun: undo job settle ambiguous; checking listing");
+    }
+
+    await sleep(100);
+    try {
+      const listed = await query({
+        ListWindow: { tab: tabId, offset: 0, len: 500 },
+      });
+      if (!("Window" in listed)) {
+        throw new Error(`expected Window, got ${Object.keys(listed)[0]}`);
+      }
+      observed.namesAfterUndo = listed.Window.rows.map((r) => r.name);
+    } catch (err) {
+      console.error("multi-rename autorun: ListWindow after undo failed", err);
+      await fail();
+      return;
+    }
+
+    try {
+      const preview = await query("MultiRenamePreview");
+      if ("MultiRenamePreview" in preview) {
+        observed.undoSlotSpent = !preview.MultiRenamePreview.undo_slot_armed;
+      }
+    } catch (err) {
+      console.error("multi-rename autorun: MultiRenamePreview after undo failed", err);
+    }
+
+    await reportMultiRenameResult(observed);
+  }
+
+
   async function submitNamedCommand(commandId: string, rawName: string) {
     const args = confirmedNameArgs(rawName);
     if (args == null) {
@@ -736,7 +1571,247 @@ function App(props: AppProps) {
     return "left";
   }
 
-  /** Open palette / history / hotlist / locations / settings for UI entry-point ids. */
+
+  /**
+   * HELM_UI_AUTORUN=connections product loop (task 6.4):
+   * 1. Open manager via connections.manager_open.
+   * 2. Save fixture connection; fresh Query::Connections shows it.
+   * 3. First-time connect → password → TOFU accept against empty known_hosts.
+   * 4. Fresh query: connected + credential_present; open remote + ListWindow has marker.
+   * 5. Disconnect → not connected; delete → gone.
+   * 6. Host-key mismatch (tampered known_hosts): refusal, no accept.
+   */
+  async function runConnectionsAutorun(): Promise<void> {
+    const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+    const deadline = performance.now() + 120_000;
+    const observed: ConnectionsAutorunObservation = {
+      saved: false,
+      tofuAccepted: false,
+      connected: false,
+      credentialPresent: false,
+      remoteListingOk: false,
+      disconnected: false,
+      deleted: false,
+      mismatchRefused: false,
+    };
+
+    const fail = async () => {
+      await reportConnectionsResult(observed);
+    };
+
+    let fixture;
+    try {
+      fixture = await loadConnectionsAutorunFixture();
+    } catch (err) {
+      console.error("connections autorun: fixture unavailable", err);
+      await fail();
+      return;
+    }
+
+    const controller = createConnectionsController({ query, dispatch });
+    controller.setKnownHostsPath(fixture.knownHostsPath);
+
+    try {
+      await execute("connections.manager_open");
+      handleExecutedCommand("connections.manager_open");
+    } catch (err) {
+      console.error("connections autorun: manager_open failed", err);
+      await fail();
+      return;
+    }
+
+    while (!connectionsOpen() && performance.now() < deadline) {
+      await sleep(50);
+    }
+    if (!connectionsOpen()) {
+      console.error("connections autorun: overlay never opened");
+      await fail();
+      return;
+    }
+
+    controller.setForm({
+      nickname: fixture.nickname,
+      host: fixture.host,
+      port: fixture.port,
+      username: fixture.user,
+      remote_root: "/",
+      auto_reconnect: false,
+      kind: "sftp",
+    });
+    try {
+      await controller.save();
+    } catch (err) {
+      console.error("connections autorun: save failed", err);
+      await fail();
+      return;
+    }
+    const afterSave = controller.snapshot().connections.find(
+      (c) => c.nickname === fixture.nickname,
+    );
+    if (afterSave == null) {
+      console.error("connections autorun: saved nickname missing from query");
+      await fail();
+      return;
+    }
+    observed.saved = true;
+
+    try {
+      await controller.connect(fixture.nickname);
+    } catch (err) {
+      console.error("connections autorun: connect (password prompt) failed", err);
+      await fail();
+      return;
+    }
+    if (controller.snapshot().passwordPrompt == null) {
+      console.error("connections autorun: expected first-time password prompt");
+      await fail();
+      return;
+    }
+    try {
+      await controller.submitPassword(fixture.password);
+    } catch (err) {
+      console.error("connections autorun: submitPassword failed", err);
+      await fail();
+      return;
+    }
+    const tofu = controller.snapshot().hostKeyPrompt;
+    if (tofu == null || tofu.kind !== "untrusted") {
+      console.error("connections autorun: expected TOFU untrusted prompt", tofu);
+      await fail();
+      return;
+    }
+    if (!canAcceptHostKey(tofu)) {
+      console.error("connections autorun: TOFU must be acceptable");
+      await fail();
+      return;
+    }
+    try {
+      await controller.acceptHostKey();
+    } catch (err) {
+      console.error("connections autorun: acceptHostKey failed", err);
+      await fail();
+      return;
+    }
+    observed.tofuAccepted = true;
+
+    const afterConnect = controller.snapshot().connections.find(
+      (c) => c.nickname === fixture.nickname,
+    );
+    if (!afterConnect?.connected || !afterConnect.credential_present) {
+      console.error("connections autorun: not connected/credential after TOFU", afterConnect);
+      await fail();
+      return;
+    }
+    observed.connected = true;
+    observed.credentialPresent = true;
+
+    const locId = sftpLocationId(
+      fixture.user,
+      fixture.host,
+      fixture.port,
+      "/",
+    );
+    try {
+      await execute("locations.open", { id: locId, pane: "left" });
+      handleExecutedCommand("locations.open");
+      await refetch();
+    } catch (err) {
+      console.error("connections autorun: locations.open failed", err);
+      await fail();
+      return;
+    }
+
+    let listingOk = false;
+    while (performance.now() < deadline) {
+      try {
+        const ws = await loadWorkspace();
+        const pane = ws.left;
+        const listed = await query({
+          ListWindow: { tab: pane.active_tab, offset: 0, len: 200 },
+        });
+        if ("Window" in listed) {
+          const names = listed.Window.rows.map((r) => r.name);
+          if (names.includes(fixture.marker)) {
+            listingOk = true;
+            break;
+          }
+        }
+      } catch (err) {
+        console.error("connections autorun: ListWindow", err);
+      }
+      await sleep(50);
+    }
+    if (!listingOk) {
+      console.error("connections autorun: marker missing from remote listing");
+      await fail();
+      return;
+    }
+    observed.remoteListingOk = true;
+
+    try {
+      await controller.disconnect(fixture.nickname);
+    } catch (err) {
+      console.error("connections autorun: disconnect failed", err);
+      await fail();
+      return;
+    }
+    if (
+      controller.snapshot().connections.find((c) => c.nickname === fixture.nickname)
+        ?.connected
+    ) {
+      console.error("connections autorun: still connected after disconnect");
+      await fail();
+      return;
+    }
+    observed.disconnected = true;
+
+    try {
+      await controller.delete(fixture.nickname);
+    } catch (err) {
+      console.error("connections autorun: delete failed", err);
+      await fail();
+      return;
+    }
+    if (
+      controller.snapshot().connections.some((c) => c.nickname === fixture.nickname)
+    ) {
+      console.error("connections autorun: nickname still listed after delete");
+      await fail();
+      return;
+    }
+    observed.deleted = true;
+
+    // Re-save + mismatch refusal against tampered known_hosts.
+    controller.setForm({
+      nickname: fixture.nickname,
+      host: fixture.host,
+      port: fixture.port,
+      username: fixture.user,
+      remote_root: "/",
+      auto_reconnect: false,
+      kind: "sftp",
+    });
+    await controller.save();
+    controller.setKnownHostsPath(fixture.mismatchKnownHostsPath);
+    // Credential is on file from earlier store_password — keychain connect.
+    await controller.connect(fixture.nickname);
+    const mismatch = controller.snapshot().hostKeyPrompt;
+    if (mismatch == null || mismatch.kind !== "mismatch") {
+      console.error("connections autorun: expected HostKeyMismatch refusal", mismatch);
+      await fail();
+      return;
+    }
+    if (canAcceptHostKey(mismatch)) {
+      console.error("connections autorun: mismatch must never be acceptable");
+      await fail();
+      return;
+    }
+    observed.mismatchRefused = true;
+
+    await reportConnectionsResult(observed);
+  }
+
+  /** Open palette / history / hotlist / locations / settings / viewer for UI entry-point ids. */
   function openShellOverlayFor(id: string, pane?: ExecutedPane) {
     const target = shellOverlayForCommand(id);
     if (target === "palette") setPaletteOpen(true);
@@ -746,6 +1821,58 @@ function App(props: AppProps) {
       setLocationsPane(resolveLocationsPane(pane));
       setLocationsOpen(true);
     } else if (target === "settings") setSettingsOpen(true);
+    else if (target === "viewer") setViewerOpen(true);
+    else if (target === "find") setFindOpen(true);
+    else if (target === "multi-rename") setMultiRenameOpen(true);
+    else if (target === "connections") setConnectionsOpen(true);
+  }
+
+  /** Active pane side for focus restore after modal dismiss. */
+  function resolveActiveSide(): ExecutedPane {
+    if (workspace.error == null) {
+      const ws = workspace();
+      if (ws?.active_side === "left" || ws?.active_side === "right") {
+        return ws.active_side;
+      }
+    }
+    return "left";
+  }
+
+  /** Esc / Close / re-F3 — drop session, clear signal, focus pane rows. */
+  function closeViewerOverlay() {
+    void dismissViewer({
+      execute,
+      clearOpen: () => setViewerOpen(false),
+      focusPane: () => focusPaneRows(resolveActiveSide()),
+    });
+  }
+
+  /**
+   * Find panel dismiss. Esc/Cancel → find.cancel; Close/jump/feed/re-Alt+F7
+   * → hide without cancel so resume() can show a live session.
+   */
+  function closeFindOverlay(cancelled: boolean) {
+    void dismissFind({
+      execute,
+      clearOpen: () => setFindOpen(false),
+      focusPane: () => focusPaneRows(resolveActiveSide()),
+      cancel: cancelled,
+    });
+  }
+
+  /** Multi-rename dismiss — clear signal and restore pane focus. */
+  function closeMultiRenameOverlay() {
+    void dismissMultiRename({
+      clearOpen: () => setMultiRenameOpen(false),
+      focusPane: () => focusPaneRows(resolveActiveSide()),
+    });
+  }
+
+  function closeConnectionsOverlay() {
+    void dismissConnections({
+      clearOpen: () => setConnectionsOpen(false),
+      focusPane: () => focusPaneRows(resolveActiveSide()),
+    });
   }
 
   /**
@@ -761,6 +1888,15 @@ function App(props: AppProps) {
     // pickers, the autoruns. Counting a chord execution on both paths is
     // harmless: the gate compares marks for *change*, never for magnitude.
     confirmDeleteGate.noteExecution();
+    // Ctrl+Q: flip local enablement / bump revision while enabled (inactive
+    // pane swap). Not an overlay — routing returns null for view.quick_toggle.
+    // Core listing/cursor/selection are unchanged — a full Workspace refetch
+    // remounts FilePanel and can make the next Down re-land on the same row
+    // (Playwright quick-view cursor-sync). Shell chrome only.
+    if (id === "view.quick_toggle") {
+      setQuickView((s) => applyQuickViewShellCommand(s, id));
+      return;
+    }
     // Cursor / selection only change marks inside an unchanged directory —
     // re-query the active tab window instead of remounting both panes via
     // a full Workspace reload (that was the Up/Down flicker).
@@ -784,7 +1920,17 @@ function App(props: AppProps) {
     if (id === "ui.theme_cycle") {
       void loadAndApplyTheme();
     }
-    // UI entry-point no-ops + hotlist.go: shell opens the corresponding overlay.
+    // Remaining commands that bump quick-view revision while enabled
+    // (cursor / selection / path) — toggle handled above.
+    setQuickView((s) => applyQuickViewShellCommand(s, id));
+    // view.close from a non-UI path (e.g. palette, once reachable): clear the
+    // open signal and restore pane focus without re-dispatching.
+    if (id === "view.close") {
+      setViewerOpen(false);
+      focusPaneRows(resolveActiveSide());
+      return;
+    }
+    // UI entry-point no-ops + hotlist.go + view.open: shell opens the overlay.
     openShellOverlayFor(id, pane);
   }
 
@@ -817,6 +1963,10 @@ function App(props: AppProps) {
         historyOpen: historyOpen(),
         locationsOpen: locationsOpen(),
         settingsOpen: settingsOpen(),
+        viewerOpen: viewerOpen(),
+        findOpen: findOpen(),
+        multiRenameOpen: multiRenameOpen(),
+        connectionsOpen: connectionsOpen(),
       }),
       activeTab: activeTabId,
       gate: confirmDeleteGate,
@@ -907,6 +2057,44 @@ function App(props: AppProps) {
     void configUiAutorunRequested().then((wanted) => {
       if (!wanted) return;
       void runConfigUiAutorun();
+    });
+
+    // Task 2.4: HELM_UI_AUTORUN=viewer opens via view.open, re-queries View,
+    // switches mode, scrolls the large fixture, closes, and requires
+    // NoViewerSession — see `runViewerAutorun`'s doc.
+    void viewerAutorunRequested().then((wanted) => {
+      if (!wanted) return;
+      void runViewerAutorun();
+    });
+
+    // Task 3.3: HELM_UI_AUTORUN=quick-view toggles via view.quick_toggle,
+    // re-queries QuickView after enable and cursor move, disables, and
+    // requires QuickViewDisabled — see `runQuickViewAutorun`'s doc.
+    void quickViewAutorunRequested().then((wanted) => {
+      if (!wanted) return;
+      void runQuickViewAutorun();
+    });
+
+    // Task 4.4: HELM_UI_AUTORUN=find opens via find.start, polls Find to
+    // completion, jumps, verifies cursor, cancels — see `runFindAutorun`'s doc.
+    void findAutorunRequested().then((wanted) => {
+      if (!wanted) return;
+      void runFindAutorun();
+    });
+
+    // Task 5.4: HELM_UI_AUTORUN=multi-rename previews, applies, settles the
+    // job, verifies renamed listings, undoes, verifies restore — see
+    // `runMultiRenameAutorun`'s doc.
+    void multiRenameAutorunRequested().then((wanted) => {
+      if (!wanted) return;
+      void runMultiRenameAutorun();
+    });
+
+    // Task 6.4: HELM_UI_AUTORUN=connections — full save/connect/TOFU/listing/
+    // disconnect/delete + mismatch refusal — see `runConnectionsAutorun`.
+    void connectionsAutorunRequested().then((wanted) => {
+      if (!wanted) return;
+      void runConnectionsAutorun();
     });
 
     // An acceptance run drives this same window: same assets, same code path,
@@ -1002,6 +2190,12 @@ function App(props: AppProps) {
                       pane={pane}
                       active={pane.side === ws().active_side}
                       revisionOf={(tab) => revisions[tab] ?? 0}
+                      showQuickView={paneShowsQuickView(
+                        quickView().enabled,
+                        pane.side,
+                        ws().active_side,
+                      )}
+                      quickViewRevision={quickView().revision}
                     />
                   )}
                 </For>
@@ -1108,6 +2302,33 @@ function App(props: AppProps) {
       </Show>
       <Show when={settingsOpen()}>
         <SettingsOverlay onDismissed={() => setSettingsOpen(false)} />
+      </Show>
+      <Show when={viewerOpen()}>
+        <ViewerOverlay onClose={() => closeViewerOverlay()} />
+      </Show>
+      <Show when={findOpen()}>
+        <FindOverlay
+          activePanePath={(() => {
+            if (workspace.error != null) return undefined;
+            const ws = workspace();
+            if (!ws) return undefined;
+            return activePanePath(ws, resolveActiveSide()) ?? undefined;
+          })()}
+          resumeOnMount
+          onClose={(cancelled) => closeFindOverlay(cancelled)}
+        />
+      </Show>
+      <Show when={multiRenameOpen()}>
+        <MultiRenameOverlay
+          resumeOnMount
+          onClose={() => closeMultiRenameOverlay()}
+        />
+      </Show>
+      <Show when={connectionsOpen()}>
+        <ConnectionsOverlay
+          resumeOnMount
+          onClose={() => closeConnectionsOverlay()}
+        />
       </Show>
       <JobPanel
         open={queue.panelOpen()}

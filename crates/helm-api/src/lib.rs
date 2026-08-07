@@ -503,6 +503,47 @@ pub enum Query {
     ///
     /// Requires a live workspace, like `Query::TabHistory`.
     CursorPath,
+    /// Bounded window over the active F3 viewer session — session metadata
+    /// plus a mode-tagged payload (text lines / hex rows / image info).
+    /// `len` is required — there is no unbounded viewer query (ADR-0002).
+    ///
+    /// Requires a live workspace with an open viewer session; refused with
+    /// [`ApiErrorKind::NoWorkspace`] / [`ApiErrorKind::NoViewerSession`]
+    /// otherwise.
+    View { offset: u64, len: u32 },
+    /// Bounded window over the quick-view preview session (synced to the
+    /// active cursor). Same answer shape as [`Self::View`]
+    /// ([`QueryResult::View`]).
+    ///
+    /// Requires a live workspace. Refused with
+    /// [`ApiErrorKind::QuickViewDisabled`] when quick-view mode is off;
+    /// [`ApiErrorKind::NoViewerSession`] when enabled but no preview
+    /// session exists (e.g. cursor on a directory).
+    QuickView { offset: u64, len: u32 },
+    /// Bounded window over the active find-files session — listing-shaped
+    /// hit rows (each row's `name` is the hit's full path) plus progress
+    /// metadata and the find-results cursor. `len` is required — there is
+    /// no unbounded find query (ADR-0002).
+    ///
+    /// Requires a live workspace with an active find session; refused with
+    /// [`ApiErrorKind::NoWorkspace`] / [`ApiErrorKind::NoFindSession`]
+    /// otherwise.
+    Find { offset: u64, len: u32 },
+    /// Last computed multi-rename preview rows plus undo availability.
+    ///
+    /// Unarmed (no preview / no undo slot) answers with empty rows and
+    /// `undo_slot_armed: false` / `apply_job_completed: false` — absence is
+    /// data, not an error. Requires a live workspace
+    /// ([`ApiErrorKind::NoWorkspace`] otherwise).
+    MultiRenamePreview,
+    /// Saved remote connections plus per-connection connected / credential
+    /// presence flags — see [`ConnectionInfo`]. Non-secret fields only;
+    /// passwords and keychain secrets MUST NOT appear in the payload.
+    ///
+    /// No store (or an empty store) answers with an empty list — absence is
+    /// data, not an error. Requires a live workspace
+    /// ([`ApiErrorKind::NoWorkspace`] otherwise).
+    Connections,
 }
 
 /// The answer to a [`Query`] — one variant per `Query` case, so a transport
@@ -566,6 +607,207 @@ pub enum QueryResult {
     /// [`Self::Job`] already uses, so a caller cannot mistake "nothing under
     /// the cursor" for a path that happens to render empty.
     CursorPath(Option<VPathRepr>),
+    /// Answers [`Query::View`] and [`Query::QuickView`] — session metadata
+    /// plus a mode-tagged bounded window. Both queries share this shape so
+    /// a frontend can render F3 and Ctrl+Q with one payload type.
+    View(ViewResult),
+    /// Answers [`Query::Find`] — hit window plus find-results cursor.
+    Find(FindResult),
+    /// Answers [`Query::MultiRenamePreview`] — preview rows plus undo flags.
+    MultiRenamePreview(MultiRenamePreviewResult),
+    /// Answers [`Query::Connections`] — saved connections with status flags.
+    Connections(Vec<ConnectionInfo>),
+}
+
+/// Connection kind on the wire (MVP: SFTP only).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum ConnectionKind {
+    /// SFTP remote.
+    Sftp,
+}
+
+/// One saved remote connection — answers part of [`Query::Connections`].
+///
+/// Non-secret fields only (nickname, kind, host, port, username, remote root,
+/// auto-reconnect) plus status flags. Secrets MUST NEVER appear here.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ConnectionInfo {
+    pub nickname: String,
+    pub kind: ConnectionKind,
+    pub host: String,
+    pub port: u16,
+    pub username: String,
+    pub remote_root: Option<String>,
+    pub auto_reconnect: bool,
+    /// True when a remote [`LocationInfo`] matching this connection is mounted.
+    pub connected: bool,
+    /// True when the keychain reports a credential for this account (no secret).
+    pub credential_present: bool,
+}
+
+/// Wire answer for [`Query::MultiRenamePreview`].
+///
+/// Rows mirror core's last preview (source / destination / status). Undo
+/// flags report whether an apply has armed the single undo slot and whether
+/// that apply job has reached `Completed` (undo is only available then).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct MultiRenamePreviewResult {
+    /// Last preview rows; empty when no preview has been computed yet.
+    pub rows: Vec<MultiRenamePreviewRow>,
+    /// True once `file.multi_rename.apply` has armed the undo slot.
+    pub undo_slot_armed: bool,
+    /// True when the armed apply job's state is `Completed`. False when
+    /// unarmed, or armed but the job is still running / incomplete.
+    pub apply_job_completed: bool,
+}
+
+/// One multi-rename preview row on the wire.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct MultiRenamePreviewRow {
+    pub source: String,
+    pub destination: String,
+    pub status: MultiRenamePreviewStatus,
+}
+
+/// Per-row preview status on the wire (kebab-case).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum MultiRenamePreviewStatus {
+    Ok,
+    Unchanged,
+    Collision,
+    Invalid,
+}
+
+/// Wire answer for [`Query::Find`].
+///
+/// Embeds the existing listing [`WindowResult`] (hit rows, total hit count,
+/// completeness, enumeration phase, listing_error) and adds the workspace
+/// find-results cursor — a separate concept from [`WindowResult::cursor_index`]
+/// (listing cursor within a tab view).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FindResult {
+    /// Bounded window over current hits. `rows[*].name` is each hit's full
+    /// path; `total` is the hit count so far; phase / complete / listing_error
+    /// report walk progress.
+    pub window: WindowResult,
+    /// Find-results cursor index used when `find.jump` omits an explicit
+    /// index (workspace `find_cursor`).
+    pub find_cursor: u64,
+}
+
+/// Wire answer for [`Query::View`] / [`Query::QuickView`].
+///
+/// Mirrors core's viewer session metadata + a mode-tagged window; DTOs live
+/// here (serde + schema) rather than on helm-core viewer types.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ViewResult {
+    /// Absolute path of the open file.
+    pub path: VPathRepr,
+    /// Resolved display mode (never Auto).
+    pub mode: ResolvedViewerMode,
+    /// Text encoding when known (text mode); `None` for hex/image.
+    pub encoding: Option<DetectedEncoding>,
+    /// File size in bytes from VFS metadata at open.
+    pub file_size: u64,
+    /// Mode-tagged bounded payload for the requested window.
+    pub payload: ViewPayload,
+}
+
+/// Resolved viewer mode on the wire — Auto is never present (detection has
+/// already picked Text / Hex / Image).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum ResolvedViewerMode {
+    Text,
+    Hex,
+    Image,
+}
+
+/// Encoding reported for text viewer windows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum DetectedEncoding {
+    Utf8,
+    Utf8Lossy,
+}
+
+/// Mode-tagged window payload inside [`ViewResult`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum ViewPayload {
+    Text(ViewTextWindow),
+    Hex(ViewHexWindow),
+    Image(ViewImageInfo),
+}
+
+/// Bounded text window (wire mirror of core `TextWindow`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ViewTextWindow {
+    pub lines: Vec<ViewTextLine>,
+    /// Best-effort syntax spans over the concatenated window text.
+    pub spans: Vec<ViewSyntaxSpan>,
+    /// True when no further lines exist past this window.
+    pub exhausted: bool,
+}
+
+/// One decoded text line in a [`ViewTextWindow`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ViewTextLine {
+    pub line_index: u64,
+    pub byte_offset: u64,
+    pub text: String,
+}
+
+/// Advisory syntax span over concatenated window text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ViewSyntaxSpan {
+    pub start: usize,
+    pub end: usize,
+    pub kind: ViewSyntaxKind,
+}
+
+/// Span kind (advisory; no theme).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum ViewSyntaxKind {
+    Keyword,
+    Comment,
+    String,
+}
+
+/// Bounded hex window (wire mirror of core `HexWindow`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ViewHexWindow {
+    pub rows: Vec<ViewHexRow>,
+}
+
+/// One hex dump row.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ViewHexRow {
+    pub offset: u64,
+    pub hex: String,
+    pub ascii: String,
+}
+
+/// Image metadata (+ optional preview bytes).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ViewImageInfo {
+    pub format: ViewImageFormat,
+    pub width: u32,
+    pub height: u32,
+    /// Present only when the file is within the viewer's preview size cap.
+    pub preview: Option<Vec<u8>>,
+}
+
+/// Detected image container format.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum ViewImageFormat {
+    Png,
+    Jpeg,
+    Gif,
+    Webp,
 }
 
 /// The outcome of resolving a chord sequence against a keymap — the wire
@@ -1274,10 +1516,27 @@ pub struct SessionSnapshot {
 /// `impl From<CoreError> for ApiError`) — a frontend can branch on `kind`
 /// without parsing `reason`, per this project's rule against collapsing
 /// every failure into one stringly-typed variant.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 pub enum ApiErrorKind {
     /// The VFS provider itself failed (I/O, permission, not found, …).
     Vfs,
+    /// SSH host key is unknown (first-seen / TOFU decision point) — distinct
+    /// from [`Self::Vfs`] so a frontend can prompt and re-dispatch with
+    /// accept-new rather than treating it as a generic provider failure.
+    HostKeyUntrusted {
+        /// Hostname or IP that presented the key.
+        host: String,
+        /// TCP port of the SSH connection.
+        port: u16,
+    },
+    /// SSH host key changed relative to known_hosts — a hard refusal, not a
+    /// TOFU prompt ([`Self::HostKeyUntrusted`]).
+    HostKeyMismatch {
+        /// Hostname or IP that presented the key.
+        host: String,
+        /// TCP port of the SSH connection.
+        port: u16,
+    },
     /// A wire-level path failed to parse.
     InvalidPath,
     /// A `Query`/`Command`'s `TabId` names no tab currently open.
@@ -1336,6 +1595,10 @@ pub enum ApiErrorKind {
     FindHitOutOfRange,
     /// A viewer command or query ran with no active viewer session.
     NoViewerSession,
+    /// `Query::QuickView` (or a quick-view command) ran while quick-view
+    /// mode is disabled — distinct from [`Self::NoViewerSession`] (enabled
+    /// but no preview file, e.g. directory cursor).
+    QuickViewDisabled,
     /// `file.edit` with neither `VISUAL` nor `EDITOR` configured.
     EditorNotConfigured,
     /// `file.edit` targeted a path without a local OS mapping.
@@ -1441,6 +1704,10 @@ pub struct PublicApiSurface {
     pub query_result_session: QueryResult,
     pub query_result_keymap_rebound: QueryResult,
     pub query_result_cursor_path: QueryResult,
+    pub query_result_view: QueryResult,
+    pub query_result_find: QueryResult,
+    pub query_result_multi_rename_preview: QueryResult,
+    pub query_result_connections: QueryResult,
     pub event: Event,
     pub event_job: Event,
     pub job_submission: JobSubmission,
@@ -1621,7 +1888,7 @@ mod tests {
         let back: WindowResult = serde_json::from_value(value).expect("deserialize Failed");
         assert_eq!(back.enumeration_phase, EnumerationPhase::Failed);
         assert_eq!(
-            back.listing_error.as_ref().map(|e| e.kind),
+            back.listing_error.as_ref().map(|e| e.kind.clone()),
             Some(ApiErrorKind::ListingTimeout)
         );
     }
@@ -2208,6 +2475,63 @@ mod tests {
             query_result_cursor_path: QueryResult::CursorPath(Some(VPathRepr::from(
                 "/home/me/projects/readme.md",
             ))),
+            query_result_view: QueryResult::View(ViewResult {
+                path: VPathRepr::from("/home/me/projects/readme.md"),
+                mode: ResolvedViewerMode::Text,
+                encoding: Some(DetectedEncoding::Utf8),
+                file_size: 12,
+                payload: ViewPayload::Text(ViewTextWindow {
+                    lines: vec![ViewTextLine {
+                        line_index: 0,
+                        byte_offset: 0,
+                        text: "hello".into(),
+                    }],
+                    spans: vec![],
+                    exhausted: true,
+                }),
+            }),
+            query_result_find: QueryResult::Find(FindResult {
+                window: WindowResult {
+                    rows: vec![Row {
+                        name: "/home/me/projects/readme.md".into(),
+                        size: 12,
+                        is_dir: false,
+                        is_symlink: false,
+                        is_hidden: false,
+                        mtime: None,
+                        selected: false,
+                    }],
+                    total: 1,
+                    generation: 2,
+                    cursor_index: None,
+                    complete: true,
+                    enumeration_phase: EnumerationPhase::Complete,
+                    listing_error: None,
+                },
+                find_cursor: 0,
+            }),
+            query_result_multi_rename_preview: QueryResult::MultiRenamePreview(
+                MultiRenamePreviewResult {
+                    rows: vec![MultiRenamePreviewRow {
+                        source: "readme.md".into(),
+                        destination: "readme.bak".into(),
+                        status: MultiRenamePreviewStatus::Ok,
+                    }],
+                    undo_slot_armed: false,
+                    apply_job_completed: false,
+                },
+            ),
+            query_result_connections: QueryResult::Connections(vec![ConnectionInfo {
+                nickname: "nas".into(),
+                kind: ConnectionKind::Sftp,
+                host: "nas.local".into(),
+                port: 22,
+                username: "alice".into(),
+                remote_root: Some("/media".into()),
+                auto_reconnect: true,
+                connected: false,
+                credential_present: true,
+            }]),
             job_submission: JobSubmission::Copy {
                 sources: vec![VPathRepr::from("/a.txt")],
                 destination: VPathRepr::from("/dst"),

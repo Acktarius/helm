@@ -95,6 +95,14 @@ pub trait CredentialStore: Send + Sync {
     /// # Errors
     /// [`CredentialError::NotFound`] or [`CredentialError::Backend`].
     fn delete(&self, service: &str, account: &str) -> Result<()>;
+
+    /// Report whether a secret exists for `service` / `account` without returning it.
+    ///
+    /// Present → [`Ok`]`(true)`; absent → [`Ok`]`(false)` (not [`CredentialError::NotFound`]).
+    ///
+    /// # Errors
+    /// [`CredentialError::Backend`] on OS/backend failure.
+    fn has(&self, service: &str, account: &str) -> Result<bool>;
 }
 
 /// Production backend — OS keychain via [`keyring`].
@@ -159,6 +167,25 @@ impl CredentialStore for OsKeychain {
             }),
         }
     }
+
+    fn has(&self, service: &str, account: &str) -> Result<bool> {
+        let entry =
+            keyring::Entry::new(service, account).map_err(|err| CredentialError::Backend {
+                service: service.to_owned(),
+                account: account.to_owned(),
+                reason: err.to_string(),
+            })?;
+        // keyring has no existence-only API; map get without returning the secret.
+        match entry.get_password() {
+            Ok(_secret) => Ok(true),
+            Err(keyring::Error::NoEntry) => Ok(false),
+            Err(err) => Err(CredentialError::Backend {
+                service: service.to_owned(),
+                account: account.to_owned(),
+                reason: err.to_string(),
+            }),
+        }
+    }
 }
 
 /// In-memory credential store for tests (no OS keychain).
@@ -207,6 +234,11 @@ impl CredentialStore for FakeCredentialStore {
             })
         }
     }
+
+    fn has(&self, service: &str, account: &str) -> Result<bool> {
+        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        Ok(guard.contains_key(&(service.to_owned(), account.to_owned())))
+    }
 }
 
 #[cfg(test)]
@@ -242,6 +274,31 @@ mod tests {
             }
             other => panic!("expected NotFound, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn fake_has_reports_present_without_returning_secret() {
+        let store = FakeCredentialStore::new();
+        let account = sftp_account("alice", "nas.local", 22);
+        store
+            .set(SFTP_SERVICE, &account, "s3cret-present")
+            .expect("set");
+        assert!(store.has(SFTP_SERVICE, &account).expect("has"));
+        // `has` returns bool only — secret stays behind get.
+        assert_eq!(
+            store.get(SFTP_SERVICE, &account).expect("get"),
+            "s3cret-present"
+        );
+    }
+
+    #[test]
+    fn fake_has_reports_absent_as_ok_false() {
+        let store = FakeCredentialStore::new();
+        let account = sftp_account("nobody", "nowhere", 22);
+        assert!(!store.has(SFTP_SERVICE, &account).expect("has"));
+        // Absent must not surface as NotFound from has.
+        let get_err = store.get(SFTP_SERVICE, &account).expect_err("get miss");
+        assert!(matches!(get_err, CredentialError::NotFound { .. }));
     }
 
     #[test]

@@ -1,0 +1,60 @@
+{
+  "change": "phase-7-iii-deferred-chrome",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "frontend-api: viewer/quick-view/find/multi-rename/connections read queries",
+      "library": "crates/helm-api/src/lib.rs (Query/QueryResult variants) + crates/helm-core/src/dispatch.rs (handle_query arms)",
+      "runtimeOwner": "helm-desktop bridge run_query (Tauri command) and helm-cli scripted directives (query find/view/quick-view, connections list)",
+      "writes": "N/A (read path); schema snapshot crates/helm-api/src/snapshots/*.snap regenerated",
+      "reads": "Workspace viewer/quick-view/find/multi-rename/connections state",
+      "uiConsumer": "all four 7-iii overlays + helm-cli output",
+      "evidence": "dispatch unit tests + schema snapshot test + CLI e2e scripts staying green on wire-backed directives"
+    },
+    {
+      "capability": "desktop-viewer: F3 viewer window + Ctrl+Q quick-view",
+      "library": "apps/helm-desktop/frontend/src/overlays/{viewer.ts,ViewerOverlay.tsx,quickview.ts,QuickView.tsx}",
+      "runtimeOwner": "helm-desktop shell: view.open/view.quick_toggle executed via keymap, overlay opened by handleExecutedCommand",
+      "writes": "view.set_mode/view.goto/view.close dispatches",
+      "reads": "Query::View / Query::QuickView bounded windows",
+      "uiConsumer": "viewer modal + inactive-pane quick-view",
+      "evidence": "HELM_UI_AUTORUN=viewer run (VIEWER_UI_OK token, fresh-requery success) + viewer-*.spec.ts Playwright"
+    },
+    {
+      "capability": "desktop-find: Alt+F7 find panel",
+      "library": "apps/helm-desktop/frontend/src/overlays/{find.ts,FindOverlay.tsx}",
+      "runtimeOwner": "helm-desktop shell: find.start/jump/feed_to_listbox/cancel dispatches from the panel",
+      "writes": "find session lifecycle commands; pane cursor via find.jump",
+      "reads": "Query::Find windows + progress meta (polled while open)",
+      "uiConsumer": "find results panel",
+      "evidence": "HELM_UI_AUTORUN=find run (FIND_UI_OK token) + find-*.spec.ts Playwright"
+    },
+    {
+      "capability": "desktop-multi-rename: Ctrl+M dialog with preview/apply/undo",
+      "library": "apps/helm-desktop/frontend/src/overlays/{multirename.ts,MultiRenameOverlay.tsx}",
+      "runtimeOwner": "helm-desktop shell: file.multi_rename.preview/apply/undo dispatches; ops queue executes the one-job rename",
+      "writes": "MultiRename job via apply; undo job via undo",
+      "reads": "Query::MultiRenamePreview rows + undo status; Jobs query for progress",
+      "uiConsumer": "multi-rename dialog",
+      "evidence": "HELM_UI_AUTORUN=multi-rename run (MULTI_RENAME_UI_OK token, rename verified by fresh listing query) + multi-rename-*.spec.ts"
+    },
+    {
+      "capability": "desktop-connections: manager overlay, connect flows, TOFU prompt",
+      "library": "apps/helm-desktop/frontend/src/overlays/{connections.ts,ConnectionsOverlay.tsx} + helm-platform CredentialStore::has + typed host-key ApiErrorKinds",
+      "runtimeOwner": "helm-desktop shell: connections.save/delete/connect, locations.connect (store_password), locations.disconnect dispatches; connections.manager_open registered command",
+      "writes": "connections.toml via connections.save/delete; keychain via store_password connect",
+      "reads": "Query::Connections (saved + connected + credential status)",
+      "uiConsumer": "connection manager overlay incl. TOFU prompt",
+      "evidence": "HELM_UI_AUTORUN=connections run against SFTP fixture (CONNECTIONS_UI_OK token) + connections-*.spec.ts; per-task independent review (auth surface)"
+    },
+    {
+      "capability": "shell-acceptance: relative perf gate (D10)",
+      "library": "apps/helm-desktop/perf-baseline.json + comparator script (scripts/)",
+      "runtimeOwner": "CI autorun job running acceptance + viewer-scroll segments and the comparator",
+      "writes": "CI failure on p95 regression beyond tolerance",
+      "reads": "HELM_UI_RESULT report JSON vs committed baseline",
+      "uiConsumer": "N/A (CI gate)",
+      "evidence": "comparator unit test + a CI run showing compare executed against the committed baseline"
+    }
+  ]
+}

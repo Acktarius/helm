@@ -64,3 +64,5 @@ Canonical index of ADRs for this project. See [decisions.md](../decisions.md) fo
 | 0058 | Permanent-delete confirmation is a core policy, not a frontend courtesy | Accepted | 2026-08-05 |
 | 0059 | Configured panel defaults apply at workspace construction, not retroactively | Accepted | 2026-08-05 |
 | 0060 | Config-load failures are shown where the user already is, not only in the settings screen | Accepted | 2026-08-06 |
+| 0061 | Viewer / find / rename / connections state is read via Query | Accepted | 2026-08-07 |
+| 0062 | Relative desktop perf gate from a committed VM baseline | Accepted | 2026-08-07 |
