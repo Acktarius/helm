@@ -7,17 +7,26 @@
 1,000,000 entries; smoke: 100,000), copy it through the real operation engine
 (queue, pre-scan, progress — not a bypass path), and verify the copy by total entry
 count plus a seeded sample of content hashes (~1/1000 entries). The throughput
-budget SHALL be relative: aggregate bytes/s ≥ 95% of a baseline copy of the same
-forest performed in the same run by the platform's native recursive copy, with the
-baseline tool and ratio recorded in the report.
+budget SHALL be relative and scoped the way ARCHITECTURE §3 scopes it — to large
+files: bytes/s over the forest's multi-megabyte files ≥ 95% of a baseline copy of
+the same forest performed in the same run by the platform's native recursive copy,
+with the baseline tool and both ratios (large-file gated, whole-forest
+informational) recorded in the report. The whole-forest ratio is informational
+because §3's budget never covered small-file-dominated workloads, where per-entry
+queue overhead (journaling, progress) structurally dominates; gating it would gate
+a number §3 never promised.
 
 #### Scenario: Full profile copies a million entries
 - **WHEN** `soak copy-tree --profile full` runs with sufficient disk
 - **THEN** one million generated entries are copied through the operation queue, the destination entry count matches, and every sampled hash matches its source
 
 #### Scenario: Throughput gated relative to native copy
-- **WHEN** the operation-engine copy achieves less than 95% of the same-run native baseline throughput (after multiplier)
-- **THEN** the scenario FAILs naming the achieved ratio
+- **WHEN** the operation-engine copy achieves less than 95% of the same-run native baseline throughput over the forest's large files (after multiplier)
+- **THEN** the scenario FAILs naming the achieved large-file ratio
+
+#### Scenario: Whole-forest ratio recorded but not gated
+- **WHEN** the whole-forest engine/native throughput ratio falls below the large-file budget
+- **THEN** the run does not FAIL on that account and the report records the whole-forest ratio alongside the gated large-file ratio
 
 #### Scenario: Corrupt destination fails verification
 - **WHEN** a sampled destination file's content differs from its source
@@ -47,18 +56,26 @@ of the watch backend to initialise SHALL be a FAIL, not a skip.
 `soak nav-leak` SHALL drive a workspace through repeated navigations (full profile:
 10,000; smoke: 1,000) across a prepared directory set using the same command surface
 a frontend dispatches, sampling process RSS via the testkit probe. After a warm-up
-window of the first 20% of iterations, the linear-fit growth of RSS over the
-remaining iterations SHALL project less than 10% (× multiplier) increase over the
-full run. Absolute RSS SHALL be reported informationally. An unavailable platform
-probe SHALL yield SKIPPED, never a silent pass.
+window of the first 20% of iterations, the linear-fit slope SHALL project an
+absolute RSS growth over the full run below a calibrated byte budget (× multiplier).
+The budget is absolute, not relative to baseline RSS, because a ratio-to-baseline
+gate is context-unstable: the same per-navigation leak passes when earlier
+scenarios inflated the process baseline and fails standalone (measured: identical
+~7KB/nav slope read as 2.4% in-suite and 28.1% standalone). The growth-to-baseline
+ratio and absolute RSS percentiles SHALL be reported informationally. An
+unavailable platform probe SHALL yield SKIPPED, never a silent pass.
 
 #### Scenario: Leak-shaped growth fails
-- **WHEN** post-warm-up RSS growth projects at or above the bound
-- **THEN** the scenario FAILs reporting the fitted slope, projected growth, and sample series summary
+- **WHEN** post-warm-up RSS growth projects at or above the absolute byte budget
+- **THEN** the scenario FAILs reporting the fitted slope, projected growth in bytes, and sample series summary
 
 #### Scenario: Stable memory passes with report
-- **WHEN** RSS growth stays under the bound across the run
-- **THEN** the scenario PASSes and the report includes warm-up window, slope, and absolute RSS percentiles
+- **WHEN** projected RSS growth stays under the absolute budget across the run
+- **THEN** the scenario PASSes and the report includes warm-up window, slope, projected growth, baseline ratio (informational), and absolute RSS percentiles
+
+#### Scenario: Gate verdict is context-stable
+- **WHEN** the scenario runs standalone and as part of `soak all` over the same workload
+- **THEN** the gate's verdict is the same in both contexts
 
 ### Requirement: Remote-transfer soak proves resumed correctness over hours
 `soak remote-transfer` SHALL run a duration-driven transfer workload (full profile

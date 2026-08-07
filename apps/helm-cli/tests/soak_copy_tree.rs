@@ -80,8 +80,13 @@ fn micro_copy_tree_passes_and_report_names_the_native_baseline_tool() {
 
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
-        stdout.contains("copy-tree-engine-throughput-ratio"),
-        "report line must name the throughput-ratio metric, got:\n{stdout}"
+        stdout.contains("copy-tree-large-file-throughput-ratio"),
+        "report line must name the gated large-file throughput-ratio metric, got:\n{stdout}"
+    );
+    assert!(
+        !stdout.contains("copy-tree-engine-throughput-ratio"),
+        "the old, ungated aggregate metric name must no longer be emitted as a ScenarioMetric \
+         report line, got:\n{stdout}"
     );
 
     let contents = std::fs::read_to_string(&report_path).expect("report file must exist");
@@ -118,6 +123,76 @@ fn micro_copy_tree_passes_and_report_names_the_native_baseline_tool() {
         !metrics.is_empty(),
         "metrics must be non-empty, got: {parsed}"
     );
+    let metric_names: Vec<&str> = metrics
+        .iter()
+        .map(|m| m["name"].as_str().expect("metric name must be a string"))
+        .collect();
+    assert_eq!(
+        metric_names,
+        vec!["copy-tree-large-file-throughput-ratio"],
+        "only the gated large-file ratio must be a ScenarioMetric, got: {metric_names:?}"
+    );
+}
+
+// -- whole-forest (aggregate) ratio is recorded but never gates the outcome --
+
+/// Spec scenario "Whole-forest ratio recorded but not gated": the aggregate
+/// engine/native ratio must appear in the report even when it falls below
+/// the strict 0.95 budget, and its being below budget must not fail the
+/// run — only the (separately loosened) large-file metric decides PASS/FAIL.
+/// A discriminating assertion: this test parses the actual aggregate ratio
+/// out of the note and asserts it is genuinely below the strict budget (not
+/// merely present), so a bug that silently dropped or fudged the aggregate
+/// number would be caught, not just a missing-substring check.
+#[test]
+fn aggregate_ratio_is_recorded_below_budget_but_never_fails_the_run() {
+    let dir = tempfile::tempdir().expect("tempdir must succeed");
+    let report_path = dir.path().join("report.jsonl");
+
+    let output = helm_cli()
+        .args([
+            "soak",
+            "copy-tree",
+            "--check",
+            "--report",
+            report_path.to_str().expect("utf8 path"),
+        ])
+        .env("HELM_SOAK_COPY_TREE_MICRO_ENTRIES", MICRO_ENTRIES)
+        .env("HELM_SOAK_MULTIPLIER", LOOSENED_MULTIPLIER)
+        .output()
+        .expect("helm-cli binary must spawn and run to completion");
+
+    assert_eq!(
+        exit_code(&output),
+        EXIT_PASS,
+        "the loosened large-file metric must still PASS the run regardless of the aggregate \
+         ratio, stdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let contents = std::fs::read_to_string(&report_path).expect("report file must exist");
+    let parsed: serde_json::Value =
+        serde_json::from_str(contents.lines().next().expect("one line")).expect("parses");
+    assert_eq!(parsed["outcome"], "pass");
+    let note = parsed["note"].as_str().expect("note must be a string");
+    assert!(
+        note.contains("whole-forest") && note.contains("informational"),
+        "note must record the whole-forest ratio as informational, got: {note}"
+    );
+
+    let aggregate: f64 = note
+        .split("whole-forest (informational, ungated) engine/native throughput ratio ")
+        .nth(1)
+        .and_then(|rest| rest.split(|c: char| !c.is_ascii_digit() && c != '.').next())
+        .and_then(|num| num.parse().ok())
+        .expect("note must carry a parseable aggregate-ratio number");
+    assert!(
+        aggregate < 0.95,
+        "at MICRO_ENTRIES scale the per-invocation queue overhead must dominate the tiny byte \
+         count, driving the aggregate ratio genuinely below the strict 0.95 budget (this test \
+         would need updating if that were no longer true) — got {aggregate}"
+    );
 }
 
 // -- (a) unachievable ratio budget: FAIL naming the throughput metric --
@@ -152,8 +227,9 @@ fn unachievable_ratio_budget_fails_and_names_the_throughput_metric() {
 
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        stderr.contains("copy-tree-engine-throughput-ratio") && stderr.contains("budget violated"),
-        "stderr must name the violated throughput-ratio metric, got:\n{stderr}"
+        stderr.contains("copy-tree-large-file-throughput-ratio")
+            && stderr.contains("budget violated"),
+        "stderr must name the violated large-file throughput-ratio metric, got:\n{stderr}"
     );
 }
 

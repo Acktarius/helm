@@ -307,10 +307,18 @@ fn without_the_forced_zero_deadline_the_same_micro_run_passes() {
 const FULL_THROTTLE_STORM_MS: &str = "10";
 
 /// The direct proof that finding F73 is fixed: the REAL scenario, REAL
-/// `notify`/inotify backend, driven at full throttle — no
-/// `OP_DELAY_MICROS` override at all, so the churn writer runs as fast as
+/// `notify`/inotify backend, driven at genuine full throttle via the
+/// `HELM_SOAK_WATCH_STORM_UNPACED` knob — the churn writer runs as fast as
 /// the host allows, the exact "target 10,000 events/s" production shape the
 /// spec describes and this file's module doc comment explains in detail.
+///
+/// A calibration fix (group 7b) made the production default a PACED
+/// generator (`ChurnPacing::Paced`, `src/soak/watch_storm.rs`'s module doc
+/// comment: a real smoke run measured the OLD unpaced default at 101,030
+/// events/s, ~10x target, invalidating the RSS budget), so "no override at
+/// all" no longer means full throttle the way it used to — `UNPACED` is now
+/// the explicit, named way to ask for it, kept test-only exactly because
+/// production never wants it (see `ChurnPacing::Unpaced`'s doc comment).
 ///
 /// Before `watch_worker_loop` grew its `WATCH_MAX_BATCH_AGE` backstop, this
 /// exact configuration deterministically FAILed liveness (confirmed while
@@ -329,10 +337,10 @@ fn full_throttle_micro_watch_storm_passes_liveness() {
         FULL_THROTTLE_STORM_MS,
     );
     cmd.env("HELM_SOAK_WATCH_STORM_MICRO_SET_SIZE", MICRO_SET_SIZE);
-    // Deliberately no OP_DELAY_MICROS override: unset means zero delay, the
-    // production full-throttle default (`WatchStormParams::op_delay`'s doc
-    // comment) -- explicitly removed in case the ambient environment
-    // happens to carry one from an unrelated run.
+    cmd.env("HELM_SOAK_WATCH_STORM_UNPACED", "1");
+    // No OP_DELAY_MICROS override either way, and UNPACED wins over it even
+    // if the ambient environment happened to carry one from an unrelated
+    // run (see `apply_micro_overrides`'s doc comment on precedence).
     cmd.env_remove("HELM_SOAK_WATCH_STORM_OP_DELAY_MICROS");
     let output = cmd
         .output()

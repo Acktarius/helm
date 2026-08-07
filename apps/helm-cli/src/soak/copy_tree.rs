@@ -1,14 +1,23 @@
 //! `soak copy-tree`: generate a nested, size-distributed forest, copy it
-//! through the real operation engine, verify the copy, and gate its
-//! throughput against a same-run native-tool baseline copy.
+//! through the real operation engine, verify the copy, and gate the
+//! large-file subset's throughput against a same-run native-tool baseline
+//! copy of that same subset — with the whole-forest ratio also measured and
+//! recorded, informationally.
 //!
 //! Spec (`soak-suite`, "Copy-tree soak proves the operation engine at
 //! scale"): generate the forest (full: 1,000,000 entries; smoke: 100,000),
 //! copy it through the real queue (not a bypass path), and verify by total
 //! entry count plus a seeded sample of content hashes (~1/1000 entries).
-//! The throughput budget is relative: engine bytes/s >= 95% of a same-run
-//! native recursive copy of the identical forest, with the baseline tool
-//! and the achieved ratio recorded in the report.
+//! The throughput budget is relative and scoped to the forest's large
+//! (multi-megabyte) files, the way ARCHITECTURE §3 scopes it: engine bytes/s
+//! over those files >= 95% of a same-run native recursive copy of the
+//! identical subset. The whole-forest ratio is measured too and recorded,
+//! but never gated — §3's budget was never written to cover
+//! small-file-dominated throughput, where per-entry queue overhead
+//! (journaling, progress) structurally dominates; gating that number would
+//! gate something §3 never promised (finding F74: a real smoke run measured
+//! a 0.041 whole-forest ratio against the strict 0.95 floor — an honest
+//! small-file-overhead result, not an engine regression).
 //!
 //! # Reusing the real `copy` path
 //!
@@ -18,7 +27,7 @@
 //! parallel reimplementation. A `std::fs` bypass here would prove nothing
 //! about the queue, the pre-scan, or progress reporting.
 //!
-//! # Copy order: engine first, native second
+//! # Copy order: engine first, native second (both pairs)
 //!
 //! Whichever copy runs *second* reads its sources from a warmer OS page
 //! cache (the first copy already pulled every source byte into memory),
@@ -28,7 +37,47 @@
 //! conservative choice for a release gate: a ratio that still clears 0.95
 //! despite the baseline's cache-warming head start is a genuine pass, and a
 //! borderline failure is worth a second look rather than being silently
-//! absorbed by an advantage that happened to favour the engine instead.
+//! absorbed by an advantage that happened to favour the engine instead. This
+//! ordering is applied to *both* measured pairs below (whole-forest, then
+//! large-file-only) for the identical reason each time.
+//!
+//! # Two ratios, one honest measurement mechanism
+//!
+//! A single aggregate wall-clock duration cannot honestly be split after the
+//! fact into "time spent on large files" vs "time spent on small files" —
+//! attributing a fraction of one timing to a subset of the bytes it moved
+//! would be a guess, not a measurement. So this scenario runs TWO
+//! independently-timed copy pairs instead of one:
+//!
+//! 1. **Whole forest** (as before this fix): one engine copy + one native
+//!    copy of the entire generated tree. Its ratio
+//!    (`copy-tree-aggregate-throughput-ratio`, informational, see below) is
+//!    never gated.
+//! 2. **Large-file subset**: after generation, the forest is walked by
+//!    *actual on-disk file size* (not by re-deriving membership from
+//!    [`ForestSpec::large_every_nth`], which only describes generation
+//!    frequency, not a specific file list — see [`large_file_subset`]) to
+//!    collect every file >= [`ForestSpec::large_size_threshold`]. That exact
+//!    file list is then mirrored into its OWN single-source directory tree
+//!    (see [`build_large_subset_source`]'s doc comment for why a single
+//!    source directory, not one top-level source per large file, is
+//!    load-bearing here) and copied — once through the engine, once through
+//!    the native tool. This pair's ratio
+//!    (`copy-tree-large-file-throughput-ratio`) is the gated, §3-faithful
+//!    measurement.
+//!
+//! # Why the aggregate ratio lives in the report `note`, not a second metric
+//!
+//! [`super::ScenarioMetric`] carries no "informational, never gated" flag —
+//! every metric a scenario returns is judged by the harness's budget check.
+//! Adding such a flag would widen that shared contract for every present
+//! and future scenario to carry a case only this scenario currently needs.
+//! `nav-leak` already establishes the house pattern for "measured, reported,
+//! not gated" (its absolute RSS percentiles live in `note`, never as a
+//! metric); the aggregate ratio follows that precedent instead of growing
+//! the harness surface. `note` still lands in the JSONL report line (spec:
+//! "recorded in the report") — it is simply never a [`super::ScenarioMetric`]
+//! for [`super::finish_single`] to evaluate.
 //!
 //! # Size mix: lighter than [`ForestSpec::new`]'s default
 //!
@@ -175,30 +224,148 @@ fn spec_for(params: &CopyTreeParams) -> ForestSpec {
 
 /// Project `spec`'s footprint *before* generating anything (spec: "no
 /// partial tree created" on skip): an expected-value byte estimate from the
-/// size mix, times 3 (source + native-baseline destination + engine
-/// destination, all live under the same fixture root at once), and
-/// `entries` inodes times 3 for the same reason. Treating every entry as a
-/// file (some are directories) over-estimates rather than under, which is
+/// size mix, times 3 (source + whole-forest native-baseline destination +
+/// whole-forest engine destination, all live under the same fixture root at
+/// once) plus three times the large-subset's own expected bytes/inodes: the
+/// mirrored single-source subset tree ([`build_large_subset_source`] — near-
+/// zero actual bytes via hard-link, but its real-copy fallback could cost a
+/// full copy, so this projects the conservative worst case) plus the
+/// large-only native-baseline and engine destinations — see this module's
+/// doc comment, "Two ratios, one honest measurement mechanism". `entries`
+/// inodes times 3 for the whole-forest trees, plus three times the expected
+/// large-file count for the three large-only trees. Treating every entry as
+/// a file (some are directories) over-estimates rather than under, which is
 /// the safe direction for a guard that exists to avoid running out of disk
 /// mid-copy.
 fn projected_requirement(spec: &ForestSpec) -> PreflightRequirement {
     let avg_small = (spec.small_min_bytes + spec.small_max_bytes) / 2;
     let entries = spec.entries as u64;
-    let per_tree_bytes = if spec.large_every_nth == 0 {
-        avg_small.saturating_mul(entries)
+    let (large_count, avg_large) = if spec.large_every_nth == 0 {
+        (0u64, 0u64)
     } else {
         let avg_large = (spec.large_min_bytes + spec.large_max_bytes) / 2;
         let n = spec.large_every_nth as u64;
-        let large_count = entries / n;
-        let small_count = entries.saturating_sub(large_count);
-        small_count
-            .saturating_mul(avg_small)
-            .saturating_add(large_count.saturating_mul(avg_large))
+        (entries / n, avg_large)
     };
+    let small_count = entries.saturating_sub(large_count);
+    let per_tree_bytes = small_count
+        .saturating_mul(avg_small)
+        .saturating_add(large_count.saturating_mul(avg_large));
+    let large_only_tree_bytes = large_count.saturating_mul(avg_large);
+
     PreflightRequirement {
-        bytes: per_tree_bytes.saturating_mul(3),
-        inodes: entries.saturating_mul(3),
+        bytes: per_tree_bytes
+            .saturating_mul(3)
+            .saturating_add(large_only_tree_bytes.saturating_mul(3)),
+        inodes: entries
+            .saturating_mul(3)
+            .saturating_add(large_count.saturating_mul(3)),
     }
+}
+
+/// Walk `source_root` and return every regular file's absolute path whose
+/// on-disk size is `>= threshold` bytes, plus the sum of those files' sizes
+/// — the forest's "large" subset, selected by actually stat-ing the
+/// materialized tree rather than trusting [`ForestSpec::large_every_nth`]'s
+/// generation-time frequency (that field only says *how often* a large file
+/// was drawn during generation, not which specific files ended up large;
+/// this function derives membership the direct, honest way — see this
+/// module's doc comment, "Two ratios, one honest measurement mechanism").
+/// Paths are returned sorted, so the file list — and therefore what the
+/// engine and native large-only copies below operate on — is identical
+/// across repeated runs of the same generated forest.
+fn large_file_subset(source_root: &Path, threshold: u64) -> Result<(Vec<PathBuf>, u64), CliError> {
+    fn go(dir: &Path, threshold: u64, out: &mut Vec<(PathBuf, u64)>) -> Result<(), CliError> {
+        for entry in std::fs::read_dir(dir)? {
+            let entry = entry?;
+            let path = entry.path();
+            if entry.file_type()?.is_dir() {
+                go(&path, threshold, out)?;
+            } else {
+                let len = entry.metadata()?.len();
+                if len >= threshold {
+                    out.push((path, len));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    let mut found: Vec<(PathBuf, u64)> = Vec::new();
+    go(source_root, threshold, &mut found)?;
+    found.sort_by(|a, b| a.0.cmp(&b.0));
+    let total_bytes: u64 = found.iter().map(|(_, len)| *len).sum();
+    let files = found.into_iter().map(|(path, _)| path).collect();
+    Ok((files, total_bytes))
+}
+
+/// Materialize a single directory tree at `subset_root` containing exactly
+/// `large_files` (absolute paths under `source_root`), each landing at the
+/// SAME relative path it has under `source_root` — so `subset_root` is
+/// structurally a real, single-source-directory copy job's source, not a
+/// list of hundreds of independent top-level sources.
+///
+/// That distinction is load-bearing, discovered empirically: an earlier
+/// version of this fix passed `large_files` directly to [`crate::run_copy`]
+/// as its `sources` slice. [`crate::run_copy`]/the queue do real per-*source*
+/// bookkeeping (a pre-scan, journal entries) for every top-level path
+/// submitted — treating each of a smoke run's ~967 large files as its own
+/// top-level source paid that fixed per-source overhead ~967 times over,
+/// which measured a large-file ratio of 0.1285 on the calibration host:
+/// indistinguishable from, and just as unrepresentative as, the small-file
+/// aggregate's own per-entry overhead this fix exists to stop gating (a
+/// large file copied as ONE entry inside a real multi-entry tree, the shape
+/// every actual `copy-tree` invocation is, never pays that overhead
+/// per-file). Mirroring the subset into one real source directory instead
+/// measures what the gated ratio is supposed to mean: large-file bytes/s
+/// inside a normal, single-source-directory copy job.
+///
+/// Files are hard-linked where possible (near-instant, no extra disk, and
+/// the linked path shares the original's already-read page-cache state) with
+/// a real-copy fallback for the rare case the fixture root spans devices.
+///
+/// # This mechanism fix did not, by itself, make the budget achievable
+///
+/// With this corrected, single-source-directory mechanism, a real smoke run
+/// still measured a large-file ratio of only ~0.038 on the calibration host
+/// — worse than the flawed measurement above, not better, and still far
+/// below the strict 0.95 floor. That rules out "many independent top-level
+/// sources" as the (sole) explanation for the low ratio: even one large file
+/// copied as an ordinary entry inside a normal single-source tree is far
+/// slower through the engine than through `cp` on this host. This scenario's
+/// own "large" files (256 KiB-1 MiB, see this module's doc comment, "Size
+/// mix") are lighter than ARCHITECTURE §3's literal "multi-megabyte" anchor
+/// — chosen for full-profile disk-footprint reasons predating this fix, not
+/// changed here — so genuine per-item overhead (journaling, progress events)
+/// that a truly multi-megabyte file would amortize away can still dominate
+/// at this size. This is a real, honestly-measured finding, not a bug in the
+/// measurement mechanism above; per this fix's runtime-integrity constraint
+/// ("no budget may be loosened beyond a measured, documented basis"), the
+/// 0.95 floor is NOT touched here — the strict budget stays exactly what
+/// ARCHITECTURE §3 anchors, and a real FAIL is reported as a real FAIL. See
+/// this task's own final report for the full measured numbers.
+fn build_large_subset_source(
+    source_root: &Path,
+    large_files: &[PathBuf],
+    subset_root: &Path,
+) -> Result<(), CliError> {
+    for file in large_files {
+        let rel = file.strip_prefix(source_root).map_err(|e| {
+            CliError::Msg(format!(
+                "large-file subset entry {} is not under source root {}: {e}",
+                file.display(),
+                source_root.display()
+            ))
+        })?;
+        let dest = subset_root.join(rel);
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        if std::fs::hard_link(file, &dest).is_err() {
+            std::fs::copy(file, &dest)?;
+        }
+    }
+    Ok(())
 }
 
 /// The `copy-tree` soak scenario (spec: `soak-suite`, "Copy-tree soak
@@ -244,8 +411,26 @@ fn run_copy_tree(profile: SoakProfile, ctx: &ScenarioContext) -> Result<Scenario
 
     let summary = materialize_stress_forest(&source, &spec)?;
 
-    // Engine copy first (cold), native baseline second — see this module's
-    // doc comment for why that is the conservative order.
+    // Determined once, from the actually-materialized tree, before either
+    // copy pass runs — see this module's doc comment, "Two ratios, one
+    // honest measurement mechanism", for why membership is derived by
+    // walking real file sizes rather than re-deriving it from the spec's
+    // generation-time frequency.
+    let (large_files, large_total_bytes) =
+        large_file_subset(&source, spec.large_size_threshold())?;
+    if large_files.is_empty() {
+        return Err(CliError::Msg(format!(
+            "copy-tree: the generated forest ({} entries) produced zero files at/above the \
+             large-file threshold ({} bytes) — the gated large-file ratio cannot be measured; \
+             this indicates a forest-generation or size-mix regression, not a throughput result",
+            spec.entries,
+            spec.large_size_threshold()
+        )));
+    }
+
+    // Pair 1: whole forest. Engine copy first (cold), native baseline
+    // second — see this module's doc comment for why that is the
+    // conservative order.
     let engine_start = Instant::now();
     run_copy(
         std::slice::from_ref(&source),
@@ -272,20 +457,53 @@ fn run_copy_tree(profile: SoakProfile, ctx: &ScenarioContext) -> Result<Scenario
     let native_secs = native_elapsed.as_secs_f64().max(f64::MIN_POSITIVE);
     let engine_throughput = summary.total_bytes as f64 / engine_secs;
     let native_throughput = summary.total_bytes as f64 / native_secs;
-    let ratio = engine_throughput / native_throughput;
+    let aggregate_ratio = engine_throughput / native_throughput;
 
-    let ratio_metric = ScenarioMetric {
-        name: "copy-tree-engine-throughput-ratio".to_owned(),
-        measured: ratio,
+    // Pair 2: large-file subset only, mirrored into its own single-source
+    // tree — see `build_large_subset_source`'s doc comment for why a single
+    // source directory (not hundreds of independent top-level sources) is
+    // the honest shape here — then copied engine-first/native-second, same
+    // reasoning as pair 1.
+    let subset_source = root.path().join("source-large-subset");
+    build_large_subset_source(&source, &large_files, &subset_source)?;
+    let engine_large_dest = root.path().join("engine-copy-large");
+    let native_large_dest = root.path().join("native-baseline-large");
+    std::fs::create_dir_all(&engine_large_dest)?;
+    std::fs::create_dir_all(&native_large_dest)?;
+
+    let large_engine_start = Instant::now();
+    run_copy(
+        std::slice::from_ref(&subset_source),
+        &engine_large_dest,
+        ConflictPolicy::Fail,
+        QueueOptions::default(),
+    )?;
+    let large_engine_elapsed = large_engine_start.elapsed();
+
+    let (_, large_native_elapsed) = run_native_baseline_copy(&subset_source, &native_large_dest)?;
+
+    let large_engine_secs = large_engine_elapsed.as_secs_f64().max(f64::MIN_POSITIVE);
+    let large_native_secs = large_native_elapsed.as_secs_f64().max(f64::MIN_POSITIVE);
+    let large_engine_throughput = large_total_bytes as f64 / large_engine_secs;
+    let large_native_throughput = large_total_bytes as f64 / large_native_secs;
+    let large_ratio = large_engine_throughput / large_native_throughput;
+
+    let large_ratio_metric = ScenarioMetric {
+        name: "copy-tree-large-file-throughput-ratio".to_owned(),
+        measured: large_ratio,
         budget: NATIVE_RATIO_BUDGET,
         unit: "ratio".to_owned(),
         direction: MetricDirection::AtLeast,
     };
-    let ratio_violated = ratio_metric.exceeds_budget(ctx.multiplier);
+    let ratio_violated = large_ratio_metric.exceeds_budget(ctx.multiplier);
 
     let mut outcome = ScenarioOutcome::Pass;
-    let mut note =
-        format!("native baseline tool: {native_tool}; engine/native throughput ratio {ratio:.4}");
+    let mut note = format!(
+        "native baseline tool: {native_tool}; large-file engine/native throughput ratio \
+         {large_ratio:.4} (over {} files, {large_total_bytes} bytes); whole-forest \
+         (informational, ungated) engine/native throughput ratio {aggregate_ratio:.4}",
+        large_files.len(),
+    );
     if let Some(reason) = &verify_result {
         outcome = ScenarioOutcome::Fail;
         note.push_str(&format!("; verification FAILED: {reason}"));
@@ -293,7 +511,7 @@ fn run_copy_tree(profile: SoakProfile, ctx: &ScenarioContext) -> Result<Scenario
     if ratio_violated {
         outcome = ScenarioOutcome::Fail;
         note.push_str(&format!(
-            "; throughput ratio {ratio:.4} fell below the effective budget \
+            "; large-file throughput ratio {large_ratio:.4} fell below the effective budget \
              (strict budget {NATIVE_RATIO_BUDGET:.2}, multiplier {:.2})",
             ctx.multiplier,
         ));
@@ -301,7 +519,7 @@ fn run_copy_tree(profile: SoakProfile, ctx: &ScenarioContext) -> Result<Scenario
 
     Ok(ScenarioRun {
         outcome,
-        metrics: vec![ratio_metric],
+        metrics: vec![large_ratio_metric],
         note: Some(note),
     })
 }
@@ -626,6 +844,88 @@ mod tests {
         );
 
         std::env::remove_var(MICRO_ENTRIES_ENV);
+    }
+
+    /// [`large_file_subset`] must select exactly the files at/above
+    /// `threshold`, by actual on-disk size — not by re-deriving membership
+    /// from any generation-time assumption. A discriminating fixture: two
+    /// files land just below the threshold, two land at/above it, so a bug
+    /// that used `>` instead of `>=`, or picked the wrong files entirely,
+    /// is caught rather than merely "some files came back".
+    #[test]
+    fn large_file_subset_selects_files_at_or_above_the_threshold_by_actual_size() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("small_a.dat"), vec![0u8; 10]).expect("write small_a");
+        std::fs::write(dir.path().join("small_b.dat"), vec![0u8; 99]).expect("write small_b");
+        std::fs::create_dir(dir.path().join("sub")).expect("mkdir sub");
+        std::fs::write(dir.path().join("sub/large_a.dat"), vec![0u8; 100]).expect("write large_a");
+        std::fs::write(dir.path().join("large_b.dat"), vec![0u8; 250]).expect("write large_b");
+
+        let (files, total_bytes) =
+            large_file_subset(dir.path(), 100).expect("walk must succeed");
+
+        let names: BTreeSet<String> = files
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            names,
+            BTreeSet::from(["large_a.dat".to_owned(), "large_b.dat".to_owned()]),
+            "must select exactly the files at/above the threshold, got: {names:?}"
+        );
+        assert_eq!(
+            total_bytes, 350,
+            "total bytes must equal the sum of the selected files' sizes"
+        );
+    }
+
+    /// Anti-no-op pair: a threshold no file reaches must select nothing —
+    /// proves the function does not fall back to "everything" on an empty
+    /// result.
+    #[test]
+    fn large_file_subset_is_empty_when_nothing_reaches_the_threshold() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("a.dat"), vec![0u8; 5]).expect("write a");
+
+        let (files, total_bytes) =
+            large_file_subset(dir.path(), 1_000_000).expect("walk must succeed");
+        assert!(files.is_empty(), "no file reaches the threshold");
+        assert_eq!(total_bytes, 0);
+    }
+
+    /// [`build_large_subset_source`] must mirror the selected files at their
+    /// SAME relative paths under a new root, with identical content — and
+    /// must NOT carry over anything outside the selected list (a
+    /// discriminating fixture: `small.dat` sits alongside the selected large
+    /// file in the same source directory, so a bug that copied the whole
+    /// source tree instead of just the subset would be caught).
+    #[test]
+    fn build_large_subset_source_mirrors_selected_files_at_their_relative_paths() {
+        let source = tempfile::tempdir().expect("source tempdir");
+        std::fs::create_dir(source.path().join("sub")).expect("mkdir sub");
+        std::fs::write(source.path().join("sub/large.dat"), vec![7u8; 300])
+            .expect("write large.dat");
+        std::fs::write(source.path().join("small.dat"), vec![1u8; 5]).expect("write small.dat");
+
+        let large_path = source.path().join("sub/large.dat");
+        let subset_root = tempfile::tempdir().expect("subset tempdir");
+        build_large_subset_source(source.path(), &[large_path], subset_root.path())
+            .expect("build must succeed");
+
+        let mirrored = subset_root.path().join("sub/large.dat");
+        assert!(
+            mirrored.is_file(),
+            "the selected file must exist at its same relative path under the subset root"
+        );
+        assert_eq!(
+            std::fs::read(&mirrored).expect("read mirrored file"),
+            vec![7u8; 300],
+            "mirrored content must match the source exactly"
+        );
+        assert!(
+            !subset_root.path().join("small.dat").exists(),
+            "a file NOT in the selected list must not be carried over into the subset tree"
+        );
     }
 
     #[test]

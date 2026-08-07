@@ -33,17 +33,19 @@ const MICRO_FOREST_ENTRIES: &str = "80";
 /// Real per-navigation bookkeeping (each `Command::Navigate` pushes tab
 /// history and spawns a fresh event-pump thread for the new session — see
 /// `helm_core::workspace::navigation::navigate_tab`) is not perfectly
-/// zero-cost, and at a 500-navigation micro scale that shows up as real,
-/// honest RSS growth measured empirically at ~25% of RSS-at-warm-up-end —
-/// far from the smoke/full budget's reference-hardware calibration (the
-/// exact same reasoning `soak_copy_tree.rs`'s `LOOSENED_MULTIPLIER`
-/// documents for its own micro run). `10` (a 100%-of-warm-up-end effective
-/// budget) sits with a wide safety margin above that ~25% natural floor
-/// while staying far below the ~238% ratio the retention-hook test below
-/// measures (empirically) with a genuine per-navigation leak — comfortable
-/// separation on both sides, unlike `soak_copy_tree.rs`'s 1000x (which
-/// exists for a queue-overhead-dominated timing this ratio metric does not
-/// share).
+/// zero-cost, and at a 500-navigation debug-build micro scale that shows up
+/// as real, honest RSS growth — measured empirically (four runs, no
+/// retention hook) at 2,759,334 / 3,458,810 / 4,214,029 / 4,311,425 bytes,
+/// nowhere near `nav_leak.rs`'s smoke/full budgets' release-build,
+/// reference-hardware calibration (the exact same reasoning
+/// `soak_copy_tree.rs`'s `LOOSENED_MULTIPLIER` documents for its own micro
+/// run). `10` (scaling `SMOKE_GROWTH_BUDGET_BYTES`'s 16 MiB strict budget to
+/// a ≈167.8 MiB effective one) sits with a wide safety margin above that
+/// ≈4.3 MB natural ceiling while staying far below the ≈265 MB the
+/// retention-hook test below measures (empirically) with a genuine
+/// per-navigation leak — comfortable separation on both sides, unlike
+/// `soak_copy_tree.rs`'s 1000x (which exists for a queue-overhead-dominated
+/// timing this metric does not share).
 const LOOSENED_MULTIPLIER: &str = "10";
 
 const EXIT_PASS: i32 = 0;
@@ -100,8 +102,8 @@ fn micro_nav_leak_passes_and_report_carries_percentiles_and_proves_navigation_ha
 
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
-        stdout.contains("nav-leak-rss-growth-ratio"),
-        "report line must name the growth-ratio metric, got:\n{stdout}"
+        stdout.contains("nav-leak-projected-growth-bytes"),
+        "report line must name the projected-growth-bytes metric, got:\n{stdout}"
     );
 
     let contents = std::fs::read_to_string(&report_path).expect("report file must exist");
@@ -166,9 +168,10 @@ fn micro_nav_leak_passes_and_report_carries_percentiles_and_proves_navigation_ha
     assert_eq!(
         metrics.len(),
         1,
-        "nav-leak reports exactly one gated metric (the growth ratio), got: {parsed}"
+        "nav-leak reports exactly one gated metric (absolute projected growth bytes), got: \
+         {parsed}"
     );
-    assert_eq!(metrics[0]["name"], "nav-leak-rss-growth-ratio");
+    assert_eq!(metrics[0]["name"], "nav-leak-projected-growth-bytes");
 }
 
 // -- (a) retention hook: FAIL naming the fitted numbers, non-zero under --check --
@@ -202,8 +205,8 @@ fn retention_hook_forces_a_genuine_slope_fail_naming_fitted_numbers() {
 
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        stderr.contains("nav-leak-rss-growth-ratio") && stderr.contains("budget violated"),
-        "stderr must name the violated growth-ratio metric, got:\n{stderr}"
+        stderr.contains("nav-leak-projected-growth-bytes") && stderr.contains("budget violated"),
+        "stderr must name the violated projected-growth-bytes metric, got:\n{stderr}"
     );
 
     // The note (always printed on FAIL too, via the harness's `finish_
@@ -316,5 +319,121 @@ fn without_the_forced_override_the_same_micro_run_does_not_skip() {
         "stdout:\n{}\nstderr:\n{}",
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+// -- context stability: nav-leak's verdict must not depend on what ran
+// before it (spec scenario "Gate verdict is context-stable") --
+
+/// The load-bearing proof for this fix's absolute-bytes gate: the SAME
+/// nav-leak workload must reach the SAME verdict whether it runs standalone
+/// or as part of `soak all` (where copy-tree and watch-storm already ran
+/// and inflated the process's RSS baseline before nav-leak starts). The old
+/// ratio-to-baseline gate could not promise this — the identical
+/// per-navigation slope read as a different percentage depending on what
+/// baseline it was divided by (this module's `src/soak/nav_leak.rs` doc
+/// comment: measured 2.4% in-suite vs 28.1% standalone for the SAME leak).
+/// Gating the projected growth in absolute bytes instead makes the verdict
+/// a function of the fitted slope alone, which this test proves empirically
+/// rather than merely by code inspection.
+///
+/// Every scenario runs at its own hidden micro/test-only scale (mirrors
+/// `tests/soak_harness.rs`'s `soak_all_runs_all_four_registered_scenarios_
+/// and_none_are_not_implemented`) so this stays a fast test rather than a
+/// real smoke-scale `soak all` run; `HELM_SOAK_MULTIPLIER` is loosened for
+/// the same reason that test and this file's other tests loosen it — micro
+/// scale's fixed per-invocation overhead is not the smoke/full budget's
+/// reference-hardware regime.
+#[test]
+fn nav_leak_verdict_is_context_stable_standalone_vs_inside_soak_all() {
+    let dir = tempfile::tempdir().expect("tempdir must succeed");
+    let standalone_report = dir.path().join("standalone.jsonl");
+    let all_report = dir.path().join("all.jsonl");
+
+    let mut standalone_cmd = helm_cli();
+    standalone_cmd.args([
+        "soak",
+        "nav-leak",
+        "--report",
+        standalone_report.to_str().expect("utf8 path"),
+    ]);
+    for (key, value) in base_envs() {
+        standalone_cmd.env(key, value);
+    }
+    standalone_cmd.env("HELM_SOAK_MULTIPLIER", LOOSENED_MULTIPLIER);
+    let standalone_output = standalone_cmd
+        .output()
+        .expect("helm-cli binary must spawn and run to completion");
+
+    let mut all_cmd = helm_cli();
+    all_cmd.args([
+        "soak",
+        "all",
+        "--report",
+        all_report.to_str().expect("utf8 path"),
+    ]);
+    for (key, value) in base_envs() {
+        all_cmd.env(key, value);
+    }
+    all_cmd.env("HELM_SOAK_MULTIPLIER", LOOSENED_MULTIPLIER);
+    // Every OTHER scenario's own hidden micro knob, chosen to complete
+    // quickly (values mirror `tests/soak_harness.rs`'s own aggregate-run
+    // test) — this test does not care about their outcome, only that they
+    // run fast enough to inflate the process baseline before nav-leak's
+    // own turn, without turning this into a multi-minute test.
+    all_cmd.env("HELM_SOAK_COPY_TREE_MICRO_ENTRIES", "300");
+    all_cmd.env("HELM_SOAK_WATCH_STORM_MICRO_STORM_MS", "1200");
+    all_cmd.env("HELM_SOAK_WATCH_STORM_MICRO_SET_SIZE", "5");
+    all_cmd.env("HELM_SOAK_WATCH_STORM_OP_DELAY_MICROS", "60000");
+    all_cmd.env("HELM_SOAK_REMOTE_TRANSFER_MICRO_DURATION_MS", "900");
+    all_cmd.env(
+        "HELM_SOAK_REMOTE_TRANSFER_MICRO_DISCONNECT_INTERVAL_MICROS",
+        "500000",
+    );
+    all_cmd.env(
+        "HELM_SOAK_REMOTE_TRANSFER_MICRO_PROGRESS_DEADLINE_MS",
+        "20000",
+    );
+    all_cmd.env("HELM_SOAK_REMOTE_TRANSFER_MICRO_PAYLOAD_BYTES", "65536");
+    all_cmd.env("HELM_SOAK_REMOTE_TRANSFER_MICRO_SLOT_COUNT", "1");
+    let all_output = all_cmd
+        .output()
+        .expect("helm-cli binary must spawn and run to completion");
+
+    let standalone_contents = std::fs::read_to_string(&standalone_report).unwrap_or_else(|err| {
+        panic!(
+            "standalone report file must exist: {err}\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&standalone_output.stdout),
+            String::from_utf8_lossy(&standalone_output.stderr)
+        )
+    });
+    let standalone_record: serde_json::Value = serde_json::from_str(
+        standalone_contents
+            .lines()
+            .next()
+            .expect("standalone report must carry one line"),
+    )
+    .expect("standalone report line must parse as JSON");
+    assert_eq!(standalone_record["scenario"], "nav-leak");
+
+    let all_contents = std::fs::read_to_string(&all_report).unwrap_or_else(|err| {
+        panic!(
+            "soak-all report file must exist: {err}\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&all_output.stdout),
+            String::from_utf8_lossy(&all_output.stderr)
+        )
+    });
+    let nav_leak_record = all_contents
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).expect("valid JSON line"))
+        .find(|record| record["scenario"] == "nav-leak")
+        .unwrap_or_else(|| {
+            panic!("`soak all`'s report must include a nav-leak record, got:\n{all_contents}")
+        });
+
+    assert_eq!(
+        standalone_record["outcome"], nav_leak_record["outcome"],
+        "nav-leak's verdict must be identical standalone and inside `soak all` — standalone: \
+         {standalone_record}, inside `soak all`: {nav_leak_record}"
     );
 }

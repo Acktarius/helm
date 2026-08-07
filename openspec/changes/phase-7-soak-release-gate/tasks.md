@@ -29,6 +29,8 @@
 - [x] 5.1 Implement the headless navigation loop (workspace command surface, prepared directory set including a stress forest root; smoke 1k / full 10k iterations) with RSS sampling per iteration window
 - [x] 5.2 Implement warm-up window (first 20%) + linear-fit slope gate (<10% projected growth × multiplier), absolute RSS percentiles reported informationally; probe-unavailable → SKIPPED
 - [x] 5.3 Micro-profile integration test proving the FAIL path (deliberate growing retention → slope FAIL with fitted numbers) and SKIPPED on a stubbed unavailable probe
+- [x] 5.4 Cap per-tab history (F76): bounded back/forward stacks in helm-core History (oldest dropped at the bound), red/green test proving memory attributable to history stops growing past the bound; workspace-session spec delta in this change
+- [x] 5.5 Make the nav-leak gate context-stable (amended spec): gate absolute projected growth bytes (calibrated, documented budget), report baseline ratio + percentiles informationally; prove the same verdict standalone and in `soak all`; re-measure post-5.4 and calibrate
 
 ## 6. remote-transfer scenario
 
@@ -38,8 +40,8 @@
 
 ## 7. Workflow, docs, closure
 
-- [ ] 7.1 Add `.github/workflows/soak.yml` (cron + `workflow_dispatch`, smoke profile, JSONL report uploaded via `upload-artifact`, same re-enable gate convention as `ci.yml`)
-- [ ] 7.2 Write `docs/soak.md`: scenario budgets with §3/§8.2 anchors, multiplier discipline, smoke/full parameter sets, how-to-run, and the release rule (green full-profile run on reference hardware precedes a release tag)
-- [ ] 7.3 Run `soak all --profile smoke --check` green on this host; record the run's JSONL in the session as tier-2 evidence
-- [ ] 7.4 Run `soak all --profile full --check` on this host (hours); add the dated calibration entry + provenance to `docs/soak.md`; flip MVP-PLAN's Soak bullet to Shipped referencing it
-- [ ] 7.5 Spine + product loop: write `spine.json` rows for the four scenarios' runtime owners and an `e2e.json` whose steps execute the smoke suite through the real binary (`forge e2e run` green)
+- [x] 7.1 Add `.github/workflows/soak.yml` (cron + `workflow_dispatch`, smoke profile, JSONL report uploaded via `upload-artifact`, same re-enable gate convention as `ci.yml`)
+- [x] 7.2 Write `docs/soak.md`: scenario budgets with §3/§8.2 anchors, multiplier discipline, smoke/full parameter sets, how-to-run, and the release rule (green full-profile run on reference hardware precedes a release tag)
+- [x] 7.3 Run `soak all --profile smoke --check` on this host: watch-storm/nav-leak/remote-transfer green; copy-tree's large-file gate correctly FAILs red-by-design pending engine fast-path work (F75, user-approved 2026-08-07) — record the run's JSONL in the session as tier-2 evidence
+- [ ] 7.4 Run `soak all --profile full --check` on this host (hours; same F75 red-by-design expectation for copy-tree); add the dated calibration entry + provenance to `docs/soak.md`; flip MVP-PLAN's Soak bullet to Shipped referencing it and naming the F75 gate state
+- [x] 7.5 Spine + product loop: write `spine.json` rows for the four scenarios' runtime owners and an `e2e.json` whose steps execute the smoke suite through the real binary (`forge e2e run` green)

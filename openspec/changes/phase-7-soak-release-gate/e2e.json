@@ -1,0 +1,46 @@
+{
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "build-release-cli",
+      "cmd": "cargo build --release -p helm-cli",
+      "timeoutMs": 600000
+    },
+    {
+      "name": "watch-storm-smoke",
+      "cmd": "./target/release/helm-cli soak watch-storm --profile smoke --check --report /tmp/helm-soak-e2e-report.jsonl && echo WATCH_STORM_SMOKE_OK",
+      "expect": "WATCH_STORM_SMOKE_OK",
+      "timeoutMs": 180000
+    },
+    {
+      "name": "nav-leak-smoke",
+      "cmd": "./target/release/helm-cli soak nav-leak --profile smoke --check --report /tmp/helm-soak-e2e-report.jsonl && echo NAV_LEAK_SMOKE_OK",
+      "expect": "NAV_LEAK_SMOKE_OK",
+      "timeoutMs": 300000
+    },
+    {
+      "name": "remote-transfer-smoke",
+      "cmd": "./target/release/helm-cli soak remote-transfer --profile smoke --check --report /tmp/helm-soak-e2e-report.jsonl && echo REMOTE_TRANSFER_SMOKE_OK",
+      "expect": "REMOTE_TRANSFER_SMOKE_OK",
+      "timeoutMs": 300000
+    },
+    {
+      "name": "copy-tree-gate-fires-red-by-design",
+      "cmd": "./target/release/helm-cli soak copy-tree --profile smoke --check --report /tmp/helm-soak-e2e-report.jsonl; test $? -eq 1 && grep -q 'copy-tree-large-file-throughput-ratio' /tmp/helm-soak-e2e-report.jsonl && echo COPY_TREE_GATE_FIRES",
+      "expect": "COPY_TREE_GATE_FIRES",
+      "timeoutMs": 900000
+    },
+    {
+      "name": "skip-path-is-typed",
+      "cmd": "./target/release/helm-cli soak _selftest --outcome skip; test $? -eq 3 && echo SKIP_EXIT_DISTINCT",
+      "expect": "SKIP_EXIT_DISTINCT",
+      "timeoutMs": 60000
+    },
+    {
+      "name": "report-lines-parse-with-provenance",
+      "cmd": "python3 -c \"import json,sys; lines=[json.loads(l) for l in open('/tmp/helm-soak-e2e-report.jsonl')]; assert len(lines)>=4, lines; assert all(l['provenance']['git_commit']!='unknown' for l in lines); assert any(l['scenario']=='copy-tree' and l['outcome']=='fail' for l in lines); print('REPORT_OK')\"",
+      "expect": "REPORT_OK",
+      "timeoutMs": 60000
+    }
+  ]
+}

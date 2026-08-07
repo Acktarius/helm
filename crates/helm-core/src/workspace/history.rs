@@ -32,6 +32,34 @@ pub(super) enum HistoryMode {
     Refresh,
 }
 
+/// Bound on each stack's length (`back` and `forward` independently).
+///
+/// 100 follows the same low-hundreds convention terminals and browsers use
+/// for their own back/forward-ish history (e.g. a shell's default
+/// `HISTSIZE`) — comfortably beyond any interactive back/forward workflow a
+/// person would actually reach past, while keeping the memory attributable
+/// to history fixed and trivial (100 `VPath`s is a few KB at most)
+/// regardless of how long a session runs. Without this bound, per-tab
+/// history grows one entry per navigation forever — finding F76, the root
+/// cause of the growth `soak nav-leak` measured (~6-7KB retained per
+/// navigation including session-persist amplification): unbounded history
+/// is a memory leak proportional to navigation count.
+const HISTORY_CAP: usize = 100;
+
+/// Drop the oldest (front) entries from `stack` until its length is at most
+/// [`HISTORY_CAP`] — shared by [`History::record`]'s `Push` case (one
+/// overflow entry at a time, the ordinary runtime path) and by
+/// [`History::from_stacks`] (a restored session's stack may carry more than
+/// the cap if it was written before this bound existed; the newest — most
+/// recently visited — entries are kept, exactly what `record` would have
+/// left behind had the cap always applied).
+fn enforce_cap(stack: &mut Vec<VPath>) {
+    if stack.len() > HISTORY_CAP {
+        let drop_count = stack.len() - HISTORY_CAP;
+        stack.drain(0..drop_count);
+    }
+}
+
 /// Per-tab back/forward directory history.
 ///
 /// Starts empty for a freshly opened or duplicated tab: there is no
@@ -48,8 +76,13 @@ impl History {
     }
 
     /// Seed both stacks from a restored session snapshot (oldest-first,
-    /// matching [`Self::back`] / [`Self::forward`] storage).
-    pub(super) fn from_stacks(back: Vec<VPath>, forward: Vec<VPath>) -> Self {
+    /// matching [`Self::back`] / [`Self::forward`] storage). Each stack is
+    /// clamped to [`HISTORY_CAP`] on the way in — see [`enforce_cap`] — so a
+    /// session file written before the cap existed cannot reintroduce
+    /// unbounded history on restore.
+    pub(super) fn from_stacks(mut back: Vec<VPath>, mut forward: Vec<VPath>) -> Self {
+        enforce_cap(&mut back);
+        enforce_cap(&mut forward);
         Self { back, forward }
     }
 
@@ -86,11 +119,20 @@ impl History {
     /// read from, rather than popping eagerly before the navigation was
     /// known to succeed — a failed navigation must leave history exactly as
     /// it was, same as it leaves the tab's path and session untouched.
+    ///
+    /// Only `Push` enforces [`HISTORY_CAP`] directly: `Push` clears
+    /// `forward` first, so immediately after it `back.len() + forward.len()
+    /// <= HISTORY_CAP`. `Back` and `Forward` each move exactly one entry
+    /// between the two stacks (one pop, one push) without changing that
+    /// sum, so neither stack can grow past whatever the sum was capped to
+    /// at the last `Push` — bounding `back` on push alone is enough to
+    /// bound both stacks everywhere.
     pub(super) fn record(&mut self, previous_path: VPath, mode: HistoryMode) {
         match mode {
             HistoryMode::Push => {
                 self.back.push(previous_path);
                 self.forward.clear();
+                enforce_cap(&mut self.back);
             }
             HistoryMode::Back => {
                 self.back.pop();
@@ -111,6 +153,71 @@ mod tests {
 
     fn vp(s: &str) -> VPath {
         VPath::parse(s).expect("valid test path")
+    }
+
+    /// workspace-session spec scenario "History is bounded": pushing more
+    /// times than [`HISTORY_CAP`] must drop the oldest entries, leaving
+    /// exactly the cap's most recent ones — expected paths derived from the
+    /// same loop that drives the pushes, never hand-typed.
+    #[test]
+    fn push_beyond_cap_drops_oldest_and_keeps_exactly_the_most_recent_cap_entries() {
+        let mut history = History::new();
+        let total_pushes = HISTORY_CAP + 37;
+        for i in 0..total_pushes {
+            history.record(vp(&format!("/p{i}")), HistoryMode::Push);
+        }
+        assert_eq!(
+            history.back().len(),
+            HISTORY_CAP,
+            "back stack must never exceed the cap, got {}",
+            history.back().len()
+        );
+        let expected: Vec<VPath> = ((total_pushes - HISTORY_CAP)..total_pushes)
+            .map(|i| vp(&format!("/p{i}")))
+            .collect();
+        assert_eq!(
+            history.back(),
+            expected.as_slice(),
+            "back stack must hold exactly the most recent cap entries, oldest dropped"
+        );
+    }
+
+    /// A restored session's stack may carry more than the cap (an older
+    /// session file written before this bound existed): [`History::from_
+    /// stacks`] must clamp it down to the cap, keeping the MOST RECENT
+    /// entries (the tail — `back`/`forward` are stored oldest-first).
+    #[test]
+    fn from_stacks_clamps_an_oversized_restored_stack_keeping_the_most_recent_entries() {
+        let total = HISTORY_CAP + 42;
+        let back: Vec<VPath> = (0..total).map(|i| vp(&format!("/b{i}"))).collect();
+        let forward: Vec<VPath> = (0..total).map(|i| vp(&format!("/f{i}"))).collect();
+
+        let history = History::from_stacks(back.clone(), forward.clone());
+
+        assert_eq!(history.back().len(), HISTORY_CAP);
+        assert_eq!(history.forward().len(), HISTORY_CAP);
+        assert_eq!(
+            history.back(),
+            &back[total - HISTORY_CAP..],
+            "restored back stack must keep the most recent (tail) entries"
+        );
+        assert_eq!(
+            history.forward(),
+            &forward[total - HISTORY_CAP..],
+            "restored forward stack must keep the most recent (tail) entries"
+        );
+    }
+
+    /// Anti-no-op pair: a restored stack already within the cap must pass
+    /// through `from_stacks` untouched — proves the clamp above triggers
+    /// only when actually oversized, not on every restore.
+    #[test]
+    fn from_stacks_leaves_an_in_bounds_stack_untouched() {
+        let back = vec![vp("/a"), vp("/b")];
+        let forward = vec![vp("/c")];
+        let history = History::from_stacks(back.clone(), forward.clone());
+        assert_eq!(history.back(), back.as_slice());
+        assert_eq!(history.forward(), forward.as_slice());
     }
 
     #[test]
