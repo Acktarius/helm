@@ -34,9 +34,9 @@
       "library": "apps/helm-cli/src/soak/nav_leak.rs + helm_testkit::current_rss_bytes",
       "runtimeOwner": "helm-cli soak nav-leak (wire Command::Navigate through helm_core::handle_command against a real Workspace)",
       "writes": "round-robin fixture dirs incl. stress forest",
-      "reads": "RSS samples; least-squares slope + projected growth vs 10% bound; TabSnapshot anti-no-op check",
+      "reads": "RSS samples; least-squares slope; nav-leak-projected-growth-bytes gated absolute (16MiB smoke / 10MiB full, measured basis in code); ratio + percentiles informational; TabSnapshot anti-no-op check",
       "uiConsumer": "soak all aggregate + JSONL",
-      "evidence": "tests/soak_nav_leak.rs (retention-hook slope FAIL, forced-unavailable SKIPPED, happy path with percentiles) + green smoke run (0.029 vs 0.10)"
+      "evidence": "tests/soak_nav_leak.rs (retention-hook slope FAIL on the absolute metric, forced-unavailable SKIPPED, context-stability standalone-vs-all) + green smoke runs (~7.4MiB projected vs 16MiB budget) post HISTORY_CAP (F76)"
     },
     {
       "capability": "soak-scenarios: remote-transfer",

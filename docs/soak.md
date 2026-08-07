@@ -141,8 +141,8 @@ small-file-dominated aggregate.
 - Verification samples ~1/1000 entries (min 10 files) by content hash.
 - Sampling seed is deterministic so the same sample always verifies the same files across runs.
 
-**Known finding — the large-file ratio also measures below budget on the
-calibration host (task 7b, unresolved):** correctly scoping the gate to
+**Known finding F75 — the large-file ratio also measures below budget on the
+calibration host (red-by-design pending engine fast-path work):** correctly scoping the gate to
 large files (this fix) did **not**, by itself, make the smoke run pass. Two
 real `soak copy-tree --profile smoke --check` runs on the calibration host
 measured the *gated* large-file ratio at **0.038** and **0.046** — both far

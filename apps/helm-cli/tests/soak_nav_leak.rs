@@ -294,7 +294,7 @@ fn forced_probe_unavailable_skips_with_the_skipped_exit_code() {
         "SKIPPED must never print a PASS-shaped line, got:\n{stdout}"
     );
     assert!(
-        !stdout.contains("nav-leak-rss-growth-ratio"),
+        !stdout.contains("nav-leak-projected-growth-bytes"),
         "SKIPPED must not print a metric report line (nothing was measured), got:\n{stdout}"
     );
 }
