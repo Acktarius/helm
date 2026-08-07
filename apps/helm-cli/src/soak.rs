@@ -1,0 +1,767 @@
+//! `soak` subcommand family (`dev-fixtures` only): long-running,
+//! release-gate scenarios exercised at either `smoke` (minutes, commodity
+//! hardware) or `full` (release-gate hours-long) scale — see
+//! `openspec/changes/phase-7-soak-release-gate/specs/soak-suite/spec.md`.
+//!
+//! Mirrors `bench`'s (`run_bench`, `BenchMeasurement`) house style: a
+//! strict, hardware-calibrated budget per metric, scaled by an env
+//! multiplier (`HELM_SOAK_MULTIPLIER`, ADR-0008 discipline — see
+//! `bench_multiplier` for the sibling implementation) rather than silently
+//! loosened numbers, and a stable `report_line` per metric.
+//!
+//! This module is the harness: the outcome model ([`ScenarioOutcome`]:
+//! PASS/FAIL/SKIPPED with distinct process exit codes —
+//! [`crate::EXIT_SOAK_SKIPPED`] and [`crate::CliError::exit_code`]), the
+//! `--check`/`--profile`/`--report`/`--keep` CLI surface ([`SoakArgs`]),
+//! the [`Scenario`] trait + registry ([`registry`]), the JSONL report
+//! writer ([`report`]), and the guarded fixture root + disk/inode
+//! preflight ([`fixture`]).
+//!
+//! The four real scenarios (`copy-tree`, `watch-storm`, `nav-leak`,
+//! `remote-transfer`) register themselves in [`registry`] as groups 3-6 of
+//! `phase-7-soak-release-gate` land (a registered Forge deferral — this
+//! group's job is the harness, not the scenarios). Until a scenario
+//! registers, invoking it — alone or via `all` — fails closed: a typed
+//! "not implemented" error, a non-zero exit that is never
+//! [`crate::EXIT_SOAK_SKIPPED`], and never a printed `PASS`.
+//! [`SoakAction::SelfTest`] is a hidden, harness-only scenario (never
+//! `--help`-visible, never run by `all`) that can be driven to any
+//! outcome on demand, so this group's own tests prove the
+//! PASS/FAIL/SKIPPED/exit-code/report plumbing through the real CLI ahead
+//! of any real scenario existing.
+
+mod fixture;
+mod report;
+
+use std::path::PathBuf;
+
+use clap::{Args, Subcommand, ValueEnum};
+use serde::{Deserialize, Serialize};
+
+use crate::CliError;
+
+pub use fixture::{FixtureRoot, PreflightOutcome, PreflightRequirement};
+pub use report::{ReportRecord, ReportWriter};
+
+/// Env var scaling every soak budget (default `1.0`), mirroring
+/// `HELM_BENCH_MULTIPLIER`'s ADR-0008 discipline: strict numbers are
+/// calibrated on reference hardware, and slower/shared runners get an
+/// explicit multiplier rather than a silently loosened budget.
+const SOAK_MULTIPLIER_ENV: &str = "HELM_SOAK_MULTIPLIER";
+
+/// Parse [`SOAK_MULTIPLIER_ENV`] (default `1.0` when unset); non-numeric
+/// or `<= 0` is a typed error. Mirrors `bench_multiplier`'s validation
+/// exactly — soak and bench are two independent gates that happen to share
+/// a validation rule, not two callers of shared code, so this stays
+/// self-contained rather than reaching into `bench_multiplier`'s
+/// `dev-fixtures`-private implementation.
+fn soak_multiplier() -> Result<f64, CliError> {
+    let raw = match std::env::var(SOAK_MULTIPLIER_ENV) {
+        Ok(raw) => raw,
+        Err(std::env::VarError::NotPresent) => return Ok(1.0),
+        Err(std::env::VarError::NotUnicode(_)) => {
+            return Err(CliError::Msg(format!(
+                "{SOAK_MULTIPLIER_ENV} must be valid UTF-8"
+            )));
+        }
+    };
+    let multiplier: f64 = raw.trim().parse().map_err(|_| {
+        CliError::Msg(format!(
+            "{SOAK_MULTIPLIER_ENV} must be a positive number, got `{raw}`"
+        ))
+    })?;
+    if !multiplier.is_finite() || multiplier <= 0.0 {
+        return Err(CliError::Msg(format!(
+            "{SOAK_MULTIPLIER_ENV} must be a positive number, got `{raw}`"
+        )));
+    }
+    Ok(multiplier)
+}
+
+/// A soak scenario's parameter-set scale. Every scenario evaluates the
+/// identical assertions and metrics under both profiles — only the scale
+/// parameters (entry counts, duration, cadence) a scenario reads for its
+/// own profile differ (spec: "Profiles select scale, not code").
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SoakProfile {
+    /// Minutes, commodity hardware — the default, and what a developer or
+    /// PR check runs.
+    #[default]
+    Smoke,
+    /// Release-gate scale (1M-entry forest, sustained storm, 10k
+    /// navigations, hours-long transfer).
+    Full,
+}
+
+/// A scenario outcome. Spec: "Scenario outcomes SHALL be PASS, FAIL, or
+/// SKIPPED with distinct process exit codes. SKIPPED SHALL be used only
+/// for unmet preconditions... never for assertion or budget violations."
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScenarioOutcome {
+    Pass,
+    Fail,
+    Skipped,
+}
+
+/// One measured metric a [`Scenario`] returns: a name, the raw measured
+/// value, its strict budget (before multiplier scaling), and a unit label
+/// for human-readable report lines (soak metrics are not uniformly
+/// millisecond timings the way `bench`'s are — some are byte counts,
+/// navigation counts, RSS deltas).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ScenarioMetric {
+    pub name: String,
+    pub measured: f64,
+    pub budget: f64,
+    pub unit: String,
+}
+
+impl ScenarioMetric {
+    fn effective_budget(&self, multiplier: f64) -> f64 {
+        self.budget * multiplier
+    }
+
+    fn exceeds_budget(&self, multiplier: f64) -> bool {
+        self.measured > self.effective_budget(multiplier)
+    }
+
+    /// Stable, greppable report line — the soak equivalent of
+    /// `BenchMeasurement::report_line`.
+    fn report_line(&self, multiplier: f64) -> String {
+        let verdict = if self.exceeds_budget(multiplier) {
+            "OVER BUDGET"
+        } else {
+            "OK"
+        };
+        format!(
+            "{name}: {measured:.3} {unit} (budget {budget:.3} {unit} x {multiplier:.2} = {effective:.3} {unit}) {verdict}",
+            name = self.name,
+            measured = self.measured,
+            unit = self.unit,
+            budget = self.budget,
+            effective = self.effective_budget(multiplier),
+        )
+    }
+
+    /// stderr line for a violated metric under `--check` — names the
+    /// metric and both numbers, as the spec scenario requires.
+    fn violation_line(&self, multiplier: f64) -> String {
+        format!(
+            "budget violated: `{name}` measured {measured:.3} {unit}, exceeding the effective budget {effective:.3} {unit} (strict budget x {multiplier:.2})",
+            name = self.name,
+            measured = self.measured,
+            unit = self.unit,
+            effective = self.effective_budget(multiplier),
+        )
+    }
+}
+
+/// Per-run knobs every [`Scenario::run`] receives, independent of profile
+/// (which is passed separately — see the trait's doc comment for why).
+pub struct ScenarioContext {
+    /// `HELM_SOAK_MULTIPLIER`-resolved multiplier for this run.
+    pub multiplier: f64,
+    /// `--fixture-dir` override, if any (else the system temp dir).
+    pub fixture_dir: Option<PathBuf>,
+    /// `--keep`: retain the fixture root instead of removing it on drop.
+    pub keep: bool,
+}
+
+/// A single soak scenario: an id, and a run that evaluates its budgets
+/// and assertions under a profile, returning an outcome plus every
+/// measured metric.
+///
+/// `run(profile, ctx)` rather than folding `profile` into
+/// [`ScenarioContext`]: the profile is the one input the spec requires
+/// produce "the identical assertion and measurement code path" for every
+/// scenario, so it stays a first-class, impossible-to-miss parameter
+/// rather than a field a scenario could forget to read.
+pub trait Scenario {
+    fn id(&self) -> &'static str;
+    fn run(&self, profile: SoakProfile, ctx: &ScenarioContext) -> Result<ScenarioRun, CliError>;
+}
+
+/// What a [`Scenario::run`] call reports: the outcome, every measured
+/// metric (empty for SKIPPED, since spec requires "no partial tree
+/// created" — nothing was measured), and an optional free-text note
+/// (SKIPPED's shortfall reason; FAIL may also attach one for a
+/// non-metric/correctness violation that has no single over-budget
+/// number).
+pub struct ScenarioRun {
+    pub outcome: ScenarioOutcome,
+    pub metrics: Vec<ScenarioMetric>,
+    pub note: Option<String>,
+}
+
+/// The four scenarios `phase-7-soak-release-gate` ultimately gates on —
+/// the fixed id list `soak all` always enumerates, regardless of which of
+/// [`registry`]'s entries happen to exist at a given point in development.
+/// A scenario id is never silently added to or dropped from the release
+/// gate depending on build progress.
+const SCENARIO_IDS: [&str; 4] = ["copy-tree", "watch-storm", "nav-leak", "remote-transfer"];
+
+/// Real scenario implementations, keyed by id (one of [`SCENARIO_IDS`]).
+///
+/// Empty in this group: groups 3-6 each add one `Box::new(...)` push here
+/// as their scenario lands (registered Forge deferral — see this module's
+/// doc comment). Until an id is pushed, [`find_scenario`] returns `None`
+/// for it and every dispatch path fails that id closed rather than
+/// fabricate a PASS.
+fn registry() -> Vec<Box<dyn Scenario>> {
+    Vec::new()
+}
+
+fn find_scenario(id: &str) -> Option<Box<dyn Scenario>> {
+    registry().into_iter().find(|s| s.id() == id)
+}
+
+fn not_implemented_error(id: &str) -> CliError {
+    CliError::Msg(format!(
+        "soak scenario `{id}` is not yet implemented (registered Forge deferral, \
+         phase-7-soak-release-gate groups 3-6); refusing to report a result for it"
+    ))
+}
+
+/// Shared `--check`/`--profile`/`--report`/`--keep`/`--fixture-dir`
+/// surface every `soak` subcommand takes.
+#[derive(Debug, Clone, Args)]
+pub struct SoakArgs {
+    /// Exit non-zero (a distinct code per outcome) unless every budget and
+    /// assertion this scenario evaluates holds. Without this flag the
+    /// scenario still runs and its report lines still print, but a
+    /// FAIL never fails the process — mirroring `bench --check`'s
+    /// explore-vs-gate distinction exactly. SKIPPED is not covered by
+    /// this flag: an unmet precondition exits non-zero either way (spec:
+    /// "Disk guard skips rather than false-fails" makes no exception for
+    /// bare, non-`--check` invocations).
+    #[arg(long)]
+    pub check: bool,
+    /// Parameter-set scale: `smoke` (minutes, commodity hardware, the
+    /// default) or `full` (release-gate scale).
+    #[arg(long, value_enum, default_value_t = SoakProfile::Smoke)]
+    pub profile: SoakProfile,
+    /// Append one JSONL record of this run to PATH.
+    #[arg(long, value_name = "PATH")]
+    pub report: Option<PathBuf>,
+    /// Do not remove the generated fixture tree; print its retained path.
+    #[arg(long)]
+    pub keep: bool,
+    /// Materialize the fixture root under DIR instead of the system temp
+    /// dir. An exploration knob (mirrors `bench --entries`), not a way to
+    /// route around the guarded-teardown contract, which still applies
+    /// under this root.
+    #[arg(long, value_name = "DIR")]
+    pub fixture_dir: Option<PathBuf>,
+}
+
+/// Which outcome [`SoakAction::SelfTest`] should drive itself to.
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub enum SelfTestOutcome {
+    Pass,
+    Fail,
+    Skip,
+}
+
+/// `soak` subcommands. See this module's doc comment for the outcome
+/// model and [`SoakArgs`] for the shared flags every variant flattens in.
+#[derive(Debug, Subcommand)]
+pub enum SoakAction {
+    /// Copy a large real-filesystem tree and verify it landed intact
+    /// (group 3 — not yet registered; see this module's doc comment).
+    CopyTree {
+        #[command(flatten)]
+        args: SoakArgs,
+    },
+    /// Sustained filesystem-event storm against a live watch (group 4 —
+    /// not yet registered).
+    WatchStorm {
+        #[command(flatten)]
+        args: SoakArgs,
+    },
+    /// Repeated navigation without unbounded memory growth (group 5 — not
+    /// yet registered).
+    NavLeak {
+        #[command(flatten)]
+        args: SoakArgs,
+    },
+    /// Hours-long real remote transfer (group 6 — not yet registered).
+    RemoteTransfer {
+        #[command(flatten)]
+        args: SoakArgs,
+    },
+    /// Run every registered scenario, continuing past failures.
+    All {
+        #[command(flatten)]
+        args: SoakArgs,
+    },
+    /// Hidden harness self-test: drives the outcome/report/exit-code
+    /// plumbing to a chosen outcome without any real scenario, so this
+    /// group's tests can prove PASS/FAIL/SKIPPED and their exit codes
+    /// through the real CLI ahead of groups 3-6 landing. Never listed in
+    /// `--help`, never run by `all`.
+    #[command(name = "_selftest", hide = true)]
+    SelfTest {
+        #[arg(long, value_enum)]
+        outcome: SelfTestOutcome,
+        #[command(flatten)]
+        args: SoakArgs,
+    },
+}
+
+/// Entry point for `Commands::Soak` — see `lib.rs`'s dispatch match.
+pub fn run_soak(action: SoakAction) -> Result<(), CliError> {
+    match action {
+        SoakAction::CopyTree { args } => run_named("copy-tree", args),
+        SoakAction::WatchStorm { args } => run_named("watch-storm", args),
+        SoakAction::NavLeak { args } => run_named("nav-leak", args),
+        SoakAction::RemoteTransfer { args } => run_named("remote-transfer", args),
+        SoakAction::All { args } => run_all(args),
+        SoakAction::SelfTest { outcome, args } => run_selftest(outcome, args),
+    }
+}
+
+/// Print every metric's report line, then — if `--report` was given —
+/// append a [`ReportRecord`] for this run. Shared by [`run_named`],
+/// [`run_all`], and [`run_selftest`] so the three dispatch paths cannot
+/// drift on what a report line looks like or when one gets written.
+fn print_and_record(
+    id: &str,
+    profile: SoakProfile,
+    multiplier: f64,
+    run: &ScenarioRun,
+    report_path: Option<&std::path::Path>,
+) -> Result<(), CliError> {
+    for m in &run.metrics {
+        println!("{}", m.report_line(multiplier));
+    }
+    if let Some(path) = report_path {
+        let record = ReportRecord::new(id, profile, run.outcome, &run.metrics, multiplier);
+        ReportWriter::append(path, &record)?;
+    }
+    Ok(())
+}
+
+/// Resolve a run's outcome into the `Result` [`run_named`]/[`run_selftest`]
+/// return, applying the `--check`-gates-FAIL / SKIPPED-is-unconditional
+/// asymmetry documented on [`SoakArgs::check`]. `--check` off and PASS
+/// both fall through to `Ok`.
+fn finish_single(
+    id: &str,
+    check: bool,
+    multiplier: f64,
+    run: &ScenarioRun,
+) -> Result<(), CliError> {
+    if let Some(note) = &run.note {
+        eprintln!("soak {id}: {note}");
+    }
+    match run.outcome {
+        ScenarioOutcome::Pass => Ok(()),
+        ScenarioOutcome::Skipped => Err(CliError::Skipped(format!(
+            "soak scenario `{id}` SKIPPED{}",
+            run.note
+                .as_deref()
+                .map(|n| format!(": {n}"))
+                .unwrap_or_default()
+        ))),
+        ScenarioOutcome::Fail => {
+            if !check {
+                return Ok(());
+            }
+            let violations: Vec<&ScenarioMetric> = run
+                .metrics
+                .iter()
+                .filter(|m| m.exceeds_budget(multiplier))
+                .collect();
+            for v in &violations {
+                eprintln!("{}", v.violation_line(multiplier));
+            }
+            Err(CliError::Msg(format!(
+                "soak scenario `{id}` FAILed ({} of {} budget(s) violated)",
+                violations.len(),
+                run.metrics.len()
+            )))
+        }
+    }
+}
+
+fn run_named(id: &'static str, args: SoakArgs) -> Result<(), CliError> {
+    let multiplier = soak_multiplier()?;
+    let scenario = find_scenario(id).ok_or_else(|| not_implemented_error(id))?;
+    let ctx = ScenarioContext {
+        multiplier,
+        fixture_dir: args.fixture_dir.clone(),
+        keep: args.keep,
+    };
+    let run = scenario.run(args.profile, &ctx)?;
+    print_and_record(id, args.profile, multiplier, &run, args.report.as_deref())?;
+    finish_single(id, args.check, multiplier, &run)
+}
+
+fn run_selftest(outcome: SelfTestOutcome, args: SoakArgs) -> Result<(), CliError> {
+    let multiplier = soak_multiplier()?;
+    let id = "_selftest";
+    let ctx = ScenarioContext {
+        multiplier,
+        fixture_dir: args.fixture_dir.clone(),
+        keep: args.keep,
+    };
+    let run = selftest_run(outcome, &ctx)?;
+    print_and_record(id, args.profile, multiplier, &run, args.report.as_deref())?;
+    finish_single(id, args.check, multiplier, &run)
+}
+
+/// Build a [`ScenarioRun`] for [`SoakAction::SelfTest`]. Not a real
+/// [`Scenario`] impl (it needs no `profile` — it does no scale-dependent
+/// work), but it drives the *real* [`fixture::preflight`] and
+/// [`FixtureRoot`] guards rather than fabricating their outcomes: PASS/FAIL
+/// hand `preflight` a trivial requirement (must `Proceed`) and then create
+/// and drop a real [`FixtureRoot`] under `ctx`; SKIP hands `preflight` an
+/// impossible one (`u64::MAX` bytes) and reports whatever the real guard
+/// decides. This is Task 2.3's machinery exercised through the real CLI
+/// path, not a parallel pretend implementation of it — and it is why
+/// `FixtureRoot`/`preflight` are not unreachable code even though no real
+/// scenario has registered yet (groups 3-6).
+///
+/// The FAIL case's metric (measured 999 against a budget of 10) and the
+/// PASS case's metric (measured 1 against a budget of 10) are chosen to
+/// *differ* from each other — a discriminating fixture: a harness bug
+/// that always reported "OK" or always reported "OVER BUDGET" regardless
+/// of the actual measurement would still be caught, because the two
+/// outcomes cannot share a report verdict by accident.
+fn selftest_run(outcome: SelfTestOutcome, ctx: &ScenarioContext) -> Result<ScenarioRun, CliError> {
+    if matches!(outcome, SelfTestOutcome::Skip) {
+        let target = ctx
+            .fixture_dir
+            .clone()
+            .unwrap_or_else(std::env::temp_dir)
+            .join("helm-soak-selftest-skip-probe");
+        return match fixture::preflight(
+            &target,
+            PreflightRequirement {
+                bytes: u64::MAX,
+                inodes: 0,
+            },
+        ) {
+            PreflightOutcome::Skip(reason) => Ok(ScenarioRun {
+                outcome: ScenarioOutcome::Skipped,
+                metrics: Vec::new(),
+                note: Some(reason),
+            }),
+            PreflightOutcome::Proceed => Err(CliError::Msg(
+                "selftest: preflight unexpectedly proceeded for an impossible (u64::MAX byte) \
+                 requirement — the disk/inode guard is not firing"
+                    .to_owned(),
+            )),
+        };
+    }
+
+    // PASS/FAIL: a trivial requirement must proceed, then a real
+    // `FixtureRoot` is created and immediately dropped (honoring
+    // `ctx.keep`), proving the guard's create/remove-or-retain path
+    // through the real CLI.
+    let target = ctx.fixture_dir.clone().unwrap_or_else(std::env::temp_dir);
+    match fixture::preflight(
+        &target,
+        PreflightRequirement {
+            bytes: 4096,
+            inodes: 1,
+        },
+    ) {
+        PreflightOutcome::Skip(reason) => {
+            return Ok(ScenarioRun {
+                outcome: ScenarioOutcome::Skipped,
+                metrics: Vec::new(),
+                note: Some(format!(
+                    "selftest: trivial preflight requirement unexpectedly skipped: {reason}"
+                )),
+            });
+        }
+        PreflightOutcome::Proceed => {}
+    }
+    let root = FixtureRoot::create("_selftest", ctx.fixture_dir.as_deref(), ctx.keep)?;
+    // Real scenarios materialize their tree under `root.path()`; the
+    // selftest's own "tree" is one marker file, just enough to prove the
+    // path is a real, writable directory rather than an inert handle.
+    let marker = root.path().join("selftest-marker");
+    std::fs::write(&marker, b"helm soak selftest")?;
+    drop(root);
+
+    let is_fail = matches!(outcome, SelfTestOutcome::Fail);
+    Ok(ScenarioRun {
+        outcome: if is_fail {
+            ScenarioOutcome::Fail
+        } else {
+            ScenarioOutcome::Pass
+        },
+        metrics: vec![ScenarioMetric {
+            name: "selftest-metric".to_owned(),
+            measured: if is_fail { 999.0 } else { 1.0 },
+            budget: 10.0,
+            unit: "unit".to_owned(),
+        }],
+        note: is_fail
+            .then(|| format!("selftest driven to FAIL (multiplier {:.2})", ctx.multiplier)),
+    })
+}
+
+/// One scenario's contribution to `soak all`'s aggregate exit decision.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AllEntryStatus {
+    Pass,
+    Fail,
+    Skipped,
+    /// Not present in [`registry`] at all — a structural gap, not a
+    /// domain outcome, so it is never allowed to read as PASS or as an
+    /// ordinary (checkable) FAIL.
+    NotImplemented,
+}
+
+/// Decide `soak all`'s process-level `Result` from the per-scenario
+/// statuses it collected. Pulled out of [`run_all`] as a pure function so
+/// every combination can be unit-tested directly, without needing any
+/// scenario actually registered.
+///
+/// Precedence, most severe first: any [`AllEntryStatus::NotImplemented`]
+/// always fails the process (the gate cannot be trusted at all — this is
+/// unconditional, like SKIPPED, because the scenario never even ran);
+/// then a genuine FAIL, but only under `--check` (mirrors
+/// [`finish_single`]'s per-scenario rule); then SKIPPED, unconditionally
+/// (spec: "Skip is not a pass").
+fn decide_all_outcome(statuses: &[AllEntryStatus], check: bool) -> Result<(), CliError> {
+    if statuses.contains(&AllEntryStatus::NotImplemented) {
+        return Err(CliError::Msg(
+            "soak all: at least one scenario is not yet implemented".to_owned(),
+        ));
+    }
+    if check && statuses.contains(&AllEntryStatus::Fail) {
+        return Err(CliError::Msg(
+            "soak all: at least one scenario FAILed".to_owned(),
+        ));
+    }
+    if statuses.contains(&AllEntryStatus::Skipped) {
+        return Err(CliError::Skipped(
+            "soak all: at least one scenario SKIPPED".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+fn run_all(args: SoakArgs) -> Result<(), CliError> {
+    let multiplier = soak_multiplier()?;
+    let mut statuses = Vec::with_capacity(SCENARIO_IDS.len());
+    let mut summary = Vec::with_capacity(SCENARIO_IDS.len());
+
+    for &id in SCENARIO_IDS.iter() {
+        let Some(scenario) = find_scenario(id) else {
+            eprintln!("soak {id}: NOT IMPLEMENTED (registered Forge deferral)");
+            summary.push(format!("{id}: NOT IMPLEMENTED"));
+            statuses.push(AllEntryStatus::NotImplemented);
+            continue;
+        };
+
+        let ctx = ScenarioContext {
+            multiplier,
+            fixture_dir: args.fixture_dir.clone(),
+            keep: args.keep,
+        };
+        let run = match scenario.run(args.profile, &ctx) {
+            Ok(run) => run,
+            Err(err) => {
+                eprintln!("soak {id}: error: {err}");
+                summary.push(format!("{id}: ERROR ({err})"));
+                statuses.push(AllEntryStatus::Fail);
+                continue;
+            }
+        };
+
+        print_and_record(id, args.profile, multiplier, &run, args.report.as_deref())?;
+        if let Some(note) = &run.note {
+            eprintln!("soak {id}: {note}");
+        }
+
+        match run.outcome {
+            ScenarioOutcome::Pass => {
+                summary.push(format!("{id}: PASS"));
+                statuses.push(AllEntryStatus::Pass);
+            }
+            ScenarioOutcome::Skipped => {
+                let note = run.note.as_deref().unwrap_or("no reason given");
+                summary.push(format!("{id}: SKIPPED ({note})"));
+                statuses.push(AllEntryStatus::Skipped);
+            }
+            ScenarioOutcome::Fail => {
+                for m in run.metrics.iter().filter(|m| m.exceeds_budget(multiplier)) {
+                    eprintln!("{}", m.violation_line(multiplier));
+                }
+                summary.push(format!("{id}: FAIL"));
+                statuses.push(AllEntryStatus::Fail);
+            }
+        }
+    }
+
+    println!("soak all summary:");
+    for line in &summary {
+        println!("  {line}");
+    }
+
+    decide_all_outcome(&statuses, args.check)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn metric(measured: f64, budget: f64) -> ScenarioMetric {
+        ScenarioMetric {
+            name: "m".to_owned(),
+            measured,
+            budget,
+            unit: "unit".to_owned(),
+        }
+    }
+
+    #[test]
+    fn metric_within_budget_does_not_exceed() {
+        assert!(!metric(5.0, 10.0).exceeds_budget(1.0));
+    }
+
+    #[test]
+    fn metric_over_budget_exceeds() {
+        assert!(metric(15.0, 10.0).exceeds_budget(1.0));
+    }
+
+    /// The multiplier must actually reach the comparison — a
+    /// multiplier that is parsed but never applied would still pass
+    /// `metric_over_budget_exceeds` above.
+    #[test]
+    fn multiplier_widens_the_effective_budget() {
+        let m = metric(15.0, 10.0);
+        assert!(m.exceeds_budget(1.0), "15 must exceed budget 10 x 1.0");
+        assert!(
+            !m.exceeds_budget(3.0),
+            "15 must NOT exceed budget 10 x 3.0 (=30)"
+        );
+    }
+
+    #[test]
+    fn soak_multiplier_defaults_to_one_when_unset() {
+        // SAFETY (test-only, single-threaded test body): scoped to this
+        // one env var, restored before returning.
+        let prior = std::env::var(SOAK_MULTIPLIER_ENV).ok();
+        std::env::remove_var(SOAK_MULTIPLIER_ENV);
+        let result = soak_multiplier();
+        if let Some(prior) = prior {
+            std::env::set_var(SOAK_MULTIPLIER_ENV, prior);
+        }
+        assert_eq!(result.expect("must parse"), 1.0);
+    }
+
+    #[test]
+    fn soak_multiplier_rejects_non_numeric_value() {
+        let prior = std::env::var(SOAK_MULTIPLIER_ENV).ok();
+        std::env::set_var(SOAK_MULTIPLIER_ENV, "not-a-number");
+        let result = soak_multiplier();
+        if let Some(prior) = prior {
+            std::env::set_var(SOAK_MULTIPLIER_ENV, prior);
+        } else {
+            std::env::remove_var(SOAK_MULTIPLIER_ENV);
+        }
+        assert!(
+            result.is_err(),
+            "non-numeric multiplier must be a typed error"
+        );
+    }
+
+    #[test]
+    fn soak_multiplier_rejects_non_positive_value() {
+        let prior = std::env::var(SOAK_MULTIPLIER_ENV).ok();
+        std::env::set_var(SOAK_MULTIPLIER_ENV, "0");
+        let result = soak_multiplier();
+        if let Some(prior) = prior {
+            std::env::set_var(SOAK_MULTIPLIER_ENV, prior);
+        } else {
+            std::env::remove_var(SOAK_MULTIPLIER_ENV);
+        }
+        assert!(result.is_err(), "zero multiplier must be a typed error");
+    }
+
+    /// `find_scenario` must fail closed for any of the four real ids —
+    /// the registry is empty in this group (groups 3-6 populate it).
+    #[test]
+    fn unregistered_scenarios_are_not_found() {
+        for id in SCENARIO_IDS {
+            assert!(
+                find_scenario(id).is_none(),
+                "`{id}` must not be registered yet in this group"
+            );
+        }
+    }
+
+    // -- `decide_all_outcome`: exhaustive over the statuses `run_all` can
+    // collect, without needing any scenario actually registered. --
+
+    #[test]
+    fn decide_all_outcome_all_pass_is_ok() {
+        let statuses = [AllEntryStatus::Pass, AllEntryStatus::Pass];
+        assert!(decide_all_outcome(&statuses, true).is_ok());
+        assert!(decide_all_outcome(&statuses, false).is_ok());
+    }
+
+    #[test]
+    fn decide_all_outcome_not_implemented_always_fails() {
+        let statuses = [AllEntryStatus::Pass, AllEntryStatus::NotImplemented];
+        assert!(
+            decide_all_outcome(&statuses, false).is_err(),
+            "NOT IMPLEMENTED must fail even without --check"
+        );
+        assert!(decide_all_outcome(&statuses, true).is_err());
+    }
+
+    #[test]
+    fn decide_all_outcome_fail_is_gated_by_check() {
+        let statuses = [AllEntryStatus::Pass, AllEntryStatus::Fail];
+        assert!(
+            decide_all_outcome(&statuses, false).is_ok(),
+            "a bare FAIL without --check must not fail the aggregate (bench parity)"
+        );
+        assert!(
+            decide_all_outcome(&statuses, true).is_err(),
+            "the same FAIL under --check must fail the aggregate"
+        );
+    }
+
+    #[test]
+    fn decide_all_outcome_skipped_is_unconditional_and_is_not_pass() {
+        let statuses = [AllEntryStatus::Pass, AllEntryStatus::Skipped];
+        let without_check = decide_all_outcome(&statuses, false);
+        let with_check = decide_all_outcome(&statuses, true);
+        assert!(
+            without_check.is_err(),
+            "SKIPPED must fail the aggregate even without --check"
+        );
+        assert!(with_check.is_err());
+        assert!(
+            matches!(without_check, Err(CliError::Skipped(_))),
+            "SKIPPED must surface as CliError::Skipped, not a generic error"
+        );
+    }
+
+    /// Skipped must exit distinctly from a plain fail — proves
+    /// `decide_all_outcome` does not collapse the two into the same error
+    /// variant when both differ only in which entry is which.
+    #[test]
+    fn decide_all_outcome_skipped_and_failed_are_distinct_error_variants() {
+        let skipped_only = [AllEntryStatus::Skipped];
+        let failed_only = [AllEntryStatus::Fail];
+        assert!(matches!(
+            decide_all_outcome(&skipped_only, true),
+            Err(CliError::Skipped(_))
+        ));
+        assert!(matches!(
+            decide_all_outcome(&failed_only, true),
+            Err(CliError::Msg(_))
+        ));
+    }
+}

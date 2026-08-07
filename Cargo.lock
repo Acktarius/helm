@@ -2212,6 +2212,7 @@ dependencies = [
  "helm-vfs",
  "insta",
  "libc",
+ "serde",
  "serde_json",
  "tempfile",
  "thiserror 2.0.19",

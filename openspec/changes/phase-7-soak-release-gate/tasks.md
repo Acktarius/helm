@@ -7,9 +7,9 @@
 
 ## 2. Soak harness and report
 
-- [ ] 2.1 Create `apps/helm-cli` `soak` module behind `dev-fixtures`: subcommand parsing (`copy-tree|watch-storm|nav-leak|remote-transfer|all`), `--check`, `--profile smoke|full`, `--report <path>`, `--keep`, `HELM_SOAK_MULTIPLIER`, PASS/FAIL/SKIPPED outcomes with distinct exit codes
-- [ ] 2.2 Implement the JSONL report writer (scenario id, profile, outcome, metrics with budgets + multiplier, host provenance: hostname/OS/rustc/commit) with a schema round-trip unit test
-- [ ] 2.3 Implement the guarded fixture root (tempdir + Drop guard honoring `--keep`) and the disk/inode preflight guard producing SKIPPED with the shortfall named; tests cover panic-cleanup and the guard refusing under-provisioned targets
+- [x] 2.1 Create `apps/helm-cli` `soak` module behind `dev-fixtures`: subcommand parsing (`copy-tree|watch-storm|nav-leak|remote-transfer|all`), `--check`, `--profile smoke|full`, `--report <path>`, `--keep`, `HELM_SOAK_MULTIPLIER`, PASS/FAIL/SKIPPED outcomes with distinct exit codes
+- [x] 2.2 Implement the JSONL report writer (scenario id, profile, outcome, metrics with budgets + multiplier, host provenance: hostname/OS/rustc/commit) with a schema round-trip unit test
+- [x] 2.3 Implement the guarded fixture root (tempdir + Drop guard honoring `--keep`) and the disk/inode preflight guard producing SKIPPED with the shortfall named; tests cover panic-cleanup and the guard refusing under-provisioned targets
 
 ## 3. copy-tree scenario
 

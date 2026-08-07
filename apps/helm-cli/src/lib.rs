@@ -64,6 +64,15 @@
 //! the bare `ListingSession`/engine-level sort-key primitives on purpose —
 //! it measures the engine's raw cost, not the CLI's wiring — so it is
 //! deliberately out of Task 8's dispatch-routing scope.
+//!
+//! `soak` (`dev-fixtures` only, `phase-7-soak-release-gate`) is `bench`'s
+//! release-gate sibling: long-running scenarios (`copy-tree`/`watch-storm`/
+//! `nav-leak`/`remote-transfer`/`all`) each evaluated at `smoke` or `full`
+//! scale, with PASS/FAIL/SKIPPED outcomes on distinct process exit codes
+//! (see [`CliError::exit_code`]), a JSONL `--report` with host provenance,
+//! and a guarded fixture root with a disk/inode preflight. See the
+//! [`soak`] module for the outcome model and its own doc comment for what
+//! is, and is not, wired yet.
 
 use std::fmt;
 use std::io::{self, BufRead, Read, Write};
@@ -97,6 +106,11 @@ use helm_platform::drives::{DriveCache, DriveEntry, DriveProbe, DriveSnapshot, V
 use helm_vfs::{MountTable, VPath, VfsError, VfsName, VfsProvider, WriteOptions};
 use thiserror::Error;
 
+#[cfg(feature = "dev-fixtures")]
+mod soak;
+#[cfg(feature = "dev-fixtures")]
+pub use soak::{run_soak, SoakAction};
+
 /// Errors from CLI argument handling and the ls stack.
 #[derive(Debug, Error)]
 pub enum CliError {
@@ -110,6 +124,38 @@ pub enum CliError {
     Core(#[from] helm_core::CoreError),
     #[error("{0}")]
     Msg(String),
+    /// A soak scenario (or `soak all`) reported SKIPPED: an unmet
+    /// precondition (insufficient disk/inode headroom, an unavailable
+    /// platform probe), never an assertion or budget violation — see
+    /// `soak-suite` spec's "FAIL and SKIPPED are distinct outcomes". Its
+    /// own [`EXIT_SOAK_SKIPPED`] exit code, not gated behind
+    /// `dev-fixtures`: `CliError` is core CLI infrastructure every
+    /// command's `main.rs` error path goes through, so the variant and
+    /// its exit code stay available in every build even though only the
+    /// (feature-gated) `soak` module ever constructs one.
+    #[error("{0}")]
+    Skipped(String),
+}
+
+/// Process exit code for [`CliError::Skipped`] — distinct from every other
+/// `CliError`'s exit code (1, `CliError::exit_code`'s default) and from
+/// clap's own usage-error exit code (2). Lives here (not in the
+/// `dev-fixtures`-gated `soak` module) so `main.rs` can read it in every
+/// build.
+pub const EXIT_SOAK_SKIPPED: i32 = 3;
+
+impl CliError {
+    /// The process exit code `main.rs` should use for this error. Every
+    /// existing error path keeps the historical exit code (1); only
+    /// [`CliError::Skipped`] differs, so a soak scenario's SKIPPED outcome
+    /// is distinguishable from FAIL by exit code alone without changing
+    /// what any other command exits with.
+    pub fn exit_code(&self) -> i32 {
+        match self {
+            CliError::Skipped(_) => EXIT_SOAK_SKIPPED,
+            _ => 1,
+        }
+    }
 }
 
 /// Password (or other secret) that never prints its value via [`Debug`].
@@ -725,6 +771,14 @@ pub enum Commands {
         /// budget gate; CI always runs the default.
         #[arg(long, default_value_t = 100_000)]
         entries: usize,
+    },
+    /// Release-gate soak scenarios (`copy-tree`/`watch-storm`/`nav-leak`/
+    /// `remote-transfer`/`all`) — `bench`'s long-running sibling. See the
+    /// [`soak`] module for the outcome model and what is wired yet.
+    #[cfg(feature = "dev-fixtures")]
+    Soak {
+        #[command(subcommand)]
+        action: SoakAction,
     },
     /// Open one real [`helm_core::Workspace`] rooted at `--root` (both
     /// panes) and drive it with newline-delimited `exec`/`query` directives
@@ -1342,6 +1396,8 @@ pub fn run_main() -> Result<(), CliError> {
         ),
         Commands::Watch { path, take } => run_watch_local(&path, take),
         Commands::Bench { check, entries } => run_bench(check, entries),
+        #[cfg(feature = "dev-fixtures")]
+        Commands::Soak { action } => run_soak(action),
         Commands::Workspace {
             root,
             drives_fixture,
