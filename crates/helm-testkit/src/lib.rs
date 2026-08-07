@@ -5,6 +5,7 @@ pub mod conformance;
 pub mod env;
 mod fake_vfs;
 mod hostile;
+mod memory;
 mod stress;
 
 pub use clock::TestClock;
@@ -15,4 +16,5 @@ pub use fake_vfs::{
 pub use hostile::{
     apply_to_fake, fixtures, materialize, Applicability, AppliedFixture, HostileFixture, Os,
 };
-pub use stress::materialize_stress_tree;
+pub use memory::{current_rss_bytes, MemoryProbeError};
+pub use stress::{materialize_stress_forest, materialize_stress_tree, ForestSpec, ForestSummary};
