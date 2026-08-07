@@ -13,9 +13,9 @@
 
 ## 3. copy-tree scenario
 
-- [ ] 3.1 Implement forest generation + native-baseline copy (`cp -r`/platform equivalent, tool recorded) + operation-engine copy with throughput measurement; smoke profile 100k entries
-- [ ] 3.2 Implement verification: destination entry count + seeded ~1/1000 sha256 sample; FAIL paths name the achieved ratio or mismatched path
-- [ ] 3.3 Micro-profile integration test proving the FAIL path: budget forced to an unachievable ratio → non-zero exit naming the throughput metric; corrupt-one-file → verification FAIL
+- [x] 3.1 Implement forest generation + native-baseline copy (`cp -r`/platform equivalent, tool recorded) + operation-engine copy with throughput measurement; smoke profile 100k entries
+- [x] 3.2 Implement verification: destination entry count + seeded ~1/1000 sha256 sample; FAIL paths name the achieved ratio or mismatched path
+- [x] 3.3 Micro-profile integration test proving the FAIL path: budget forced to an unachievable ratio → non-zero exit naming the throughput metric; corrupt-one-file → verification FAIL
 
 ## 4. watch-storm scenario
 

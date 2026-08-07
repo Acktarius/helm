@@ -30,6 +30,7 @@
 //! PASS/FAIL/SKIPPED/exit-code/report plumbing through the real CLI ahead
 //! of any real scenario existing.
 
+mod copy_tree;
 mod fixture;
 mod report;
 
@@ -105,56 +106,111 @@ pub enum ScenarioOutcome {
     Skipped,
 }
 
+/// Which way a [`ScenarioMetric`] is judged, and — critically — which way
+/// [`ScenarioMetric::effective_budget`] must move the strict budget when
+/// [`ScenarioContext::multiplier`] scales it for a slower/shared runner.
+///
+/// Every soak metric before `copy-tree` was an upper bound (elapsed time, an
+/// RSS delta): a multiplier > 1 must make the effective budget *bigger*, i.e.
+/// multiply, so a slower host gets more slack. `copy-tree`'s throughput-ratio
+/// metric is a *floor* (engine/native throughput SHALL be >= 0.95): the same
+/// "give a slower host more slack" intent means the effective floor must get
+/// *smaller*, i.e. divide — multiplying it instead would make the floor
+/// *higher* on a loosened run, which is backwards and would either gate
+/// nothing (if `exceeds_budget` were also left as `measured > effective`, a
+/// ratio floor would never register as violated no matter how low it fell)
+/// or over-fail (if `>` were flipped to `<` without also flipping the
+/// multiplier's operator). Direction is threaded through both
+/// [`Self::effective_budget`] and [`Self::exceeds_budget`] together so the
+/// two can never drift apart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MetricDirection {
+    /// `measured` must stay at or below the (multiplier-widened) budget.
+    AtMost,
+    /// `measured` must stay at or above the (multiplier-loosened) budget —
+    /// a floor, e.g. `copy-tree`'s throughput ratio.
+    AtLeast,
+}
+
 /// One measured metric a [`Scenario`] returns: a name, the raw measured
-/// value, its strict budget (before multiplier scaling), and a unit label
-/// for human-readable report lines (soak metrics are not uniformly
-/// millisecond timings the way `bench`'s are — some are byte counts,
-/// navigation counts, RSS deltas).
+/// value, its strict budget (before multiplier scaling), a unit label for
+/// human-readable report lines (soak metrics are not uniformly millisecond
+/// timings the way `bench`'s are — some are byte counts, navigation counts,
+/// RSS deltas, throughput ratios), and which way it is judged (see
+/// [`MetricDirection`]).
 #[derive(Debug, Clone, PartialEq)]
 pub struct ScenarioMetric {
     pub name: String,
     pub measured: f64,
     pub budget: f64,
     pub unit: String,
+    pub direction: MetricDirection,
 }
 
 impl ScenarioMetric {
     fn effective_budget(&self, multiplier: f64) -> f64 {
-        self.budget * multiplier
+        match self.direction {
+            MetricDirection::AtMost => self.budget * multiplier,
+            MetricDirection::AtLeast => self.budget / multiplier,
+        }
     }
 
     fn exceeds_budget(&self, multiplier: f64) -> bool {
-        self.measured > self.effective_budget(multiplier)
+        match self.direction {
+            MetricDirection::AtMost => self.measured > self.effective_budget(multiplier),
+            MetricDirection::AtLeast => self.measured < self.effective_budget(multiplier),
+        }
     }
 
     /// Stable, greppable report line — the soak equivalent of
-    /// `BenchMeasurement::report_line`.
+    /// `BenchMeasurement::report_line`. The `AtMost` text is byte-for-byte
+    /// what it was before [`MetricDirection`] existed (soak_harness.rs's
+    /// `multiplier_is_recorded_and_applied` pins the exact `x {mult} =
+    /// {effective}` substring); `AtLeast` spells the same formula with `/`
+    /// since that is the operator it actually applies.
     fn report_line(&self, multiplier: f64) -> String {
         let verdict = if self.exceeds_budget(multiplier) {
             "OVER BUDGET"
         } else {
             "OK"
         };
-        format!(
-            "{name}: {measured:.3} {unit} (budget {budget:.3} {unit} x {multiplier:.2} = {effective:.3} {unit}) {verdict}",
-            name = self.name,
-            measured = self.measured,
-            unit = self.unit,
-            budget = self.budget,
-            effective = self.effective_budget(multiplier),
-        )
+        let effective = self.effective_budget(multiplier);
+        match self.direction {
+            MetricDirection::AtMost => format!(
+                "{name}: {measured:.3} {unit} (budget {budget:.3} {unit} x {multiplier:.2} = {effective:.3} {unit}) {verdict}",
+                name = self.name,
+                measured = self.measured,
+                unit = self.unit,
+                budget = self.budget,
+            ),
+            MetricDirection::AtLeast => format!(
+                "{name}: {measured:.3} {unit} (budget {budget:.3} {unit} / {multiplier:.2} = {effective:.3} {unit}) {verdict}",
+                name = self.name,
+                measured = self.measured,
+                unit = self.unit,
+                budget = self.budget,
+            ),
+        }
     }
 
     /// stderr line for a violated metric under `--check` — names the
     /// metric and both numbers, as the spec scenario requires.
     fn violation_line(&self, multiplier: f64) -> String {
-        format!(
-            "budget violated: `{name}` measured {measured:.3} {unit}, exceeding the effective budget {effective:.3} {unit} (strict budget x {multiplier:.2})",
-            name = self.name,
-            measured = self.measured,
-            unit = self.unit,
-            effective = self.effective_budget(multiplier),
-        )
+        let effective = self.effective_budget(multiplier);
+        match self.direction {
+            MetricDirection::AtMost => format!(
+                "budget violated: `{name}` measured {measured:.3} {unit}, exceeding the effective budget {effective:.3} {unit} (strict budget x {multiplier:.2})",
+                name = self.name,
+                measured = self.measured,
+                unit = self.unit,
+            ),
+            MetricDirection::AtLeast => format!(
+                "budget violated: `{name}` measured {measured:.3} {unit}, falling short of the effective budget {effective:.3} {unit} (strict budget / {multiplier:.2})",
+                name = self.name,
+                measured = self.measured,
+                unit = self.unit,
+            ),
+        }
     }
 }
 
@@ -204,13 +260,13 @@ const SCENARIO_IDS: [&str; 4] = ["copy-tree", "watch-storm", "nav-leak", "remote
 
 /// Real scenario implementations, keyed by id (one of [`SCENARIO_IDS`]).
 ///
-/// Empty in this group: groups 3-6 each add one `Box::new(...)` push here
-/// as their scenario lands (registered Forge deferral — see this module's
-/// doc comment). Until an id is pushed, [`find_scenario`] returns `None`
-/// for it and every dispatch path fails that id closed rather than
-/// fabricate a PASS.
+/// `copy-tree` (group 3) is the first to land; groups 4-6 each add one more
+/// `Box::new(...)` push here as their scenario lands (registered Forge
+/// deferral — see this module's doc comment). Until an id is pushed,
+/// [`find_scenario`] returns `None` for it and every dispatch path fails
+/// that id closed rather than fabricate a PASS.
 fn registry() -> Vec<Box<dyn Scenario>> {
-    Vec::new()
+    vec![Box::new(copy_tree::CopyTreeScenario)]
 }
 
 fn find_scenario(id: &str) -> Option<Box<dyn Scenario>> {
@@ -337,7 +393,14 @@ fn print_and_record(
         println!("{}", m.report_line(multiplier));
     }
     if let Some(path) = report_path {
-        let record = ReportRecord::new(id, profile, run.outcome, &run.metrics, multiplier);
+        let record = ReportRecord::new(
+            id,
+            profile,
+            run.outcome,
+            &run.metrics,
+            multiplier,
+            run.note.as_deref(),
+        );
         ReportWriter::append(path, &record)?;
     }
     Ok(())
@@ -500,6 +563,7 @@ fn selftest_run(outcome: SelfTestOutcome, ctx: &ScenarioContext) -> Result<Scena
             measured: if is_fail { 999.0 } else { 1.0 },
             budget: 10.0,
             unit: "unit".to_owned(),
+            direction: MetricDirection::AtMost,
         }],
         note: is_fail
             .then(|| format!("selftest driven to FAIL (multiplier {:.2})", ctx.multiplier)),
@@ -619,6 +683,17 @@ mod tests {
             measured,
             budget,
             unit: "unit".to_owned(),
+            direction: MetricDirection::AtMost,
+        }
+    }
+
+    fn metric_at_least(measured: f64, budget: f64) -> ScenarioMetric {
+        ScenarioMetric {
+            name: "m".to_owned(),
+            measured,
+            budget,
+            unit: "unit".to_owned(),
+            direction: MetricDirection::AtLeast,
         }
     }
 
@@ -645,58 +720,126 @@ mod tests {
         );
     }
 
+    /// `AtLeast` (a floor, e.g. copy-tree's throughput ratio): a measurement
+    /// below the strict budget must violate it at multiplier 1.0 — the
+    /// mirror image of `metric_over_budget_exceeds` above, proving
+    /// `exceeds_budget`'s `<` branch actually fires for the floor direction
+    /// and is not dead code.
     #[test]
-    fn soak_multiplier_defaults_to_one_when_unset() {
-        // SAFETY (test-only, single-threaded test body): scoped to this
-        // one env var, restored before returning.
-        let prior = std::env::var(SOAK_MULTIPLIER_ENV).ok();
-        std::env::remove_var(SOAK_MULTIPLIER_ENV);
-        let result = soak_multiplier();
-        if let Some(prior) = prior {
-            std::env::set_var(SOAK_MULTIPLIER_ENV, prior);
-        }
-        assert_eq!(result.expect("must parse"), 1.0);
+    fn at_least_metric_below_strict_budget_exceeds() {
+        assert!(metric_at_least(0.5, 0.95).exceeds_budget(1.0));
     }
 
+    /// `AtLeast` at or above the strict budget must NOT violate it — the
+    /// anti-no-op pair for the test above (same direction, opposite
+    /// measurement, opposite verdict).
     #[test]
-    fn soak_multiplier_rejects_non_numeric_value() {
-        let prior = std::env::var(SOAK_MULTIPLIER_ENV).ok();
-        std::env::set_var(SOAK_MULTIPLIER_ENV, "not-a-number");
-        let result = soak_multiplier();
-        if let Some(prior) = prior {
-            std::env::set_var(SOAK_MULTIPLIER_ENV, prior);
-        } else {
-            std::env::remove_var(SOAK_MULTIPLIER_ENV);
-        }
+    fn at_least_metric_at_or_above_strict_budget_does_not_exceed() {
+        assert!(!metric_at_least(0.95, 0.95).exceeds_budget(1.0));
+        assert!(!metric_at_least(1.0, 0.95).exceeds_budget(1.0));
+    }
+
+    /// The load-bearing guard from this group's brief: for an `AtLeast`
+    /// (floor) metric, the multiplier must LOOSEN the effective budget by
+    /// DIVIDING, never by multiplying. Proved in both directions on the
+    /// exact same metric, mirroring `multiplier_widens_the_effective_budget`
+    /// above:
+    ///   - at multiplier 1.0 a ratio of 0.5 violates a 0.95 floor (FAIL
+    ///     direction: the guard must actually fire);
+    ///   - at multiplier 3.0 the SAME 0.5 ratio must NOT violate the floor,
+    ///     because dividing 0.95 by 3.0 lowers it to ~0.317 (PASS direction:
+    ///     loosening must actually loosen).
+    ///
+    /// A wrong-direction implementation that multiplied instead (effective
+    /// budget 2.85) would still report a violation at multiplier 3.0 —
+    /// exactly backwards, and "gates nothing" for any host asking for more
+    /// slack. This test fails on that bug;
+    /// `at_least_effective_budget_divides_the_strict_budget` below fails on
+    /// the specific wrong number.
+    #[test]
+    fn at_least_multiplier_loosens_by_dividing_not_multiplying() {
+        let m = metric_at_least(0.5, 0.95);
         assert!(
-            result.is_err(),
-            "non-numeric multiplier must be a typed error"
+            m.exceeds_budget(1.0),
+            "0.5 must violate a 0.95 floor at multiplier 1.0"
+        );
+        assert!(
+            !m.exceeds_budget(3.0),
+            "0.5 must NOT violate a 0.95 floor loosened by dividing by 3.0 (effective ~0.317)"
         );
     }
 
+    /// Pins the exact effective-budget number for the `AtLeast` direction —
+    /// a discriminating fixture against the "multiply instead of divide"
+    /// bug: 0.9 / 2.0 = 0.45, whereas the wrong-direction value (0.9 x 2.0 =
+    /// 1.8) would fail this exact-equality assertion instead of merely
+    /// changing a pass/fail verdict.
     #[test]
-    fn soak_multiplier_rejects_non_positive_value() {
-        let prior = std::env::var(SOAK_MULTIPLIER_ENV).ok();
-        std::env::set_var(SOAK_MULTIPLIER_ENV, "0");
-        let result = soak_multiplier();
-        if let Some(prior) = prior {
-            std::env::set_var(SOAK_MULTIPLIER_ENV, prior);
-        } else {
-            std::env::remove_var(SOAK_MULTIPLIER_ENV);
-        }
-        assert!(result.is_err(), "zero multiplier must be a typed error");
+    fn at_least_effective_budget_divides_the_strict_budget() {
+        let m = metric_at_least(0.6, 0.9);
+        assert_eq!(m.effective_budget(2.0), 0.45);
     }
 
-    /// `find_scenario` must fail closed for any of the four real ids —
-    /// the registry is empty in this group (groups 3-6 populate it).
+    /// One test, not three: `cargo test`'s default parallelism runs test
+    /// functions on separate threads sharing one process environment, and
+    /// `std::env::set_var`/`remove_var` are not synchronized against
+    /// concurrent reads on other threads — three separate tests each
+    /// mutating the SAME `SOAK_MULTIPLIER_ENV` raced in practice (reviewer-
+    /// reproduced: 2-in-5 runs). Exercising unset/non-numeric/non-positive
+    /// sequentially in one test body keeps every mutation on a single
+    /// thread, so no other test can observe (or cause) a torn read of this
+    /// variable. Mirrors `copy_tree::tests::micro_entries_env_unset_
+    /// positive_and_zero`'s fix for the identical shape of problem.
+    #[test]
+    fn soak_multiplier_unset_non_numeric_and_non_positive() {
+        let prior = std::env::var(SOAK_MULTIPLIER_ENV).ok();
+
+        std::env::remove_var(SOAK_MULTIPLIER_ENV);
+        assert_eq!(
+            soak_multiplier().expect("unset must parse"),
+            1.0,
+            "unset must default to 1.0"
+        );
+
+        std::env::set_var(SOAK_MULTIPLIER_ENV, "not-a-number");
+        assert!(
+            soak_multiplier().is_err(),
+            "non-numeric multiplier must be a typed error"
+        );
+
+        std::env::set_var(SOAK_MULTIPLIER_ENV, "0");
+        assert!(
+            soak_multiplier().is_err(),
+            "zero multiplier must be a typed error"
+        );
+
+        match prior {
+            Some(prior) => std::env::set_var(SOAK_MULTIPLIER_ENV, prior),
+            None => std::env::remove_var(SOAK_MULTIPLIER_ENV),
+        }
+    }
+
+    /// `find_scenario` must fail closed for the three ids groups 4-6 still
+    /// own — `copy-tree` (this group) is registered now, see
+    /// `copy_tree_scenario_is_registered` below.
     #[test]
     fn unregistered_scenarios_are_not_found() {
-        for id in SCENARIO_IDS {
+        for id in SCENARIO_IDS.iter().filter(|&&id| id != "copy-tree") {
             assert!(
                 find_scenario(id).is_none(),
                 "`{id}` must not be registered yet in this group"
             );
         }
+    }
+
+    /// `copy-tree` (group 3) is real now: `find_scenario` must resolve it,
+    /// not fall through to the "not implemented" refusal.
+    #[test]
+    fn copy_tree_scenario_is_registered() {
+        assert!(
+            find_scenario("copy-tree").is_some(),
+            "`copy-tree` must be registered once group 3 lands"
+        );
     }
 
     // -- `decide_all_outcome`: exhaustive over the statuses `run_all` can

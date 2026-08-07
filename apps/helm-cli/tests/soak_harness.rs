@@ -4,11 +4,12 @@
 //! exercised through the built binary, exactly like `tests/bench.rs` does
 //! for `bench`.
 //!
-//! No real scenario (`copy-tree`/`watch-storm`/`nav-leak`/
-//! `remote-transfer`) is registered yet (groups 3-6 land those) — this
-//! group's own hidden `_selftest` subcommand drives the outcome/report/
-//! exit-code plumbing through the real CLI instead. See `src/soak.rs`'s
-//! module doc comment.
+//! `copy-tree` (group 3) is registered now — see `tests/soak_copy_tree.rs`
+//! for its own coverage; `watch-storm`/`nav-leak`/`remote-transfer` (groups
+//! 4-6) are not registered yet. This group's own hidden `_selftest`
+//! subcommand drives the outcome/report/exit-code plumbing through the real
+//! CLI independently of any real scenario. See `src/soak.rs`'s module doc
+//! comment.
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 
 use std::path::Path;
@@ -22,6 +23,21 @@ fn run(args: &[&str]) -> Output {
     helm_cli()
         .args(args)
         .output()
+        .expect("helm-cli binary must spawn and run to completion")
+}
+
+/// Like [`run`], but with extra environment variables set on the child —
+/// e.g. `copy-tree`'s hidden `HELM_SOAK_COPY_TREE_MICRO_ENTRIES` test knob
+/// (see `tests/soak_copy_tree.rs`), so a test that only cares about the
+/// harness's own PASS/FAIL/NOT-IMPLEMENTED plumbing doesn't pay for a real
+/// smoke/full-scale scenario run.
+fn run_with_env(args: &[&str], envs: &[(&str, &str)]) -> Output {
+    let mut cmd = helm_cli();
+    cmd.args(args);
+    for (key, value) in envs {
+        cmd.env(key, value);
+    }
+    cmd.output()
         .expect("helm-cli binary must spawn and run to completion")
 }
 
@@ -156,7 +172,10 @@ fn selftest_skip_prints_no_metric_line() {
 
 #[test]
 fn unregistered_named_scenario_fails_closed_not_skipped() {
-    let output = run(&["soak", "copy-tree"]);
+    // `copy-tree` (group 3) is real now — `watch-storm` (group 4) is not
+    // yet, and stands in for it here; see `tests/soak_copy_tree.rs` for
+    // `copy-tree`'s own coverage.
+    let output = run(&["soak", "watch-storm"]);
     assert_ne!(
         exit_code(&output),
         EXIT_PASS,
@@ -195,10 +214,27 @@ fn unregistered_named_scenario_fails_closed_even_without_check() {
 
 #[test]
 fn soak_all_reports_every_scenario_not_implemented_and_fails() {
-    let output = run(&["soak", "all"]);
+    // `copy-tree` (group 3) is real now, so `soak all` (default smoke
+    // profile) actually runs it here rather than reporting it NOT
+    // IMPLEMENTED. Its own PASS/FAIL/report coverage lives in
+    // `tests/soak_copy_tree.rs`; this test only cares about the harness's
+    // NOT-IMPLEMENTED plumbing for the still-unregistered three, so it
+    // drives `copy-tree` at the same hidden micro entry count
+    // `soak_copy_tree.rs` uses — a real 100,000-entry smoke run here would
+    // turn this otherwise-instant plumbing test into a ~4-minute one inside
+    // the default `cargo test` suite (repo precedent: 100k-scale work runs
+    // as dedicated CI steps, never inside `cargo test --workspace`).
+    let output = run_with_env(
+        &["soak", "all"],
+        &[("HELM_SOAK_COPY_TREE_MICRO_ENTRIES", "300")],
+    );
     assert_ne!(exit_code(&output), EXIT_PASS);
     let stdout = String::from_utf8_lossy(&output.stdout);
-    for id in ["copy-tree", "watch-storm", "nav-leak", "remote-transfer"] {
+    assert!(
+        stdout.contains("copy-tree:") && !stdout.contains("copy-tree: NOT IMPLEMENTED"),
+        "`copy-tree` (group 3) must no longer be NOT IMPLEMENTED, got:\n{stdout}"
+    );
+    for id in ["watch-storm", "nav-leak", "remote-transfer"] {
         assert!(
             stdout.contains(id) && stdout.contains("NOT IMPLEMENTED"),
             "summary must name `{id}` as NOT IMPLEMENTED, got:\n{stdout}"

@@ -108,13 +108,17 @@ impl ReportMetric {
     }
 }
 
-/// One JSONL report line: everything the spec requires "at minimum".
+/// One JSONL report line: everything the spec requires "at minimum", plus
+/// the free-text `note` a [`super::ScenarioRun`] may attach (e.g.
+/// `copy-tree`'s native-baseline tool name — spec: "the baseline tool and
+/// ratio recorded in the report").
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ReportRecord {
     pub scenario: String,
     pub profile: SoakProfile,
     pub outcome: ScenarioOutcome,
     pub metrics: Vec<ReportMetric>,
+    pub note: Option<String>,
     pub provenance: HostProvenance,
 }
 
@@ -127,6 +131,7 @@ impl ReportRecord {
         outcome: ScenarioOutcome,
         metrics: &[ScenarioMetric],
         multiplier: f64,
+        note: Option<&str>,
     ) -> Self {
         Self {
             scenario: scenario.to_owned(),
@@ -136,6 +141,7 @@ impl ReportRecord {
                 .iter()
                 .map(|m| ReportMetric::from_scenario_metric(m, multiplier))
                 .collect(),
+            note: note.map(str::to_owned),
             provenance: HostProvenance::current(),
         }
     }
@@ -164,6 +170,7 @@ impl ReportWriter {
 
 #[cfg(test)]
 mod tests {
+    use super::super::MetricDirection;
     use super::*;
 
     fn sample_record(scenario: &str, outcome: ScenarioOutcome) -> ReportRecord {
@@ -177,15 +184,18 @@ mod tests {
                     measured: 1234.0,
                     budget: 1000.0,
                     unit: "count".to_owned(),
+                    direction: MetricDirection::AtMost,
                 },
                 ScenarioMetric {
                     name: "elapsed".to_owned(),
                     measured: 42.5,
                     budget: 100.0,
                     unit: "ms".to_owned(),
+                    direction: MetricDirection::AtMost,
                 },
             ],
             3.0,
+            Some("sample note"),
         )
     }
 

@@ -10,7 +10,7 @@ path = "src/main.rs"
 
 [features]
 default = ["dev-fixtures"]
-dev-fixtures = ["dep:helm-testkit", "dep:serde"]
+dev-fixtures = ["dep:helm-testkit", "dep:serde", "dep:sha2"]
 # R5: enable rar enter via helm-vfs/helm-core `unrar` (default off).
 unrar = ["helm-core/unrar", "helm-vfs/unrar"]
 
@@ -31,6 +31,10 @@ helm-testkit = { path = "../../crates/helm-testkit", optional = true }
 # and needs no `serde` derive to do so.
 serde = { workspace = true, optional = true }
 serde_json = { workspace = true }
+# `soak::copy_tree`'s only (content-hash verification of the sampled
+# entries) — optional and dev-fixtures-gated like `helm-testkit`/`serde`
+# above.
+sha2 = { version = "0.10", optional = true }
 # Not optional, and not a dev-dependency: a one-shot job subcommand run with no
 # `--queue` needs a temporary directory to put its queue in (see
 # `ephemeral_queue_dir`), which is production behaviour in every build.
