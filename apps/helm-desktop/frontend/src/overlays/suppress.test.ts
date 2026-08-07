@@ -13,6 +13,7 @@ function closed(): OverlayChordState {
     settingsOpen: false,
     confirmDeleteOpen: false,
     viewerOpen: false,
+    findOpen: false,
   };
 }
 
@@ -31,6 +32,7 @@ describe("shouldSuppressChords", () => {
     ["settings", { settingsOpen: true }],
     ["permanent-delete confirmation", { confirmDeleteOpen: true }],
     ["viewer", { viewerOpen: true }],
+    ["find", { findOpen: true }],
   ] as const)("suppresses chords while the %s owns focus", (_label, patch) => {
     expect(shouldSuppressChords({ ...closed(), ...patch })).toBe(true);
   });
@@ -51,7 +53,8 @@ describe("shouldSuppressChords", () => {
         state.historyOpen ||
         state.locationsOpen ||
         state.settingsOpen ||
-        state.viewerOpen,
+        state.viewerOpen ||
+        state.findOpen,
     ).toBe(false);
   });
 
@@ -66,7 +69,8 @@ describe("shouldSuppressChords", () => {
         state.hotlistOpen ||
         state.historyOpen ||
         state.settingsOpen ||
-        state.viewerOpen,
+        state.viewerOpen ||
+        state.findOpen,
     ).toBe(false);
   });
 
@@ -84,7 +88,8 @@ describe("shouldSuppressChords", () => {
         state.hotlistOpen ||
         state.historyOpen ||
         state.locationsOpen ||
-        state.viewerOpen,
+        state.viewerOpen ||
+        state.findOpen,
     ).toBe(false);
   });
 
@@ -109,7 +114,8 @@ describe("shouldSuppressChords", () => {
         state.historyOpen ||
         state.locationsOpen ||
         state.settingsOpen ||
-        state.viewerOpen,
+        state.viewerOpen ||
+        state.findOpen,
     ).toBe(false);
   });
 
@@ -130,7 +136,29 @@ describe("shouldSuppressChords", () => {
         state.historyOpen ||
         state.locationsOpen ||
         state.settingsOpen ||
-        state.confirmDeleteOpen,
+        state.confirmDeleteOpen ||
+        state.findOpen,
+    ).toBe(false);
+  });
+
+  /**
+   * Alt+F7 find panel — workspace chords must not leak while the form /
+   * results own focus. Same discriminating shape: findOpen alone is enough.
+   */
+  it("suppresses when only the find overlay is open", () => {
+    const state = closed();
+    state.findOpen = true;
+    expect(shouldSuppressChords(state)).toBe(true);
+    expect(
+      state.introOpen ||
+        state.namePromptOpen ||
+        state.paletteOpen ||
+        state.hotlistOpen ||
+        state.historyOpen ||
+        state.locationsOpen ||
+        state.settingsOpen ||
+        state.confirmDeleteOpen ||
+        state.viewerOpen,
     ).toBe(false);
   });
 });

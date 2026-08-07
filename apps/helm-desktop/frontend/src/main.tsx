@@ -47,6 +47,7 @@ import {
 } from "./overlays/diagnostics";
 import { shellOverlayForCommand } from "./overlays/routing";
 import { SettingsOverlay } from "./overlays/SettingsOverlay";
+import { FindOverlay } from "./overlays/FindOverlay";
 import { ViewerOverlay } from "./overlays/ViewerOverlay";
 import { QuickView } from "./overlays/QuickView";
 import {
@@ -55,6 +56,7 @@ import {
   QUICKVIEW_WINDOW_LEN,
   type QuickViewShellState,
 } from "./overlays/quickview";
+import { dismissFind } from "./overlays/find";
 import { dismissViewer, focusPaneRows, VIEW_WINDOW_LEN } from "./overlays/viewer";
 import { FilePanel } from "./panel/FilePanel";
 import { paneTestId } from "./panel/paneTestIds";
@@ -70,6 +72,7 @@ import {
   pickThemeDifferingFrom,
   pickUnboundChord,
   type ConfigUiObservation,
+  type FindAutorunObservation,
   type QuickViewAutorunObservation,
   type ViewerAutorunObservation,
 } from "./overlays/autorun-proof";
@@ -99,6 +102,13 @@ import {
   quickViewAutorunRequested,
   reportQuickViewResult,
 } from "./quickview-autorun";
+import {
+  FIND_AUTORUN_NAME_PATTERN,
+  FIND_AUTORUN_SEED_DIR,
+  FIND_AUTORUN_TARGET_FILE,
+  findAutorunRequested,
+  reportFindResult,
+} from "./find-autorun";
 import type {
   PaneSnapshot,
   QueryResult,
@@ -327,6 +337,10 @@ function App(props: AppProps) {
   // F3 viewer modal (phase-7-iii). Opened after `view.open` executes; closed
   // via dismissViewer (Esc / Close / re-F3) which also runs `view.close`.
   const [viewerOpen, setViewerOpen] = createSignal(false);
+  // Alt+F7 find panel (phase-7-iii). Opened after `find.start` executes;
+  // Esc cancels via dismissFind(cancel:true); Close hides without cancel
+  // so a later reopen can resume().
+  const [findOpen, setFindOpen] = createSignal(false);
   // Ctrl+Q quick-view (phase-7-iii): local enable + revision for inactive-pane
   // swap. Core owns the session; the shell only tracks chrome. NOT in
   // shouldSuppressChords — workspace chords stay live.
@@ -1116,6 +1130,169 @@ function App(props: AppProps) {
     await reportQuickViewResult(observed);
   }
 
+  /**
+   * `HELM_UI_AUTORUN=find` (task 4.4): start find through the real
+   * `find.start` execute + shell routing path (Alt+F7's command), then prove
+   * the loop via **fresh `Query::Find` / Workspace re-queries** — never the
+   * dialog's open signal alone.
+   *
+   * Sequence:
+   * 1. Wait for workspace; note active pane root (seed dir is under it).
+   * 2. `execute("find.start", {name, root})` + overlay routing; wait until
+   *    `findOpen`.
+   * 3. Poll fresh Find until complete; require hit count > 0 and the seeded
+   *    target among rows.
+   * 4. `find.jump` on that hit; fresh Workspace cursor name must equal the
+   *    hit leaf.
+   * 5. Dismiss with cancel; require a fresh Find to fail with `NoFindSession`.
+   */
+  async function runFindAutorun(): Promise<void> {
+    const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+    const deadline = performance.now() + 60_000;
+    const observed: FindAutorunObservation = {
+      hitCountAfterComplete: null,
+      jumpedHitPath: null,
+      cursorNameAfterJump: null,
+      cancelledClearedSession: false,
+    };
+
+    const fail = async () => {
+      await reportFindResult(observed);
+    };
+
+    let rootPath: string | null = null;
+    while (performance.now() < deadline) {
+      try {
+        const ws = await loadWorkspace();
+        rootPath = activePanePath(ws, ws.active_side === "right" ? "right" : "left");
+        if (rootPath) break;
+      } catch {
+        await sleep(50);
+      }
+    }
+    if (rootPath == null) {
+      console.error("find autorun: workspace never became ready");
+      await fail();
+      return;
+    }
+
+    const findRoot = `${rootPath.replace(/\/$/, "")}/${FIND_AUTORUN_SEED_DIR}`;
+
+    // --- start via the real find.start path (same as Alt+F7 + form) ---
+    try {
+      await execute("find.start", {
+        name: FIND_AUTORUN_NAME_PATTERN,
+        root: findRoot,
+      });
+    } catch (err) {
+      console.error('find autorun: execute("find.start") failed', err);
+      await fail();
+      return;
+    }
+    handleExecutedCommand("find.start");
+
+    while (!findOpen() && performance.now() < deadline) {
+      await sleep(50);
+    }
+    if (!findOpen()) {
+      console.error("find autorun: find panel never opened after find.start");
+      await fail();
+      return;
+    }
+
+    // --- poll fresh Find until complete ---
+    let jumpedIndex: number | null = null;
+    while (performance.now() < deadline) {
+      try {
+        const result = await query({ Find: { offset: 0, len: 50 } });
+        if (!("Find" in result)) {
+          throw new Error(`expected a Find result, got ${Object.keys(result)[0]}`);
+        }
+        const find = result.Find;
+        if (find.window.complete) {
+          if (find.window.enumeration_phase === "Failed") {
+            console.error(
+              "find autorun: Find completed as Failed",
+              find.window.listing_error,
+            );
+            await fail();
+            return;
+          }
+          observed.hitCountAfterComplete = find.window.total;
+          const idx = find.window.rows.findIndex((row) =>
+            row.name.endsWith(FIND_AUTORUN_TARGET_FILE),
+          );
+          if (idx >= 0) {
+            jumpedIndex = idx;
+            observed.jumpedHitPath = find.window.rows[idx]!.name;
+          } else {
+            console.error(
+              `find autorun: completed Find never listed ${FIND_AUTORUN_TARGET_FILE}`,
+              find.window.rows.map((r) => r.name),
+            );
+            await fail();
+            return;
+          }
+          break;
+        }
+      } catch (err) {
+        console.error("find autorun: fresh Query::Find while polling failed", err);
+      }
+      await sleep(100);
+    }
+    if (jumpedIndex == null || observed.jumpedHitPath == null) {
+      console.error("find autorun: Find never completed with the seeded hit");
+      await fail();
+      return;
+    }
+
+    // --- jump + fresh Workspace cursor ---
+    try {
+      await execute("find.jump", { index: jumpedIndex });
+      handleExecutedCommand("find.jump");
+    } catch (err) {
+      console.error('find autorun: execute("find.jump") failed', err);
+      await fail();
+      return;
+    }
+    await sleep(150);
+    try {
+      const result = await query("CursorPath");
+      if (!("CursorPath" in result)) {
+        throw new Error(`expected CursorPath, got ${Object.keys(result)[0]}`);
+      }
+      const path = result.CursorPath;
+      observed.cursorNameAfterJump =
+        path != null
+          ? (path.split(/[/\\]/).filter(Boolean).pop() ?? null)
+          : null;
+    } catch (err) {
+      console.error("find autorun: fresh CursorPath after jump failed", err);
+      await fail();
+      return;
+    }
+
+    // --- cancel + require NoFindSession ---
+    closeFindOverlay(true);
+    while (findOpen() && performance.now() < deadline) {
+      await sleep(50);
+    }
+    await sleep(100);
+    try {
+      await query({ Find: { offset: 0, len: 50 } });
+      console.error("find autorun: Query::Find still succeeded after cancel");
+    } catch (err) {
+      if (err instanceof CoreError && err.api.kind === "NoFindSession") {
+        observed.cancelledClearedSession = true;
+      } else {
+        console.error("find autorun: cancel failed with unexpected error", err);
+      }
+    }
+
+    await reportFindResult(observed);
+  }
+
+
   async function submitNamedCommand(commandId: string, rawName: string) {
     const args = confirmedNameArgs(rawName);
     if (args == null) {
@@ -1157,6 +1334,7 @@ function App(props: AppProps) {
       setLocationsOpen(true);
     } else if (target === "settings") setSettingsOpen(true);
     else if (target === "viewer") setViewerOpen(true);
+    else if (target === "find") setFindOpen(true);
   }
 
   /** Active pane side for focus restore after modal dismiss. */
@@ -1176,6 +1354,19 @@ function App(props: AppProps) {
       execute,
       clearOpen: () => setViewerOpen(false),
       focusPane: () => focusPaneRows(resolveActiveSide()),
+    });
+  }
+
+  /**
+   * Find panel dismiss. Esc/Cancel → find.cancel; Close/jump/feed/re-Alt+F7
+   * → hide without cancel so resume() can show a live session.
+   */
+  function closeFindOverlay(cancelled: boolean) {
+    void dismissFind({
+      execute,
+      clearOpen: () => setFindOpen(false),
+      focusPane: () => focusPaneRows(resolveActiveSide()),
+      cancel: cancelled,
     });
   }
 
@@ -1259,6 +1450,7 @@ function App(props: AppProps) {
         locationsOpen: locationsOpen(),
         settingsOpen: settingsOpen(),
         viewerOpen: viewerOpen(),
+        findOpen: findOpen(),
       }),
       activeTab: activeTabId,
       gate: confirmDeleteGate,
@@ -1365,6 +1557,13 @@ function App(props: AppProps) {
     void quickViewAutorunRequested().then((wanted) => {
       if (!wanted) return;
       void runQuickViewAutorun();
+    });
+
+    // Task 4.4: HELM_UI_AUTORUN=find opens via find.start, polls Find to
+    // completion, jumps, verifies cursor, cancels — see `runFindAutorun`'s doc.
+    void findAutorunRequested().then((wanted) => {
+      if (!wanted) return;
+      void runFindAutorun();
     });
 
     // An acceptance run drives this same window: same assets, same code path,
@@ -1575,6 +1774,18 @@ function App(props: AppProps) {
       </Show>
       <Show when={viewerOpen()}>
         <ViewerOverlay onClose={() => closeViewerOverlay()} />
+      </Show>
+      <Show when={findOpen()}>
+        <FindOverlay
+          activePanePath={(() => {
+            if (workspace.error != null) return undefined;
+            const ws = workspace();
+            if (!ws) return undefined;
+            return activePanePath(ws, resolveActiveSide()) ?? undefined;
+          })()}
+          resumeOnMount
+          onClose={(cancelled) => closeFindOverlay(cancelled)}
+        />
       </Show>
       <JobPanel
         open={queue.panelOpen()}

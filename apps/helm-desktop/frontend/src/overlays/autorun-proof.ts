@@ -242,3 +242,49 @@ export function quickViewAutorunSucceeded(observed: QuickViewAutorunObservation)
     observed.disabledAfterToggleOff
   );
 }
+
+/**
+ * What `HELM_UI_AUTORUN=find` observed after driving Alt+F7 / `find.start`
+ * and re-reading core — never the overlay's open signal alone.
+ */
+export interface FindAutorunObservation {
+  /** Hit count from a fresh `Query::Find` after the walk completed. */
+  hitCountAfterComplete: number | null;
+  /** Absolute path of the jumped hit (from the Find window before jump). */
+  jumpedHitPath: string | null;
+  /**
+   * Cursor entry basename from a fresh `Query::Workspace` after jump —
+   * must equal the jumped hit's leaf name.
+   */
+  cursorNameAfterJump: string | null;
+  /** Fresh Find after Esc-cancel failed with `NoFindSession`. */
+  cancelledClearedSession: boolean;
+}
+
+/**
+ * Did `HELM_UI_AUTORUN=find` prove the find loop via fresh core re-queries?
+ *
+ * - `hitCountAfterComplete > 0` — form start + poll completed with real hits;
+ *   dialog-open alone must never pass.
+ * - `jumpedHitPath` and `cursorNameAfterJump` agree on the leaf — `find.jump`
+ *   landed the pane cursor (discriminating: a no-op jump leaves cursor null
+ *   or on a different name).
+ * - `cancelledClearedSession` — after dismiss-with-cancel, Find fails with
+ *   `NoFindSession`.
+ */
+export function findAutorunSucceeded(observed: FindAutorunObservation): boolean {
+  if (
+    observed.hitCountAfterComplete == null ||
+    observed.hitCountAfterComplete <= 0
+  ) {
+    return false;
+  }
+  if (observed.jumpedHitPath == null || observed.cursorNameAfterJump == null) {
+    return false;
+  }
+  const leaf = observed.jumpedHitPath.split(/[/\\]/).filter(Boolean).pop() ?? "";
+  if (leaf === "" || leaf !== observed.cursorNameAfterJump) {
+    return false;
+  }
+  return observed.cancelledClearedSession;
+}

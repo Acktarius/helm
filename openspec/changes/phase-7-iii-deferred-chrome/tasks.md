@@ -26,11 +26,11 @@
 
 ## 4. Alt+F7 find panel
 
-- [ ] 4.1 `find.ts` logic module: form state, poll loop (~250 ms while open, stop on complete), windowed results paging, phase/hit-count footer states; vitest coverage incl. failed-root
-- [ ] 4.2 `FindOverlay.tsx`: query form (name/content/root prefilled), virtualized results list, honest progress footer; Enter → `find.jump` (+close+focus), feed-to-listbox action, Esc → `find.cancel`
-- [ ] 4.3 Wire `find.start` in routing/suppression/main.tsx; reopen shows live session
-- [ ] 4.4 Find autorun mode: start find on fixture tree, poll to completion, jump, verify cursor via fresh query; token + reporter
-- [ ] 4.5 Playwright find specs: form → results → jump; failure state on bad root
+- [x] 4.1 `find.ts` logic module: form state, poll loop (~250 ms while open, stop on complete), windowed results paging, phase/hit-count footer states; vitest coverage incl. failed-root
+- [x] 4.2 `FindOverlay.tsx`: query form (name/content/root prefilled), virtualized results list, honest progress footer; Enter → `find.jump` (+close+focus), feed-to-listbox action, Esc → `find.cancel`
+- [x] 4.3 Wire `find.start` in routing/suppression/main.tsx; reopen shows live session
+- [x] 4.4 Find autorun mode: start find on fixture tree, poll to completion, jump, verify cursor via fresh query; token + reporter
+- [x] 4.5 Playwright find specs: form → results → jump; failure state on bad root
 
 ## 5. Ctrl+M multi-rename dialog
 

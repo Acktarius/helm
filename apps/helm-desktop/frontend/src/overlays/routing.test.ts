@@ -27,6 +27,10 @@ describe("shellOverlayForCommand", () => {
     expect(shellOverlayForCommand("view.open")).toBe("viewer");
   });
 
+  it("opens the find panel after find.start", () => {
+    expect(shellOverlayForCommand("find.start")).toBe("find");
+  });
+
   it("returns null for ordinary workspace commands", () => {
     expect(shellOverlayForCommand("nav.parent")).toBeNull();
     // ui.theme_cycle is a UI entry-point no-op too, but it re-applies the
@@ -47,6 +51,13 @@ describe("shellOverlayForCommand", () => {
     // Ctrl+Q quick-view is a pane content swap (task 3.2), not a shell overlay.
     expect(shellOverlayForCommand("view.quick_toggle")).toBeNull();
     expect(shellOverlayForCommand("view.quick_toggle")).not.toBe("viewer");
+    // Discriminating loser: find.start opens "find"; cancel / jump / viewer
+    // must not. find.cancel is a dismiss command, not an open target.
+    expect(shellOverlayForCommand("nav.parent")).not.toBe("find");
+    expect(shellOverlayForCommand("view.open")).not.toBe("find");
+    expect(shellOverlayForCommand("find.cancel")).toBeNull();
+    expect(shellOverlayForCommand("find.cancel")).not.toBe("find");
+    expect(shellOverlayForCommand("find.jump")).toBeNull();
   });
 });
 

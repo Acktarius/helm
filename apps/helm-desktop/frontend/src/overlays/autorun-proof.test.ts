@@ -10,9 +10,11 @@ import {
   pickRebindableCommand,
   pickThemeDifferingFrom,
   pickUnboundChord,
+  findAutorunSucceeded,
   quickViewAutorunSucceeded,
   viewerAutorunSucceeded,
   type ConfigUiObservation,
+  type FindAutorunObservation,
   type QuickViewAutorunObservation,
   type ViewerAutorunObservation,
 } from "./autorun-proof";
@@ -310,6 +312,41 @@ describe("quickViewAutorunSucceeded", () => {
   it("fails when toggle-off left quick-view answering (not QuickViewDisabled)", () => {
     expect(
       quickViewAutorunSucceeded({ ...observed, disabledAfterToggleOff: false }),
+    ).toBe(false);
+  });
+});
+
+describe("findAutorunSucceeded", () => {
+  const observed: FindAutorunObservation = {
+    hitCountAfterComplete: 2,
+    jumpedHitPath: "/tmp/helm-find-autorun/alpha.txt",
+    cursorNameAfterJump: "alpha.txt",
+    cancelledClearedSession: true,
+  };
+
+  it("passes when complete hits, jump cursor, and cancel all re-queried from core", () => {
+    expect(findAutorunSucceeded(observed)).toBe(true);
+  });
+
+  it("fails when find never produced hits (dialog-open alone)", () => {
+    expect(findAutorunSucceeded({ ...observed, hitCountAfterComplete: null })).toBe(false);
+    expect(findAutorunSucceeded({ ...observed, hitCountAfterComplete: 0 })).toBe(false);
+  });
+
+  it("fails when jump did not land the cursor on the hit leaf", () => {
+    // Discriminating loser: different basename so a sticky cursor cannot pass.
+    expect(
+      findAutorunSucceeded({
+        ...observed,
+        cursorNameAfterJump: "other.txt",
+      }),
+    ).toBe(false);
+    expect(findAutorunSucceeded({ ...observed, cursorNameAfterJump: null })).toBe(false);
+  });
+
+  it("fails when cancel left a live find session", () => {
+    expect(
+      findAutorunSucceeded({ ...observed, cancelledClearedSession: false }),
     ).toBe(false);
   });
 });

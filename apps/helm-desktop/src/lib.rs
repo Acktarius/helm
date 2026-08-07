@@ -147,6 +147,13 @@ pub fn run(root: Option<PathBuf>) -> Result<(), ShellError> {
                     acceptance::seed_quickview_fixture(&root);
                     acceptance::spawn_watchdog();
                 }
+                acceptance::AutorunMode::Find => {
+                    // Seed the find fixture tree before mount; frontend drives
+                    // find.start / poll / jump / cancel — see
+                    // `find_autorun_requested` / `report_find_result`.
+                    acceptance::seed_find_fixture(&root);
+                    acceptance::spawn_watchdog();
+                }
                 acceptance::AutorunMode::Off => {}
             }
             Ok(())
@@ -171,7 +178,9 @@ pub fn run(root: Option<PathBuf>) -> Result<(), ShellError> {
             acceptance::viewer_autorun_requested,
             acceptance::report_viewer_result,
             acceptance::quick_view_autorun_requested,
-            acceptance::report_quick_view_result
+            acceptance::report_quick_view_result,
+            acceptance::find_autorun_requested,
+            acceptance::report_find_result
         ]);
 
     // Playwright control server — only compiled in for e2e/CI builds.

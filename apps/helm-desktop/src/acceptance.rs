@@ -121,6 +121,14 @@ pub(crate) const VIEWER_UI_OK: &str = "VIEWER_UI_OK";
 /// [`report_quick_view_result`].
 pub(crate) const QUICK_VIEW_UI_OK: &str = "QUICK_VIEW_UI_OK";
 
+/// Machine-readable success token for `HELM_UI_AUTORUN=find`
+/// (phase-7-iii-deferred-chrome, task 4.4): find started through
+/// `execute("find.start")`, a fresh `Query::Find` reached complete with
+/// hits, `find.jump` landed the pane cursor on the hit (fresh Workspace),
+/// and after cancel a fresh Find failed with `NoFindSession` — not merely
+/// that the dialog opened. See [`report_find_result`].
+pub(crate) const FIND_UI_OK: &str = "FIND_UI_OK";
+
 /// Basename the viewer autorun seeds under the workspace root for the
 /// scroll segment (many lines so `loadNextPage` / View offset advances).
 pub(crate) const VIEWER_AUTORUN_LARGE_FILE: &str = "helm-viewer-autorun-large.txt";
@@ -132,6 +140,16 @@ pub(crate) const QUICKVIEW_AUTORUN_FILE_A: &str = "helm-quickview-autorun-a.txt"
 /// Basename B for the quick-view autorun discriminating pair — after
 /// `cursor.to` / Down, a fresh QuickView must name this file (not A).
 pub(crate) const QUICKVIEW_AUTORUN_FILE_B: &str = "helm-quickview-autorun-b.txt";
+
+/// Seed directory under the workspace root for the find autorun fixture tree.
+pub(crate) const FIND_AUTORUN_SEED_DIR: &str = "helm-find-autorun";
+
+/// Basename the find autorun jumps to — name pattern matches only this file
+/// under the seed dir (discriminating loser: a decoy with a different name).
+pub(crate) const FIND_AUTORUN_TARGET_FILE: &str = "helm-find-autorun-hit.txt";
+
+/// Decoy basename that must NOT match the find name pattern.
+pub(crate) const FIND_AUTORUN_DECOY_FILE: &str = "helm-find-autorun-decoy.md";
 
 /// How many lines the large viewer fixture contains — enough for several
 /// `VIEW_WINDOW_LEN` (50) page advances; derived here so the seed and any
@@ -199,6 +217,12 @@ pub(crate) enum AutorunMode {
     /// change, toggle off, and require `QuickViewDisabled` before printing
     /// [`QUICK_VIEW_UI_OK`].
     QuickView,
+    /// phase-7-iii-deferred-chrome task 4.4 (`HELM_UI_AUTORUN=find`): start
+    /// find via `find.start` on the seeded fixture tree, poll `Query::Find`
+    /// to completion, jump a hit, require the pane cursor on that hit via a
+    /// fresh Workspace query, cancel, and require `NoFindSession` before
+    /// printing [`FIND_UI_OK`].
+    Find,
 }
 
 /// How long the shell waits for the frontend's report before giving up.
@@ -281,6 +305,7 @@ pub(crate) fn autorun_mode() -> AutorunMode {
         Ok(value) if value == "config-ui" => AutorunMode::ConfigUi,
         Ok(value) if value == "viewer" => AutorunMode::Viewer,
         Ok(value) if value == "quick-view" => AutorunMode::QuickView,
+        Ok(value) if value == "find" => AutorunMode::Find,
         _ => AutorunMode::Off,
     }
 }
@@ -772,6 +797,50 @@ pub(crate) fn report_quick_view_result(
 /// Runs synchronously at setup so the listing already contains the file when
 /// the frontend opens. Line count is [`VIEWER_AUTORUN_LARGE_LINES`] — enough
 /// for several bounded `Query::View` windows. Idempotent overwrite.
+/// Is this a find product-loop autorun (`HELM_UI_AUTORUN=find`)?
+///
+/// Separate from every other `*_autorun_requested` query: each contract is
+/// "run exactly this scenario".
+#[tauri::command]
+pub(crate) fn find_autorun_requested() -> bool {
+    matches!(autorun_mode(), AutorunMode::Find)
+}
+
+/// Receive what the frontend's find autorun observed — hit count after
+/// complete, jumped path, cursor after jump, whether cancel cleared the
+/// session — print the machine-readable token, and exit.
+///
+/// `ok` is decided by the frontend (`findAutorunSucceeded` in
+/// `frontend/src/overlays/autorun-proof.ts`, unit-tested there); this module
+/// does not re-derive it.
+#[tauri::command]
+pub(crate) fn report_find_result(
+    ok: bool,
+    hit_count_after_complete: Option<u64>,
+    jumped_hit_path: Option<String>,
+    cursor_name_after_jump: Option<String>,
+    cancelled_cleared_session: bool,
+) {
+    let hits = hit_count_after_complete
+        .map(|n| n.to_string())
+        .unwrap_or_else(|| "none".to_owned());
+    let jumped = jumped_hit_path.as_deref().unwrap_or("none");
+    let cursor = cursor_name_after_jump.as_deref().unwrap_or("none");
+    if ok {
+        println!(
+            "{FIND_UI_OK} hits={hits} jumped={jumped} cursor={cursor} \
+             cancelled={cancelled_cleared_session}"
+        );
+    } else {
+        eprintln!(
+            "helm-desktop find autorun: find was not driven to a proven change              (hits={hits}, jumped={jumped}, cursor={cursor},              cancelled={cancelled_cleared_session}) — the overlay may never              have opened, Find may not have completed with hits, jump may not              have landed the cursor, or cancel may have left a live session"
+        );
+    }
+    use std::io::Write;
+    let _ = std::io::stdout().flush();
+    std::process::exit(i32::from(!ok));
+}
+
 pub(crate) fn seed_viewer_fixture(root: &std::path::Path) {
     let path = root.join(VIEWER_AUTORUN_LARGE_FILE);
     let mut body = String::with_capacity(VIEWER_AUTORUN_LARGE_LINES * 24);
@@ -807,6 +876,33 @@ pub(crate) fn seed_quickview_fixture(root: &std::path::Path) {
         }
     }
 }
+
+/// Seed the find-autorun fixture tree: a subdirectory with one matching hit
+/// and one discriminating decoy. Idempotent overwrite.
+pub(crate) fn seed_find_fixture(root: &std::path::Path) {
+    let dir = root.join(FIND_AUTORUN_SEED_DIR);
+    if let Err(err) = std::fs::create_dir_all(&dir) {
+        eprintln!(
+            "find autorun: could not create {}: {err}",
+            dir.display()
+        );
+        return;
+    }
+    let pairs = [
+        (FIND_AUTORUN_TARGET_FILE, "find-autorun-hit-body\n"),
+        (FIND_AUTORUN_DECOY_FILE, "find-autorun-decoy-body\n"),
+    ];
+    for (name, body) in pairs {
+        let path = dir.join(name);
+        if let Err(err) = std::fs::write(&path, body) {
+            eprintln!(
+                "find autorun: could not seed {}: {err}",
+                path.display()
+            );
+        }
+    }
+}
+
 
 /// Receive the frontend's measurements, judge them, print, and exit.
 ///
@@ -930,6 +1026,9 @@ mod tests {
         std::env::set_var(AUTORUN_VAR, "quick-view");
         assert_eq!(autorun_mode(), AutorunMode::QuickView);
 
+        std::env::set_var(AUTORUN_VAR, "find");
+        assert_eq!(autorun_mode(), AutorunMode::Find);
+
         std::env::set_var(AUTORUN_VAR, "nope");
         assert_eq!(autorun_mode(), AutorunMode::Off);
 
@@ -982,6 +1081,23 @@ mod tests {
         assert_ne!(a, b, "bodies must differ so path-only bugs are visible");
         assert!(a.contains("quickview-autorun-body-A"));
         assert!(b.contains("quickview-autorun-body-B"));
+    }
+
+    #[test]
+    fn seed_find_fixture_writes_hit_and_decoy() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        seed_find_fixture(dir.path());
+        let seed = dir.path().join(FIND_AUTORUN_SEED_DIR);
+        let hit = seed.join(FIND_AUTORUN_TARGET_FILE);
+        let decoy = seed.join(FIND_AUTORUN_DECOY_FILE);
+        let hit_body = std::fs::read_to_string(&hit).expect("hit must exist");
+        let decoy_body = std::fs::read_to_string(&decoy).expect("decoy must exist");
+        assert!(hit_body.contains("find-autorun-hit-body"));
+        assert!(decoy_body.contains("find-autorun-decoy-body"));
+        // Discriminating: names and bodies differ so a wrong-file jump cannot
+        // look green by matching either alone.
+        assert_ne!(FIND_AUTORUN_TARGET_FILE, FIND_AUTORUN_DECOY_FILE);
+        assert_ne!(hit_body, decoy_body);
     }
 
     /// F23 / route 2 (Part B): `report_theme_cycle_result`'s wire format for
