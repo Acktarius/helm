@@ -66,3 +66,7 @@ consume this gate's exit code.
 - `.github/workflows/soak.yml` (new file; first `upload-artifact` use in the repo).
 - `docs/soak.md` (new), `docs/MVP-PLAN.md` Soak bullet flips on completion.
 - No core/product API changes; P2 untouched (everything headless).
+
+## Decision record
+
+This change is recorded as ADR-0063 (docs/adr/0063-soak-gate-exit-code-release-contract.md) and ADR-0064 (docs/adr/0064-budgets-calibrate-to-measurements-never-defects.md).

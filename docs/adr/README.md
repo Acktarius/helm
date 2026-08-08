@@ -66,3 +66,5 @@ Canonical index of ADRs for this project. See [decisions.md](../decisions.md) fo
 | 0060 | Config-load failures are shown where the user already is, not only in the settings screen | Accepted | 2026-08-06 |
 | 0061 | Viewer / find / rename / connections state is read via Query | Accepted | 2026-08-07 |
 | 0062 | Relative desktop perf gate from a committed VM baseline | Accepted | 2026-08-07 |
+| 0063 | The release gate is a soak suite's exit code | Accepted | 2026-08-08 |
+| 0064 | Gate budgets calibrate to measurements, never to defects | Accepted | 2026-08-08 |
