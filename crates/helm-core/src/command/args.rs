@@ -620,7 +620,7 @@ pub struct ConnectionsConnectArgs {
 /// Deserializes from JSON `null` as well as `{}` so the Alt+F7 keymap chord
 /// (no fixed args) can dispatch without a dialog — same reason as
 /// [`ViewOpenArgs`] / [`MultiRenameArgs`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct FindStartArgs {
     /// Name pattern (substring or `*`/`?` glob), same as panel quick filter.
     #[serde(default)]
@@ -631,16 +631,6 @@ pub struct FindStartArgs {
     /// Optional walk root as a display path. Omitted → active pane path.
     #[serde(default)]
     pub root: Option<String>,
-}
-
-impl Default for FindStartArgs {
-    fn default() -> Self {
-        Self {
-            name: String::new(),
-            content: None,
-            root: None,
-        }
-    }
 }
 
 impl<'de> Deserialize<'de> for FindStartArgs {

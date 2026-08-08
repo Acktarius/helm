@@ -64,6 +64,15 @@
 //! the bare `ListingSession`/engine-level sort-key primitives on purpose —
 //! it measures the engine's raw cost, not the CLI's wiring — so it is
 //! deliberately out of Task 8's dispatch-routing scope.
+//!
+//! `soak` (`dev-fixtures` only, `phase-7-soak-release-gate`) is `bench`'s
+//! release-gate sibling: long-running scenarios (`copy-tree`/`watch-storm`/
+//! `nav-leak`/`remote-transfer`/`all`) each evaluated at `smoke` or `full`
+//! scale, with PASS/FAIL/SKIPPED outcomes on distinct process exit codes
+//! (see [`CliError::exit_code`]), a JSONL `--report` with host provenance,
+//! and a guarded fixture root with a disk/inode preflight. See the
+//! [`soak`] module for the outcome model and its own doc comment for what
+//! is, and is not, wired yet.
 
 use std::fmt;
 use std::io::{self, BufRead, Read, Write};
@@ -76,9 +85,9 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 use helm_api::{
     ApiError, ApiErrorKind, ChordResolution, Command, ConflictDecision, ConflictPolicy,
     ConnectionInfo, EnumerationPhase, Event, JobId, JobInfo, JobState, JobSubmission, PaneSide,
-    Query, QueryResult, SortDirection as ApiSortDirection, SortKey as ApiSortKey, TabId,
+    Query, QueryResult, SortDirection as ApiSortDirection, SortKey as ApiSortKey, TabId, VPathRepr,
     ViewHexWindow, ViewImageFormat, ViewImageInfo, ViewPayload, ViewResult, ViewTextWindow,
-    VPathRepr, WindowResult,
+    WindowResult,
 };
 #[cfg(feature = "dev-fixtures")]
 use helm_core::list_window;
@@ -97,6 +106,11 @@ use helm_platform::drives::{DriveCache, DriveEntry, DriveProbe, DriveSnapshot, V
 use helm_vfs::{MountTable, VPath, VfsError, VfsName, VfsProvider, WriteOptions};
 use thiserror::Error;
 
+#[cfg(feature = "dev-fixtures")]
+mod soak;
+#[cfg(feature = "dev-fixtures")]
+pub use soak::{run_soak, SoakAction};
+
 /// Errors from CLI argument handling and the ls stack.
 #[derive(Debug, Error)]
 pub enum CliError {
@@ -110,6 +124,38 @@ pub enum CliError {
     Core(#[from] helm_core::CoreError),
     #[error("{0}")]
     Msg(String),
+    /// A soak scenario (or `soak all`) reported SKIPPED: an unmet
+    /// precondition (insufficient disk/inode headroom, an unavailable
+    /// platform probe), never an assertion or budget violation — see
+    /// `soak-suite` spec's "FAIL and SKIPPED are distinct outcomes". Its
+    /// own [`EXIT_SOAK_SKIPPED`] exit code, not gated behind
+    /// `dev-fixtures`: `CliError` is core CLI infrastructure every
+    /// command's `main.rs` error path goes through, so the variant and
+    /// its exit code stay available in every build even though only the
+    /// (feature-gated) `soak` module ever constructs one.
+    #[error("{0}")]
+    Skipped(String),
+}
+
+/// Process exit code for [`CliError::Skipped`] — distinct from every other
+/// `CliError`'s exit code (1, `CliError::exit_code`'s default) and from
+/// clap's own usage-error exit code (2). Lives here (not in the
+/// `dev-fixtures`-gated `soak` module) so `main.rs` can read it in every
+/// build.
+pub const EXIT_SOAK_SKIPPED: i32 = 3;
+
+impl CliError {
+    /// The process exit code `main.rs` should use for this error. Every
+    /// existing error path keeps the historical exit code (1); only
+    /// [`CliError::Skipped`] differs, so a soak scenario's SKIPPED outcome
+    /// is distinguishable from FAIL by exit code alone without changing
+    /// what any other command exits with.
+    pub fn exit_code(&self) -> i32 {
+        match self {
+            CliError::Skipped(_) => EXIT_SOAK_SKIPPED,
+            _ => 1,
+        }
+    }
 }
 
 /// Password (or other secret) that never prints its value via [`Debug`].
@@ -725,6 +771,14 @@ pub enum Commands {
         /// budget gate; CI always runs the default.
         #[arg(long, default_value_t = 100_000)]
         entries: usize,
+    },
+    /// Release-gate soak scenarios (`copy-tree`/`watch-storm`/`nav-leak`/
+    /// `remote-transfer`/`all`) — `bench`'s long-running sibling. See the
+    /// [`soak`] module for the outcome model and what is wired yet.
+    #[cfg(feature = "dev-fixtures")]
+    Soak {
+        #[command(subcommand)]
+        action: SoakAction,
     },
     /// Open one real [`helm_core::Workspace`] rooted at `--root` (both
     /// panes) and drive it with newline-delimited `exec`/`query` directives
@@ -1342,6 +1396,8 @@ pub fn run_main() -> Result<(), CliError> {
         ),
         Commands::Watch { path, take } => run_watch_local(&path, take),
         Commands::Bench { check, entries } => run_bench(check, entries),
+        #[cfg(feature = "dev-fixtures")]
+        Commands::Soak { action } => run_soak(action),
         Commands::Workspace {
             root,
             drives_fixture,
@@ -3813,9 +3869,13 @@ pub fn run_connections(action: ConnectionsAction) -> Result<(), CliError> {
     match action {
         ConnectionsAction::List { store } => {
             let (mut ws, ctx, _root) = open_connections_workspace(store)?;
-            let result =
-                handle_query(Some(&mut ws), &ctx.registry, &ctx.keymap, Query::Connections)
-                    .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
+            let result = handle_query(
+                Some(&mut ws),
+                &ctx.registry,
+                &ctx.keymap,
+                Query::Connections,
+            )
+            .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
             let infos = match result {
                 QueryResult::Connections(infos) => infos,
                 other => unreachable!(
@@ -4020,8 +4080,7 @@ fn open_connections_workspace(
     let marker = root.path().join(".helm-cli-root");
     std::fs::write(&marker, b"")?;
     let conn_store = connection_store_from_flag(store)?;
-    let (mut ws, ctx) =
-        open_workspace_pair_with_drives(root.path(), DriveCache::native(), None)?;
+    let (mut ws, ctx) = open_workspace_pair_with_drives(root.path(), DriveCache::native(), None)?;
     ws.set_connection_store(conn_store);
     Ok((ws, ctx, root))
 }
@@ -5008,6 +5067,22 @@ fn format_listing_status(window: &WindowResult) -> String {
 // permanently. The exception is therefore narrowed rather than closed, and
 // `the_cli_reaches_the_provider_only_where_it_says_it_does` pins exactly which
 // functions are allowed to.
+//
+// `soak remote-transfer` (`apps/helm-cli/src/soak/remote_transfer.rs`,
+// `dev-fixtures` only) extends the same narrowed exception a third way:
+// once its cycle loop finishes, it reads every transferred file back over
+// the SAME live SFTP mount (`VfsProvider::read`, real network I/O, subject
+// to ADR-0036's transparent reconnect) and sha256-compares it against its
+// source. That is deliberately not a second copy job back to local — a
+// round-trip copy would prove the queue can move bytes twice, not that the
+// bytes the FIRST copy job put on the remote are actually there; reading
+// them back over the wire is what proves the transfer path rather than
+// trusting the fixture's own on-disk copy. The engine's vocabulary has no
+// word for "read back and hash" any more than it has one for "write stdin
+// to a file", so this sits beside `run_read`/`run_write` in the pinned set
+// rather than becoming a job. See that module's doc comment
+// ("Verification: one-way transfer, real-network read-back") for the case
+// in full.
 
 /// Where a queue lives when the caller did not say.
 ///
@@ -7707,8 +7782,8 @@ mod tests {
     #[test]
     fn format_view_result_text_keeps_l0001_line_contract() {
         use helm_api::{
-            DetectedEncoding, ResolvedViewerMode, ViewPayload, ViewResult, ViewTextLine,
-            ViewTextWindow, VPathRepr,
+            DetectedEncoding, ResolvedViewerMode, VPathRepr, ViewPayload, ViewResult, ViewTextLine,
+            ViewTextWindow,
         };
         let view = ViewResult {
             path: VPathRepr::from("/tmp/a.txt"),
@@ -7741,7 +7816,7 @@ mod tests {
     #[test]
     fn format_view_result_hex_keeps_offset_hex_ascii_contract() {
         use helm_api::{
-            ResolvedViewerMode, ViewHexRow, ViewHexWindow, ViewPayload, ViewResult, VPathRepr,
+            ResolvedViewerMode, VPathRepr, ViewHexRow, ViewHexWindow, ViewPayload, ViewResult,
         };
         let view = ViewResult {
             path: VPathRepr::from("/tmp/b.bin"),
@@ -7764,7 +7839,7 @@ mod tests {
     #[test]
     fn format_view_result_image_keeps_meta_contract() {
         use helm_api::{
-            ResolvedViewerMode, ViewImageFormat, ViewImageInfo, ViewPayload, ViewResult, VPathRepr,
+            ResolvedViewerMode, VPathRepr, ViewImageFormat, ViewImageInfo, ViewPayload, ViewResult,
         };
         let view = ViewResult {
             path: VPathRepr::from("/tmp/c.png"),

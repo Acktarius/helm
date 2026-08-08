@@ -1,0 +1,60 @@
+{
+  "change": "phase-7-soak-release-gate",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "soak-suite: check/exit contract, profiles, multiplier, JSONL report, guarded teardown",
+      "library": "apps/helm-cli/src/soak.rs + soak/{fixture,report}.rs; helm-cli build.rs (provenance)",
+      "runtimeOwner": "helm-cli soak <scenario>|all subcommands (dev-fixtures feature)",
+      "writes": "JSONL report lines (--report); scenario fixture roots (Drop-guarded, --keep opt-out)",
+      "reads": "HELM_SOAK_MULTIPLIER; profile parameter tables; disk/inode preflight statvfs",
+      "uiConsumer": "soak.yml workflow (dispatchable; cron committed-disabled) + docs/soak.md release rule",
+      "evidence": "tests/soak_harness.rs (17) through the real binary incl. exit-code distinctness and _selftest outcome plumbing; report round-trip units"
+    },
+    {
+      "capability": "soak-scenarios: copy-tree",
+      "library": "apps/helm-cli/src/soak/copy_tree.rs + helm_testkit::materialize_stress_forest",
+      "runtimeOwner": "helm-cli soak copy-tree (engine copy via crate::run_copy -> QueueSession::submit_copy, the Commands::Copy path)",
+      "writes": "generated forest + engine-copied and native-copied destinations under the fixture root",
+      "reads": "large-file subset timing vs native cp baseline; seeded sha256 sample verification",
+      "uiConsumer": "soak all aggregate + JSONL",
+      "evidence": "tests/soak_copy_tree.rs (FAIL paths: unachievable ratio, corrupted destination; aggregate recorded-not-gated) + smoke run JSONL (large-file gate correctly RED per F75, user-approved red-by-design)"
+    },
+    {
+      "capability": "soak-scenarios: watch-storm",
+      "library": "apps/helm-cli/src/soak/watch_storm.rs",
+      "runtimeOwner": "helm-cli soak watch-storm (real helm_vfs LocalProvider watch + helm_core ListingSession::open_with_watch)",
+      "writes": "paced churn ops (create/modify/rename/delete) on the fixture root (tmpfs preferred, recorded)",
+      "reads": "listing generation deltas (liveness), RSS + listing size (boundedness), marker latency (recovery)",
+      "uiConsumer": "soak all aggregate + JSONL",
+      "evidence": "tests/soak_watch_storm.rs (recovery-deadline FAIL, rate-shortfall-not-FAIL, full-throttle liveness proving the F73 debounce fix) + green smoke runs at paced 10k/s target with recalibrated documented budget"
+    },
+    {
+      "capability": "soak-scenarios: nav-leak",
+      "library": "apps/helm-cli/src/soak/nav_leak.rs + helm_testkit::current_rss_bytes",
+      "runtimeOwner": "helm-cli soak nav-leak (wire Command::Navigate through helm_core::handle_command against a real Workspace)",
+      "writes": "round-robin fixture dirs incl. stress forest",
+      "reads": "RSS samples; least-squares slope; nav-leak-projected-growth-bytes gated absolute (16MiB smoke / 10MiB full, measured basis in code); ratio + percentiles informational; TabSnapshot anti-no-op check",
+      "uiConsumer": "soak all aggregate + JSONL",
+      "evidence": "tests/soak_nav_leak.rs (retention-hook slope FAIL on the absolute metric, forced-unavailable SKIPPED, context-stability standalone-vs-all) + green smoke runs (~7.4MiB projected vs 16MiB budget) post HISTORY_CAP (F76)"
+    },
+    {
+      "capability": "soak-scenarios: remote-transfer",
+      "library": "apps/helm-cli/src/soak/remote_transfer.rs",
+      "runtimeOwner": "helm-cli soak remote-transfer (helm_ops::Engine cross-mount local<->SFTP against embedded FixtureServer; timer-driven disconnect_clients)",
+      "writes": "slot payload cycles through the real operation queue over real TCP/SSH",
+      "reads": "per-slot sha256 verification over real SFTP reads; stall/terminal-error classification",
+      "uiConsumer": "soak all aggregate + JSONL",
+      "evidence": "tests/soak_remote_transfer.rs (relentless-cadence stalled-job FAIL naming phase, anti-no-op pair) + green smoke run (28 cycles, 1.9GB, 6/6 reconnects, 0 errors)"
+    },
+    {
+      "capability": "fake-vfs-harness: stress forest generator + RSS probe",
+      "library": "crates/helm-testkit/src/{stress,memory}.rs",
+      "runtimeOwner": "consumed by helm-cli soak scenarios above (copy-tree/nav-leak forests; watch-storm/nav-leak RSS)",
+      "writes": "deterministic seeded forests",
+      "reads": "/proc/self/status VmRSS (linux), task_info (macos), GetProcessMemoryInfo (windows), typed Unavailable",
+      "uiConsumer": "soak scenarios",
+      "evidence": "helm-testkit unit tests (determinism, bounds, size mix, monotone RSS, typed unavailable) + reviewer cross-compile check of both non-linux cfgs"
+    }
+  ]
+}

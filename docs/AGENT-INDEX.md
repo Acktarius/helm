@@ -39,6 +39,7 @@ Paths are relative to the repo root unless noted.
 | Keybindings / TC map | [ARCHITECTURE.md](ARCHITECTURE.md) §7 | Adding commands or changing bindings |
 | Performance budgets | [ARCHITECTURE.md](ARCHITECTURE.md) §3 · [benchmarks.md](benchmarks.md) | Before claiming perf work done; adding benches |
 | Benchmark calibration | [benchmarks.md](benchmarks.md) | Reference hardware, measured numbers, how to measure honestly, why the CI multiplier exists |
+| Soak release gate | [ARCHITECTURE.md](ARCHITECTURE.md) §3 §8.2 · [soak.md](soak.md) · [adr/0008-benchmark-budget-gate-runner-multiplier.md](adr/0008-benchmark-budget-gate-runner-multiplier.md) | Four scenarios (copy-tree, watch-storm, nav-leak, remote-transfer), multiplier discipline, how to run `helm-cli soak` |
 | Using / testing the core | [core-guide.md](core-guide.md) | Driving the listing engine, sort/filter/watch semantics, `helm-cli` commands, `FakeVfs` / scripted watches / test clock / hostile + stress fixtures |
 | Find files (Alt+F7) | [running-helm.md](running-helm.md) § Find files · [adr/0041-find-session-virtual-listing.md](adr/0041-find-session-virtual-listing.md) | Recursive name/content find; `FindSession` results window; `helm-cli find` |
 | Internal viewer (F3) | [running-helm.md](running-helm.md) § Internal viewer · [adr/0042-streaming-internal-viewer.md](adr/0042-streaming-internal-viewer.md) | Streaming text/hex/image-meta `ViewerSession`; `helm-cli view`; no full-file load |

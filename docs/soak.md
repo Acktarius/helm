@@ -1,0 +1,422 @@
+# Soak release gate and calibration
+
+Phase 7 release-gate scenarios: four long-running, hardware-calibrated
+workloads that gate whether a release is safe to cut. Budgets are spec, and a
+violation fails `--check` like a failing test — so this file records what was
+actually measured, on what, and how, rather than an assertion that things are
+fast.
+
+Related: [§3 performance budgets](ARCHITECTURE.md#3-performance-budgets),
+[§8.2 reliability and test suites](ARCHITECTURE.md#82-test-taxonomy),
+[ADR-0008 calibration discipline](adr/0008-benchmark-budget-gate-runner-multiplier.md),
+[ADR-0036 remote reconnect contract](adr/0036-sftp-reconnect-transparent-offset-resume.md).
+
+## How to run
+
+Run one or all scenarios under a chosen profile:
+
+```bash
+# Smoke profile (minutes, commodity hardware, the default):
+helm-cli soak all --profile smoke --check --report soak-report.jsonl
+
+# Per-scenario under smoke:
+helm-cli soak copy-tree --profile smoke --check --report soak-report.jsonl
+helm-cli soak watch-storm --profile smoke --check --report soak-report.jsonl
+helm-cli soak nav-leak --profile smoke --check --report soak-report.jsonl
+helm-cli soak remote-transfer --profile smoke --check --report soak-report.jsonl
+
+# Full profile (release-gate scale, hours):
+helm-cli soak all --profile full --check --report soak-report.jsonl
+```
+
+### Exit codes
+
+- **0 (PASS)**: All scenarios passed within their strict (or multiplier-scaled)
+  budgets.
+- **1 (FAIL)**: One or more scenarios failed a budget assertion under `--check`.
+  Exit code is 1 even if some scenarios also returned 3 (SKIPPED); the harness
+  stops reporting SKIPPED once any FAIL occurs.
+- **3 (SKIPPED)**: At least one scenario was skipped and none FAILed under
+  `--check` (unmet preconditions; e.g.
+  insufficient disk space, or on a platform where memory probing is not
+  available). Precondition failures exit 3 regardless of whether `--check` is
+  set.
+
+### JSONL report format
+
+Each run produces one line per scenario (if not skipped) to the report file:
+
+```jsonl
+{"scenario":"copy-tree","profile":"smoke","outcome":"pass","metrics":[{"name":"...","measured":0.0,"budget":0.0,"multiplier":1.0,"unit":"..."}],"provenance":{"hostname":"...","os":"...","rustc_version":"...","git_commit":"..."},"note":"..."}
+{"scenario":"watch-storm","profile":"smoke","outcome":"pass","metrics":[...],...}
+```
+
+One field per JSON record: `scenario`, `profile`, `outcome` (pass/fail/skipped),
+an array of `metrics` (each with `name`, `measured`, `budget`, `unit`,
+the direction is implied by the metric — floors like the copy-tree ratio divide
+under the multiplier, ceilings multiply), `provenance` (hostname, OS,
+etc.), and the `multiplier` applied.
+
+### Flags
+
+- `--check`: Exit non-zero on a budget violation. Without this flag the
+  scenario still runs and its report still records, but a FAIL never fails
+  the process (mirrors `helm-cli bench --check`). SKIPPED is not covered
+  by this flag: an unmet precondition exits 3 either way.
+- `--profile smoke|full`: Scale parameters. Default: `smoke`.
+- `--report PATH`: Append one JSONL record of this run. Records are appended,
+  not replaced — safe for calibration sections that collect many runs.
+- `--keep`: Retain the generated fixture tree instead of removing it on
+  completion (mirrors `helm-cli bench --entries`). Prints the retained path
+  to stderr.
+- `--fixture-dir DIR`: Materialize the fixture root under `DIR` instead of
+  the system temp dir (an exploration knob, not a workaround for the
+  guarded-teardown contract, which still applies).
+- `HELM_SOAK_MULTIPLIER`: Env var scaling every soak budget (default 1.0).
+  See [Multiplier discipline](#multiplier-discipline).
+
+## Scenarios
+
+| Scenario | What it proves | Strict budgets | Profile scale |
+|----------|---|---|---|
+| [copy-tree](#copy-tree) | Operation engine throughput at scale | Large-file engine ≥ 95% of native-tool throughput (whole-forest ratio informational) | Smoke: 100k entries; Full: 1M entries |
+| [watch-storm](#watch-storm) | Watch liveness, boundedness, recovery under event churn | Storm duration + RSS growth + recovery deadline, generator paced to the 10k events/s target | Smoke: 20s/96MB/5s; Full: 5m/128MB/10s |
+| [nav-leak](#nav-leak) | Memory stability during repeated navigation | Absolute projected RSS growth over the full run ≤ a calibrated byte budget (ratio-to-baseline and percentiles informational) | Smoke: 1k navigations; Full: 10k navigations |
+| [remote-transfer](#remote-transfer) | Multi-hour remote transfer correctness through reconnects | Transfer completion + verification within deadline | Smoke: 2m; Full: 2h |
+
+### copy-tree
+
+**Proves:** [`helm_ops::Engine`] at scale: generate a nested, size-distributed
+forest, copy it through the real operation engine, and verify the copy landed
+intact. Throughput is gated on the forest's large (multi-megabyte) files only,
+the way [ARCHITECTURE.md §3](ARCHITECTURE.md#3-performance-budgets) itself
+scopes its "≥95% of `cp` baseline" budget — to large files, not to a
+small-file-dominated aggregate.
+
+**Anchor:** [ARCHITECTURE.md §3 "Copy throughput ≥95% of cp baseline"](ARCHITECTURE.md#3-performance-budgets) +
+[§8.2 "copy of 1M-file trees"](ARCHITECTURE.md#82-test-taxonomy).
+
+**Metrics & budgets (read from `apps/helm-cli/src/soak/copy_tree.rs`)**:
+
+- **Large-file throughput ratio** (`copy-tree-large-file-throughput-ratio`,
+  direction: at_least, a floor) — **gated**:
+  - Measured: `engine_bytes_sec / native_bytes_sec`, over a *second*,
+    independently-timed copy of just the forest's files at/above the
+    large-file size threshold (256 KiB for this scenario's size mix — see
+    "Schema notes" below), copied by both the engine and the native tool into
+    two fresh, subset-only destinations.
+  - Strict budget: `0.95` (95% of baseline)
+  - Unit: ratio
+  - Profile scale: Smoke 100,000 entries; Full 1,000,000 entries
+  - Note: Baseline runs second (cold engine, warm native read cache) —
+    conservative for a release gate. Applied to both the whole-forest and
+    large-file-only copy pairs.
+- **Whole-forest (aggregate) throughput ratio** — **informational, never
+  gated**:
+  - Measured: `engine_bytes_sec / native_bytes_sec` over one engine copy and
+    one native copy of the entire forest (small files included).
+  - Recorded in the report's `note` field, alongside the native baseline
+    tool name and the gated ratio — never as a `ScenarioMetric`, so it can
+    never fail the run.
+  - Why it is never gated: small-file-dominated throughput is structurally
+    dominated by per-entry operation-queue overhead (journaling, progress),
+    a cost §3's budget never covered. A real smoke run measured this ratio at
+    **0.041** (finding F74) against the strict 0.95 floor — an honest
+    small-file-overhead result, not an engine regression, which is exactly
+    why gating it would be wrong.
+
+**Schema notes:**
+
+- Forest is generated once; the whole-forest pair and the large-file-only
+  pair each run their own independently-timed engine/native copy, in that
+  order (engine first, native second) for both pairs.
+- The large-file subset is derived by walking the generated forest's actual
+  on-disk file sizes (not by re-deriving membership from the generator's
+  large-file frequency knob) — files ≥ 256 KiB for this scenario's size mix.
+- The large-file subset is mirrored (hard-linked where possible) into its
+  own single-source directory before being copied, rather than passed as
+  many independent top-level sources — see `build_large_subset_source`'s
+  doc comment (`apps/helm-cli/src/soak/copy_tree.rs`) for why that shape is
+  load-bearing to a fair measurement.
+- Verification (entry count + sampled content hashes) runs against the
+  whole-forest engine copy only.
+- Verification samples ~1/1000 entries (min 10 files) by content hash.
+- Sampling seed is deterministic so the same sample always verifies the same files across runs.
+
+**Known finding F75 — the large-file ratio also measures below budget on the
+calibration host (red-by-design pending engine fast-path work):** correctly scoping the gate to
+large files (this fix) did **not**, by itself, make the smoke run pass. Two
+real `soak copy-tree --profile smoke --check` runs on the calibration host
+measured the *gated* large-file ratio at **0.038** and **0.046** — both far
+below the strict 0.95 floor, and the corrected, single-source-directory
+measurement mechanism (not the flawed many-top-level-sources one an earlier
+draft of this fix used, which measured 0.1285) makes this a genuine result,
+not a fairness artifact. This scenario's own "large" files (256 KiB-1 MiB —
+see the "Size mix" note in `copy_tree.rs`'s module doc) are lighter than
+ARCHITECTURE §3's literal "multi-megabyte" anchor, chosen for full-profile
+disk-footprint reasons predating this fix; per-item engine overhead
+(journaling, progress events) that a truly multi-megabyte file would
+amortize away can still dominate at this size. Per this fix's runtime-
+integrity constraint, the 0.95 floor is **not** loosened to paper over this —
+`soak copy-tree --profile smoke --check` currently exits 1 (FAIL) honestly
+on this host. Resolving the underlying throughput gap (or revisiting the
+scenario's large-file size range against real full-profile disk budgets) is
+future work outside this calibration fix's scope.
+
+### watch-storm
+
+**Proves:** Real watch backend (inotify via `helm_vfs::LocalProvider`)
+sustains liveness (invalidations keep arriving), boundedness (RSS stays
+capped), and recovery (a final marker event lands within deadline after
+the storm stops).
+
+**Pacing:** the churn generator is paced to the spec's literal 10,000
+events/s target (token-bucket-style batching: many ops issued between
+sleeps, rather than a per-op sleep too fine for `thread::sleep`'s OS timer
+granularity to honor reliably). A real smoke run of the *previous*, unpaced
+default measured 101,030 events/s — ~10x target — which is why the RSS
+budget below needed re-deriving against a genuinely paced run (see the
+budget's own note). The achieved rate is still measured from real elapsed
+time and real op counts and recorded honestly regardless of pacing (a slow
+host's shortfall below target is recorded, not a failure).
+
+**Anchor:** [ARCHITECTURE.md §8.2 "watch storms (10k events/s)"](ARCHITECTURE.md#82-test-taxonomy).
+
+**Metrics & budgets (read from `apps/helm-cli/src/soak/watch_storm.rs`)**:
+
+- **RSS growth** (direction: at_most):
+  - Measured: Peak RSS delta from start to end of storm
+  - Strict budget: Smoke 96 MB (re-calibrated, this fix — see below); Full 128 MB
+  - Unit: bytes (budgets stated in MiB)
+  - Records: Peak observed RSS (informational)
+
+  **Smoke budget calibration (task 7b):** three real, paced
+  `soak watch-storm --profile smoke --check` runs on the calibration host
+  measured RSS growth of 66,232,320 / 66,465,792 / 66,400,256 bytes
+  (mean ≈ 63.29 MiB) at achieved rates of 8,794.7 / 8,815.1 / 8,813.9
+  events/s — consistently ~88% of the 10,000 events/s target, stable across
+  a host load-average range of 0.58-1.48 (so the shortfall reads as the
+  pacer's batch-plus-real-op-time overhead, not merely transient host
+  contention). Because achieved rate never reached target, growth AT true
+  target rate was never directly observed; linearly scaling the mean by
+  `target / mean_achieved` (≈1.135×) projects ≈71.86 MiB. 96 MiB sits ≈27%
+  above that extrapolated ceiling and ≈45% above the raw measured mean — a
+  measured, documented basis, not an arbitrary loosening (see
+  `SMOKE_RSS_BUDGET_BYTES`'s doc comment in `watch_storm.rs`). A fourth
+  confirmation run against the recalibrated budget measured 66,936,832 bytes
+  (66.4% of the new 100,663,296-byte effective budget) and PASSed.
+
+- **Recovery deadline** (direction: at_most):
+  - Measured: Time to observe the final marker event after storm stops
+  - Strict budget: Smoke 5s; Full 10s
+  - Unit: ms
+
+- **Achieved churn rate** (informational note, not a budget):
+  - Target: 10,000 events/s (achieved rate recorded honestly; a host that
+    cannot reach it is not, by itself, a failure)
+  - Measured rate and tmpfs availability recorded in report note
+
+**Schema notes:**
+
+- Observes invalidations at the listing-session level (debounce-coalesced batches),
+  not raw inotify events — the same granularity a pane redraw loop sees.
+- Watcher init failure is a FAIL (not a skip), and the scenario probes it
+  up-front to catch silent inotify exhaustion (see module doc).
+
+### nav-leak
+
+**Proves:** Workspace memory stays stable during repeated navigation across
+a prepared directory set: the linear-fit projected RSS growth over the full
+run stays under an absolute, calibrated byte budget. Per-tab back/forward
+history is bounded (`helm-core`'s `HISTORY_CAP`, finding F76) so it cannot
+grow unboundedly with navigation count; this scenario gates the resulting
+RSS trend.
+
+**Anchor:** [ARCHITECTURE.md §8.2 "memory growth over 10k navigations (leak detection)"](ARCHITECTURE.md#82-test-taxonomy) +
+informational idle-memory headless note in §3.
+
+**Metrics & budgets (read from `apps/helm-cli/src/soak/nav_leak.rs`)**:
+
+- **Projected growth bytes** (direction: at_most):
+  - Measured: Linear-fit projected RSS growth in bytes over the full run
+    (fitted slope x total iterations), after the first 20% of iterations is
+    discarded as warm-up
+  - Strict budget: Smoke `16 MiB`; Full `10 MiB` — each calibrated from real
+    release-build runs on the calibration host (see the constants' doc
+    comments in `nav_leak.rs` for the exact measured numbers and headroom
+    reasoning)
+  - Unit: bytes
+  - Absolute, not relative to baseline RSS: a ratio-to-baseline gate is
+    context-unstable (the identical per-navigation slope reads as a
+    different percentage depending on what ran before this scenario —
+    measured: 2.4% in-suite vs 28.1% standalone for the same leak, before
+    this fix). The verdict is the same standalone and inside `soak all`.
+  - Warm-up: First 20% of iterations discarded before fit to isolate
+    steady-state
+
+- **Growth-to-baseline ratio and absolute RSS** (informational in note, not
+  a budget): the ratio the old gate used, plus p50/p95/max observed RSS,
+  recorded for reference.
+
+**Schema notes:**
+
+- Uses `Command::Navigate` (the exact wire command a frontend dispatches),
+  not a bare `VfsProvider::list` loop.
+- Round-robin navigation across a prepared directory set (small, medium,
+  stress-forest).
+- Platform without memory probing: SKIPPED (not silent pass).
+
+### remote-transfer
+
+**Proves:** Multi-hour transfer workload through the embedded SFTP fixture and
+real operation queue (`helm_ops::Engine`) stays correct despite a deterministic
+disconnect-timer cadence throughout.
+
+**Anchor:** [ARCHITECTURE.md §8.2 "hours-long operation queues"](ARCHITECTURE.md#82-test-taxonomy) +
+[ADR-0036 "Transparent reconnect: SFTP phase 5"](adr/0036-sftp-reconnect-transparent-offset-resume.md).
+
+**Metrics & budgets (read from `apps/helm-cli/src/soak/remote_transfer.rs`)**:
+
+- **Scenario outcome** (direction: at_most):
+  - Measured: Duration of run + verification of all transferred files by
+    sha256 against their source
+  - Strict budget: Scenario completes without verification mismatches and
+    without stalled jobs after final reconnect
+  - Unit: scenario outcome (PASS/FAIL)
+
+- **Error accumulation** (informational note, not a budget):
+  - Queue errors are tallied; expected transient failures during disconnect
+    windows are classified and recorded separately from terminal errors.
+    The scenario asserts no new terminal errors accumulate over the run.
+
+**Schema notes:**
+
+- Workload is a fixed slot set (4 slots) cycled in place over the duration,
+  not a growing tree — keeps disk and queue bookkeeping bounded across
+  hours-long runs.
+- Payload is deterministically seeded per (slot, cycle) so content is never
+  stale; verification catches a provider reading old bytes.
+- Disconnects fire on a timer (background thread, independent of progress
+  polling) throughout the run.
+- Transfer is one-way (local → SFTP through engine); verification reads
+  remote bytes back directly over the real network.
+
+## Profiles
+
+Both scenarios run identical code paths; only scale parameters differ (spec:
+"Profiles select scale, not code").
+
+| Parameter | Smoke (minutes, commodity) | Full (release-gate, hours) |
+|-----------|---|---|
+| `copy-tree` entries | 100,000 | 1,000,000 |
+| `watch-storm` duration | 20 s | 5 m (300 s) |
+| `watch-storm` RSS budget | 96 MB | 128 MB |
+| `watch-storm` recovery deadline | 5 s | 10 s |
+| `nav-leak` iterations | 1,000 | 10,000 |
+| `remote-transfer` duration | 120 s (2 m) | 7,200 s (2 h) default, or `HELM_SOAK_REMOTE_TRANSFER_DURATION_SECS` |
+| `remote-transfer` payload | 16 MB/slot | 64 MB/slot |
+| `remote-transfer` disconnect interval | 20 s | 3 m (180 s) |
+| `remote-transfer` progress deadline | 15 s | 30 s |
+
+## Multiplier discipline
+
+Soak budgets are strict numbers calibrated on reference hardware. Shared,
+virtualized, or slower CI runners are given an explicit multiplier rather than
+silently loosened budgets (mirroring [ADR-0008](adr/0008-benchmark-budget-gate-runner-multiplier.md)).
+
+**`HELM_SOAK_MULTIPLIER`** (env var, default `1.0`): Scales every soak budget
+at runtime. On CI, set to **3** to reflect typical GitHub runner noise.
+
+**How multiplier scales metrics:**
+
+- **Metrics with direction "at_most"** (e.g. elapsed time, RSS delta): effective
+  budget = strict budget × multiplier. A multiplier > 1 gives slower hosts more
+  slack.
+- **Metrics with direction "at_least"** (e.g. `copy-tree`'s throughput ratio):
+  effective budget = strict budget ÷ multiplier. A multiplier > 1 loosens the
+  floor, so a slower host is not penalized for reduced absolute throughput.
+
+**In the CI workflow:** `HELM_SOAK_MULTIPLIER=3` applied to smoke runs (the
+release candidate is tested on full), allowing CI's shared runners to stay green
+while still catching catastrophic regressions. Strict (multiplier 1) numbers in
+this document are the ones measured on reference hardware and remain the release
+gate's real constraint.
+
+## Release rule
+
+A release tag (`git tag v*.*.* master`) requires a green
+`helm-cli soak all --profile full --check` run on reference hardware
+**within the release window**, evidenced by its JSONL report appended to the
+[Calibration](#calibration) section below.
+
+Operationally: the release workflow consumes the exit code (0 PASS, 1 FAIL, 3
+SKIPPED) and refuses to cut the tag if the gate does not pass (exit 0).
+
+## Calibration
+
+Reference hardware and baseline run.
+
+### Reference hardware
+
+**TestPC** — Linux 6.8.0-137-generic, ext4 on /dev/sda3, /tmp on the same
+filesystem, tmpfs available at /dev/shm; rustc 1.91.1; release build. (A VM/
+desktop-class host: numbers here are calibration evidence for the relative
+gates, not hardware-class claims.)
+
+**Disk requirement:** full-profile `copy-tree` projects ~45.4 GB of generated
+forest and the preflight guard demands 2× headroom (~91 GB free) on the fixture
+filesystem before it will run; a machine with less records an honest SKIPPED
+with the shortfall named (measured on the first full-profile attempt on the
+calibration host, which had 32 GB free).
+
+### Baseline measurements
+
+#### 2026-08-08 — first full-profile run (`soak all --profile full --check`, exit 1)
+
+| Scenario | Outcome | Key numbers |
+|---|---|---|
+| copy-tree | **SKIPPED** (disk guard) | needs 90.8 GB free (2x the 45.4 GB 1M-entry projection); host had 32.2 GB. Runs need a >=91 GB fixture filesystem. |
+| watch-storm | **FAIL — finding F77** | RSS growth 915.3 MB vs 128 MiB budget over a 5-min storm paced at 8,893 events/s (2,669,000 ops, tmpfs, bounded 200-file set). ~343 B retained per event, linear with duration (smoke's 20 s grew 66 MB; 15x duration -> 14x growth): leak-shaped. Recovery 197 ms and listing-size 310 both green. Budget deliberately not raised. |
+| nav-leak | **PASS** | projected growth 4.82 MB vs 10 MiB budget over 10,000 navigations; fitted slope 481.5 B/nav (13x better than the pre-HISTORY_CAP 6.4 KB/nav); p50 RSS 29.5 MB. |
+| remote-transfer | **PASS** | 2 h duration (7,398 s elapsed), 138.2 GB transferred in 515 cycles of 4x64 MiB slots, 40 forced disconnects, 36 reconnects observed, 0 transient-classified errors, 0 terminal errors, 0 hash mismatches. |
+
+Full-profile gate state: **red** until finding F75 (engine large-file copy
+throughput, needs the deferred fast-path work) and finding F77 (watch-pipeline
+per-event retention) land, plus a >=91 GB fixture filesystem for copy-tree.
+Smoke-profile state on the same host: watch-storm/nav-leak/remote-transfer
+green, copy-tree red-by-design (F75). Evidence JSONL:
+`.forge/sessions/20260807T133623Z-mvp-soak-release-gate-deb3c8/full-profile-evidence.jsonl`
+(provenance embedded per line).
+
+**Full-profile budget bases (recorded from this run):** watch-storm full keeps
+128 MiB / 10 s as spec'd — the measured 915 MB is a defect measurement (F77),
+not a calibration input; recalibrating onto a leak would gate nothing.
+nav-leak full's 10 MiB budget is confirmed with 2.1x headroom over the
+measured 4.82 MB. remote-transfer full's deadlines are confirmed by a
+clean 2 h run.
+
+### Smoke-scale calibration (task 7b — not the reference-hardware baseline above)
+
+Two calibration fixes landed against real, measured smoke-profile data (this
+task's own dev host, release build — not reference hardware; recorded here
+for provenance, distinct from the pending full-profile baseline above):
+
+- **watch-storm**: the churn generator's production default is now paced to
+  the spec's 10,000 events/s target (previously unpaced, measured at
+  101,030 events/s — ~10x target). The smoke RSS-growth budget was
+  re-derived from three real paced runs (66.2-66.5 MB measured, ~88% of
+  target rate achieved) to 96 MB — see the [watch-storm](#watch-storm)
+  section above for the full measurement and extrapolation. Confirmed
+  `soak watch-storm --profile smoke --check` **PASSes** (exit 0) against the
+  recalibrated budget.
+- **copy-tree**: the throughput gate now scopes to the forest's large-file
+  subset only (§3-faithful), with the whole-forest ratio recorded
+  informationally rather than gated. This resolved the small-file-overhead
+  false-failure shape (finding F74) but did **not** make the smoke run pass:
+  the gated large-file ratio itself measured 0.038 and 0.046 across two real
+  runs, far below the strict 0.95 floor — see the
+  [copy-tree "Known finding"](#copy-tree) note above. `soak copy-tree
+  --profile smoke --check` currently **FAILs** (exit 1) honestly; the 0.95
+  budget was not loosened to hide this, per this fix's runtime-integrity
+  constraint. Resolving the underlying large-file throughput gap is future
+  work.

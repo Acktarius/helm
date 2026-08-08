@@ -1,0 +1,48 @@
+# Phase 7 Soak Release Gate: nightly + on-demand workflow
+#
+# Runs `helm-cli soak all --profile smoke --check` nightly and on workflow
+# dispatch, uploading the JSONL report as a build artifact. While repo CI
+# remains disabled (see ci.yml), the schedule trigger is commented out with
+# the same re-enable convention ci.yml uses.
+name: Soak
+
+# TEMPORARILY DISABLED (2026-07-30): CI was blocking Phase 3B landings
+# (coverage / Windows path-casing noise) without paying for itself. Re-enable
+# by restoring the `schedule:` trigger below when ready to re-gate the tree.
+on:
+  workflow_dispatch:
+  # schedule:
+  #   # Off-peak UTC hour (0300 UTC = before US West Coast business hours).
+  #   - cron: "0 3 * * *"
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  soak:
+    name: soak (ubuntu-latest, smoke profile)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build helm-cli (release)
+        run: cargo build --release -p helm-cli --features dev-fixtures
+
+      - name: Run soak (smoke profile)
+        env:
+          HELM_SOAK_MULTIPLIER: "3"
+        run: cargo run --release -p helm-cli --features dev-fixtures -- soak all --profile smoke --check --report soak-report.jsonl
+
+      - name: Upload soak report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: soak-report
+          path: soak-report.jsonl
