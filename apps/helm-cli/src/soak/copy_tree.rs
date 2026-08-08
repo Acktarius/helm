@@ -427,8 +427,7 @@ fn run_copy_tree(profile: SoakProfile, ctx: &ScenarioContext) -> Result<Scenario
     // honest measurement mechanism", for why membership is derived by
     // walking real file sizes rather than re-deriving it from the spec's
     // generation-time frequency.
-    let (large_files, large_total_bytes) =
-        large_file_subset(&source, spec.large_size_threshold())?;
+    let (large_files, large_total_bytes) = large_file_subset(&source, spec.large_size_threshold())?;
     if large_files.is_empty() {
         return Err(CliError::Msg(format!(
             "copy-tree: the generated forest ({} entries) produced zero files at/above the \
@@ -872,8 +871,7 @@ mod tests {
         std::fs::write(dir.path().join("sub/large_a.dat"), vec![0u8; 100]).expect("write large_a");
         std::fs::write(dir.path().join("large_b.dat"), vec![0u8; 250]).expect("write large_b");
 
-        let (files, total_bytes) =
-            large_file_subset(dir.path(), 100).expect("walk must succeed");
+        let (files, total_bytes) = large_file_subset(dir.path(), 100).expect("walk must succeed");
 
         let names: BTreeSet<String> = files
             .iter()

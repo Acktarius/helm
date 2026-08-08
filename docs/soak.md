@@ -7,9 +7,9 @@ actually measured, on what, and how, rather than an assertion that things are
 fast.
 
 Related: [§3 performance budgets](ARCHITECTURE.md#3-performance-budgets),
-[§8.2 reliability and test suites](ARCHITECTURE.md#82-reliability-gates-and-test-suites),
-[ADR-0008 calibration discipline](adr/0008-bench-soak-multiplier-discipline.md),
-[ADR-0036 remote reconnect contract](adr/0036-transparent-reconnect-sftp-phase5.md).
+[§8.2 reliability and test suites](ARCHITECTURE.md#82-test-taxonomy),
+[ADR-0008 calibration discipline](adr/0008-benchmark-budget-gate-runner-multiplier.md),
+[ADR-0036 remote reconnect contract](adr/0036-sftp-reconnect-transparent-offset-resume.md).
 
 ## How to run
 
@@ -36,7 +36,8 @@ helm-cli soak all --profile full --check --report soak-report.jsonl
 - **1 (FAIL)**: One or more scenarios failed a budget assertion under `--check`.
   Exit code is 1 even if some scenarios also returned 3 (SKIPPED); the harness
   stops reporting SKIPPED once any FAIL occurs.
-- **3 (SKIPPED)**: All scenarios were skipped (unmet preconditions; e.g.
+- **3 (SKIPPED)**: At least one scenario was skipped and none FAILed under
+  `--check` (unmet preconditions; e.g.
   insufficient disk space, or on a platform where memory probing is not
   available). Precondition failures exit 3 regardless of whether `--check` is
   set.
@@ -46,13 +47,14 @@ helm-cli soak all --profile full --check --report soak-report.jsonl
 Each run produces one line per scenario (if not skipped) to the report file:
 
 ```jsonl
-{"scenario":"copy-tree","profile":"smoke","outcome":"pass","metrics":[...],"host":{"cpu":"...","kernel":"..."},...}
+{"scenario":"copy-tree","profile":"smoke","outcome":"pass","metrics":[{"name":"...","measured":0.0,"budget":0.0,"multiplier":1.0,"unit":"..."}],"provenance":{"hostname":"...","os":"...","rustc_version":"...","git_commit":"..."},"note":"..."}
 {"scenario":"watch-storm","profile":"smoke","outcome":"pass","metrics":[...],...}
 ```
 
 One field per JSON record: `scenario`, `profile`, `outcome` (pass/fail/skipped),
 an array of `metrics` (each with `name`, `measured`, `budget`, `unit`,
-`direction` [at_most|at_least]), `host` provenance (CPU model, kernel version,
+the direction is implied by the metric — floors like the copy-tree ratio divide
+under the multiplier, ceilings multiply), `provenance` (hostname, OS,
 etc.), and the `multiplier` applied.
 
 ### Flags
@@ -92,7 +94,7 @@ scopes its "≥95% of `cp` baseline" budget — to large files, not to a
 small-file-dominated aggregate.
 
 **Anchor:** [ARCHITECTURE.md §3 "Copy throughput ≥95% of cp baseline"](ARCHITECTURE.md#3-performance-budgets) +
-[§8.2 "copy of 1M-file trees"](ARCHITECTURE.md#82-reliability-gates-and-test-suites).
+[§8.2 "copy of 1M-file trees"](ARCHITECTURE.md#82-test-taxonomy).
 
 **Metrics & budgets (read from `apps/helm-cli/src/soak/copy_tree.rs`)**:
 
@@ -178,14 +180,14 @@ budget's own note). The achieved rate is still measured from real elapsed
 time and real op counts and recorded honestly regardless of pacing (a slow
 host's shortfall below target is recorded, not a failure).
 
-**Anchor:** [ARCHITECTURE.md §8.2 "watch storms (10k events/s)"](ARCHITECTURE.md#82-reliability-gates-and-test-suites).
+**Anchor:** [ARCHITECTURE.md §8.2 "watch storms (10k events/s)"](ARCHITECTURE.md#82-test-taxonomy).
 
 **Metrics & budgets (read from `apps/helm-cli/src/soak/watch_storm.rs`)**:
 
 - **RSS growth** (direction: at_most):
   - Measured: Peak RSS delta from start to end of storm
   - Strict budget: Smoke 96 MB (re-calibrated, this fix — see below); Full 128 MB
-  - Unit: MB
+  - Unit: bytes (budgets stated in MiB)
   - Records: Peak observed RSS (informational)
 
   **Smoke budget calibration (task 7b):** three real, paced
@@ -230,7 +232,7 @@ history is bounded (`helm-core`'s `HISTORY_CAP`, finding F76) so it cannot
 grow unboundedly with navigation count; this scenario gates the resulting
 RSS trend.
 
-**Anchor:** [ARCHITECTURE.md §8.2 "memory growth over 10k navigations (leak detection)"](ARCHITECTURE.md#82-reliability-gates-and-test-suites) +
+**Anchor:** [ARCHITECTURE.md §8.2 "memory growth over 10k navigations (leak detection)"](ARCHITECTURE.md#82-test-taxonomy) +
 informational idle-memory headless note in §3.
 
 **Metrics & budgets (read from `apps/helm-cli/src/soak/nav_leak.rs`)**:
@@ -270,8 +272,8 @@ informational idle-memory headless note in §3.
 real operation queue (`helm_ops::Engine`) stays correct despite a deterministic
 disconnect-timer cadence throughout.
 
-**Anchor:** [ARCHITECTURE.md §8.2 "hours-long operation queues"](ARCHITECTURE.md#82-reliability-gates-and-test-suites) +
-[ADR-0036 "Transparent reconnect: SFTP phase 5"](adr/0036-transparent-reconnect-sftp-phase5.md).
+**Anchor:** [ARCHITECTURE.md §8.2 "hours-long operation queues"](ARCHITECTURE.md#82-test-taxonomy) +
+[ADR-0036 "Transparent reconnect: SFTP phase 5"](adr/0036-sftp-reconnect-transparent-offset-resume.md).
 
 **Metrics & budgets (read from `apps/helm-cli/src/soak/remote_transfer.rs`)**:
 
@@ -320,7 +322,7 @@ Both scenarios run identical code paths; only scale parameters differ (spec:
 
 Soak budgets are strict numbers calibrated on reference hardware. Shared,
 virtualized, or slower CI runners are given an explicit multiplier rather than
-silently loosened budgets (mirroring [ADR-0008](adr/0008-bench-soak-multiplier-discipline.md)).
+silently loosened budgets (mirroring [ADR-0008](adr/0008-benchmark-budget-gate-runner-multiplier.md)).
 
 **`HELM_SOAK_MULTIPLIER`** (env var, default `1.0`): Scales every soak budget
 at runtime. On CI, set to **3** to reflect typical GitHub runner noise.

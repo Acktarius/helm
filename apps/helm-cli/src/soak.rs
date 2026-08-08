@@ -337,24 +337,26 @@ pub enum SelfTestOutcome {
 /// model and [`SoakArgs`] for the shared flags every variant flattens in.
 #[derive(Debug, Subcommand)]
 pub enum SoakAction {
-    /// Copy a large real-filesystem tree and verify it landed intact
-    /// (group 3 — not yet registered; see this module's doc comment).
+    /// Copy a large real-filesystem tree through the operation queue and
+    /// verify it landed intact (large-file throughput gated vs native cp).
     CopyTree {
         #[command(flatten)]
         args: SoakArgs,
     },
-    /// Sustained filesystem-event storm against a live watch (group 4 —
-    /// not yet registered).
+    /// Sustained filesystem-event storm against a live watch (paced to the
+    /// 10k events/s target; liveness, boundedness, recovery).
     WatchStorm {
         #[command(flatten)]
         args: SoakArgs,
     },
-    /// Repeated navigation without unbounded memory growth (group 5).
+    /// Repeated navigation without unbounded memory growth (absolute
+    /// projected-growth gate).
     NavLeak {
         #[command(flatten)]
         args: SoakArgs,
     },
-    /// Hours-long real remote transfer (group 6 — not yet registered).
+    /// Duration-driven SFTP transfer surviving forced disconnects, every
+    /// file hash-verified at the end.
     RemoteTransfer {
         #[command(flatten)]
         args: SoakArgs,

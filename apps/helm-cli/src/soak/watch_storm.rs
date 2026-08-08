@@ -1035,7 +1035,10 @@ mod tests {
         let pacing = ChurnPacing::Paced {
             target_rate: TARGET_EVENTS_PER_SEC,
         };
-        assert_eq!(pacing.batch_schedule(), pacer_schedule(TARGET_EVENTS_PER_SEC));
+        assert_eq!(
+            pacing.batch_schedule(),
+            pacer_schedule(TARGET_EVENTS_PER_SEC)
+        );
     }
 
     /// `FixedDelay`/`Unpaced` both degrade to "sleep after every op" — a
