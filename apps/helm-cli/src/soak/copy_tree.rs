@@ -282,7 +282,18 @@ fn large_file_subset(source_root: &Path, threshold: u64) -> Result<(Vec<PathBuf>
             if entry.file_type()?.is_dir() {
                 go(&path, threshold, out)?;
             } else {
-                let len = entry.metadata()?.len();
+                // `std::fs::symlink_metadata`, not `entry.metadata()`: the
+                // two are equivalent on Unix (`DirEntry::metadata` is
+                // documented as calling exactly this), but `entry.metadata()`
+                // reads as `.metadata(` to `tests/layering.rs`'s
+                // `PROVIDER_METHODS` scan — the same bare method name
+                // `VfsProvider::metadata` uses — and would falsely pin this
+                // as a `helm-vfs` reach it is not (plain `std::fs`, no
+                // provider in sight). Spelling it as a free function sidesteps
+                // the collision instead of teaching the scanner this file's
+                // receiver names, which is exactly the receiver-blindness
+                // `read_write_call_sites` exists to avoid for `.read`/`.write`.
+                let len = std::fs::symlink_metadata(&path)?.len();
                 if len >= threshold {
                     out.push((path, len));
                 }

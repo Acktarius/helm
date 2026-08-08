@@ -137,6 +137,28 @@ const ALLOWED: &[(&str, &str)] = &[
     // Absolute VPath for the wire (drive segment included), verified against
     // the mount table so the engine's `MountedProvider` can route it.
     ("lib.rs::wire_path", HANDS_ON),
+    // `soak remote-transfer`'s local<->SFTP cross-mount, built the same way
+    // `crates/helm-ops/tests/sftp_cross_mount.rs`'s `cross_mount` helper
+    // does: a `MountTable` handed to `MountedProvider`, then to
+    // `helm_ops::Engine::new`. The engine, not this function, does the
+    // touching.
+    ("remote_transfer.rs::cross_mount", HANDS_ON),
+    // `soak remote-transfer`'s end-of-run verification: every file the
+    // engine transferred is read back over the SAME live SFTP mount
+    // (`VfsProvider::read`, real network I/O) and sha256-compared against
+    // its source, proving the transfer path rather than trusting the
+    // fixture's own on-disk copy. Not a copy job — see this module's doc
+    // comment ("Verification: one-way transfer, real-network read-back")
+    // and the `--- the operation queue ---` comment in src/lib.rs, which
+    // this case extends.
+    ("remote_transfer.rs::run_remote_transfer", CALLS),
+    // `soak watch-storm`'s up-front watcher probe: calls `provider.watch(path)`
+    // itself, before `ListingSession::open_with_watch` exists to swallow the
+    // same failure as a graceful no-op — see this module's doc comment
+    // ("Watcher-init failure: a deliberate up-front probe"). Not an
+    // operation-queue job; there is nothing to submit, only a capability to
+    // ask about.
+    ("watch_storm.rs::run_watch_storm", CALLS),
 ];
 
 /// Methods on `VfsProvider` distinctive enough to recognise on sight,
@@ -233,6 +255,12 @@ const READ_WRITE_RECEIVERS: &[&str] = &[
     // the provider's write contract — atomic publish, abandonment mid-stream
     // (`--fail-after-bytes`). See `--- the operation queue ---` in src/lib.rs.
     "lib.rs::run_write — provider.write(…)",
+    // The narrowed exception's third case: `soak remote-transfer` reads every
+    // transferred file back over the real SFTP mount to sha256-verify it,
+    // proving the transfer path rather than the fixture's own disk. Same
+    // argument as `run_read`, extended in `--- the operation queue ---` in
+    // src/lib.rs.
+    "remote_transfer.rs::run_remote_transfer — vfs.read(…)",
 ];
 
 // ---------------------------------------------------------- the scanner ---
@@ -577,6 +605,77 @@ fn the_only_receivers_of_read_and_write_are_the_ones_argued_for() {
     );
 }
 
+/// Every `fn`-looking line in `src/` that sits *inside* another function's
+/// body rather than opening a section of its own — the case
+/// [`the_scanner_can_still_read_this_crate`]'s own doc comment names and
+/// defers ("it also fails on a nested `fn`... the right moment to reread
+/// this file"). This is that reread, done the way every other guard in this
+/// file is done: not by loosening the equality into a floor (that would
+/// blind it to the exact desync bugs it exists to catch — see that test's
+/// comment on why equality, not a floor), and not by teaching [`functions`]
+/// to give a nested `fn` a section of its own (wrong owner: reach inside a
+/// nested `fn`/closure is reach its enclosing function took — see
+/// [`functions`]'s own doc comment). Instead each nested declaration is
+/// named, so the gap between a brace-blind per-line count and
+/// [`functions`]'s section count is an audited fact, not a fudge factor.
+///
+/// Walks with the same depth tracking [`functions`] uses (so "inside" here
+/// means what it means there), but records what [`functions`] *discards* —
+/// a `fn`-looking line seen while already inside another — rather than what
+/// it keeps. A name can repeat (`go` nested in two different enclosing
+/// functions below), so this is a list, not a set: position, not identity,
+/// is what makes each entry distinct.
+fn nested_function_declarations() -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for path in source_files() {
+        let file = path
+            .file_name()
+            .expect("a walked file has a name")
+            .to_string_lossy()
+            .into_owned();
+        let mut open = false;
+        let mut depth: i32 = 0;
+        for line in code_only(&path).lines() {
+            if !open {
+                if function_name(line).is_none() {
+                    continue;
+                }
+                open = true;
+                depth = 0;
+            } else if let Some(name) = function_name(line) {
+                out.push((file.clone(), name.to_owned()));
+            }
+            depth += i32::try_from(line.matches('{').count()).unwrap_or(i32::MAX);
+            depth -= i32::try_from(line.matches('}').count()).unwrap_or(i32::MAX);
+            if depth <= 0 && (line.contains('}') || line.trim_end().ends_with(';')) {
+                open = false;
+            }
+        }
+    }
+    out
+}
+
+/// The exact set [`nested_function_declarations`] must find — pinned both
+/// directions like every other list in this file: an entry here that the
+/// walk stops finding is as much a lie as a nested `fn` the walk finds that
+/// is not written down.
+const NESTED_FUNCTION_DECLARATIONS: &[(&str, &str)] = &[
+    // `large_file_subset`'s recursive directory walk, folded into its
+    // parent's section rather than pulled out as a free function — see
+    // `functions`'s doc comment for why that is the right owner.
+    ("copy_tree.rs", "go"),
+    // `walk_relative`'s own recursive walk, same shape, a different
+    // enclosing function — hence two entries under the same name.
+    ("copy_tree.rs", "go"),
+    // `disk_stats`'s Windows branch: `extern "system" { fn
+    // GetDiskFreeSpaceExW(...); }` *declares*, never defines, a function
+    // inside `disk_stats`'s body — a signature ending in `;`, the case
+    // `functions`'s own doc comment already names ("a signature with no
+    // body at all... ends at its semicolon"), just nested this time instead
+    // of top-level.
+    ("fixture.rs", "GetDiskFreeSpaceExW"),
+];
+
 /// The guard is only as good as the scan under it, so the scan is checked
 /// against facts about this crate that a broken scanner could not reproduce.
 ///
@@ -592,6 +691,21 @@ fn the_scanner_can_still_read_this_crate() {
         "the walk did not find src/lib.rs: {files:?}"
     );
 
+    let pinned_nested: Vec<(String, String)> = NESTED_FUNCTION_DECLARATIONS
+        .iter()
+        .map(|(file, name)| ((*file).to_owned(), (*name).to_owned()))
+        .collect();
+    assert_eq!(
+        nested_function_declarations(),
+        pinned_nested,
+        "\nevery `fn`-looking line nested inside another function's body, and \
+         the exact set this file pins.\n\n\
+         LEFT but not RIGHT — a new nested `fn` appeared. Name it above with \
+         why it is nested rather than top-level, mirroring an existing entry.\n\n\
+         RIGHT but not LEFT — a pinned nested `fn` is gone (or un-nested, and \
+         so already counted by the section walk on its own). Delete the entry.\n"
+    );
+
     let fns = functions();
     let declared: usize = files
         .iter()
@@ -601,7 +715,15 @@ fn the_scanner_can_still_read_this_crate() {
                 .filter(|line| function_name(line).is_some())
                 .count()
         })
-        .sum();
+        .sum::<usize>()
+        // The count above is brace-blind by design — see the comment below
+        // this is the whole reason it can catch a brace-depth desync at all
+        // — so it counts a nested `fn` as if it were its own top-level
+        // declaration. `functions` correctly folds each one into its
+        // enclosing section instead (the right owner), so the two counts
+        // are reconciled by this exact, audited subtraction rather than by
+        // making either side depth-aware about the other.
+        .saturating_sub(NESTED_FUNCTION_DECLARATIONS.len());
     assert!(
         declared >= 40,
         "only {declared} function declarations across {} files — the scanner \
@@ -613,9 +735,9 @@ fn the_scanner_can_still_read_this_crate() {
     // `code_only` truncates would desync it and let one section swallow the
     // functions after it — attributing their calls to the wrong owner and
     // hiding the real one. A floor with headroom passes through several such
-    // merges; this passes through none. (It also fails on a nested `fn`,
-    // which `functions` deliberately keeps inside its parent — red-safe, and
-    // the right moment to reread this file.)
+    // merges; this passes through none. Nested `fn`s are accounted for above
+    // rather than by loosening this to a floor, so it stays exactly as
+    // strict against the desync bugs it exists to catch.
     assert_eq!(
         fns.len(),
         declared,

@@ -5067,6 +5067,22 @@ fn format_listing_status(window: &WindowResult) -> String {
 // permanently. The exception is therefore narrowed rather than closed, and
 // `the_cli_reaches_the_provider_only_where_it_says_it_does` pins exactly which
 // functions are allowed to.
+//
+// `soak remote-transfer` (`apps/helm-cli/src/soak/remote_transfer.rs`,
+// `dev-fixtures` only) extends the same narrowed exception a third way:
+// once its cycle loop finishes, it reads every transferred file back over
+// the SAME live SFTP mount (`VfsProvider::read`, real network I/O, subject
+// to ADR-0036's transparent reconnect) and sha256-compares it against its
+// source. That is deliberately not a second copy job back to local — a
+// round-trip copy would prove the queue can move bytes twice, not that the
+// bytes the FIRST copy job put on the remote are actually there; reading
+// them back over the wire is what proves the transfer path rather than
+// trusting the fixture's own on-disk copy. The engine's vocabulary has no
+// word for "read back and hash" any more than it has one for "write stdin
+// to a file", so this sits beside `run_read`/`run_write` in the pinned set
+// rather than becoming a job. See that module's doc comment
+// ("Verification: one-way transfer, real-network read-back") for the case
+// in full.
 
 /// Where a queue lives when the caller did not say.
 ///
