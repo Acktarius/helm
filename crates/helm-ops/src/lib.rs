@@ -49,5 +49,6 @@ pub use job::{
 pub use journal::{replay, Journal, Recovered, RecoveredJob};
 pub use plan::scan;
 pub use runner::{
-    execute, run_plan, Control, ControlState, Executed, ItemContext, RunReport, PROGRESS_STEP,
+    execute, run_plan, Control, ControlState, CopyPathKind, Executed, ItemContext, RunReport,
+    PROGRESS_STEP,
 };

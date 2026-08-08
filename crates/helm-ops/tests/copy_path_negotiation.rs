@@ -1,0 +1,415 @@
+//! F75: copy path negotiation (fast vs generic vs silent fallback).
+
+#![allow(clippy::expect_used, clippy::unwrap_used)]
+
+use std::sync::Mutex;
+
+use helm_ops::{
+    execute, ConflictPolicy, Control, CopyPathKind, Executed, ItemContext, PlanItem,
+};
+use helm_platform::trash::FakeTrash;
+use helm_testkit::{CopyPathTaken, FakeVfs, PathTakenLog};
+use helm_vfs::{LocalProvider, VPath, VfsError, VfsProvider};
+
+fn vp(path: &str) -> VPath {
+    VPath::parse(path).expect("valid")
+}
+
+#[test]
+fn fake_vfs_copy_takes_generic_path() {
+    let vfs = FakeVfs::builder()
+        .file_with_content("/a.bin", b"payload")
+        .build();
+    let trash = FakeTrash::default();
+    let log = PathTakenLog::new();
+    let kinds = Mutex::new(Vec::new());
+    let sink = |k: CopyPathKind| {
+        kinds.lock().expect("lock").push(k);
+        let taken = match k {
+            CopyPathKind::Fast => CopyPathTaken::Fast,
+            CopyPathKind::Generic => CopyPathTaken::Generic,
+            CopyPathKind::FallbackAfterFast => CopyPathTaken::FallbackAfterFast,
+        };
+        log.record("/a.bin", taken);
+    };
+    let ctx = ItemContext {
+        provider: &vfs,
+        policy: ConflictPolicy::Fail,
+        control: Control::default(),
+        progress: None,
+        staging_tag: None,
+        on_copy_path: Some(&sink),
+        force_generic_copy: false,
+        trash: &trash,
+    };
+    let item = PlanItem::copy_file(vp("/a.bin"), vp("/b.bin"), 7);
+    match execute(&item, &ctx) {
+        Executed::Done { bytes } => assert_eq!(bytes, 7),
+        other => panic!("expected Done, got {other:?}"),
+    }
+    assert_eq!(
+        kinds.lock().expect("lock").as_slice(),
+        &[CopyPathKind::Generic]
+    );
+    assert_eq!(
+        log.snapshot(),
+        vec![("/a.bin".to_owned(), CopyPathTaken::Generic)]
+    );
+}
+
+#[test]
+fn local_provider_copy_takes_fast_path() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(dir.path().join("a.bin"), b"local-fast").expect("write");
+    let provider = LocalProvider::new(dir.path().to_path_buf());
+    assert!(
+        provider.capabilities().fast_copy,
+        "LocalProvider must advertise fast_copy on this host"
+    );
+    let trash = FakeTrash::default();
+    let kinds = Mutex::new(Vec::new());
+    let sink = |k: CopyPathKind| kinds.lock().expect("lock").push(k);
+    let ctx = ItemContext {
+        provider: &provider,
+        policy: ConflictPolicy::Fail,
+        control: Control::default(),
+        progress: None,
+        staging_tag: None,
+        on_copy_path: Some(&sink),
+        force_generic_copy: false,
+        trash: &trash,
+    };
+    let item = PlanItem::copy_file(vp("/a.bin"), vp("/b.bin"), 10);
+    match execute(&item, &ctx) {
+        Executed::Done { bytes } => assert_eq!(bytes, 10),
+        other => panic!("expected Done, got {other:?}"),
+    }
+    assert_eq!(
+        kinds.lock().expect("lock").as_slice(),
+        &[CopyPathKind::Fast]
+    );
+    assert_eq!(
+        std::fs::read(dir.path().join("b.bin")).expect("read"),
+        b"local-fast"
+    );
+}
+
+#[test]
+fn force_generic_flag_uses_generic_even_when_fast_advertised() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(dir.path().join("a.bin"), b"forced").expect("write");
+    let provider = LocalProvider::new(dir.path().to_path_buf());
+    let trash = FakeTrash::default();
+    let kinds = Mutex::new(Vec::new());
+    let sink = |k: CopyPathKind| kinds.lock().expect("lock").push(k);
+    let ctx = ItemContext {
+        provider: &provider,
+        policy: ConflictPolicy::Fail,
+        control: Control::default(),
+        progress: None,
+        staging_tag: None,
+        on_copy_path: Some(&sink),
+        force_generic_copy: true,
+        trash: &trash,
+    };
+    let item = PlanItem::copy_file(vp("/a.bin"), vp("/b.bin"), 6);
+    match execute(&item, &ctx) {
+        Executed::Done { bytes } => assert_eq!(bytes, 6),
+        other => panic!("expected Done, got {other:?}"),
+    }
+    assert_eq!(
+        kinds.lock().expect("lock").as_slice(),
+        &[CopyPathKind::Generic]
+    );
+}
+
+/// A multi-segment local fast copy must honour cancel at a segment boundary
+/// within bounded delay, leave no published destination, and clean staging.
+#[test]
+fn local_fast_copy_cancel_stops_within_segment_bound_and_cleans_up() {
+    use std::time::Instant;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    // Two 64 MiB segments so cancel after the first progress tick can stop
+    // before publish (see FAST_COPY_SEGMENT_BYTES).
+    let size = 128 * 1024 * 1024u64;
+    {
+        let mut f = std::fs::File::create(dir.path().join("big.bin")).expect("create");
+        let chunk = vec![0x5Au8; 1024 * 1024];
+        let mut left = size;
+        while left > 0 {
+            let n = left.min(chunk.len() as u64) as usize;
+            std::io::Write::write_all(&mut f, &chunk[..n]).expect("write");
+            left -= n as u64;
+        }
+    }
+    let provider = LocalProvider::new(dir.path().to_path_buf());
+    let trash = FakeTrash::default();
+    let control = Control::default();
+    let ticks = Mutex::new(0u32);
+    let progress = |bytes: u64| {
+        *ticks.lock().expect("lock") += 1;
+        if bytes > 0 {
+            control.cancel();
+        }
+    };
+    let kinds = Mutex::new(Vec::new());
+    let sink = |k: CopyPathKind| kinds.lock().expect("lock").push(k);
+    let ctx = ItemContext {
+        provider: &provider,
+        policy: ConflictPolicy::Fail,
+        control: control.clone(),
+        progress: Some(&progress),
+        staging_tag: None,
+        on_copy_path: Some(&sink),
+        force_generic_copy: false,
+        trash: &trash,
+    };
+    let item = PlanItem::copy_file(vp("/big.bin"), vp("/out.bin"), size);
+    let started = Instant::now();
+    match execute(&item, &ctx) {
+        Executed::Interrupted => {}
+        other => panic!("expected Interrupted, got {other:?}"),
+    }
+    let elapsed = started.elapsed();
+    // One segment is 64 MiB; cancel must not wait for the whole 128 MiB file.
+    // Generous ceiling for slow CI disks — still far below a full-file copy.
+    assert!(
+        elapsed.as_secs() < 30,
+        "cancel must take effect within the segment-bounded delay, took {elapsed:?}"
+    );
+    assert!(
+        *ticks.lock().expect("lock") >= 1,
+        "progress must have advanced at least once on the fast path"
+    );
+    assert!(
+        !dir.path().join("out.bin").exists(),
+        "cancelled fast copy must not publish a destination"
+    );
+    let leftovers: Vec<_> = std::fs::read_dir(dir.path())
+        .expect("readdir")
+        .filter_map(|e| e.ok())
+        .filter(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .starts_with(".helm-staging.")
+        })
+        .collect();
+    assert!(
+        leftovers.is_empty(),
+        "cancelled fast copy must clean staging artefacts: {leftovers:?}"
+    );
+}
+
+/// Pause mid-fast-copy stops at a segment boundary (same Interrupted contract
+/// as the generic path — the job layer owns resume).
+#[test]
+fn local_fast_copy_pause_stops_at_segment_boundary() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let size = 128 * 1024 * 1024u64;
+    {
+        let mut f = std::fs::File::create(dir.path().join("big.bin")).expect("create");
+        let chunk = vec![0xA5u8; 1024 * 1024];
+        let mut left = size;
+        while left > 0 {
+            let n = left.min(chunk.len() as u64) as usize;
+            std::io::Write::write_all(&mut f, &chunk[..n]).expect("write");
+            left -= n as u64;
+        }
+    }
+    let provider = LocalProvider::new(dir.path().to_path_buf());
+    let trash = FakeTrash::default();
+    let control = Control::default();
+    let progress = |bytes: u64| {
+        if bytes > 0 {
+            control.pause();
+        }
+    };
+    let ctx = ItemContext {
+        provider: &provider,
+        policy: ConflictPolicy::Fail,
+        control: control.clone(),
+        progress: Some(&progress),
+        staging_tag: None,
+        on_copy_path: None,
+        force_generic_copy: false,
+        trash: &trash,
+    };
+    let item = PlanItem::copy_file(vp("/big.bin"), vp("/out.bin"), size);
+    match execute(&item, &ctx) {
+        Executed::Interrupted => {}
+        other => panic!("expected Interrupted on pause, got {other:?}"),
+    }
+    assert!(
+        !dir.path().join("out.bin").exists(),
+        "paused fast copy must not publish a destination"
+    );
+}
+
+/// Provider that advertises fast_copy but always returns a typed fallback
+/// signal — engine must fall through to generic once and record
+/// `FallbackAfterFast`.
+struct AlwaysFallbackFast {
+    inner: LocalProvider,
+    signal: VfsError,
+    fast_calls: Mutex<u32>,
+}
+
+impl AlwaysFallbackFast {
+    fn with_signal(inner: LocalProvider, signal: VfsError) -> Self {
+        Self {
+            inner,
+            signal,
+            fast_calls: Mutex::new(0),
+        }
+    }
+}
+
+impl VfsProvider for AlwaysFallbackFast {
+    fn capabilities(&self) -> helm_vfs::Capabilities {
+        let mut caps = self.inner.capabilities();
+        caps.fast_copy = true;
+        caps
+    }
+
+    fn list(
+        &self,
+        path: &VPath,
+        opts: helm_vfs::ListOptions,
+    ) -> helm_vfs::Result<helm_vfs::ListingStream> {
+        self.inner.list(path, opts)
+    }
+    fn metadata(&self, path: &VPath) -> helm_vfs::Result<helm_vfs::Metadata> {
+        self.inner.metadata(path)
+    }
+    fn read(&self, path: &VPath) -> helm_vfs::Result<helm_vfs::ReadHandle> {
+        self.inner.read(path)
+    }
+    fn write(
+        &self,
+        path: &VPath,
+        opts: helm_vfs::WriteOptions,
+    ) -> helm_vfs::Result<helm_vfs::WriteHandle> {
+        self.inner.write(path, opts)
+    }
+    fn mkdir(&self, path: &VPath) -> helm_vfs::Result<()> {
+        self.inner.mkdir(path)
+    }
+    fn delete(&self, path: &VPath, mode: helm_vfs::DeleteMode) -> helm_vfs::Result<()> {
+        self.inner.delete(path, mode)
+    }
+    fn rename(
+        &self,
+        from: &VPath,
+        to: &VPath,
+        opts: helm_vfs::RenameOptions,
+    ) -> helm_vfs::Result<()> {
+        self.inner.rename(from, to, opts)
+    }
+    fn watch(&self, path: &VPath) -> helm_vfs::Result<helm_vfs::WatchStream> {
+        self.inner.watch(path)
+    }
+    fn discard_incomplete(
+        &self,
+        path: &VPath,
+        tag: &helm_vfs::StagingTag,
+    ) -> helm_vfs::Result<()> {
+        self.inner.discard_incomplete(path, tag)
+    }
+    fn fast_copy(
+        &self,
+        _source: &VPath,
+        _dest: &VPath,
+        _opts: helm_vfs::FastCopyOptions,
+        _on_segment: &mut dyn FnMut(helm_vfs::FastCopyProgress) -> bool,
+    ) -> helm_vfs::Result<helm_vfs::FastCopyReport> {
+        *self.fast_calls.lock().expect("lock") += 1;
+        Err(match &self.signal {
+            VfsError::CrossDevice { from, to } => VfsError::CrossDevice {
+                from: from.clone(),
+                to: to.clone(),
+            },
+            VfsError::FastCopyFallback { message } => VfsError::FastCopyFallback {
+                message: message.clone(),
+            },
+            other => panic!("test stub only injects typed fallbacks, got {other:?}"),
+        })
+    }
+}
+
+#[test]
+fn typed_fast_copy_fallback_runs_generic_once_and_records_fallback_after_fast() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(dir.path().join("a.bin"), b"fallback-payload").expect("write");
+    let inner = LocalProvider::new(dir.path().to_path_buf());
+    let provider = AlwaysFallbackFast::with_signal(
+        inner,
+        VfsError::FastCopyFallback {
+            message: "injected".into(),
+        },
+    );
+    let trash = FakeTrash::default();
+    let kinds = Mutex::new(Vec::new());
+    let sink = |k: CopyPathKind| kinds.lock().expect("lock").push(k);
+    let ctx = ItemContext {
+        provider: &provider,
+        policy: ConflictPolicy::Fail,
+        control: Control::default(),
+        progress: None,
+        staging_tag: None,
+        on_copy_path: Some(&sink),
+        force_generic_copy: false,
+        trash: &trash,
+    };
+    let item = PlanItem::copy_file(vp("/a.bin"), vp("/b.bin"), 16);
+    match execute(&item, &ctx) {
+        Executed::Done { bytes } => assert_eq!(bytes, 16),
+        other => panic!("expected Done via generic after fallback, got {other:?}"),
+    }
+    assert_eq!(*provider.fast_calls.lock().expect("lock"), 1);
+    assert_eq!(
+        kinds.lock().expect("lock").as_slice(),
+        &[CopyPathKind::FallbackAfterFast]
+    );
+    assert_eq!(
+        std::fs::read(dir.path().join("b.bin")).expect("read"),
+        b"fallback-payload"
+    );
+}
+
+#[test]
+fn cross_device_fast_copy_fallback_is_silent_and_singular() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(dir.path().join("a.bin"), b"exdev-payload").expect("write");
+    let inner = LocalProvider::new(dir.path().to_path_buf());
+    let provider = AlwaysFallbackFast::with_signal(
+        inner,
+        VfsError::CrossDevice {
+            from: "/a.bin".into(),
+            to: "/b.bin".into(),
+        },
+    );
+    let trash = FakeTrash::default();
+    let kinds = Mutex::new(Vec::new());
+    let sink = |k: CopyPathKind| kinds.lock().expect("lock").push(k);
+    let ctx = ItemContext {
+        provider: &provider,
+        policy: ConflictPolicy::Fail,
+        control: Control::default(),
+        progress: None,
+        staging_tag: None,
+        on_copy_path: Some(&sink),
+        force_generic_copy: false,
+        trash: &trash,
+    };
+    let item = PlanItem::copy_file(vp("/a.bin"), vp("/b.bin"), 13);
+    match execute(&item, &ctx) {
+        Executed::Done { bytes } => assert_eq!(bytes, 13),
+        other => panic!("expected Done via generic after CrossDevice, got {other:?}"),
+    }
+    assert_eq!(*provider.fast_calls.lock().expect("lock"), 1);
+    assert_eq!(
+        kinds.lock().expect("lock").as_slice(),
+        &[CopyPathKind::FallbackAfterFast]
+    );
+}

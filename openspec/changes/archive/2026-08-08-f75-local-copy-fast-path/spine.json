@@ -1,0 +1,33 @@
+{
+  "change": "f75-local-copy-fast-path",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "vfs-provider / vfs-write: optional same-provider fast-copy (capability-advertised, staged then atomic publish, path-honest through mounts)",
+      "library": "crates/helm-vfs (VfsProvider fast-copy method + Capabilities; mounted facade; LocalProvider platform backends; write staging/publish reuse)",
+      "runtimeOwner": "helm_ops::Engine copy-item path (negotiates when source+dest resolve to one advertising provider); reached by helm-cli copy / Commands::Copy → QueueSession::submit_copy → Engine, and by soak copy-tree through that same path",
+      "writes": "staged artefact under the destination directory (same tagging as streaming writes), then atomic publish to the final path; typed fallback signal (not an item error) on EXDEV/unsupported/runtime fast-path failure",
+      "reads": "provider Capabilities for the resolved paths; Control for per-segment pause/cancel; optional write tag from the caller",
+      "uiConsumer": "every shell unchanged (copy jobs get faster); soak copy-tree large-file gate + mechanism note; helm-testkit path-taken observation for negotiation tests",
+      "evidence": "helm-vfs unit/conformance (staged/atomic + EXDEV fallback); helm-ops negotiation/fallback/control tests via path-taken knob; forge e2e run (fast-path + forced-fallback through real binary); soak copy-tree smoke --check large-file ratio ≥ 0.95"
+    },
+    {
+      "capability": "operation-engine: per-item fast-path negotiation with silent single fallback; pause/cancel/progress on the fast path",
+      "library": "crates/helm-ops (Engine copy item: capability consult → fast copy or generic chunk loop; one fallback per item; segment Control + progress)",
+      "runtimeOwner": "same Engine worker that already runs copy jobs — QueueSession / helm-cli copy wait path and soak copy-tree's run_copy",
+      "writes": "destination files via provider fast-copy or generic streaming; job progress events at segment granularity; debug/path-taken record of which path ran (not a job error on fallback)",
+      "reads": "mounted VFS capabilities; Control; FakeVfs stays generic-only so fault schedules keep meaning",
+      "uiConsumer": "queue progress/pause/cancel in all frontends; soak JSONL large-file ratio + mechanism note",
+      "evidence": "helm-ops TDD with path-taken knob (negotiates, falls back once, never retries); pause/cancel bounded-delay on large fixture; full helm-ops fault suites green; e2e path-taken assertions + soak gate"
+    },
+    {
+      "capability": "local-provider: platform fast copy (Linux copy_file_range/reflink, macOS clonefile/copyfile, Windows CopyFileExW) in bounded segments into staged artefact",
+      "library": "crates/helm-vfs LocalProvider cfg backends + segment loop; mechanism reported for soak calibration",
+      "runtimeOwner": "LocalProvider method called only when Engine negotiates it for local↔local same-provider items",
+      "writes": "bytes into the staged temp via the platform mechanism; mechanism name for measurement notes",
+      "reads": "source file + staging destination fds/handles; same-fs / capability probes",
+      "uiConsumer": "N/A directly — surfaces as faster local copies and soak mechanism note",
+      "evidence": "LocalProvider unit tests (stage/publish, interrupt, EXDEV); cross-target compile; conformance where OS advertises; soak records which mechanism ran"
+    }
+  ]
+}

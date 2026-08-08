@@ -112,6 +112,17 @@ fn fake_vfs() -> ProviderUnderTest {
     })
 }
 
+/// Cases that need `capabilities().fast_copy` — FakeVfs stays generic-only
+/// (F75), so these skip by design when the medium under test is FakeVfs.
+const FAKE_VFS_FAST_COPY_SKIPS: &[&str] = &[
+    "fast_copy_round_trip_is_byte_exact",
+    "cancelled_fast_copy_leaves_no_destination_or_enumerable_temporary",
+];
+
+fn assert_fake_vfs_conformant(report: &ConformanceReport) {
+    report.assert_conformant_with_skips(FAKE_VFS_FAST_COPY_SKIPS);
+}
+
 /// A medium that folds names to lower case, declaring itself insensitive.
 ///
 /// Not a divergent provider by itself — it is the only way, with no real
@@ -758,10 +769,11 @@ impl VfsProvider for MistypesItsErrors {
 // ------------------------------------------------------------------- tests ---
 
 #[test]
-fn fake_vfs_passes_every_case_with_no_skips() {
-    // `assert_conformant` refuses a report with any skip in it, so this is
-    // also the assertion that no case quietly stopped running.
-    conformance::run(&fake_vfs()).assert_conformant();
+fn fake_vfs_passes_every_case_except_fast_copy() {
+    // FakeVfs deliberately does not advertise fast_copy; those two cases
+    // skip by named capability. Everything else must pass — this is also
+    // the assertion that no other case quietly stopped running.
+    assert_fake_vfs_conformant(&conformance::run(&fake_vfs()));
 }
 
 #[test]
@@ -792,8 +804,8 @@ fn every_case_is_accounted_for_and_named_once() {
     requirements.dedup();
     assert_eq!(
         requirements.len(),
-        7,
-        "the case table must cite all seven vfs-write requirements, got {requirements:?}"
+        8,
+        "the case table must cite all eight vfs-write requirements, got {requirements:?}"
     );
 }
 
@@ -885,7 +897,7 @@ fn a_case_insensitive_provider_passes_by_asserting_the_other_outcome() {
         },
         || ProviderInstance::new(Box::new(CaseFolding(FakeVfs::empty()))),
     );
-    conformance::run(&under_test).assert_conformant();
+    conformance::run(&under_test).assert_conformant_with_skips(FAKE_VFS_FAST_COPY_SKIPS);
 }
 
 /// The `reserved_names` and `max_path_len` branches, run for real.
@@ -900,7 +912,7 @@ fn a_provider_with_reserved_names_and_a_path_limit_passes_by_honouring_them() {
         },
         || ProviderInstance::new(Box::new(Picky(FakeVfs::empty()))),
     );
-    conformance::run(&under_test).assert_conformant();
+    conformance::run(&under_test).assert_conformant_with_skips(FAKE_VFS_FAST_COPY_SKIPS);
 }
 
 /// Assert that `case` failed **for the stated reason**, not merely that the
@@ -950,9 +962,15 @@ fn assert_discriminates(under_test: ProviderUnderTest, expected: &[(&str, &str)]
         "the divergent provider must fail exactly the cases covering the semantic it broke\n{}",
         broken.render()
     );
-    assert!(
-        broken.skips().is_empty(),
-        "a divergent provider must FAIL its cases, not skip them\n{}",
+    // Divergent wrappers inherit FakeVfs's capabilities, so the fast-copy
+    // cases skip by flag rather than failing — same named skip set as FakeVfs.
+    let mut actual_skips: Vec<&str> = broken.skips().iter().map(|outcome| outcome.case).collect();
+    actual_skips.sort_unstable();
+    let mut expected_skips = FAKE_VFS_FAST_COPY_SKIPS.to_vec();
+    expected_skips.sort_unstable();
+    assert_eq!(
+        actual_skips, expected_skips,
+        "divergent FakeVfs wrappers may only skip the fast-copy cases\n{}",
         broken.render()
     );
     for (case, must_mention) in expected {
@@ -961,7 +979,7 @@ fn assert_discriminates(under_test: ProviderUnderTest, expected: &[(&str, &str)]
 
     // The other half of "for that provider only": the same suite, same run,
     // against the conformant provider.
-    conformance::run(&fake_vfs()).assert_conformant();
+    assert_fake_vfs_conformant(&conformance::run(&fake_vfs()));
 }
 
 #[test]
@@ -1127,7 +1145,7 @@ fn the_suite_catches_a_refusal_that_did_its_damage_first() {
         "the refused write() changed the medium",
     );
 
-    conformance::run(&fake_vfs()).assert_conformant();
+    assert_fake_vfs_conformant(&conformance::run(&fake_vfs()));
 }
 
 /// The same rule, broken where only a **content digest** can see it.
@@ -1222,7 +1240,7 @@ fn the_suite_catches_an_atomic_publish_claim_over_a_write_that_does_not_exist() 
         "there is no write for it to qualify",
     );
 
-    conformance::run(&fake_vfs()).assert_conformant();
+    assert_fake_vfs_conformant(&conformance::run(&fake_vfs()));
 }
 
 /// The collision the atomic-publish contract ends on: the destination's name

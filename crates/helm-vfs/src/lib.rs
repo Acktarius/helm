@@ -9,6 +9,7 @@ mod archive;
 mod error;
 mod list_pool;
 mod local;
+mod local_fast_copy;
 mod local_write;
 mod mount;
 mod name;
@@ -31,10 +32,10 @@ pub use local::LocalProvider;
 pub use mount::{MountTable, MountedProvider};
 pub use name::VfsName;
 pub use provider::{
-    unsupported, Capabilities, DeleteMode, DirEntry, FileType, ListOptions, ListingStream,
-    Metadata, ReadHandle, ReadSource, RenameOptions, StagingTag, TargetKind, TryRecvResult,
-    VfsProvider, WatchEvent, WatchEventKind, WatchGuard, WatchSender, WatchStream, WriteHandle,
-    WriteOptions, WriteSink,
+    unsupported, Capabilities, DeleteMode, DirEntry, FastCopyMechanism, FastCopyOptions,
+    FastCopyProgress, FastCopyReport, FileType, ListOptions, ListingStream, Metadata, ReadHandle,
+    ReadSource, RenameOptions, StagingTag, TargetKind, TryRecvResult, VfsProvider, WatchEvent,
+    WatchEventKind, WatchGuard, WatchSender, WatchStream, WriteHandle, WriteOptions, WriteSink,
 };
 pub use sftp::SftpProvider;
 pub use sftp_conn::{SftpConnectOptions, SftpConnection, SftpReconnectPolicy};
@@ -93,7 +94,38 @@ mod provider_tests {
                 provider.rename(path, path, RenameOptions::default()),
             ),
             ("watch", caps.watch, provider.watch(path).map(|_| ())),
+            ("fast_copy", caps.fast_copy, {
+                let mut continue_ok = |_progress: FastCopyProgress| true;
+                provider
+                    .fast_copy(path, path, FastCopyOptions::default(), &mut continue_ok)
+                    .map(|_| ())
+            }),
         ]
+    }
+
+    /// Task 1.1 (f75): default provider does not advertise fast copy, and the
+    /// trait default refuses with typed Unsupported — engine negotiates generic.
+    #[test]
+    fn default_provider_does_not_advertise_or_perform_fast_copy() {
+        let p = StubProvider;
+        let path = VPath::parse("/src.bin").expect("path");
+        let caps = p.capabilities();
+
+        assert!(
+            !caps.fast_copy,
+            "Default/Capabilities::default must leave fast_copy false"
+        );
+
+        let mut continue_ok = |_progress: FastCopyProgress| true;
+        match p.fast_copy(&path, &path, FastCopyOptions::default(), &mut continue_ok) {
+            Err(VfsError::Unsupported { op }) => assert_eq!(op, "fast_copy"),
+            Err(other) => panic!("expected Unsupported {{ op: \"fast_copy\" }}, got {other:?}"),
+            Ok(_) => panic!("default fast_copy must fail closed, not succeed"),
+        }
+        assert!(
+            VfsError::Unsupported { op: "fast_copy" }.is_fast_copy_fallback(),
+            "Unsupported(fast_copy) is a silent-fallback signal, not an item failure"
+        );
     }
 
     /// EVERY optional [`VfsProvider`] method must default to

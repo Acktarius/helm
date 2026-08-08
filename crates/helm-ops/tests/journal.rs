@@ -518,18 +518,16 @@ fn a_paused_job_reopens_and_finishes_without_redoing_what_it_had_done() {
     }
 }
 
-/// Durability itself, and the honest limit of what can be asserted.
+/// Durability of the load-bearing boundary, and the honest limit of what can
+/// be asserted.
 ///
-/// Every record is fsynced before the call returns, which is what makes the
-/// ordering in `the_staging_tag_is_recorded_before_the_write_begins` mean
-/// anything: a tag still sitting in a page cache names nothing after a power
-/// cut. That the fsync *happens* cannot be observed from inside this process —
-/// killing the process does not lose page-cache contents, so even group 7's
-/// real kill would pass without it. It would take cutting power to the device.
-///
-/// So what is asserted here is the next best thing: the record is on the
-/// medium's side of the API by the time the call returns, which is checkable,
-/// and the fsync is one line above it with this comment attached.
+/// [`Journal::starting`] fsyncs before returning so the staging tag is on the
+/// medium before the write begins — that is the ordering recovery rests on.
+/// Submission batches its plan records under one fsync. That the fsync
+/// *happens* cannot be observed from inside this process — killing the
+/// process does not lose page-cache contents. So what is asserted here is
+/// the next best thing: after submit returns, another handle can already
+/// read the submission records.
 #[test]
 fn every_record_is_readable_by_another_handle_as_soon_as_it_is_written() {
     let dir = tempfile::tempdir().expect("tempdir");

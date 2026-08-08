@@ -1,0 +1,41 @@
+{
+  "change": "f75-local-copy-fast-path",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "build-release-cli",
+      "cmd": "CARGO_TARGET_DIR=target cargo build --release -p helm-cli --features dev-fixtures",
+      "timeoutMs": 900000
+    },
+    {
+      "name": "clean-slate",
+      "cmd": "rm -rf target/e2e-f75 && mkdir -p target/e2e-f75/src target/e2e-f75/dst-fast target/e2e-f75/dst-fallback target/e2e-f75/queue-fast target/e2e-f75/queue-fallback && echo CLEAN_SLATE",
+      "expect": "CLEAN_SLATE",
+      "timeoutMs": 60000
+    },
+    {
+      "name": "large-fixture",
+      "cmd": "dd if=/dev/urandom of=target/e2e-f75/src/blob.bin bs=1M count=256 status=none && test $(wc -c < target/e2e-f75/src/blob.bin) -eq 268435456 && echo FIXTURE_READY",
+      "expect": "FIXTURE_READY",
+      "timeoutMs": 120000
+    },
+    {
+      "name": "fast-path-copy-through-real-binary",
+      "cmd": "./target/release/helm-cli copy --queue target/e2e-f75/queue-fast --wait target/e2e-f75/src/blob.bin target/e2e-f75/dst-fast && cmp target/e2e-f75/src/blob.bin target/e2e-f75/dst-fast/blob.bin && test $(find target/e2e-f75/dst-fast -name '.helm-staging.*' | wc -l) -eq 0 && echo FAST_PATH_OK",
+      "expect": "FAST_PATH_OK",
+      "timeoutMs": 300000
+    },
+    {
+      "name": "forced-fallback-copy-through-real-binary",
+      "cmd": "HELM_COPY_FORCE_FALLBACK=1 ./target/release/helm-cli copy --queue target/e2e-f75/queue-fallback --wait target/e2e-f75/src/blob.bin target/e2e-f75/dst-fallback && cmp target/e2e-f75/src/blob.bin target/e2e-f75/dst-fallback/blob.bin && test $(find target/e2e-f75/dst-fallback -name '.helm-staging.*' | wc -l) -eq 0 && echo FALLBACK_OK",
+      "expect": "FALLBACK_OK",
+      "timeoutMs": 300000
+    },
+    {
+      "name": "soak-copy-tree-large-file-gate-green",
+      "cmd": "./target/release/helm-cli soak copy-tree --profile smoke --check --report target/e2e-f75/soak-report.jsonl && grep -q 'copy-tree-large-file-throughput-ratio' target/e2e-f75/soak-report.jsonl && python3 -c \"import json; lines=[json.loads(l) for l in open('target/e2e-f75/soak-report.jsonl')]; ct=[l for l in lines if l.get('scenario')=='copy-tree']; assert ct and ct[-1].get('outcome')=='pass', ct; print('SOAK_COPY_TREE_GREEN')\"",
+      "expect": "SOAK_COPY_TREE_GREEN",
+      "timeoutMs": 900000
+    }
+  ]
+}

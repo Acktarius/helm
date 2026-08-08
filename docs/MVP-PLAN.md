@@ -160,8 +160,10 @@ Still open in 3A-ii: the three-OS verification run and the closing self-audit.
 `Shift+Delete` stays permanent. **Phase 3D (`phase-3d-shift-f4-new-file`)** lands Shift+F4
 **create-only**: `file.create`, `JobRequest::CreateFile`, and `helm-cli new-file` publish a
 zero-byte file under Fail; create stays create-only (F4 / `file.edit` landed later
-in Phase 6d). **Provider-negotiated fast paths remain deferred** — they are optimisations
-under an interface 3A-ii exists to define.
+in Phase 6d). **Provider-negotiated local fast copy shipped** in
+`f75-local-copy-fast-path` (LocalProvider `copy_file_range` / FICLONE attempt,
+engine negotiation + silent fallback); same-device rename and other fast paths
+remain follow-ups under the same provider-negotiated interface.
 
 Sequenced this way so the engine is never written against a harness incapable of falsifying it.
 Phase 2A's recurring defect was tests asserting the right property about the wrong subject; here
@@ -172,7 +174,11 @@ is far more expensive to discover late.
 - F5 copy, F6 move, Shift+F6 inline rename, F7 mkdir, F8/Del to trash (Shift+Del permanent), Shift+F4 new file.
 - Pre-scan + conflict resolution (overwrite/skip/rename/apply-to-all); never a silent overwrite.
 - Data-safety invariants mechanically verified: write-to-temp + rename, no partial file at final name, cancelled jobs leave no orphans, kill-and-restart at every checkpoint resumes or rolls back (harness crash-simulation from ARCHITECTURE §8.1).
-- Fast paths, provider-negotiated: same-device rename, reflink/CoW where available, `copy_file_range`; throughput benchmark ≥ 95% of `cp`/Explorer.
+- Fast paths, provider-negotiated: **local large-file copy** via
+  `copy_file_range` / reflink where available (`f75-local-copy-fast-path`);
+  same-device rename and further CoW specializations remain follow-ups.
+  Throughput budget ≥ 95% of `cp`/Explorer — measured green on smoke
+  `soak copy-tree` after F75.
 - Trash via `helm-platform` (freedesktop / Recycle Bin / macOS Trash), verified recoverable.
 - Queue UI: unobtrusive progress strip + expandable job panel; errors actionable (what failed, on which file, why, what now).
 
@@ -340,13 +346,14 @@ The remaining daily-driver TC features, all VFS-generic so they work on archives
   requires a green full-profile run on reference hardware). The suite earned its keep
   before shipping: it caught and this change fixed **F73** (watch debounce
   trailing-edge starvation — `WATCH_MAX_BATCH_AGE` backstop) and **F76** (unbounded
-  per-tab history — `HISTORY_CAP`), and it caught and left honestly red **F75**
-  (engine large-file copy at ~20% of native `cp`; needs the Phase-3-deferred
-  fast-path work) and **F77** (watch pipeline retains ~343B/event under sustained
-  storms). Gate state at ship: smoke green except copy-tree (F75, red-by-design);
-  full-profile red pending F75+F77, with nav-leak (481B/nav post-cap) and the 2-hour
-  138GB/40-disconnect remote-transfer both green. The MVP release stays mechanically
-  blocked on F75/F77 — which is the gate doing its job.
+  per-tab history — `HISTORY_CAP`), and it caught **F75** (engine large-file
+  copy at ~20% of native `cp`; resolved by `f75-local-copy-fast-path`) and left
+  honestly red **F77** (watch pipeline retains ~343B/event under sustained
+  storms). Gate state after F75: smoke `copy-tree` green on the calibration
+  host; full-profile red pending F77 (+ disk headroom for copy-tree), with
+  nav-leak (481B/nav post-cap) and the 2-hour
+  138GB/40-disconnect remote-transfer both green. The MVP release stays
+  mechanically blocked on F77 — F75 is closed.
 - Packaging: MSI/winget, dmg + notarization, AppImage/deb/rpm/Flatpak; auto-update channel; signing pipeline.
 - Docs: user guide, TC-migration one-pager ("your hands already know Helm"), keymap
   reference generated from the command registry (shipped headless as `helm-cli keymap

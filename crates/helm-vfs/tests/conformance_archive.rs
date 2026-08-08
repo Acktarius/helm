@@ -144,10 +144,14 @@ fn tar_gz_under_test() -> ProviderUnderTest {
 /// Cases the suite must skip for archive providers. Measured by running the
 /// suite — do not invent entries here without a matching skip reason.
 ///
-/// Today no case requires `Capability::Watch`, so `watch: false` does not
-/// produce runner skips; watch refusal is covered inside
+/// Archives do not advertise `fast_copy` (F75); those two cases skip by
+/// capability. `watch: false` still does not produce runner skips (no case
+/// requires `Capability::Watch`); watch refusal is covered inside
 /// `capability_flags_are_obligations`.
-const ARCHIVE_EXPECTED_SKIPS: &[&str] = &[];
+const ARCHIVE_EXPECTED_SKIPS: &[&str] = &[
+    "fast_copy_round_trip_is_byte_exact",
+    "cancelled_fast_copy_leaves_no_destination_or_enumerable_temporary",
+];
 
 #[test]
 fn suite_rejects_a_zip_provider_whose_archive_blob_is_missing() {

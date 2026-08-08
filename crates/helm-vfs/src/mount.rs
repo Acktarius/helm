@@ -222,6 +222,7 @@ fn intersect_capabilities(
         rename: a.rename && b.rename,
         watch: a.watch && b.watch,
         atomic_publish: a.atomic_publish && b.atomic_publish,
+        fast_copy: a.fast_copy && b.fast_copy,
     }
 }
 
@@ -381,6 +382,24 @@ impl VfsProvider for MountedProvider {
         provider.discard_incomplete(&relative, tag)
     }
 
+    fn fast_copy(
+        &self,
+        source: &VPath,
+        dest: &VPath,
+        opts: crate::provider::FastCopyOptions,
+        on_segment: &mut dyn FnMut(crate::provider::FastCopyProgress) -> bool,
+    ) -> Result<crate::provider::FastCopyReport> {
+        let (from_provider, from_relative) = self.route(source)?;
+        let (to_provider, to_relative) = self.route(dest)?;
+        if !Arc::ptr_eq(&from_provider, &to_provider) {
+            // Cross-mount is not a same-provider fast copy; fail closed so the
+            // engine falls back to the generic path (or plans a cross-provider
+            // copy) rather than claiming a fast path that cannot exist.
+            return crate::provider::unsupported("fast_copy");
+        }
+        from_provider.fast_copy(&from_relative, &to_relative, opts, on_segment)
+    }
+
     fn mkdir(&self, path: &VPath) -> Result<()> {
         let (provider, relative) = self.route(path)?;
         provider.mkdir(&relative)
@@ -463,6 +482,7 @@ mod tests {
             rename: true,
             watch: true,
             atomic_publish: true,
+            fast_copy: false,
         }
     }
 
@@ -479,6 +499,7 @@ mod tests {
             rename: true,
             watch: false,
             atomic_publish: false,
+            fast_copy: false,
         }
     }
 
@@ -1007,5 +1028,44 @@ mod tests {
             Err(other) => panic!("expected NoMount, got {other:?}"),
             Ok(_) => panic!("uncovered path must not report capabilities"),
         }
+    }
+
+    /// Task 1.1 (f75): path-honest fast_copy advertisement. Fixture mounts a
+    /// provider that advertises fast_copy under `/` and one that does not under
+    /// an archive path — capabilities_at must follow the resolved mount, and
+    /// pathless intersection must clear the flag.
+    #[test]
+    fn capabilities_at_fast_copy_follows_resolved_mount_not_sibling() {
+        let mut with_fast = local_like_caps();
+        with_fast.fast_copy = true;
+        let without_fast = archive_like_caps();
+        assert!(with_fast.fast_copy && !without_fast.fast_copy);
+
+        let mut table = MountTable::new();
+        table.mount(vp("/"), stub_caps(with_fast));
+        table.mount(vp("/data/backup.zip"), stub_caps(without_fast));
+        let mounted = MountedProvider::new(table);
+
+        let under_zip = mounted
+            .capabilities_at(&vp("/data/backup.zip/photos/a.jpg"))
+            .expect("zip mount covers member path");
+        assert!(
+            !under_zip.fast_copy,
+            "path under a non-fast-copy mount must not advertise fast_copy even when another mount does"
+        );
+
+        let under_root = mounted
+            .capabilities_at(&vp("/other/file.txt"))
+            .expect("root mount covers sibling path");
+        assert!(
+            under_root.fast_copy,
+            "path under the advertising mount must still report fast_copy"
+        );
+
+        let pathless = mounted.capabilities();
+        assert!(
+            !pathless.fast_copy,
+            "pathless intersection must clear fast_copy when any mount lacks it"
+        );
     }
 }

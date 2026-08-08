@@ -24,7 +24,11 @@
 //! that many bytes done — see `QueueSession::wait_for_settled`. `helm-ops`
 //! announces within-item progress in whole `PROGRESS_STEP` units, so the same
 //! byte count is reached on a fast machine and a slow one, and the kill lands
-//! at the same place on both.
+//! at the same place on both. The aborting copy also sets
+//! `HELM_COPY_FORCE_FALLBACK=1`: LocalProvider's fast path finishes a small
+//! fixture in one segment and publishes before the abort can observe an
+//! in-flight staging file — the orphan scenario needs the generic streaming
+//! write that keeps a handle open across many progress ticks.
 //!
 //! `abort()`, not `panic!`: the crash-simulation spec requires a simulated
 //! crash that does **not** unwind, because unwinding runs `WriteHandle::Drop`,
@@ -161,11 +165,17 @@ fn artefacts(root: &Path) -> Vec<String> {
 /// Returns the artefact the kill left standing, which is the precondition every
 /// assertion afterwards rests on.
 fn copy_until_killed(root: &Path) -> Vec<String> {
+    // Force the generic streaming path: the local fast path finishes a
+    // 23 MiB file in one segment and publishes before `HELM_ABORT_AFTER_BYTES`
+    // can observe an in-flight staging artefact. Crash recovery is about
+    // orphans left by a kill mid-write; the generic path is the one that
+    // keeps a write handle open across many progress ticks.
     let killed = run(helm_cli(
         root,
         &["copy", "--queue", "queue", "--wait", "src/blob.bin", "dst"],
     )
-    .env(ABORT_AFTER_BYTES, ABORT_AT.to_string()));
+    .env(ABORT_AFTER_BYTES, ABORT_AT.to_string())
+    .env("HELM_COPY_FORCE_FALLBACK", "1"));
     assert!(
         !killed.status.success(),
         "the copy must have been killed mid-item, not have completed: a run \

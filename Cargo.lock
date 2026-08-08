@@ -2325,6 +2325,7 @@ dependencies = [
  "flate2",
  "helm-platform",
  "helm-testkit",
+ "libc",
  "notify",
  "proptest",
  "rand 0.10.2",

@@ -133,6 +133,7 @@ impl VfsProvider for ZipArchiveProvider {
             rename: true,
             watch: false,
             atomic_publish: true,
+            fast_copy: false,
         }
     }
 

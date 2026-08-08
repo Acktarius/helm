@@ -922,6 +922,8 @@ fn run_job(shared: Arc<Shared>, id: u64) {
                 control,
                 progress: Some(&sink),
                 staging_tag: tag,
+                on_copy_path: None,
+                force_generic_copy: false,
                 trash: &*shared.trash,
             };
             let outcome = if item.action() == crate::ItemAction::PackMember {
