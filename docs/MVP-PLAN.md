@@ -331,7 +331,22 @@ The remaining daily-driver TC features, all VFS-generic so they work on archives
   specs; two specs (multi-rename apply round-trip, quick-view cursor sync) are
   harness-flaky under Playwright and covered by the autorun loops — recorded at ship
   time in the change's verify evidence.
-- Soak: nightly suite promoted to release gate — 1M-file tree copy, watch storms, 10k-navigation leak check, hours-long remote transfers.
+- **Shipped (`phase-7-soak-release-gate`, merged 2026-08-08) — Soak: the release gate
+  itself.** `helm-cli soak {copy-tree,watch-storm,nav-leak,remote-transfer,all}` behind
+  `dev-fixtures`, smoke/full profiles on one code path, `--check` exit contract with
+  `HELM_SOAK_MULTIPLIER`, JSONL reports with build provenance, `soak.yml`
+  (dispatchable; cron committed-disabled until repo CI re-enables), and
+  `docs/soak.md` carrying the calibration record and the release rule (a release tag
+  requires a green full-profile run on reference hardware). The suite earned its keep
+  before shipping: it caught and this change fixed **F73** (watch debounce
+  trailing-edge starvation — `WATCH_MAX_BATCH_AGE` backstop) and **F76** (unbounded
+  per-tab history — `HISTORY_CAP`), and it caught and left honestly red **F75**
+  (engine large-file copy at ~20% of native `cp`; needs the Phase-3-deferred
+  fast-path work) and **F77** (watch pipeline retains ~343B/event under sustained
+  storms). Gate state at ship: smoke green except copy-tree (F75, red-by-design);
+  full-profile red pending F75+F77, with nav-leak (481B/nav post-cap) and the 2-hour
+  138GB/40-disconnect remote-transfer both green. The MVP release stays mechanically
+  blocked on F75/F77 — which is the gate doing its job.
 - Packaging: MSI/winget, dmg + notarization, AppImage/deb/rpm/Flatpak; auto-update channel; signing pipeline.
 - Docs: user guide, TC-migration one-pager ("your hands already know Helm"), keymap
   reference generated from the command registry (shipped headless as `helm-cli keymap

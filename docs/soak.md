@@ -358,11 +358,42 @@ Reference hardware and baseline run.
 
 ### Reference hardware
 
-Pending first full-profile run (task 7.4 of phase-7-soak-release-gate).
+**TestPC** — Linux 6.8.0-137-generic, ext4 on /dev/sda3, /tmp on the same
+filesystem, tmpfs available at /dev/shm; rustc 1.91.1; release build. (A VM/
+desktop-class host: numbers here are calibration evidence for the relative
+gates, not hardware-class claims.)
+
+**Disk requirement:** full-profile `copy-tree` projects ~45.4 GB of generated
+forest and the preflight guard demands 2× headroom (~91 GB free) on the fixture
+filesystem before it will run; a machine with less records an honest SKIPPED
+with the shortfall named (measured on the first full-profile attempt on the
+calibration host, which had 32 GB free).
 
 ### Baseline measurements
 
-Pending first full-profile run (task 7.4 of phase-7-soak-release-gate).
+#### 2026-08-08 — first full-profile run (`soak all --profile full --check`, exit 1)
+
+| Scenario | Outcome | Key numbers |
+|---|---|---|
+| copy-tree | **SKIPPED** (disk guard) | needs 90.8 GB free (2x the 45.4 GB 1M-entry projection); host had 32.2 GB. Runs need a >=91 GB fixture filesystem. |
+| watch-storm | **FAIL — finding F77** | RSS growth 915.3 MB vs 128 MiB budget over a 5-min storm paced at 8,893 events/s (2,669,000 ops, tmpfs, bounded 200-file set). ~343 B retained per event, linear with duration (smoke's 20 s grew 66 MB; 15x duration -> 14x growth): leak-shaped. Recovery 197 ms and listing-size 310 both green. Budget deliberately not raised. |
+| nav-leak | **PASS** | projected growth 4.82 MB vs 10 MiB budget over 10,000 navigations; fitted slope 481.5 B/nav (13x better than the pre-HISTORY_CAP 6.4 KB/nav); p50 RSS 29.5 MB. |
+| remote-transfer | **PASS** | 2 h duration (7,398 s elapsed), 138.2 GB transferred in 515 cycles of 4x64 MiB slots, 40 forced disconnects, 36 reconnects observed, 0 transient-classified errors, 0 terminal errors, 0 hash mismatches. |
+
+Full-profile gate state: **red** until finding F75 (engine large-file copy
+throughput, needs the deferred fast-path work) and finding F77 (watch-pipeline
+per-event retention) land, plus a >=91 GB fixture filesystem for copy-tree.
+Smoke-profile state on the same host: watch-storm/nav-leak/remote-transfer
+green, copy-tree red-by-design (F75). Evidence JSONL:
+`.forge/sessions/20260807T133623Z-mvp-soak-release-gate-deb3c8/full-profile-evidence.jsonl`
+(provenance embedded per line).
+
+**Full-profile budget bases (recorded from this run):** watch-storm full keeps
+128 MiB / 10 s as spec'd — the measured 915 MB is a defect measurement (F77),
+not a calibration input; recalibrating onto a leak would gate nothing.
+nav-leak full's 10 MiB budget is confirmed with 2.1x headroom over the
+measured 4.82 MB. remote-transfer full's deadlines are confirmed by a
+clean 2 h run.
 
 ### Smoke-scale calibration (task 7b — not the reference-hardware baseline above)
 
