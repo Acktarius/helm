@@ -85,6 +85,10 @@ const HANDS_ON: &str = "resolves a provider and hands it on";
 /// The reason each entry is here is on the line above it. A reason that has
 /// stopped being true is a bug in this list, not a detail.
 const ALLOWED: &[(&str, &str)] = &[
+    // F75 soak calibration note (not on the timed path): after the gated
+    // pair, asks `LocalProvider::fast_copy` which mechanism this host used
+    // so the JSONL report can name FICLONE vs copy_file_range vs fallback.
+    ("copy_tree.rs::probe_fast_copy_mechanism", CALLS),
     // Names `VfsProvider` in its signature: `bench` measures the listing
     // engine's raw cost against a bare `ListingSession`, deliberately below
     // dispatch, and this is the frame that hands it over (`dev-fixtures`

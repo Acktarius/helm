@@ -4,8 +4,17 @@ use std::path::PathBuf;
 #[cfg(feature = "soak-diag")]
 use std::sync::atomic::AtomicI64;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError, TrySendError};
 use std::sync::Arc;
+
+/// Maximum number of watch events buffered in a [`WatchStream`] channel.
+///
+/// F77: an unbounded `mpsc` retained every undrained event for the life of a
+/// storm (~linear RSS). This cap is well above a normal debounce window
+/// (50ms) and the `WATCH_MAX_BATCH_AGE` backstop (400ms) at typical rates, but
+/// hard-bounds memory under producer overrun. Overflow sets a flag; the next
+/// receive drains the backlog and yields a synthetic [`WatchEventKind::Rescan`].
+pub const WATCH_CHANNEL_CAPACITY: usize = 4096;
 
 use crate::error::{Result, VfsError};
 use crate::vpath::VPath;
@@ -690,9 +699,17 @@ impl std::fmt::Debug for TryRecvResult {
 /// Cloneable: hand copies to however many producer tasks/threads need to
 /// feed the same stream. Sending after the paired stream (and its
 /// [`WatchGuard`]) is gone is a silent no-op — nobody is left to observe it.
+///
+/// Sends never block the producer: a full buffer drops the event and marks
+/// overflow so the consumer recovers via [`WatchEventKind::Rescan`] (see
+/// [`WATCH_CHANNEL_CAPACITY`]).
 #[derive(Clone)]
 pub struct WatchSender {
-    tx: Sender<Result<WatchEvent>>,
+    tx: SyncSender<Result<WatchEvent>>,
+    /// Set when a send finds the bounded buffer full — the paired stream
+    /// surfaces a synthetic `Rescan` on the next receive (after draining
+    /// any stale backlog). Shared with [`WatchStream`].
+    overflow: Arc<AtomicBool>,
     /// F77 diagnosis: shared (depth, peak) counters for the paired
     /// [`WatchStream`]'s internal channel — see that struct's `diag_*`
     /// methods. `#[cfg(feature = "soak-diag")]` only: no field, no atomic
@@ -711,21 +728,28 @@ impl std::fmt::Debug for WatchSender {
 
 impl WatchSender {
     /// Emit one event (or provider error) into the paired stream.
+    ///
+    /// Never blocks. If the bounded buffer is full, the event is dropped and
+    /// an overflow flag is set so the consumer recovers with a `Rescan`
+    /// rather than retaining unbounded backlog (F77).
     pub fn send(&self, event: Result<WatchEvent>) {
-        // A closed receiver just means nobody is watching anymore; dropping
-        // the event is the correct behavior (no panics on teardown races).
-        #[cfg(feature = "soak-diag")]
-        let sent = self.tx.send(event).is_ok();
-        #[cfg(not(feature = "soak-diag"))]
-        let _ = self.tx.send(event);
-
-        // F77 diagnosis: only counts events that actually landed in the
-        // channel (a closed receiver drops the event, so it never occupies
-        // the buffer this counter measures).
-        #[cfg(feature = "soak-diag")]
-        if sent {
-            let depth = self.diag_depth.fetch_add(1, Ordering::Relaxed) + 1;
-            self.diag_peak.fetch_max(depth, Ordering::Relaxed);
+        match self.tx.try_send(event) {
+            Ok(()) => {
+                // F77 diagnosis: only counts events that actually landed in the
+                // channel (a closed/full receiver drops the event, so it never
+                // occupies the buffer this counter measures).
+                #[cfg(feature = "soak-diag")]
+                {
+                    let depth = self.diag_depth.fetch_add(1, Ordering::Relaxed) + 1;
+                    self.diag_peak.fetch_max(depth, Ordering::Relaxed);
+                }
+            }
+            Err(TrySendError::Full(_)) => {
+                self.overflow.store(true, Ordering::Release);
+            }
+            Err(TrySendError::Disconnected(_)) => {
+                // Nobody is watching anymore; dropping is correct.
+            }
         }
     }
 }
@@ -768,13 +792,18 @@ impl Drop for WatchGuard {
     }
 }
 
-/// Streaming watch notifications, backed by an internal channel.
+/// Streaming watch notifications, backed by an internal **bounded** channel
+/// ([`WATCH_CHANNEL_CAPACITY`]).
 ///
 /// Providers MUST NOT debounce events — that is the engine's responsibility
-/// (a later phase). This type only carries whatever the provider emits.
+/// (a later phase). This type only carries whatever the provider emits. When
+/// the producer outruns the consumer, overflow collapses to a synthetic
+/// [`WatchEventKind::Rescan`] rather than growing memory with event count.
 pub struct WatchStream {
     rx: Receiver<Result<WatchEvent>>,
     terminated: Arc<AtomicBool>,
+    /// Shared with every [`WatchSender`]: set on `try_send` Full.
+    overflow: Arc<AtomicBool>,
     /// Optional guard folded into the stream's own lifetime (see
     /// [`Self::with_guard`]). Never read, only held: its `Drop` impl is the
     /// entire point.
@@ -796,15 +825,28 @@ impl std::fmt::Debug for WatchStream {
 
 impl WatchStream {
     /// Build a channel-backed stream paired with a producer handle
-    /// ([`WatchSender`]) and a cancellation guard ([`WatchGuard`]).
+    /// ([`WatchSender`]) and a cancellation guard ([`WatchGuard`]), using
+    /// [`WATCH_CHANNEL_CAPACITY`].
     pub fn channel() -> (Self, WatchSender, WatchGuard) {
-        let (tx, rx) = mpsc::channel();
+        Self::channel_with_capacity(WATCH_CHANNEL_CAPACITY)
+    }
+
+    /// Like [`Self::channel`], but with an explicit buffer capacity.
+    ///
+    /// Used by [`Self::from_events`] so pre-populated streams are not
+    /// truncated by the production cap, and by tests that need a tiny
+    /// capacity to exercise overflow without sending thousands of events.
+    pub fn channel_with_capacity(capacity: usize) -> (Self, WatchSender, WatchGuard) {
+        let capacity = capacity.max(1);
+        let (tx, rx) = mpsc::sync_channel(capacity);
         let terminated = Arc::new(AtomicBool::new(false));
+        let overflow = Arc::new(AtomicBool::new(false));
         #[cfg(feature = "soak-diag")]
         let (diag_depth, diag_peak) = (Arc::new(AtomicI64::new(0)), Arc::new(AtomicI64::new(0)));
         let stream = Self {
             rx,
             terminated: Arc::clone(&terminated),
+            overflow: Arc::clone(&overflow),
             _guard: None,
             #[cfg(feature = "soak-diag")]
             diag_depth: Arc::clone(&diag_depth),
@@ -813,6 +855,7 @@ impl WatchStream {
         };
         let sender = WatchSender {
             tx,
+            overflow,
             #[cfg(feature = "soak-diag")]
             diag_depth,
             #[cfg(feature = "soak-diag")]
@@ -878,21 +921,45 @@ impl WatchStream {
     ///
     /// All events are enqueued up front, then the sender/guard are dropped —
     /// the stream yields every event in order and terminates after the last.
+    /// Capacity is sized to `events.len()` so the production
+    /// [`WATCH_CHANNEL_CAPACITY`] does not truncate fixture streams.
     pub fn from_events(events: Vec<WatchEvent>) -> Self {
-        let (stream, sender, _guard) = Self::channel();
+        let (stream, sender, _guard) = Self::channel_with_capacity(events.len().max(1));
         for event in events {
             sender.send(Ok(event));
         }
         stream
     }
 
+    /// If overflow was signaled, drain any stale backlog and return a
+    /// synthetic `Rescan`. Returns `None` when no overflow is pending.
+    fn take_overflow_rescan(&self) -> Option<Result<WatchEvent>> {
+        if !self.overflow.swap(false, Ordering::AcqRel) {
+            return None;
+        }
+        // Rescan supersedes everything already buffered — discard it so
+        // memory returns to empty and the consumer does not apply stale
+        // per-path patches after (or before) the rescan.
+        while self.rx.try_recv().is_ok() {
+            self.diag_note_dequeue();
+        }
+        Some(Ok(WatchEvent {
+            path: VPath::root(),
+            kind: WatchEventKind::Rescan,
+        }))
+    }
+
     /// Blocking receive: the next event, or `None` once the stream has
     /// terminated (guard dropped / producer gone).
     ///
-    /// Buffered events are always delivered first, in order; termination is
-    /// only observed once the buffer is drained, so it never discards
-    /// already-sent events.
+    /// Overflow recovery (`Rescan`) is preferred over buffered events when
+    /// the overflow flag is set. Otherwise buffered events are delivered in
+    /// order; termination is only observed once the buffer is drained, so it
+    /// never discards already-sent events (unless overflow discarded them).
     pub fn recv(&self) -> Option<Result<WatchEvent>> {
+        if let Some(rescan) = self.take_overflow_rescan() {
+            return Some(rescan);
+        }
         match self.rx.try_recv() {
             Ok(event) => {
                 self.diag_note_dequeue();
@@ -902,11 +969,22 @@ impl WatchStream {
             Err(TryRecvError::Empty) => {}
         }
         if self.terminated.load(Ordering::Acquire) {
+            // A late overflow set after the last drain still surfaces Rescan
+            // before we declare termination — only if something was lost.
+            if let Some(rescan) = self.take_overflow_rescan() {
+                return Some(rescan);
+            }
             return None;
         }
         let event = self.rx.recv().ok();
         if event.is_some() {
             self.diag_note_dequeue();
+        }
+        // Producer may have overflowed while we blocked; prefer Rescan if so.
+        if self.overflow.load(Ordering::Acquire) {
+            // Put back? We already took an event. Deliver it; next recv sees
+            // overflow. Keeping order of one event then Rescan is fine.
+            return event;
         }
         event
     }
@@ -914,6 +992,9 @@ impl WatchStream {
     /// Non-blocking receive: never blocks, even while the stream is alive
     /// and no event is pending.
     pub fn try_recv(&self) -> TryRecvResult {
+        if let Some(rescan) = self.take_overflow_rescan() {
+            return TryRecvResult::Event(rescan);
+        }
         match self.rx.try_recv() {
             Ok(event) => {
                 self.diag_note_dequeue();
@@ -921,7 +1002,9 @@ impl WatchStream {
             }
             Err(TryRecvError::Disconnected) => TryRecvResult::Terminated,
             Err(TryRecvError::Empty) => {
-                if self.terminated.load(Ordering::Acquire) {
+                if let Some(rescan) = self.take_overflow_rescan() {
+                    TryRecvResult::Event(rescan)
+                } else if self.terminated.load(Ordering::Acquire) {
                     TryRecvResult::Terminated
                 } else {
                     TryRecvResult::Empty
@@ -1469,6 +1552,74 @@ mod watch_tests {
         let stream = WatchStream::from_events(events.clone());
         let collected: Vec<_> = stream.map(|r| r.expect("ok")).collect();
         assert_eq!(collected, events);
+    }
+
+    /// F77 / task 2.1: a producer burst larger than the buffer must not grow
+    /// the channel past capacity; overflow surfaces as a synthetic Rescan
+    /// and clears the backlog.
+    #[test]
+    fn watch_channel_is_bounded_under_producer_burst() {
+        let cap = 8;
+        let (stream, sender, _guard) = WatchStream::channel_with_capacity(cap);
+
+        for i in 0..200 {
+            let path = format!("/f{i}");
+            sender.send(Ok(event(&path, WatchEventKind::Created)));
+        }
+
+        #[cfg(feature = "soak-diag")]
+        {
+            assert!(
+                stream.diag_channel_peak() <= cap as i64,
+                "peak {} exceeded capacity {cap}",
+                stream.diag_channel_peak()
+            );
+        }
+
+        let mut saw_rescan = false;
+        let mut delivered = 0usize;
+        loop {
+            match stream.try_recv() {
+                TryRecvResult::Event(Ok(ev)) => {
+                    delivered += 1;
+                    assert!(
+                        delivered <= cap + 1,
+                        "delivered {delivered} events — expected ≤ capacity+Rescan"
+                    );
+                    if ev.kind == WatchEventKind::Rescan {
+                        saw_rescan = true;
+                    }
+                }
+                TryRecvResult::Event(Err(_)) => delivered += 1,
+                TryRecvResult::Empty => break,
+                TryRecvResult::Terminated => break,
+            }
+        }
+        assert!(
+            saw_rescan,
+            "overflow must surface as Rescan; delivered={delivered}"
+        );
+        assert!(
+            matches!(stream.try_recv(), TryRecvResult::Empty),
+            "backlog must be drained after overflow Rescan"
+        );
+    }
+
+    #[test]
+    fn watch_channel_default_capacity_overflow_yields_rescan() {
+        let (stream, sender, _guard) = WatchStream::channel();
+        for i in 0..(WATCH_CHANNEL_CAPACITY + 64) {
+            let path = format!("/x{i}");
+            sender.send(Ok(event(&path, WatchEventKind::Modified)));
+        }
+        #[cfg(feature = "soak-diag")]
+        assert!(stream.diag_channel_peak() <= WATCH_CHANNEL_CAPACITY as i64);
+        // First receive under overflow must be Rescan (preferred over backlog).
+        match stream.try_recv() {
+            TryRecvResult::Event(Ok(ev)) => assert_eq!(ev.kind, WatchEventKind::Rescan),
+            other => panic!("expected overflow Rescan, got {other:?}"),
+        }
+        let _ = stream; // keep stream alive for sender
     }
 }
 

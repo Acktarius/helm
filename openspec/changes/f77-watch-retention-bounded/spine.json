@@ -1,0 +1,15 @@
+{
+  "change": "f77-watch-retention-bounded",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "listing-engine: watch-driven patching memory bounded by live listing / reachable ids, not cumulative event count",
+      "library": "crates/helm-core (ListingSession watch_worker_loop / apply_watch_batch / ListingTable; helm-vfs WatchStream channel depth)",
+      "runtimeOwner": "ListingSession::open_with_watch worker — reached by Workspace tabs with live watch, helm-cli soak watch-storm, and any frontend that opens a watched listing",
+      "writes": "in-place table patches; generation bumps; ListingUpdated events — no unbounded per-event ledger growth after the bound lands",
+      "reads": "VfsProvider::WatchStream; Clock (debounce + WATCH_MAX_BATCH_AGE); live EntryId epoch / free_list",
+      "uiConsumer": "all frontends with live listings; soak watch-storm full-profile RSS gate",
+      "evidence": "diag_watch_retention harness (soak-diag) names structure; boundedness unit test; soak watch-storm --profile full --check green at 128MiB"
+    }
+  ]
+}

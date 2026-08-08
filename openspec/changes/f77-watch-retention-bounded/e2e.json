@@ -1,0 +1,29 @@
+{
+  "change": "f77-watch-retention-bounded",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "build-release-cli",
+      "cmd": "CARGO_TARGET_DIR=target cargo build --release -p helm-cli",
+      "timeoutMs": 900000
+    },
+    {
+      "name": "micro-diag-boundedness-proof",
+      "cmd": "CARGO_TARGET_DIR=target cargo test -p helm-core --features soak-diag --test diag_watch_retention diag_watch_retention_20k -- --ignored --nocapture 2>&1 | tee target/e2e-f77-diag.txt | tail -40; rg -q 'watch_channel_peak|table.approx_bytes' target/e2e-f77-diag.txt && echo DIAG_HARNESS_OK",
+      "expect": "DIAG_HARNESS_OK",
+      "timeoutMs": 300000
+    },
+    {
+      "name": "soak-watch-storm-smoke-stays-green",
+      "cmd": "CARGO_TARGET_DIR=target ./target/release/helm-cli soak watch-storm --profile smoke --check --report target/e2e-f77-smoke.jsonl && echo SMOKE_GREEN",
+      "expect": "SMOKE_GREEN",
+      "timeoutMs": 600000
+    },
+    {
+      "name": "soak-watch-storm-full-gate-green",
+      "cmd": "CARGO_TARGET_DIR=target ./target/release/helm-cli soak watch-storm --profile full --check --report target/e2e-f77-full.jsonl && python3 -c \"import json; lines=[json.loads(l) for l in open('target/e2e-f77-full.jsonl')]; ws=[l for l in lines if l.get('scenario')=='watch-storm']; assert ws and ws[-1].get('outcome')=='pass', ws; print('FULL_WATCH_STORM_GREEN')\"",
+      "expect": "FULL_WATCH_STORM_GREEN",
+      "timeoutMs": 900000
+    }
+  ]
+}

@@ -38,6 +38,14 @@ pub struct VPath {
 }
 
 impl VPath {
+    /// The root path (`/`) — empty segment list.
+    #[must_use]
+    pub fn root() -> Self {
+        Self {
+            segments: Vec::new(),
+        }
+    }
+
     /// Parse an absolute virtual path string into a [`VPath`].
     ///
     /// Accepts a leading `/`, collapses duplicate `/`, and strips a trailing

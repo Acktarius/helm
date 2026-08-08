@@ -75,3 +75,11 @@ gets its own spec delta at plan-revision time (explicitly not anticipated).
 
 None blocking — the diagnosis task's output (the named structure and its numbers)
 is the input to the fix task, by design rather than as an unknown.
+
+## Diagnosis outcome (2026-08-08)
+
+Named retainer: **`WatchStream`'s unbounded `mpsc` channel**
+(`watch_channel_peak` ≈ 1.83 events/driven-op at 100k; table / pending /
+folded flat). There was **no** growing superseded-`EntryId` ledger. Fix used
+design decision 2's **provably-safe cap** fallback: `sync_channel(4096)` +
+overflow → synthetic `Rescan`. Full soak green at 1.81 MB RSS growth.

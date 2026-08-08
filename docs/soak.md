@@ -386,6 +386,25 @@ nav-leak full's 10 MiB budget is confirmed with 2.1x headroom over the
 measured 4.82 MB. remote-transfer full's deadlines are confirmed by a
 clean 2 h run.
 
+#### 2026-08-08 — F77 fix verification (`soak watch-storm --profile full --check`, exit 0)
+
+| Scenario | Outcome | Key numbers |
+|---|---|---|
+| watch-storm | **PASS** | RSS growth **1.81 MB** vs 128 MiB budget (was 915 MB); listing-size growth 200; recovery 74.6 ms. Achieved 7,343 events/s (target 10k); 2,204,200 churn ops; tmpfs; bounded 200-file set. Host TestPC, rustc 1.91.1, git `70dcc8b`+F77. |
+
+**Root cause (F77):** unbounded `WatchStream` `mpsc::channel()` retained every
+undrained event for the storm duration (~343 B/event). Diagnosis
+(`diag_watch_retention`, `--features soak-diag`) showed
+`watch_channel_peak` growing ~1.83 events/driven-op while
+`ListingTable` / pending / folded peaks stayed flat — no superseded-`EntryId`
+ledger growth.
+
+**Fix:** `WatchStream` uses a bounded `sync_channel` (`WATCH_CHANNEL_CAPACITY`
+= 4096); overflow never blocks the producer and surfaces a synthetic
+`WatchEventKind::Rescan` after draining the stale backlog. Budget unchanged
+(ADR-0064). Evidence JSONL:
+`.forge/sessions/20260808T111914Z-f77-watch-pipeline-retention-1340df/inbox/f77-full.jsonl`.
+
 ### Smoke-scale calibration (task 7b — not the reference-hardware baseline above)
 
 Two calibration fixes landed against real, measured smoke-profile data (this

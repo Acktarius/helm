@@ -349,11 +349,14 @@ The remaining daily-driver TC features, all VFS-generic so they work on archives
   per-tab history — `HISTORY_CAP`), and it caught **F75** (engine large-file
   copy at ~20% of native `cp`; resolved by `f75-local-copy-fast-path`) and left
   honestly red **F77** (watch pipeline retains ~343B/event under sustained
-  storms). Gate state after F75: smoke `copy-tree` green on the calibration
-  host; full-profile red pending F77 (+ disk headroom for copy-tree), with
-  nav-leak (481B/nav post-cap) and the 2-hour
-  138GB/40-disconnect remote-transfer both green. The MVP release stays
-  mechanically blocked on F77 — F75 is closed.
+  storms — since resolved by `f77-watch-retention-bounded`: bounded
+  `WatchStream` channel + overflow `Rescan`; full-profile watch-storm green
+  at ~1.8 MB RSS growth vs 128 MiB). Gate state after F75+F77: smoke and
+  full-profile `watch-storm` green on the calibration host; full-profile
+  still needs >=91 GB fixture filesystem for copy-tree; nav-leak (481B/nav
+  post-cap) and the 2-hour 138GB/40-disconnect remote-transfer both green.
+  The MVP release is no longer blocked on F77 — remaining full-gate hold is
+  copy-tree disk headroom on reference hardware.
 - Packaging: MSI/winget, dmg + notarization, AppImage/deb/rpm/Flatpak; auto-update channel; signing pipeline.
 - Docs: user guide, TC-migration one-pager ("your hands already know Helm"), keymap
   reference generated from the command registry (shipped headless as `helm-cli keymap
