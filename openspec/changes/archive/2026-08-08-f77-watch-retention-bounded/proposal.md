@@ -44,3 +44,8 @@ _None._
   the acceptance gate.
 - `docs/soak.md` calibration entry; `.forge` finding F77 resolution.
 - No wire API changes; no frontend changes.
+
+
+## Decision record
+
+No ADR — non-architectural change (defect fix: bound an unbounded channel; overflow reuses existing Rescan recovery). Budget policy already ADR-0064.
