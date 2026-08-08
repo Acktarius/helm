@@ -13,8 +13,8 @@
 use std::ffi::OsStr;
 
 use helm_vfs::{
-    DeleteMode, ListOptions, Metadata, RenameOptions, Result as VfsResult, StagingTag, VPath,
-    VfsError, VfsProvider, WriteOptions,
+    DeleteMode, FastCopyOptions, FastCopyProgress, ListOptions, Metadata, RenameOptions,
+    Result as VfsResult, StagingTag, VPath, VfsError, VfsProvider, WriteOptions,
 };
 
 use super::{Capability, CaseSensitivity, Expectations, RenameOverExisting};
@@ -214,6 +214,7 @@ fn err_variant(err: &VfsError) -> &'static str {
         VfsError::NotADirectory { .. } => "NotADirectory",
         VfsError::IsADirectory { .. } => "IsADirectory",
         VfsError::CrossDevice { .. } => "CrossDevice",
+        VfsError::FastCopyFallback { .. } => "FastCopyFallback",
         VfsError::InvalidInput { .. } => "InvalidInput",
         VfsError::Other { .. } => "Other",
         VfsError::Io { .. } => "Io",
@@ -257,6 +258,7 @@ const REQ_STAGING_TAG: &str =
     "vfs-write / A caller may tag a write so its staging artefact can be found again";
 const REQ_DISCARD: &str =
     "vfs-write / A provider can discard an incomplete write it was told to expect";
+const REQ_FAST_COPY: &str = "vfs-write / Fast copy obeys the staged write contract";
 
 /// Build a tag or fail the case: an invalid tag here is a harness bug, not a
 /// provider defect, and saying so keeps the two apart in a failure report.
@@ -732,6 +734,10 @@ fn capability_flags_are_obligations(
         !caps.atomic_publish || caps.write,
         "capabilities().atomic_publish is true while write is false: there is no write for it to qualify"
     );
+    ensure!(
+        !caps.fast_copy || (caps.write && caps.atomic_publish),
+        "capabilities().fast_copy is true while write/atomic_publish is false: fast copy reuses the staged write contract"
+    );
 
     // Build something the refused operations could damage, using only what
     // this provider claims to offer. Without it the "changed nothing" half
@@ -781,6 +787,17 @@ fn capability_flags_are_obligations(
             // publishes. Its false half is the atomic-publish cases reporting
             // a skip, which the caller's expected-skip list has to name.
             Capability::AtomicPublish => continue,
+            Capability::FastCopy => {
+                let mut on_segment = |_p: FastCopyProgress| true;
+                provider
+                    .fast_copy(
+                        &fixture_file,
+                        &vp("/caps_refused_fast.bin")?,
+                        FastCopyOptions::default(),
+                        &mut on_segment,
+                    )
+                    .map(|_| ())
+            }
         };
         match outcome {
             Err(VfsError::Unsupported { op }) => ensure_eq!(
@@ -852,6 +869,15 @@ fn capability_flags_are_obligations(
             provider.rename(&movable, &to, RenameOptions::default()),
         )?;
         movable = to;
+    }
+    if caps.fast_copy {
+        // Before delete: need a live source. Destination must be free.
+        let dest = vp("/caps_ok_fast.bin")?;
+        let mut on_segment = |_p: FastCopyProgress| true;
+        expect_ok(
+            "fast_copy onto a free destination",
+            provider.fast_copy(&movable, &dest, FastCopyOptions::default(), &mut on_segment),
+        )?;
     }
     if caps.delete {
         expect_ok(
@@ -1711,6 +1737,76 @@ fn a_long_path_behaves_as_declared(
     Ok(())
 }
 
+// -------------------------------------------------------------- fast copy ---
+
+fn fast_copy_round_trip_is_byte_exact(
+    provider: &dyn VfsProvider,
+    _expect: &Expectations,
+) -> CaseResult {
+    let src = vp("/fast_src.bin")?;
+    let dest = vp("/fast_dst.bin")?;
+    let body = payload(8192);
+    write_file(provider, &src, &body)?;
+
+    let mut on_segment = |_p: FastCopyProgress| true;
+    expect_ok(
+        "fast_copy(/fast_src.bin → /fast_dst.bin)",
+        provider.fast_copy(&src, &dest, FastCopyOptions::default(), &mut on_segment),
+    )?;
+
+    ensure_bytes_eq(
+        "fast_copy destination bytes",
+        &read_file(provider, &dest)?,
+        &body,
+    )?;
+    ensure_eq!(
+        listing(provider, &root()?)?,
+        vec!["fast_dst.bin".to_owned(), "fast_src.bin".to_owned()],
+        "both source and published destination must be enumerable; no staging name"
+    );
+    Ok(())
+}
+
+fn cancelled_fast_copy_leaves_no_destination_or_enumerable_temporary(
+    provider: &dyn VfsProvider,
+    _expect: &Expectations,
+) -> CaseResult {
+    let src = vp("/fast_cancel_src.bin")?;
+    let dest = vp("/fast_cancel_dst.bin")?;
+    let kept = vp("/kept.txt")?;
+    write_file(provider, &kept, b"kept")?;
+    write_file(provider, &src, &payload(256 * 1024))?;
+
+    let mut on_segment = |_p: FastCopyProgress| false;
+    let err = match provider.fast_copy(&src, &dest, FastCopyOptions::default(), &mut on_segment) {
+        Ok(report) => {
+            return Err(Verdict::Fail(format!(
+                "fast_copy must stop when on_segment returns false; published {report:?}"
+            )));
+        }
+        Err(err) => err,
+    };
+    ensure!(
+        !err.is_fast_copy_fallback(),
+        "cancel must not be reported as a fast-copy fallback (got {err:?})"
+    );
+    expect_err(
+        "metadata of a cancelled fast_copy destination",
+        provider.metadata(&dest),
+        "NotFound",
+    )?;
+    ensure_eq!(
+        listing(provider, &root()?)?,
+        vec![
+            "fast_cancel_src.bin".to_owned(),
+            "kept.txt".to_owned(),
+        ],
+        "cancelled fast_copy must leave neither the destination nor an enumerable staging name"
+    );
+    ensure_bytes_eq("untouched neighbour", &read_file(provider, &kept)?, b"kept")?;
+    Ok(())
+}
+
 // ------------------------------------------------------------- the table ---
 
 /// Every case, in execution order.
@@ -2067,5 +2163,30 @@ pub(super) const CASES: &[Case] = &[
             Capability::Mkdir,
         ],
         run: a_long_path_behaves_as_declared,
+    },
+    Case {
+        name: "fast_copy_round_trip_is_byte_exact",
+        requirement: REQ_FAST_COPY,
+        requires: &[
+            Capability::FastCopy,
+            Capability::Write,
+            Capability::Read,
+            Capability::List,
+            Capability::Metadata,
+        ],
+        run: fast_copy_round_trip_is_byte_exact,
+    },
+    Case {
+        name: "cancelled_fast_copy_leaves_no_destination_or_enumerable_temporary",
+        requirement: REQ_FAST_COPY,
+        requires: &[
+            Capability::FastCopy,
+            Capability::Write,
+            Capability::Read,
+            Capability::List,
+            Capability::Metadata,
+            Capability::AtomicPublish,
+        ],
+        run: cancelled_fast_copy_leaves_no_destination_or_enumerable_temporary,
     },
 ];

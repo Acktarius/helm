@@ -249,6 +249,14 @@ impl VfsProvider for LocalProvider {
             // place, and held to it by the conformance suite rather than
             // asserted here — see `local_write`.
             atomic_publish: true,
+            // Platform fast-copy into the same staged artefact; see
+            // `local_fast_copy`. Advertised only where the OS path is
+            // implemented (linux/macos/windows).
+            fast_copy: cfg!(any(
+                target_os = "linux",
+                target_os = "macos",
+                windows
+            )),
         }
     }
 
@@ -350,6 +358,40 @@ impl VfsProvider for LocalProvider {
             path.clone(),
             opts.staging_tag.as_ref(),
         )?)))
+    }
+
+    fn fast_copy(
+        &self,
+        source: &VPath,
+        dest: &VPath,
+        opts: crate::provider::FastCopyOptions,
+        on_segment: &mut dyn FnMut(crate::provider::FastCopyProgress) -> bool,
+    ) -> Result<crate::provider::FastCopyReport> {
+        if !self.capabilities().fast_copy {
+            return crate::provider::unsupported("fast_copy");
+        }
+        let source_os = self.resolve(source)?;
+        let dest_os = self.resolve(dest)?;
+        if dest.segments().is_empty() {
+            return Err(VfsError::InvalidInput {
+                message: "cannot fast-copy over the provider root".to_owned(),
+            });
+        }
+        // Source must be a readable file (not a directory).
+        let src_meta =
+            fs::symlink_metadata(&source_os).map_err(|err| map_io_error(&err, source))?;
+        if src_meta.is_dir() {
+            return Err(VfsError::IsADirectory {
+                path: source.display(),
+            });
+        }
+        crate::local_fast_copy::fast_copy_local(
+            &source_os,
+            &dest_os,
+            dest,
+            &opts,
+            on_segment,
+        )
     }
 
     /// Removes any staging artefact left beside `dest` under `tag`.
@@ -1832,6 +1874,10 @@ mod tests {
         assert!(caps.delete);
         assert!(caps.rename);
         assert!(caps.atomic_publish);
+        assert!(
+            caps.fast_copy,
+            "LocalProvider must advertise fast_copy once the platform hook lands (f75 2.1)"
+        );
     }
 
     /// Mutation-testing finding (docs/mutation-testing.md, task 8.4):

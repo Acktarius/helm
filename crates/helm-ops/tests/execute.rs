@@ -30,6 +30,8 @@ fn ctx<'a>(vfs: &'a FakeVfs, policy: ConflictPolicy, trash: &'a dyn Trash) -> It
         control: Control::default(),
         progress: None,
         staging_tag: None,
+        on_copy_path: None,
+        force_generic_copy: false,
         trash,
     }
 }
@@ -270,6 +272,8 @@ fn trash_execute_moves_via_platform_port_without_vfs_delete() {
                 control: Control::default(),
                 progress: None,
                 staging_tag: None,
+                on_copy_path: None,
+                force_generic_copy: false,
                 trash: &trash,
             },
         )
@@ -324,6 +328,8 @@ fn refused_trash_leaves_the_path_and_never_calls_delete() {
                 control: Control::default(),
                 progress: None,
                 staging_tag: None,
+                on_copy_path: None,
+                force_generic_copy: false,
                 trash: &trash,
             },
         )
@@ -406,6 +412,8 @@ fn trash_of_zip_member_deletes_without_os_path() {
                 control: Control::default(),
                 progress: None,
                 staging_tag: None,
+                on_copy_path: None,
+                force_generic_copy: false,
                 trash: &trash,
             },
         )
@@ -804,6 +812,8 @@ fn a_copy_stages_under_the_tag_it_was_given() {
         control: Control::default(),
         progress: None,
         staging_tag: Some(StagingTag::new("job1-item0").expect("tag")),
+        on_copy_path: None,
+        force_generic_copy: false,
         trash: &trash,
     };
     let outcome = helm_ops::execute(

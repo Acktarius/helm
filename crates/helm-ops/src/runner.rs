@@ -19,8 +19,9 @@ use std::sync::Arc;
 
 use helm_platform::trash::Trash;
 use helm_vfs::{
-    member_names_for_sources, pack_and_publish, pack_kind_from_name, DeleteMode, FileType,
-    PackInput, RenameOptions, StagingTag, VPath, VfsError, VfsProvider, WriteOptions,
+    member_names_for_sources, pack_and_publish, pack_kind_from_name, DeleteMode, FastCopyOptions,
+    FastCopyProgress, FileType, PackInput, RenameOptions, StagingTag, VPath, VfsError, VfsProvider,
+    WriteOptions,
 };
 
 use helm_api::ConflictPolicy;
@@ -215,10 +216,29 @@ pub struct ItemContext<'a> {
     /// leaves something recovery can find (see `vfs-write`). `None` for a
     /// caller that will survive to run its own cleanup.
     pub staging_tag: Option<StagingTag>,
+    /// Optional observation of which copy path ran for this item (fast /
+    /// generic / fallback). Production leaves this `None`; tests and the CLI
+    /// path-log env hook install a sink.
+    pub on_copy_path: Option<&'a (dyn Fn(CopyPathKind) + Sync)>,
+    /// When true, skip provider fast-copy and use the generic streaming loop.
+    /// The `HELM_COPY_FORCE_FALLBACK` env var also forces this (product-loop /
+    /// e2e); prefer this field in unit tests to avoid process-wide env races.
+    pub force_generic_copy: bool,
     /// Platform trash port for [`ItemAction::Trash`]. Production injects
     /// [`helm_platform::trash::OsTrash`]; tests inject
     /// [`helm_platform::trash::FakeTrash`].
     pub trash: &'a dyn Trash,
+}
+
+/// Which copy path the engine took for one file item (F75 observation).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CopyPathKind {
+    /// Provider fast-copy completed.
+    Fast,
+    /// Generic streaming loop without attempting fast-copy.
+    Generic,
+    /// Fast-copy attempted, typed fallback, then generic once.
+    FallbackAfterFast,
 }
 
 /// Do one item's work.
@@ -632,13 +652,77 @@ fn execute_copy(item: &PlanItem, ctx: &ItemContext<'_>) -> Executed {
 
 /// Stream `source` into `target`, publishing only on success.
 ///
-/// Never materialises the file: a file manager copies things larger than
-/// memory, and `read_to_end` would make that a crash rather than a copy.
-/// `WriteHandle::write_all` already drives the retry when a provider accepts
-/// fewer bytes than it was offered, so a short accept is not this loop's
-/// problem — which is exactly what the harness's short-write fault exists to
-/// prove.
+/// Prefers the provider fast-copy hook when advertised (and not forced off);
+/// any typed fast-path fallback signal retries once via the generic chunk
+/// loop. Never materialises the file in memory.
 fn copy_bytes(ctx: &ItemContext<'_>, source: &VPath, target: &VPath) -> Result<u64, VfsError> {
+    let force_generic =
+        ctx.force_generic_copy || std::env::var_os("HELM_COPY_FORCE_FALLBACK").is_some();
+    // Do NOT gate on pathless `capabilities().fast_copy`: MountedProvider
+    // intersects every mount, so one non-fast mount would skip LocalProvider's
+    // real fast path. Attempt the hook; typed fallback → generic once.
+    if !force_generic {
+        let mut stop_for_control = false;
+        let mut announced: u64 = 0;
+        let mut on_segment = |progress: FastCopyProgress| -> bool {
+            if ctx.control.interrupted() {
+                stop_for_control = true;
+                return false;
+            }
+            if let Some(sink) = ctx.progress {
+                if progress.bytes_copied - announced >= PROGRESS_STEP {
+                    announced = progress.bytes_copied;
+                    sink(progress.bytes_copied);
+                }
+            }
+            true
+        };
+        match ctx.provider.fast_copy(
+            source,
+            target,
+            FastCopyOptions {
+                staging_tag: ctx.staging_tag.clone(),
+            },
+            &mut on_segment,
+        ) {
+            Ok(report) => {
+                observe_path(ctx, CopyPathKind::Fast);
+                if let Some(sink) = ctx.progress {
+                    sink(report.bytes_copied);
+                }
+                return Ok(report.bytes_copied);
+            }
+            Err(_) if stop_for_control => return Err(INTERRUPTED),
+            Err(err) if err.is_fast_copy_fallback() => {
+                // Unsupported(fast_copy) means the provider never offered the
+                // hook (FakeVfs, archives, …) — count as Generic. CrossDevice /
+                // FastCopyFallback mean a real attempt failed — FallbackAfterFast.
+                let kind = match &err {
+                    VfsError::Unsupported { op: "fast_copy" } => CopyPathKind::Generic,
+                    _ => CopyPathKind::FallbackAfterFast,
+                };
+                observe_path(ctx, kind);
+            }
+            Err(err) => return Err(err),
+        }
+    } else {
+        observe_path(ctx, CopyPathKind::Generic);
+    }
+
+    copy_bytes_generic(ctx, source, target)
+}
+
+fn observe_path(ctx: &ItemContext<'_>, kind: CopyPathKind) {
+    if let Some(sink) = ctx.on_copy_path {
+        sink(kind);
+    }
+}
+
+fn copy_bytes_generic(
+    ctx: &ItemContext<'_>,
+    source: &VPath,
+    target: &VPath,
+) -> Result<u64, VfsError> {
     let mut reader = ctx.provider.read(source)?;
     let mut writer = ctx.provider.write(
         target,

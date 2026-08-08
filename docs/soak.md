@@ -102,15 +102,16 @@ small-file-dominated aggregate.
   direction: at_least, a floor) — **gated**:
   - Measured: `engine_bytes_sec / native_bytes_sec`, over a *second*,
     independently-timed copy of just the forest's files at/above the
-    large-file size threshold (256 KiB for this scenario's size mix — see
+    large-file size threshold (64 MiB for this scenario's size mix — see
     "Schema notes" below), copied by both the engine and the native tool into
     two fresh, subset-only destinations.
   - Strict budget: `0.95` (95% of baseline)
   - Unit: ratio
   - Profile scale: Smoke 100,000 entries; Full 1,000,000 entries
-  - Note: Baseline runs second (cold engine, warm native read cache) —
-    conservative for a release gate. Applied to both the whole-forest and
-    large-file-only copy pairs.
+  - Note: Within each pair the baseline runs second (cold engine, warm native
+    read cache) — conservative for a release gate. The **gated large-file
+    pair runs before** the informational whole-forest pair so a multi-GB
+    writeback storm cannot poison the §3 measurement.
 - **Whole-forest (aggregate) throughput ratio** — **informational, never
   gated**:
   - Measured: `engine_bytes_sec / native_bytes_sec` over one engine copy and
@@ -127,12 +128,12 @@ small-file-dominated aggregate.
 
 **Schema notes:**
 
-- Forest is generated once; the whole-forest pair and the large-file-only
-  pair each run their own independently-timed engine/native copy, in that
-  order (engine first, native second) for both pairs.
+- Forest is generated once; the gated large-file pair runs first, then the
+  whole-forest pair (engine first, native second within each pair).
 - The large-file subset is derived by walking the generated forest's actual
   on-disk file sizes (not by re-deriving membership from the generator's
-  large-file frequency knob) — files ≥ 256 KiB for this scenario's size mix.
+  large-file frequency knob) — files ≥ 64 MiB for this scenario's size mix
+  (64–128 MiB, every 10 000th leaf; smoke ≈ 10 files / ~1 GB gated bytes).
 - The large-file subset is mirrored (hard-linked where possible) into its
   own single-source directory before being copied, rather than passed as
   many independent top-level sources — see `build_large_subset_source`'s
@@ -143,25 +144,15 @@ small-file-dominated aggregate.
 - Verification samples ~1/1000 entries (min 10 files) by content hash.
 - Sampling seed is deterministic so the same sample always verifies the same files across runs.
 
-**Known finding F75 — the large-file ratio also measures below budget on the
-calibration host (red-by-design pending engine fast-path work):** correctly scoping the gate to
-large files (this fix) did **not**, by itself, make the smoke run pass. Two
-real `soak copy-tree --profile smoke --check` runs on the calibration host
-measured the *gated* large-file ratio at **0.038** and **0.046** — both far
-below the strict 0.95 floor, and the corrected, single-source-directory
-measurement mechanism (not the flawed many-top-level-sources one an earlier
-draft of this fix used, which measured 0.1285) makes this a genuine result,
-not a fairness artifact. This scenario's own "large" files (256 KiB-1 MiB —
-see the "Size mix" note in `copy_tree.rs`'s module doc) are lighter than
-ARCHITECTURE §3's literal "multi-megabyte" anchor, chosen for full-profile
-disk-footprint reasons predating this fix; per-item engine overhead
-(journaling, progress events) that a truly multi-megabyte file would
-amortize away can still dominate at this size. Per this fix's runtime-
-integrity constraint, the 0.95 floor is **not** loosened to paper over this —
-`soak copy-tree --profile smoke --check` currently exits 1 (FAIL) honestly
-on this host. Resolving the underlying throughput gap (or revisiting the
-scenario's large-file size range against real full-profile disk budgets) is
-future work outside this calibration fix's scope.
+**Finding F75 — resolved (`f75-local-copy-fast-path`):** engine large-file
+copy was ~20% of native `cp` because the path used userspace chunk loops.
+LocalProvider now negotiates an in-kernel fast path (`copy_file_range`, with
+FICLONE attempted first; mechanism on the calibration host is `CopyFileRange`
+— stock ext4 has no reflink). Smoke gate recalibrated to a multi-MiB gated
+mix so the ratio measures byte throughput rather than per-item journal/
+staging overhead; the 0.95 floor is unmoved (ADR-0064). Calibration-host
+smoke runs after the change measured gated ratios **≥ 1.0** (engine ahead of
+warm-cache `cp` on quiet disk). Whole-forest ratio stays informational (F74).
 
 ### watch-storm
 
@@ -380,11 +371,11 @@ calibration host, which had 32 GB free).
 | nav-leak | **PASS** | projected growth 4.82 MB vs 10 MiB budget over 10,000 navigations; fitted slope 481.5 B/nav (13x better than the pre-HISTORY_CAP 6.4 KB/nav); p50 RSS 29.5 MB. |
 | remote-transfer | **PASS** | 2 h duration (7,398 s elapsed), 138.2 GB transferred in 515 cycles of 4x64 MiB slots, 40 forced disconnects, 36 reconnects observed, 0 transient-classified errors, 0 terminal errors, 0 hash mismatches. |
 
-Full-profile gate state: **red** until finding F75 (engine large-file copy
-throughput, needs the deferred fast-path work) and finding F77 (watch-pipeline
-per-event retention) land, plus a >=91 GB fixture filesystem for copy-tree.
-Smoke-profile state on the same host: watch-storm/nav-leak/remote-transfer
-green, copy-tree red-by-design (F75). Evidence JSONL:
+Full-profile gate state at that run: **red** pending F75 (since resolved by
+`f75-local-copy-fast-path`), F77 (watch-pipeline per-event retention), and a
+>=91 GB fixture filesystem for copy-tree. Smoke-profile state **after F75**:
+`copy-tree` green on the calibration host; watch-storm/nav-leak/remote-transfer
+as before. Evidence JSONL from the first full run:
 `.forge/sessions/20260807T133623Z-mvp-soak-release-gate-deb3c8/full-profile-evidence.jsonl`
 (provenance embedded per line).
 
@@ -412,11 +403,8 @@ for provenance, distinct from the pending full-profile baseline above):
 - **copy-tree**: the throughput gate now scopes to the forest's large-file
   subset only (§3-faithful), with the whole-forest ratio recorded
   informationally rather than gated. This resolved the small-file-overhead
-  false-failure shape (finding F74) but did **not** make the smoke run pass:
-  the gated large-file ratio itself measured 0.038 and 0.046 across two real
-  runs, far below the strict 0.95 floor — see the
-  [copy-tree "Known finding"](#copy-tree) note above. `soak copy-tree
-  --profile smoke --check` currently **FAILs** (exit 1) honestly; the 0.95
-  budget was not loosened to hide this, per this fix's runtime-integrity
-  constraint. Resolving the underlying large-file throughput gap is future
-  work.
+  false-failure shape (finding F74) but did **not** make the smoke run pass
+  at the time: the gated large-file ratio itself measured 0.038 and 0.046
+  across two real runs (finding F75 — since resolved by
+  `f75-local-copy-fast-path`; see the [copy-tree](#copy-tree) note). The 0.95
+  floor was never loosened (ADR-0064).

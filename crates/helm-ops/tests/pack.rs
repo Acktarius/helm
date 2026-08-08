@@ -225,6 +225,8 @@ fn item_ctx<'a>(
         control,
         progress: None,
         staging_tag: None,
+        on_copy_path: None,
+        force_generic_copy: false,
         trash,
     }
 }
@@ -697,6 +699,8 @@ fn pack_publish_stages_under_ctx_tag_so_discard_incomplete_cleans_a_mid_publish_
         control: Control::default(),
         progress: None,
         staging_tag: Some(tag.clone()),
+        on_copy_path: None,
+        force_generic_copy: false,
         trash: &trash,
     };
 

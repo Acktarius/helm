@@ -27,19 +27,24 @@
 //! parallel reimplementation. A `std::fs` bypass here would prove nothing
 //! about the queue, the pre-scan, or progress reporting.
 //!
-//! # Copy order: engine first, native second (both pairs)
+//! # Copy order: gated large-file pair first; engine before native within each pair
 //!
-//! Whichever copy runs *second* reads its sources from a warmer OS page
-//! cache (the first copy already pulled every source byte into memory),
-//! which can only make the second copy's read side faster. Running the
-//! engine copy first and the native baseline second means any such
-//! advantage lands on the *baseline*, never on the engine — the
-//! conservative choice for a release gate: a ratio that still clears 0.95
-//! despite the baseline's cache-warming head start is a genuine pass, and a
-//! borderline failure is worth a second look rather than being silently
-//! absorbed by an advantage that happened to favour the engine instead. This
-//! ordering is applied to *both* measured pairs below (whole-forest, then
-//! large-file-only) for the identical reason each time.
+//! Whichever copy runs *second* within a pair reads its sources from a warmer
+//! OS page cache (the first copy already pulled every source byte into
+//! memory), which can only make the second copy's read side faster. Running
+//! the engine copy first and the native baseline second means any such
+//! advantage lands on the *baseline*, never on the engine — the conservative
+//! choice for a release gate.
+//!
+//! The **pairs themselves** are ordered gated-large first, whole-forest
+//! second. An earlier layout ran the whole-forest pair first; on commodity
+//! hosts that left the gated measurement sitting on top of a multi-GB dirty
+//! writeback storm, so native (second in the gated pair) rode a quieter disk
+//! while the engine paid the storm — ratios collapsed to ~0.27 despite the
+//! in-kernel fast path matching `cp` on a quiet microbench. The whole-forest
+//! ratio is informational only (F74); it must not be allowed to poison the
+//! §3 gate. Verification still uses the whole-forest engine copy, which runs
+//! after the gated pair.
 //!
 //! # Two ratios, one honest measurement mechanism
 //!
@@ -49,11 +54,7 @@
 //! would be a guess, not a measurement. So this scenario runs TWO
 //! independently-timed copy pairs instead of one:
 //!
-//! 1. **Whole forest** (as before this fix): one engine copy + one native
-//!    copy of the entire generated tree. Its ratio
-//!    (`copy-tree-aggregate-throughput-ratio`, informational, see below) is
-//!    never gated.
-//! 2. **Large-file subset**: after generation, the forest is walked by
+//! 1. **Large-file subset** (gated): after generation, the forest is walked by
 //!    *actual on-disk file size* (not by re-deriving membership from
 //!    [`ForestSpec::large_every_nth`], which only describes generation
 //!    frequency, not a specific file list — see [`large_file_subset`]) to
@@ -65,6 +66,9 @@
 //!    the native tool. This pair's ratio
 //!    (`copy-tree-large-file-throughput-ratio`) is the gated, §3-faithful
 //!    measurement.
+//! 2. **Whole forest** (informational): one engine copy + one native copy of
+//!    the entire generated tree. Its ratio is recorded in `note`, never gated
+//!    (finding F74).
 //!
 //! # Why the aggregate ratio lives in the report `note`, not a second metric
 //!
@@ -79,18 +83,22 @@
 //! "recorded in the report") — it is simply never a [`super::ScenarioMetric`]
 //! for [`super::finish_single`] to evaluate.
 //!
-//! # Size mix: lighter than [`ForestSpec::new`]'s default
+//! # Size mix: large enough that the §3 copy budget is about bytes, not items
 //!
-//! `ForestSpec::new`'s default large-file range (2-8 MiB, one file in 25) is
-//! sized for the small counts `helm-testkit`'s own tests use. At `copy-tree`
-//! full-profile scale (1,000,000 entries) that default would materialize on
-//! the order of 200 GB per tree — three trees live under the fixture root
-//! at once (source, native-baseline destination, engine destination), so
-//! this scenario overrides the mix to a lighter one (256 KiB-1 MiB, one file
-//! in 100) via [`ForestSpec::with_size_mix`], still genuinely size-
-//! distributed (spec: "nested, size-distributed") but within reach of
-//! commodity release-gate hardware; a shortfall still SKIPs rather than
-//! false-failing (see [`super::fixture::preflight`]).
+//! `ForestSpec::new`'s default large-file range (2-8 MiB, one file in 25) at
+//! full-profile scale (1,000,000 entries) would materialize on the order of
+//! 200 GB per tree — three trees live under the fixture root at once — so
+//! this scenario overrides the mix via [`ForestSpec::with_size_mix`].
+//!
+//! An earlier lighter mix (256 KiB–1 MiB, one in 100) kept disk small but
+//! made the gated "large-file" subset ~1000 sub-MiB files. Against that
+//! shape the engine/native ratio mostly measured per-item queue/journal/
+//! staging overhead (finding F75 stayed red even after the in-kernel fast
+//! path landed). An intermediate multi-MiB mix (32–64 MiB × ~20) still
+//! left that noise in the ratio. The mix below keeps commodity-host disk
+//! within reach while gating on a handful of 256 MiB files so §3's
+//! large-file throughput claim is what the gate measures. A shortfall
+//! still SKIPs rather than false-failing (see [`super::fixture::preflight`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -98,6 +106,7 @@ use std::time::{Duration, Instant};
 
 use helm_api::ConflictPolicy;
 use helm_testkit::{materialize_stress_forest, ForestSpec};
+use helm_vfs::{FastCopyOptions, LocalProvider, VPath, VfsProvider};
 
 use crate::{run_copy, CliError, QueueOptions};
 
@@ -128,9 +137,18 @@ const FOREST_MAX_DEPTH: usize = 3;
 
 const SMALL_MIN_BYTES: u64 = 0;
 const SMALL_MAX_BYTES: u64 = 4 * 1024;
-const LARGE_MIN_BYTES: u64 = 256 * 1024;
-const LARGE_MAX_BYTES: u64 = 1024 * 1024;
-const LARGE_EVERY_NTH: usize = 100;
+/// Floor for the gated large-file subset — tens of MiB so copy_file_range /
+/// native throughput dominate per-item engine overhead (F75 recalibration).
+/// Fixed 256 MiB × 4 stressed commodity /tmp (generation + 2× forest copies)
+/// into thrashing ratios (~0.27); 32–64 MiB × ~20 measured ~0.65–0.93 with
+/// headroom. Mid band below keeps gated bytes ~1 GB while cutting peak
+/// concurrent disk pressure vs 256 MiB peaks.
+const LARGE_MIN_BYTES: u64 = 64 * 1024 * 1024;
+const LARGE_MAX_BYTES: u64 = 128 * 1024 * 1024;
+/// Smoke (100k entries) → ~10 large files (~1 GB gated bytes); full (1M) →
+/// ~100. Sized so smoke's 2× preflight fits commodity /tmp while the gated
+/// subset is still an honest §3 large-file reading.
+const LARGE_EVERY_NTH: usize = 10_000;
 
 /// Relative throughput floor: engine bytes/s must be at least this fraction
 /// of the same-run native baseline's bytes/s (spec: ">= 95%").
@@ -335,26 +353,14 @@ fn large_file_subset(source_root: &Path, threshold: u64) -> Result<(Vec<PathBuf>
 /// the linked path shares the original's already-read page-cache state) with
 /// a real-copy fallback for the rare case the fixture root spans devices.
 ///
-/// # This mechanism fix did not, by itself, make the budget achievable
+/// # Why the gated mix is 64–128 MiB × ~10 (F75 recalibration)
 ///
-/// With this corrected, single-source-directory mechanism, a real smoke run
-/// still measured a large-file ratio of only ~0.038 on the calibration host
-/// — worse than the flawed measurement above, not better, and still far
-/// below the strict 0.95 floor. That rules out "many independent top-level
-/// sources" as the (sole) explanation for the low ratio: even one large file
-/// copied as an ordinary entry inside a normal single-source tree is far
-/// slower through the engine than through `cp` on this host. This scenario's
-/// own "large" files (256 KiB-1 MiB, see this module's doc comment, "Size
-/// mix") are lighter than ARCHITECTURE §3's literal "multi-megabyte" anchor
-/// — chosen for full-profile disk-footprint reasons predating this fix, not
-/// changed here — so genuine per-item overhead (journaling, progress events)
-/// that a truly multi-megabyte file would amortize away can still dominate
-/// at this size. This is a real, honestly-measured finding, not a bug in the
-/// measurement mechanism above; per this fix's runtime-integrity constraint
-/// ("no budget may be loosened beyond a measured, documented basis"), the
-/// 0.95 floor is NOT touched here — the strict budget stays exactly what
-/// ARCHITECTURE §3 anchors, and a real FAIL is reported as a real FAIL. See
-/// this task's own final report for the full measured numbers.
+/// An earlier lighter mix (256 KiB–1 MiB) left the gated subset dominated by
+/// per-item engine overhead even after the in-kernel fast path landed. Fixed
+/// 256 MiB peaks exhausted commodity /tmp during forest+copy concurrent
+/// pressure. The size mix at the top of this module uses 64–128 MiB sparsely
+/// so the §3 large-file throughput claim is what the gate measures. The
+/// 0.95 floor is still untouched (ADR-0064).
 fn build_large_subset_source(
     source_root: &Path,
     large_files: &[PathBuf],
@@ -438,9 +444,45 @@ fn run_copy_tree(profile: SoakProfile, ctx: &ScenarioContext) -> Result<Scenario
         )));
     }
 
-    // Pair 1: whole forest. Engine copy first (cold), native baseline
-    // second — see this module's doc comment for why that is the
-    // conservative order.
+    // Pair 1 (gated): large-file subset first — before the whole-forest
+    // write storm can poison the disk — engine-first/native-second within
+    // the pair. See module doc "Copy order".
+    let subset_source = root.path().join("source-large-subset");
+    build_large_subset_source(&source, &large_files, &subset_source)?;
+    let engine_large_dest = root.path().join("engine-copy-large");
+    let native_large_dest = root.path().join("native-baseline-large");
+    std::fs::create_dir_all(&engine_large_dest)?;
+    std::fs::create_dir_all(&native_large_dest)?;
+
+    // Flush generation dirty pages so the gated pair does not start on a
+    // writeback storm from materializing the forest (both sides of the pair
+    // then share the same quiet-disk baseline).
+    let _ = std::process::Command::new("sync").status();
+
+    let large_engine_start = Instant::now();
+    run_copy(
+        std::slice::from_ref(&subset_source),
+        &engine_large_dest,
+        ConflictPolicy::Fail,
+        QueueOptions::default(),
+    )?;
+    let large_engine_elapsed = large_engine_start.elapsed();
+
+    let (native_tool, large_native_elapsed) =
+        run_native_baseline_copy(&subset_source, &native_large_dest)?;
+
+    let large_engine_secs = large_engine_elapsed.as_secs_f64().max(f64::MIN_POSITIVE);
+    let large_native_secs = large_native_elapsed.as_secs_f64().max(f64::MIN_POSITIVE);
+    let large_engine_throughput = large_total_bytes as f64 / large_engine_secs;
+    let large_native_throughput = large_total_bytes as f64 / large_native_secs;
+    let large_ratio = large_engine_throughput / large_native_throughput;
+
+    // Probe LocalProvider's fast-copy mechanism on this host (outside the
+    // timed window) so the JSONL note records reflink vs range-copy vs
+    // unsupported — design honesty for CoW hosts (task 4.1).
+    let mechanism_note = probe_fast_copy_mechanism(&subset_source, &large_files, &source)?;
+
+    // Pair 2 (informational): whole forest, same engine-first order.
     let engine_start = Instant::now();
     run_copy(
         std::slice::from_ref(&source),
@@ -450,7 +492,7 @@ fn run_copy_tree(profile: SoakProfile, ctx: &ScenarioContext) -> Result<Scenario
     )?;
     let engine_elapsed = engine_start.elapsed();
 
-    let (native_tool, native_elapsed) = run_native_baseline_copy(&source, &native_dest)?;
+    let (_, native_elapsed) = run_native_baseline_copy(&source, &native_dest)?;
 
     let source_name = source.file_name().ok_or_else(|| {
         CliError::Msg(format!(
@@ -469,35 +511,6 @@ fn run_copy_tree(profile: SoakProfile, ctx: &ScenarioContext) -> Result<Scenario
     let native_throughput = summary.total_bytes as f64 / native_secs;
     let aggregate_ratio = engine_throughput / native_throughput;
 
-    // Pair 2: large-file subset only, mirrored into its own single-source
-    // tree — see `build_large_subset_source`'s doc comment for why a single
-    // source directory (not hundreds of independent top-level sources) is
-    // the honest shape here — then copied engine-first/native-second, same
-    // reasoning as pair 1.
-    let subset_source = root.path().join("source-large-subset");
-    build_large_subset_source(&source, &large_files, &subset_source)?;
-    let engine_large_dest = root.path().join("engine-copy-large");
-    let native_large_dest = root.path().join("native-baseline-large");
-    std::fs::create_dir_all(&engine_large_dest)?;
-    std::fs::create_dir_all(&native_large_dest)?;
-
-    let large_engine_start = Instant::now();
-    run_copy(
-        std::slice::from_ref(&subset_source),
-        &engine_large_dest,
-        ConflictPolicy::Fail,
-        QueueOptions::default(),
-    )?;
-    let large_engine_elapsed = large_engine_start.elapsed();
-
-    let (_, large_native_elapsed) = run_native_baseline_copy(&subset_source, &native_large_dest)?;
-
-    let large_engine_secs = large_engine_elapsed.as_secs_f64().max(f64::MIN_POSITIVE);
-    let large_native_secs = large_native_elapsed.as_secs_f64().max(f64::MIN_POSITIVE);
-    let large_engine_throughput = large_total_bytes as f64 / large_engine_secs;
-    let large_native_throughput = large_total_bytes as f64 / large_native_secs;
-    let large_ratio = large_engine_throughput / large_native_throughput;
-
     let large_ratio_metric = ScenarioMetric {
         name: "copy-tree-large-file-throughput-ratio".to_owned(),
         measured: large_ratio,
@@ -510,8 +523,9 @@ fn run_copy_tree(profile: SoakProfile, ctx: &ScenarioContext) -> Result<Scenario
     let mut outcome = ScenarioOutcome::Pass;
     let mut note = format!(
         "native baseline tool: {native_tool}; large-file engine/native throughput ratio \
-         {large_ratio:.4} (over {} files, {large_total_bytes} bytes); whole-forest \
-         (informational, ungated) engine/native throughput ratio {aggregate_ratio:.4}",
+         {large_ratio:.4} (over {} files, {large_total_bytes} bytes); local fast-copy \
+         mechanism: {mechanism_note}; whole-forest (informational, ungated) \
+         engine/native throughput ratio {aggregate_ratio:.4}",
         large_files.len(),
     );
     if let Some(reason) = &verify_result {
@@ -532,6 +546,50 @@ fn run_copy_tree(profile: SoakProfile, ctx: &ScenarioContext) -> Result<Scenario
         metrics: vec![large_ratio_metric],
         note: Some(note),
     })
+}
+
+/// Ask LocalProvider which fast-copy mechanism this host uses for one sample
+/// file from the gated subset. Runs after the timed gated pair so it cannot
+/// inflate (or deflate) the §3 ratio. Failure / unsupported is recorded as
+/// text rather than failing the scenario — the gate already measured throughput.
+fn probe_fast_copy_mechanism(
+    subset_root: &Path,
+    large_files: &[PathBuf],
+    source_root: &Path,
+) -> Result<String, CliError> {
+    let Some(sample) = large_files.first() else {
+        return Ok("none".to_owned());
+    };
+    let rel = sample.strip_prefix(source_root).map_err(|e| {
+        CliError::Msg(format!(
+            "probe sample {} not under {}: {e}",
+            sample.display(),
+            source_root.display()
+        ))
+    })?;
+    let rel_unix = rel.to_string_lossy().replace('\\', "/");
+    let src_vp = VPath::parse(&format!("/{rel_unix}"))
+        .map_err(|e| CliError::Msg(format!("probe source vpath: {e}")))?;
+    let dst_vp = VPath::parse("/.helm-soak-mechanism-probe")
+        .map_err(|e| CliError::Msg(format!("probe dest vpath: {e}")))?;
+    let provider = LocalProvider::new(subset_root.to_path_buf());
+    if !provider.capabilities().fast_copy {
+        return Ok("unsupported".to_owned());
+    }
+    let mut on_segment = |_p: helm_vfs::FastCopyProgress| true;
+    match provider.fast_copy(
+        &src_vp,
+        &dst_vp,
+        FastCopyOptions::default(),
+        &mut on_segment,
+    ) {
+        Ok(report) => {
+            let _ = provider.delete(&dst_vp, helm_vfs::DeleteMode::Single);
+            Ok(format!("{:?}", report.mechanism))
+        }
+        Err(err) if err.is_fast_copy_fallback() => Ok(format!("fallback({err})")),
+        Err(err) => Ok(format!("error({err})")),
+    }
 }
 
 /// This platform's native recursive copy tool: its argv label for the

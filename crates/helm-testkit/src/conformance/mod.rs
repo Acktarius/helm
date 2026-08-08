@@ -70,6 +70,7 @@ pub enum Capability {
     Rename,
     Watch,
     AtomicPublish,
+    FastCopy,
 }
 
 impl Capability {
@@ -85,6 +86,7 @@ impl Capability {
             Self::Rename => "rename",
             Self::Watch => "watch",
             Self::AtomicPublish => "atomic_publish",
+            Self::FastCopy => "fast_copy",
         }
     }
 
@@ -100,6 +102,7 @@ impl Capability {
             Self::Rename => caps.rename,
             Self::Watch => caps.watch,
             Self::AtomicPublish => caps.atomic_publish,
+            Self::FastCopy => caps.fast_copy,
         }
     }
 
@@ -117,6 +120,7 @@ impl Capability {
         Self::Rename,
         Self::Watch,
         Self::AtomicPublish,
+        Self::FastCopy,
     ];
 }
 

@@ -284,6 +284,9 @@ impl VfsProvider for FakeVfs {
             rename: true,
             watch: true,
             atomic_publish: true,
+            // FakeVfs stays on the generic streaming path so fault schedules
+            // keep their meaning (f75 task 1.2).
+            fast_copy: false,
         }
     }
 

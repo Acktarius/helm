@@ -57,6 +57,14 @@ pub struct Capabilities {
     /// atomicity universally is what leaves a truncated file wearing the name
     /// of a good one.
     pub atomic_publish: bool,
+    /// Whether [`VfsProvider::fast_copy`] is implemented and honours its
+    /// staged-then-atomic-publish contract.
+    ///
+    /// Meaningless unless `write` (and usually `atomic_publish`) is also
+    /// `true`: fast copy reuses the same staging artefact path as streaming
+    /// writes. Default `false` — providers that do not implement the hook
+    /// stay unaffected; the engine negotiates the generic chunk loop.
+    pub fast_copy: bool,
 }
 
 /// Options for [`VfsProvider::list`]. Phase 0 leaves this empty.
@@ -177,6 +185,55 @@ pub struct WriteOptions {
     /// durably *before* the write begins — is what makes that case
     /// recoverable.
     pub staging_tag: Option<StagingTag>,
+}
+
+/// Options for [`VfsProvider::fast_copy`].
+///
+/// Mirrors [`WriteOptions`] so the fast path can attach the same
+/// [`StagingTag`] the streaming write path uses — crash recovery via
+/// [`VfsProvider::discard_incomplete`] stays identical on both paths.
+#[derive(Debug, Clone, Default)]
+pub struct FastCopyOptions {
+    /// Label attached to the staged artefact for this copy; see
+    /// [`WriteOptions::staging_tag`].
+    pub staging_tag: Option<StagingTag>,
+}
+
+/// Cumulative progress after one bounded segment of a [`VfsProvider::fast_copy`].
+///
+/// The engine checks pause/cancel between segments; this is the value handed
+/// to the `on_segment` callback so progress events keep their cadence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FastCopyProgress {
+    /// Bytes written into the staged artefact so far.
+    pub bytes_copied: u64,
+}
+
+/// Platform mechanism that performed a fast copy (soak / measurement notes).
+///
+/// Concrete providers fill this in when they implement the hook; the trait
+/// default never succeeds, so it never produces a report.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FastCopyMechanism {
+    /// Provider has not named a platform mechanism yet.
+    Unspecified,
+    /// Linux `copy_file_range(2)` (or equivalent userspace-segmented loop).
+    CopyFileRange,
+    /// Same-filesystem reflink / `FICLONE` / CoW clone.
+    Reflink,
+    /// macOS `clonefile(2)` / `copyfile`.
+    CloneFile,
+    /// Windows `CopyFileExW`.
+    CopyFileEx,
+}
+
+/// Outcome of a successful [`VfsProvider::fast_copy`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FastCopyReport {
+    /// Total bytes published to the destination.
+    pub bytes_copied: u64,
+    /// Which platform path produced the copy.
+    pub mechanism: FastCopyMechanism,
 }
 
 /// Options for [`VfsProvider::rename`].
@@ -1084,6 +1141,49 @@ pub trait VfsProvider {
     fn discard_incomplete(&self, dest: &VPath, tag: &StagingTag) -> Result<()> {
         let _ = (dest, tag);
         Ok(())
+    }
+
+    /// Same-provider fast copy of `source` into a staged artefact for `dest`,
+    /// then atomic publish — the same never-observable-incomplete contract as
+    /// [`Self::write`].
+    ///
+    /// Copies in bounded segments. After each segment the provider invokes
+    /// `on_segment` with cumulative bytes written so far; returning `false`
+    /// asks the provider to stop, abandon the staged artefact, and leave
+    /// `dest` untouched (pause/cancel seam for the operation engine).
+    ///
+    /// # Fallback vs failure
+    ///
+    /// These variants are **silent fallback** signals for this operation —
+    /// the engine switches to the generic streaming path for the item once,
+    /// without recording an item failure:
+    ///
+    /// - [`VfsError::Unsupported`] — capability miss / default impl.
+    /// - [`VfsError::CrossDevice`] — EXDEV / cross-device mid fast-copy.
+    /// - [`VfsError::FastCopyFallback`] — any other runtime "please fall back".
+    ///
+    /// See [`VfsError::is_fast_copy_fallback`]. All other variants remain hard
+    /// item failures (not found, permission, …).
+    ///
+    /// The default implementation reports [`VfsError::Unsupported`] and
+    /// changes nothing.
+    ///
+    /// # Errors
+    ///
+    /// - [`VfsError::Unsupported`] — `capabilities().fast_copy` is `false`.
+    /// - [`VfsError::CrossDevice`] — source and staged dest cross a device
+    ///   boundary the platform fast path cannot span.
+    /// - [`VfsError::FastCopyFallback`] — fast path unavailable at runtime.
+    /// - Other [`VfsError`] variants — real item failures (see above).
+    fn fast_copy(
+        &self,
+        source: &VPath,
+        dest: &VPath,
+        opts: FastCopyOptions,
+        on_segment: &mut dyn FnMut(FastCopyProgress) -> bool,
+    ) -> Result<FastCopyReport> {
+        let _ = (source, dest, opts, on_segment);
+        unsupported("fast_copy")
     }
 
     /// Create **one** directory at `path`.
