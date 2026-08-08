@@ -42,6 +42,11 @@ pub use keymap::{
     UserOverrides,
 };
 pub use listing::{list_window, EntryFlags, EntryId, ListingTable, RowRef, SortDirection, SortKey};
+// F77 diagnosis (group 1): dev/test-only size accessors — no cost, no
+// symbol, in a default production build (see `ListingTable::diag_sizes`'s
+// doc comment).
+#[cfg(feature = "soak-diag")]
+pub use listing::ListingTableDiagSizes;
 pub use listing_deadline::{EnumerationPhase, ListingDeadlinePolicy};
 pub use locations::{
     candidate_from_service, location_id, locations_from_snapshot, sftp_location_id,
@@ -51,6 +56,10 @@ pub use multi_rename::{
     preview as multi_rename_preview, CaseTransform, MultiRenameRules, PreviewRow, PreviewStatus,
 };
 pub use session::{DirectorySizeHandle, ListingSession, ListingUpdated};
+// F77 diagnosis (group 1): dev/test-only session-level size accessor — see
+// `ListingSession::diag_sizes`'s doc comment.
+#[cfg(feature = "soak-diag")]
+pub use session::DiagSizes;
 pub use session_store::{
     default_path as session_default_path, PaneSession, Session, SessionError, SessionStore,
     TabSession, DEFAULT_TAB_PATH, SCHEMA_VERSION as SESSION_SCHEMA_VERSION,

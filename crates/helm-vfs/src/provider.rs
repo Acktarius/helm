@@ -1,6 +1,8 @@
 //! [`VfsProvider`] trait and supporting types (ARCHITECTURE §5.2).
 
 use std::path::PathBuf;
+#[cfg(feature = "soak-diag")]
+use std::sync::atomic::AtomicI64;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::sync::Arc;
@@ -634,6 +636,14 @@ impl std::fmt::Debug for TryRecvResult {
 #[derive(Clone)]
 pub struct WatchSender {
     tx: Sender<Result<WatchEvent>>,
+    /// F77 diagnosis: shared (depth, peak) counters for the paired
+    /// [`WatchStream`]'s internal channel — see that struct's `diag_*`
+    /// methods. `#[cfg(feature = "soak-diag")]` only: no field, no atomic
+    /// op, on the default production path.
+    #[cfg(feature = "soak-diag")]
+    diag_depth: Arc<AtomicI64>,
+    #[cfg(feature = "soak-diag")]
+    diag_peak: Arc<AtomicI64>,
 }
 
 impl std::fmt::Debug for WatchSender {
@@ -647,7 +657,19 @@ impl WatchSender {
     pub fn send(&self, event: Result<WatchEvent>) {
         // A closed receiver just means nobody is watching anymore; dropping
         // the event is the correct behavior (no panics on teardown races).
+        #[cfg(feature = "soak-diag")]
+        let sent = self.tx.send(event).is_ok();
+        #[cfg(not(feature = "soak-diag"))]
         let _ = self.tx.send(event);
+
+        // F77 diagnosis: only counts events that actually landed in the
+        // channel (a closed receiver drops the event, so it never occupies
+        // the buffer this counter measures).
+        #[cfg(feature = "soak-diag")]
+        if sent {
+            let depth = self.diag_depth.fetch_add(1, Ordering::Relaxed) + 1;
+            self.diag_peak.fetch_max(depth, Ordering::Relaxed);
+        }
     }
 }
 
@@ -700,6 +722,13 @@ pub struct WatchStream {
     /// [`Self::with_guard`]). Never read, only held: its `Drop` impl is the
     /// entire point.
     _guard: Option<WatchGuard>,
+    /// F77 diagnosis: (current depth, high-water mark) of events buffered
+    /// in `rx` but not yet drained — see [`Self::diag_channel_depth`].
+    /// `#[cfg(feature = "soak-diag")]` only.
+    #[cfg(feature = "soak-diag")]
+    diag_depth: Arc<AtomicI64>,
+    #[cfg(feature = "soak-diag")]
+    diag_peak: Arc<AtomicI64>,
 }
 
 impl std::fmt::Debug for WatchStream {
@@ -714,17 +743,56 @@ impl WatchStream {
     pub fn channel() -> (Self, WatchSender, WatchGuard) {
         let (tx, rx) = mpsc::channel();
         let terminated = Arc::new(AtomicBool::new(false));
+        #[cfg(feature = "soak-diag")]
+        let (diag_depth, diag_peak) = (Arc::new(AtomicI64::new(0)), Arc::new(AtomicI64::new(0)));
         let stream = Self {
             rx,
             terminated: Arc::clone(&terminated),
             _guard: None,
+            #[cfg(feature = "soak-diag")]
+            diag_depth: Arc::clone(&diag_depth),
+            #[cfg(feature = "soak-diag")]
+            diag_peak: Arc::clone(&diag_peak),
         };
-        let sender = WatchSender { tx };
+        let sender = WatchSender {
+            tx,
+            #[cfg(feature = "soak-diag")]
+            diag_depth,
+            #[cfg(feature = "soak-diag")]
+            diag_peak,
+        };
         let guard = WatchGuard {
             terminated,
             cleanup: None,
         };
         (stream, sender, guard)
+    }
+
+    /// F77 diagnosis: current number of events sitting in this stream's
+    /// internal channel — sent by a [`WatchSender`] but not yet drained by
+    /// [`Self::try_recv`]/[`Self::recv`]. Dev/test-only
+    /// (`#[cfg(feature = "soak-diag")]`); the counter it reads does not
+    /// exist in a default production build.
+    #[cfg(feature = "soak-diag")]
+    pub fn diag_channel_depth(&self) -> i64 {
+        self.diag_depth.load(Ordering::Relaxed)
+    }
+
+    /// F77 diagnosis: high-water mark of [`Self::diag_channel_depth`] since
+    /// this stream was created. Dev/test-only.
+    #[cfg(feature = "soak-diag")]
+    pub fn diag_channel_peak(&self) -> i64 {
+        self.diag_peak.load(Ordering::Relaxed)
+    }
+
+    /// F77 diagnosis: clone of the shared (depth, peak) counters, so a
+    /// caller can keep sampling after this `WatchStream` has been moved
+    /// into another thread (e.g. `helm_core`'s watch worker owns the
+    /// stream; `ListingSession` keeps these handles to sample from outside
+    /// that thread). Dev/test-only.
+    #[cfg(feature = "soak-diag")]
+    pub fn diag_counters(&self) -> (Arc<AtomicI64>, Arc<AtomicI64>) {
+        (Arc::clone(&self.diag_depth), Arc::clone(&self.diag_peak))
     }
 
     /// Fold a [`WatchGuard`] into this stream so dropping the stream also
@@ -769,21 +837,31 @@ impl WatchStream {
     /// already-sent events.
     pub fn recv(&self) -> Option<Result<WatchEvent>> {
         match self.rx.try_recv() {
-            Ok(event) => return Some(event),
+            Ok(event) => {
+                self.diag_note_dequeue();
+                return Some(event);
+            }
             Err(TryRecvError::Disconnected) => return None,
             Err(TryRecvError::Empty) => {}
         }
         if self.terminated.load(Ordering::Acquire) {
             return None;
         }
-        self.rx.recv().ok()
+        let event = self.rx.recv().ok();
+        if event.is_some() {
+            self.diag_note_dequeue();
+        }
+        event
     }
 
     /// Non-blocking receive: never blocks, even while the stream is alive
     /// and no event is pending.
     pub fn try_recv(&self) -> TryRecvResult {
         match self.rx.try_recv() {
-            Ok(event) => TryRecvResult::Event(event),
+            Ok(event) => {
+                self.diag_note_dequeue();
+                TryRecvResult::Event(event)
+            }
             Err(TryRecvError::Disconnected) => TryRecvResult::Terminated,
             Err(TryRecvError::Empty) => {
                 if self.terminated.load(Ordering::Acquire) {
@@ -794,6 +872,17 @@ impl WatchStream {
             }
         }
     }
+
+    /// F77 diagnosis: record that one event was just dequeued — mirrors the
+    /// increment [`WatchSender::send`] does on enqueue. A no-op with the
+    /// feature off (inlines to nothing; no field to update).
+    #[cfg(feature = "soak-diag")]
+    fn diag_note_dequeue(&self) {
+        self.diag_depth.fetch_sub(1, Ordering::Relaxed);
+    }
+
+    #[cfg(not(feature = "soak-diag"))]
+    fn diag_note_dequeue(&self) {}
 }
 
 impl Iterator for WatchStream {

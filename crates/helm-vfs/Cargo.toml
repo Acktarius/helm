@@ -8,6 +8,11 @@ description = "Helm VFS: VfsProvider trait and providers"
 default = []
 # R5: unrar (RARLab freeware license) stays opt-in; default builds never link it.
 unrar = ["dep:unrar"]
+# F77 diagnosis: dev/test-only WatchStream channel-depth counters
+# (`WatchStream::diag_channel_depth`/`diag_channel_peak`/`diag_counters`).
+# Off by default — zero cost on the production path (no fields, no atomic
+# ops compiled in at all unless this feature or `cfg(test)` is active).
+soak-diag = []
 
 [dependencies]
 notify = "8"

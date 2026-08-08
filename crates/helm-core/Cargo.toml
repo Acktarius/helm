@@ -8,6 +8,11 @@ description = "Helm core: session, commands, listing engine, keymaps, config"
 default = []
 # Forwards helm-vfs `unrar` (R5 license isolation — default off).
 unrar = ["helm-vfs/unrar"]
+# F77 diagnosis (group 1): dev/test-only structure-size accessors
+# (`ListingTable::diag_sizes`, `ListingSession::diag_sizes`) plus the
+# forwarded helm-vfs `soak-diag` feature the watch-channel-depth accessor
+# needs. Off by default — zero cost on the production path.
+soak-diag = ["helm-vfs/soak-diag"]
 
 [dependencies]
 helm-api = { path = "../helm-api" }

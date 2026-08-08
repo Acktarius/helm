@@ -54,8 +54,12 @@
 //! whoever's subscribed via [`ListingSession::events`].
 
 use std::collections::HashMap;
+#[cfg(feature = "soak-diag")]
+use std::sync::atomic::{AtomicI64, AtomicUsize};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
+#[cfg(feature = "soak-diag")]
+use std::sync::OnceLock;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -264,6 +268,44 @@ pub struct ListingUpdated {
     pub total: u64,
 }
 
+/// F77 diagnosis (group 1): [`ListingSession::diag_sizes`]'s return value —
+/// one sample of every candidate per-event-retention structure the watch
+/// pipeline holds, real state read straight out of the running session
+/// (never a synthetic/derived counter). Dev/test-only.
+#[cfg(feature = "soak-diag")]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct DiagSizes {
+    /// The listing table's own id/row bookkeeping — see
+    /// [`crate::listing::ListingTableDiagSizes`]. Recycles freed slots
+    /// (`free_list`), so this is expected to track *live* state, not
+    /// cumulative event count.
+    pub table: crate::listing::ListingTableDiagSizes,
+    /// Running count of stream/metadata errors recorded on this session
+    /// ([`ErrorLog::count`]) — unbounded in principle (a `u64` counter, no
+    /// backing allocation per error: only the *first* `CoreError` is ever
+    /// kept, see [`ErrorLog`]), included for completeness since it is also
+    /// "per-event bookkeeping downstream of delivery".
+    pub errors_count: u64,
+    /// High-water mark of `watch_worker_loop`'s local `pending: Vec<WatchEvent>`
+    /// (one open debounce window) across the session's lifetime.
+    pub pending_batch_peak_len: usize,
+    /// High-water mark of `apply_watch_batch`'s per-name `folded: HashMap`
+    /// (one applied batch, after debounce) across the session's lifetime.
+    pub folded_batch_peak_len: usize,
+    /// Current number of events sitting in the raw `WatchStream`'s internal
+    /// channel — sent by the provider's watch backend but not yet drained
+    /// by `watch_worker_loop`'s `stream.try_recv()`. Zero once the worker
+    /// has fully caught up; see [`Self::watch_channel_peak`] for the
+    /// high-water mark instead.
+    pub watch_channel_depth: i64,
+    /// High-water mark of [`Self::watch_channel_depth`] across the
+    /// session's lifetime — the number to watch for unbounded growth: it
+    /// is bytes-of-`WatchEvent` sitting in an ordinary (unbounded)
+    /// `std::sync::mpsc` channel, produced by the OS-notification callback
+    /// thread and drained only by `watch_worker_loop`'s poll loop.
+    pub watch_channel_peak: i64,
+}
+
 /// A lightweight, `Send + Sync + 'static` handle for applying an
 /// externally-computed entry size into a session's table from OUTSIDE its
 /// own worker threads — `workspace::selection`'s `select.toggle_size`
@@ -390,6 +432,27 @@ struct Shared {
     /// ([`ListingSession::events`], `std::sync::mpsc` is not broadcast) —
     /// `None` once taken.
     event_rx: Mutex<Option<Receiver<ListingUpdated>>>,
+
+    /// F77 diagnosis (group 1): high-water mark of `watch_worker_loop`'s
+    /// local `pending: Vec<WatchEvent>` (the per-debounce-window
+    /// accumulation) across this session's lifetime. `#[cfg(feature =
+    /// "soak-diag")]` only — no field, no `fetch_max` call, in a default
+    /// build.
+    #[cfg(feature = "soak-diag")]
+    diag_pending_peak: AtomicUsize,
+    /// F77 diagnosis: high-water mark of `apply_watch_batch`'s per-name
+    /// `folded: HashMap` (one batch's worth of coalesced events) across
+    /// this session's lifetime.
+    #[cfg(feature = "soak-diag")]
+    diag_folded_peak: AtomicUsize,
+    /// F77 diagnosis: (depth, peak) counters cloned out of the real
+    /// [`WatchStream`] this session's watch worker owns — see
+    /// [`WatchStream::diag_counters`]. `None` until (unless) a watch worker
+    /// is actually spawned (`open_with_watch*` with a watch-capable
+    /// provider); set exactly once, before the stream is moved into the
+    /// worker thread.
+    #[cfg(feature = "soak-diag")]
+    diag_watch_channel: OnceLock<(Arc<AtomicI64>, Arc<AtomicI64>)>,
 }
 
 impl Shared {
@@ -496,6 +559,12 @@ fn new_shared() -> Arc<Shared> {
         errors: Mutex::new(ErrorLog::default()),
         event_tx,
         event_rx: Mutex::new(Some(event_rx)),
+        #[cfg(feature = "soak-diag")]
+        diag_pending_peak: AtomicUsize::new(0),
+        #[cfg(feature = "soak-diag")]
+        diag_folded_peak: AtomicUsize::new(0),
+        #[cfg(feature = "soak-diag")]
+        diag_watch_channel: OnceLock::new(),
     })
 }
 
@@ -599,6 +668,15 @@ impl ListingSession {
 
         if provider.capabilities().watch {
             if let Ok(watch_stream) = provider.watch(&path) {
+                // F77 diagnosis: clone the stream's diag (depth, peak)
+                // counters into `shared` BEFORE the stream itself is moved
+                // into the worker thread below — `ListingSession::diag_sizes`
+                // reads these from outside that thread. No-op (empty block)
+                // with the feature off.
+                #[cfg(feature = "soak-diag")]
+                {
+                    let _ = shared.diag_watch_channel.set(watch_stream.diag_counters());
+                }
                 let watch_shared = Arc::clone(&shared);
                 let watch_provider = Arc::clone(&provider);
                 let watch_path = path.clone();
@@ -1045,6 +1123,33 @@ impl ListingSession {
         self.len() == 0
     }
 
+    /// F77 diagnosis (group 1, task 1.1): sample every candidate
+    /// per-event-retention structure this session's pipeline holds. Dev/
+    /// test-only (`#[cfg(feature = "soak-diag")]`) — see each field's doc
+    /// comment on [`DiagSizes`] for what it measures and why. Nothing on
+    /// this method exists in a default production build; the fields it
+    /// reads (`diag_pending_peak`, `diag_folded_peak`, `diag_watch_channel`)
+    /// are compiled out entirely.
+    #[cfg(feature = "soak-diag")]
+    pub fn diag_sizes(&self) -> DiagSizes {
+        let table = lock_or_recover(&self.shared.table).diag_sizes();
+        let errors_count = lock_or_recover(&self.shared.errors).count;
+        let (watch_channel_depth, watch_channel_peak) = self
+            .shared
+            .diag_watch_channel
+            .get()
+            .map(|(depth, peak)| (depth.load(Ordering::Relaxed), peak.load(Ordering::Relaxed)))
+            .unwrap_or((0, 0));
+        DiagSizes {
+            table,
+            errors_count,
+            pending_batch_peak_len: self.shared.diag_pending_peak.load(Ordering::Relaxed),
+            folded_batch_peak_len: self.shared.diag_folded_peak.load(Ordering::Relaxed),
+            watch_channel_depth,
+            watch_channel_peak,
+        }
+    }
+
     /// Whether the provider stream has been fully consumed (or the session
     /// has failed closed). Once `true`, always `true` — enumeration never
     /// restarts on its own.
@@ -1431,6 +1536,10 @@ fn watch_worker_loop(
                     batch_opened = Some(now);
                 }
                 pending.push(event);
+                // F77 diagnosis: high-water mark of the per-debounce-window
+                // buffer. No-op with the feature off.
+                #[cfg(feature = "soak-diag")]
+                shared.diag_pending_peak.fetch_max(pending.len(), Ordering::Relaxed);
                 last_event_at = Some(now);
             }
             TryRecvResult::Event(Err(err)) => {
@@ -1511,6 +1620,11 @@ fn apply_watch_batch(
             folded.insert(name, event);
         }
     }
+    // F77 diagnosis: high-water mark of one batch's coalesced-by-name map
+    // (dropped at the end of this function either way — this only records
+    // how large it got). No-op with the feature off.
+    #[cfg(feature = "soak-diag")]
+    shared.diag_folded_peak.fetch_max(folded.len(), Ordering::Relaxed);
 
     let mut upserts = Vec::new();
     let mut removals = Vec::new();

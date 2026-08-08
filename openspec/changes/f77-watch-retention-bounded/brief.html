@@ -1,0 +1,94 @@
+<!-- forge-brief-specs-hash:1d0e8916760b99f6 -->
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Fixing the watch-pipeline memory leak (F77)</title>
+<style>
+  body { max-width: 48rem; margin: 2rem auto; padding: 0 1rem;
+         font-family: system-ui, sans-serif; line-height: 1.55; color: #1a1a1a; background: #fff; }
+  h1 { font-size: 1.5rem; } h2 { font-size: 1.15rem; margin-top: 1.8rem; }
+  li { margin: 0.3rem 0; }
+  code { background: #f2f2f2; padding: 0.1rem 0.3rem; border-radius: 3px; font-size: 0.92em; }
+</style>
+<script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+<script>mermaid.initialize({ startOnLoad: true });</script>
+</head>
+<body>
+
+<h1>Fixing the watch-pipeline memory leak (F77)</h1>
+
+<h2>TL;DR</h2>
+<p>The new soak release gate caught Helm slowly eating memory whenever it watches a
+busy directory: about 343 bytes stick around for every file event, forever. A day
+against a churning NAS share would leak the same way. This change finds the exact
+structure that holds on to that memory, bounds it without breaking any of Helm's
+cursor/identity guarantees, and turns the failing release-gate scenario green.</p>
+
+<h2>What you'll get</h2>
+<ul>
+  <li>Watching a busy directory no longer grows Helm's memory with time — memory
+      tracks what's actually on screen, not how many events ever happened.</li>
+  <li>The full-scale watch-storm release-gate scenario passes at its original
+      budget (nothing was loosened to get there).</li>
+  <li>Everything users rely on during heavy file churn keeps working exactly as
+      before: the cursor stays on its file, and operations aimed at outdated
+      entries are still refused safely instead of hitting the wrong file.</li>
+</ul>
+
+<h2>How it works</h2>
+<p>First we measure, then we fix. A diagnosis pass instruments each suspect
+bookkeeping structure inside the listing engine and drives a controlled storm of
+file events, producing a growth curve per structure — so the fix targets the
+structure that is provably the leak (the prime suspect is the ledger that
+remembers old entry identities so stale operations can be refused). The fix then
+retires entries that nothing alive can reference anymore, rather than keeping
+them forever. If the first fix doesn't get memory fully flat, the same
+measurement loop names the next structure and we repeat.</p>
+<pre class="mermaid">
+flowchart LR
+  A[Instrument candidate structures] --> B[Drive controlled event storm]
+  B --> C{Which structure grows with events?}
+  C --> D[Bound it: retire what nothing references]
+  D --> E[Re-measure: flat?]
+  E -- no --> C
+  E -- yes --> F[Full-scale gate scenario green at unchanged budget]
+</pre>
+
+<h2>What changes for you</h2>
+<p>Nothing in daily use — no new commands or screens. The release gate's
+watch-storm scenario simply stops failing, which removes one of the two blockers
+on cutting an MVP release.</p>
+
+<h2>Risks and open questions</h2>
+<ul>
+  <li>The leak may be spread over several small structures rather than one; the
+      plan loops diagnosis→fix until memory is flat, so this costs time, not
+      correctness.</li>
+  <li>Retiring old identities must never cause an operation aimed at a stale
+      entry to silently hit a different file — the existing safety tests for
+      that are the regression net, and the retirement rule is "only what nothing
+      alive can reference".</li>
+  <li>The memory budget itself does not move; if the fix is insufficient the
+      gate stays honestly red.</li>
+</ul>
+
+<h2>Out of scope</h2>
+<ul>
+  <li>The copy-throughput gap (F75) — being fixed separately.</li>
+  <li>Any redesign of the file-watching architecture; this bounds memory inside
+      the existing one.</li>
+</ul>
+
+<h2>Work overview</h2>
+<ul>
+  <li><b>Diagnosis</b> — instrument suspects, drive a controlled storm, name the
+      leaking structure with numbers (3 tasks).</li>
+  <li><b>Fix</b> — red-first boundedness test, retire-by-liveness implementation,
+      loop if needed (3 tasks).</li>
+  <li><b>Gate &amp; closure</b> — full-scale scenario green at the unchanged
+      budget, calibration record updated, finding resolved (3 tasks).</li>
+</ul>
+
+</body>
+</html>

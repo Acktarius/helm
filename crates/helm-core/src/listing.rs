@@ -265,6 +265,30 @@ pub struct ListingTable {
     show_hidden: bool,
 }
 
+/// F77 diagnosis (group 1): [`ListingTable::diag_sizes`]'s return value —
+/// dev/test-only, see that method's doc comment for what each field
+/// measures and `approx_bytes`'s accuracy caveats.
+#[cfg(feature = "soak-diag")]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ListingTableDiagSizes {
+    /// Occupied slots — [`ListingTable::len`].
+    pub live_count: usize,
+    /// Total column length: `live_count + free_list_len` plus any slot a
+    /// `Rescan` swap has since replaced wholesale (this table's own
+    /// lifetime only — see [`ListingTable::enumerate`]/`rescan` in
+    /// `session.rs`).
+    pub slot_count: usize,
+    /// Recycled slot indices awaiting reuse by the next insert.
+    pub free_list_len: usize,
+    pub view_len: usize,
+    /// `None` when no filter is active.
+    pub filtered_len: Option<usize>,
+    /// Heap-size estimate across every column plus `free_list`/`view`/
+    /// `filtered` — see [`ListingTable::diag_sizes`]'s doc comment for the
+    /// per-column accounting and where it is approximate rather than exact.
+    pub approx_bytes: usize,
+}
+
 impl ListingTable {
     /// Build an empty table (default sort, no filter). `pub(crate)` so
     /// [`crate::session::ListingSession`] can start from an empty table and
@@ -1077,6 +1101,54 @@ impl ListingTable {
                 true
             }
             _ => false,
+        }
+    }
+
+    /// F77 diagnosis (group 1, task 1.1): size a live table's id/row
+    /// bookkeeping. Dev/test-only (`#[cfg(feature = "soak-diag")]`) — no
+    /// field, no extra branch, nothing at all in a default production
+    /// build; this walks the real `columns`/`free_list`/`view`/`filtered`
+    /// storage, not a synthetic counter, so it measures exactly what a
+    /// production table holds.
+    ///
+    /// `approx_bytes` is a heap-size estimate, not exact accounting:
+    /// fixed-width columns use `len() * size_of::<T>()`; the two `String`
+    /// columns use `String::capacity()` (their real allocation, which can
+    /// exceed `len()`); `raw_names` (`VfsName`, no public byte-length
+    /// accessor) is approximated via `display().len()` — a lossy-UTF-8
+    /// round-trip, close enough for a diagnosis budget, not a byte-exact
+    /// figure.
+    #[cfg(feature = "soak-diag")]
+    pub fn diag_sizes(&self) -> ListingTableDiagSizes {
+        let slot_count = self.columns.occupied.len();
+        let fixed_width_bytes = slot_count
+            * (std::mem::size_of::<NameKey>()
+                + std::mem::size_of::<u64>()
+                + std::mem::size_of::<Option<i64>>()
+                + std::mem::size_of::<EntryFlags>()
+                + std::mem::size_of::<bool>());
+        let display_bytes: usize = self.columns.display_names.iter().map(String::capacity).sum();
+        let casefolded_bytes: usize = self.columns.casefolded.iter().map(String::capacity).sum();
+        let raw_name_bytes: usize = self.columns.raw_names.iter().map(|n| n.display().len()).sum();
+        let free_list_bytes = self.free_list.len() * std::mem::size_of::<u32>();
+        let view_bytes = self.view.len() * std::mem::size_of::<EntryId>();
+        let filtered_bytes = self
+            .filtered
+            .as_ref()
+            .map_or(0, |f| f.len() * std::mem::size_of::<EntryId>());
+        ListingTableDiagSizes {
+            live_count: self.live_count,
+            slot_count,
+            free_list_len: self.free_list.len(),
+            view_len: self.view.len(),
+            filtered_len: self.filtered.as_ref().map(Vec::len),
+            approx_bytes: fixed_width_bytes
+                + display_bytes
+                + casefolded_bytes
+                + raw_name_bytes
+                + free_list_bytes
+                + view_bytes
+                + filtered_bytes,
         }
     }
 
@@ -2411,6 +2483,64 @@ mod tests {
             "an out-of-range id must be refused"
         );
         assert_eq!(table.free_list, vec![id.0]);
+    }
+
+    /// F77 diagnosis (group 1, task 1.1): `diag_sizes` must move when
+    /// entries are added/removed — a fixed reading regardless of table
+    /// content would be useless as a diagnosis tool, and this is the
+    /// accessor's own regression net (TDD per the task brief: "sizes move
+    /// when entries are added/removed").
+    #[cfg(feature = "soak-diag")]
+    #[test]
+    fn diag_sizes_tracks_live_count_and_recycles_through_free_list() {
+        let mut table = ListingTable::from_rows(Vec::new());
+        let empty = table.diag_sizes();
+        assert_eq!(empty.live_count, 0);
+        assert_eq!(empty.slot_count, 0);
+        assert_eq!(empty.free_list_len, 0);
+        assert_eq!(empty.approx_bytes, 0);
+
+        let a = table.insert(dir_entry("a.txt", 0, false, false));
+        let b = table.insert(dir_entry("b.txt", 0, false, false));
+        let after_insert = table.diag_sizes();
+        assert_eq!(after_insert.live_count, 2, "two live entries");
+        assert_eq!(after_insert.slot_count, 2, "two slots ever allocated");
+        assert_eq!(after_insert.free_list_len, 0, "nothing recycled yet");
+        assert!(
+            after_insert.approx_bytes > empty.approx_bytes,
+            "adding entries must grow the byte estimate: {} vs {}",
+            after_insert.approx_bytes,
+            empty.approx_bytes
+        );
+
+        table.remove_by_name(&VfsName::from("a.txt"));
+        let after_remove = table.diag_sizes();
+        assert_eq!(after_remove.live_count, 1, "one entry removed");
+        assert_eq!(
+            after_remove.slot_count, 2,
+            "the slot count does not shrink on removal — it is recycled, not freed"
+        );
+        assert_eq!(
+            after_remove.free_list_len, 1,
+            "the freed slot must be on the free list, ready for reuse"
+        );
+
+        // The key boundedness property this whole diagnosis exists to
+        // check: recycling a freed slot must NOT grow `slot_count` — this
+        // is what makes the table itself bounded by live state under
+        // sustained churn, unlike whatever structure F77 measures as
+        // actually leaking.
+        let c = table.insert(dir_entry("c.txt", 0, false, false));
+        let after_recycle = table.diag_sizes();
+        assert_eq!(
+            after_recycle.slot_count, 2,
+            "recycling the freed slot must not grow slot_count past its prior high-water mark"
+        );
+        assert_eq!(after_recycle.free_list_len, 0, "the free slot was reused");
+        assert_eq!(after_recycle.live_count, 2);
+
+        // Silence "unused" for ids only referenced through the table so far.
+        let _ = (a, b, c);
     }
 
     /// Stable-ID invariant: inserting/removing OTHER entries never changes a
