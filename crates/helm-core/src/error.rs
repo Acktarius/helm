@@ -714,7 +714,10 @@ fn vfs_target(err: &VfsError) -> Option<String> {
         VfsError::CrossDevice { to, .. } => Some(to.clone()),
         VfsError::HostKeyUntrusted { host, port, .. }
         | VfsError::HostKeyMismatch { host, port, .. } => Some(format!("{host}:{port}")),
-        VfsError::InvalidInput { .. } | VfsError::Other { .. } | VfsError::Io { .. } => None,
+        VfsError::FastCopyFallback { .. }
+        | VfsError::InvalidInput { .. }
+        | VfsError::Other { .. }
+        | VfsError::Io { .. } => None,
     }
 }
 

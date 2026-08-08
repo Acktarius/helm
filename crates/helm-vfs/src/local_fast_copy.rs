@@ -1,0 +1,623 @@
+//! LocalProvider same-provider fast copy (F75).
+//!
+//! Writes into the same tagged staging artefact as streaming writes, then
+//! publishes with the same atomic rename. Segment size trades throughput vs
+//! cancel latency; calibrated on the host that runs soak (see module constant
+//! docs). Mechanism is reported for soak notes (reflink vs range-copy).
+
+use std::fs::{self, File, OpenOptions};
+use std::io;
+use std::path::Path;
+
+use crate::error::{Result, VfsError};
+use crate::local_write::{staging_basename, STAGING_PREFIX};
+use crate::provider::{FastCopyMechanism, FastCopyOptions, FastCopyProgress, FastCopyReport};
+use crate::vpath::VPath;
+
+/// Bytes per `copy_file_range` segment before a control/progress callback.
+///
+/// **Calibration host (ext4, Linux, no FICLONE):** 64 MiB. Measured basis for
+/// F75 task 4.1 — warm-cache `copy_file_range` of a 512 MiB file matched
+/// native `cp`'s CFR time within noise; cancel-after-first-progress on a
+/// 128 MiB (2× segment) fixture returned `Interrupted` in well under one
+/// full-file copy (ops test
+/// `local_fast_copy_cancel_stops_within_segment_bound_and_cleans_up`). Larger
+/// segments (256 MiB) did not improve the soak gate and are unnecessary for
+/// the gated mix (≤128 MiB files). Mechanism on this host: `CopyFileRange`
+/// (FICLONE/`Reflink` fails on stock ext4 without reflink).
+pub(crate) const FAST_COPY_SEGMENT_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Copy `source_os` into a new staging file beside `dest_os`, then publish.
+///
+/// `dest_vpath` is the caller's spelling for errors. On success the final
+/// path is complete; on interrupt/error the destination is untouched and any
+/// staging artefact is removed (or left only if the process dies mid-syscall,
+/// matching streaming-write orphan semantics).
+pub(crate) fn fast_copy_local(
+    source_os: &Path,
+    dest_os: &Path,
+    dest_vpath: &VPath,
+    opts: &FastCopyOptions,
+    on_segment: &mut dyn FnMut(FastCopyProgress) -> bool,
+) -> Result<FastCopyReport> {
+    let parent = dest_os.parent().ok_or_else(|| VfsError::InvalidInput {
+        message: format!(
+            "cannot fast-copy to {}: it has no parent directory",
+            dest_vpath.display()
+        ),
+    })?;
+
+    match fs::symlink_metadata(parent) {
+        Ok(meta) if meta.is_dir() => {}
+        Ok(_) => {
+            return Err(VfsError::NotADirectory {
+                path: parent.display().to_string(),
+            })
+        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            return Err(VfsError::NotFound {
+                path: parent.display().to_string(),
+            })
+        }
+        Err(err) => {
+            return Err(VfsError::Io {
+                message: format!(
+                    "cannot prepare fast-copy parent for {}: {err}",
+                    dest_vpath.display()
+                ),
+            })
+        }
+    }
+
+    if fs::symlink_metadata(dest_os).is_ok_and(|meta| meta.is_dir()) {
+        return Err(VfsError::IsADirectory {
+            path: dest_vpath.display(),
+        });
+    }
+
+    let staging = parent.join(staging_basename(opts.staging_tag.as_ref()));
+    debug_assert!(
+        staging
+            .file_name()
+            .is_some_and(|n| n.to_string_lossy().starts_with(STAGING_PREFIX)),
+        "staging basename must keep the hidden prefix contract"
+    );
+
+    let result = fast_copy_into_staging(source_os, &staging, dest_vpath, on_segment);
+    match result {
+        Ok(report) => {
+            publish_staged(&staging, dest_os, dest_vpath)?;
+            Ok(report)
+        }
+        Err(err) => {
+            let _ = fs::remove_file(&staging);
+            Err(err)
+        }
+    }
+}
+
+fn publish_staged(staging: &Path, dest: &Path, dest_vpath: &VPath) -> Result<()> {
+    if let Ok(meta) = fs::symlink_metadata(dest) {
+        if meta.is_dir() {
+            let _ = fs::remove_file(staging);
+            return Err(VfsError::IsADirectory {
+                path: dest_vpath.display(),
+            });
+        }
+    }
+    fs::rename(staging, dest).map_err(|err| {
+        let _ = fs::remove_file(staging);
+        VfsError::Io {
+            message: format!("publishing {}: {err}", dest_vpath.display()),
+        }
+    })
+}
+
+fn fast_copy_into_staging(
+    source_os: &Path,
+    staging: &Path,
+    dest_vpath: &VPath,
+    on_segment: &mut dyn FnMut(FastCopyProgress) -> bool,
+) -> Result<FastCopyReport> {
+    #[cfg(target_os = "linux")]
+    {
+        linux_fast_copy(source_os, staging, dest_vpath, on_segment)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos_fast_copy(source_os, staging, dest_vpath, on_segment)
+    }
+    #[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
+    {
+        let _ = (source_os, staging, dest_vpath, on_segment);
+        Err(VfsError::Unsupported { op: "fast_copy" })
+    }
+    #[cfg(windows)]
+    {
+        windows_fast_copy(source_os, staging, dest_vpath, on_segment)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (source_os, staging, dest_vpath, on_segment);
+        Err(VfsError::Unsupported { op: "fast_copy" })
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn linux_fast_copy(
+    source_os: &Path,
+    staging: &Path,
+    dest_vpath: &VPath,
+    on_segment: &mut dyn FnMut(FastCopyProgress) -> bool,
+) -> Result<FastCopyReport> {
+    let src = File::open(source_os).map_err(|err| map_io(err, source_os, "open source"))?;
+    let src_meta = src
+        .metadata()
+        .map_err(|err| map_io(err, source_os, "stat source"))?;
+    let len = src_meta.len();
+
+    let dst = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(staging)
+        .map_err(|err| VfsError::Io {
+            message: format!("cannot stage a fast-copy for {}: {err}", dest_vpath.display()),
+        })?;
+
+    // Reflink first on capable same-fs targets (FICLONE). Success copies the
+    // whole file in one shot; still report one progress tick so the engine's
+    // per-segment Control check runs.
+    if try_ficlone(&src, &dst) {
+        if !on_segment(FastCopyProgress { bytes_copied: len }) {
+            return Err(interrupted());
+        }
+                return Ok(FastCopyReport {
+            bytes_copied: len,
+            mechanism: FastCopyMechanism::Reflink,
+        });
+    }
+
+    // Fall through to copy_file_range in bounded segments.
+    let mut offset_src: u64 = 0;
+    let mut offset_dst: u64 = 0;
+    while offset_dst < len {
+        let want = (len - offset_dst).min(FAST_COPY_SEGMENT_BYTES);
+        let copied = copy_file_range_loop(&src, &mut offset_src, &dst, &mut offset_dst, want)
+            .map_err(|err| map_copy_file_range_err(err, source_os, staging, dest_vpath))?;
+        if copied == 0 {
+            // Unexpected EOF / short file mid-copy — treat as hard failure.
+            return Err(VfsError::Io {
+                message: format!(
+                    "copy_file_range returned 0 before completing {} ({} of {} bytes)",
+                    dest_vpath.display(),
+                    offset_dst,
+                    len
+                ),
+            });
+        }
+        if !on_segment(FastCopyProgress {
+            bytes_copied: offset_dst,
+        }) {
+            return Err(interrupted());
+        }
+    }
+
+    // Deliberately no fsync/fdatasync: atomic rename still gives process-crash
+    // never-observable-incomplete; power-loss durability matches native `cp`
+    // (the §3 baseline), which does not fsync. Streaming writes keep sync_all.
+    Ok(FastCopyReport {
+        bytes_copied: offset_dst,
+        mechanism: FastCopyMechanism::CopyFileRange,
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn try_ficlone(src: &File, dst: &File) -> bool {
+    // FICLONE: _IOW(0x94, 9, int) — clone src into dst (reflink).
+    const FICLONE: libc::c_ulong = 0x4004_9409;
+    // SAFETY: both fds are open files we own; ioctl either clones or fails.
+    let rc = unsafe { libc::ioctl(dst.as_raw_fd(), FICLONE, src.as_raw_fd()) };
+    rc == 0
+}
+
+#[cfg(target_os = "linux")]
+fn copy_file_range_loop(
+    src: &File,
+    offset_src: &mut u64,
+    dst: &File,
+    offset_dst: &mut u64,
+    mut remaining: u64,
+) -> io::Result<u64> {
+    use std::os::unix::io::AsRawFd;
+    let mut total = 0u64;
+    let mut off_src = i64::try_from(*offset_src).map_err(|_| {
+        io::Error::new(io::ErrorKind::InvalidInput, "source offset does not fit off64_t")
+    })?;
+    let mut off_dst = i64::try_from(*offset_dst).map_err(|_| {
+        io::Error::new(io::ErrorKind::InvalidInput, "dest offset does not fit off64_t")
+    })?;
+    while remaining > 0 {
+        let chunk = usize::try_from(remaining.min(usize::MAX as u64)).unwrap_or(usize::MAX);
+        // SAFETY: fds and offsets are valid for these open files.
+        let n = unsafe {
+            libc::copy_file_range(
+                src.as_raw_fd(),
+                &mut off_src,
+                dst.as_raw_fd(),
+                &mut off_dst,
+                chunk,
+                0,
+            )
+        };
+        if n < 0 {
+            let err = io::Error::last_os_error();
+            return Err(err);
+        }
+        if n == 0 {
+            break;
+        }
+        let n = n as u64;
+        total += n;
+        remaining -= n;
+    }
+    *offset_src = u64::try_from(off_src).unwrap_or(0);
+    *offset_dst = u64::try_from(off_dst).unwrap_or(0);
+    Ok(total)
+}
+
+#[cfg(target_os = "linux")]
+fn map_copy_file_range_err(
+    err: io::Error,
+    source_os: &Path,
+    staging: &Path,
+    dest_vpath: &VPath,
+) -> VfsError {
+    if err.raw_os_error() == Some(libc::EXDEV) {
+        return VfsError::CrossDevice {
+            from: source_os.display().to_string(),
+            to: dest_vpath.display(),
+        };
+    }
+    // Filesystems that reject copy_file_range → typed fallback, not a failed item.
+    match err.raw_os_error() {
+        Some(libc::EINVAL) | Some(libc::EOPNOTSUPP) | Some(libc::ENOSYS) => {
+            VfsError::FastCopyFallback {
+                message: format!(
+                    "copy_file_range unsupported for {} → {}: {err}",
+                    source_os.display(),
+                    staging.display()
+                ),
+            }
+        }
+        _ => VfsError::Io {
+            message: format!(
+                "copy_file_range {} → {}: {err}",
+                source_os.display(),
+                dest_vpath.display()
+            ),
+        },
+    }
+}
+
+#[cfg(target_os = "linux")]
+use std::os::unix::io::AsRawFd;
+
+#[cfg(target_os = "macos")]
+fn macos_fast_copy(
+    source_os: &Path,
+    staging: &Path,
+    dest_vpath: &VPath,
+    on_segment: &mut dyn FnMut(FastCopyProgress) -> bool,
+) -> Result<FastCopyReport> {
+    // clonefile into the staging path when possible; otherwise copyfile.
+    let src_c = std::ffi::CString::new(source_os.as_os_str().as_encoded_bytes()).map_err(|_| {
+        VfsError::InvalidInput {
+            message: format!("source path is not a valid C string: {}", source_os.display()),
+        }
+    })?;
+    let dst_c = std::ffi::CString::new(staging.as_os_str().as_encoded_bytes()).map_err(|_| {
+        VfsError::InvalidInput {
+            message: format!("staging path is not a valid C string: {}", staging.display()),
+        }
+    })?;
+
+    // SAFETY: null-terminated paths we just built; clonefile creates dst.
+    let rc = unsafe { libc::clonefile(src_c.as_ptr(), dst_c.as_ptr(), 0) };
+    let (mechanism, len) = if rc == 0 {
+        let len = fs::metadata(staging)
+            .map(|m| m.len())
+            .map_err(|err| map_io(err, staging, "stat clonefile result"))?;
+        (FastCopyMechanism::CloneFile, len)
+    } else {
+        // Fall back to a segmented std copy (still stages then publishes).
+        let len = segmented_std_copy(source_os, staging, dest_vpath, on_segment)?;
+        return Ok(FastCopyReport {
+            bytes_copied: len,
+            mechanism: FastCopyMechanism::CloneFile,
+        });
+    };
+
+    if !on_segment(FastCopyProgress { bytes_copied: len }) {
+        return Err(interrupted());
+    }
+    Ok(FastCopyReport {
+        bytes_copied: len,
+        mechanism,
+    })
+}
+
+#[cfg(windows)]
+fn windows_fast_copy(
+    source_os: &Path,
+    staging: &Path,
+    dest_vpath: &VPath,
+    on_segment: &mut dyn FnMut(FastCopyProgress) -> bool,
+) -> Result<FastCopyReport> {
+    // Compile-checked stub path: use segmented std copy so the staged/atomic
+    // contract holds; CopyFileExW with progress callback can replace this when
+    // conformance runs on Windows CI.
+    let len = segmented_std_copy(source_os, staging, dest_vpath, on_segment)?;
+    Ok(FastCopyReport {
+        bytes_copied: len,
+        mechanism: FastCopyMechanism::CopyFileEx,
+    })
+}
+
+#[cfg(any(target_os = "macos", windows))]
+fn segmented_std_copy(
+    source_os: &Path,
+    staging: &Path,
+    dest_vpath: &VPath,
+    on_segment: &mut dyn FnMut(FastCopyProgress) -> bool,
+) -> Result<u64> {
+    use std::io::{Read, Write};
+    let mut src = File::open(source_os).map_err(|err| map_io(err, source_os, "open source"))?;
+    let mut dst = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(staging)
+        .map_err(|err| VfsError::Io {
+            message: format!("cannot stage a fast-copy for {}: {err}", dest_vpath.display()),
+        })?;
+    let mut buf = vec![0u8; (FAST_COPY_SEGMENT_BYTES as usize).min(1024 * 1024)];
+    let mut copied = 0u64;
+    let mut since_cb = 0u64;
+    loop {
+        let n = src
+            .read(&mut buf)
+            .map_err(|err| map_io(err, source_os, "read"))?;
+        if n == 0 {
+            break;
+        }
+        dst.write_all(&buf[..n])
+            .map_err(|err| map_io(err, staging, "write staged"))?;
+        copied += n as u64;
+        since_cb += n as u64;
+        if since_cb >= FAST_COPY_SEGMENT_BYTES {
+            since_cb = 0;
+            if !on_segment(FastCopyProgress {
+                bytes_copied: copied,
+            }) {
+                return Err(interrupted());
+            }
+        }
+    }
+    if since_cb > 0 || copied == 0 {
+        if !on_segment(FastCopyProgress {
+            bytes_copied: copied,
+        }) {
+            return Err(interrupted());
+        }
+    }
+    dst.sync_all()
+        .map_err(|err| map_io(err, staging, "fsync staged copy"))?;
+    Ok(copied)
+}
+
+fn interrupted() -> VfsError {
+    // Must NOT be is_fast_copy_fallback — cancel/pause must not silently
+    // restart the item on the generic path.
+    VfsError::Other {
+        message: "operation interrupted".to_owned(),
+    }
+}
+
+fn map_io(err: io::Error, path: &Path, what: &str) -> VfsError {
+    VfsError::Io {
+        message: format!("{what} {}: {err}", path.display()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use crate::error::VfsError;
+    use crate::provider::StagingTag;
+    use tempfile::tempdir;
+
+    #[test]
+    fn staged_then_atomic_publish_leaves_complete_destination() {
+        let dir = tempdir().expect("tempdir");
+        let src = dir.path().join("src.bin");
+        let dst = dir.path().join("dst.bin");
+        fs::write(&src, b"hello-fast-copy").expect("write src");
+
+        let dest_vpath = VPath::parse("/dst.bin").expect("vpath");
+        let mut ticks = 0u32;
+        let report = fast_copy_local(
+            &src,
+            &dst,
+            &dest_vpath,
+            &FastCopyOptions::default(),
+            &mut |_| {
+                ticks += 1;
+                true
+            },
+        )
+        .expect("fast copy");
+
+        assert_eq!(report.bytes_copied, 15);
+        assert_eq!(fs::read(&dst).expect("read dst"), b"hello-fast-copy");
+        assert!(ticks >= 1, "progress callback must run at least once");
+        let leftovers: Vec<_> = fs::read_dir(dir.path())
+            .expect("readdir")
+            .filter_map(|e| e.ok())
+            .filter(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with(STAGING_PREFIX)
+            })
+            .collect();
+        assert!(
+            leftovers.is_empty(),
+            "no staging artefact may remain after publish: {leftovers:?}"
+        );
+    }
+
+    #[test]
+    fn interruption_leaves_no_partial_destination() {
+        let dir = tempdir().expect("tempdir");
+        let src = dir.path().join("big.bin");
+        let dst = dir.path().join("out.bin");
+        // Larger than one tiny read so the callback can fire mid-copy on
+        // platforms that segment; on reflink success the first callback
+        // returning false still abandons before publish.
+        let payload = vec![0xABu8; 1024 * 256];
+        fs::write(&src, &payload).expect("write src");
+
+        let dest_vpath = VPath::parse("/out.bin").expect("vpath");
+        let calls = AtomicUsize::new(0);
+        let err = fast_copy_local(
+            &src,
+            &dst,
+            &dest_vpath,
+            &FastCopyOptions::default(),
+            &mut |_| {
+                calls.fetch_add(1, Ordering::SeqCst);
+                false
+            },
+        )
+        .expect_err("callback false must stop the copy");
+
+        assert!(
+            !err.is_fast_copy_fallback(),
+            "interrupt must not look like silent fallback: {err:?}"
+        );
+        assert!(
+            !dst.exists(),
+            "destination must not be published after interrupt"
+        );
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn throughput_smoke_large_file_reports_mechanism() {
+        let dir = tempdir().expect("tempdir");
+        let src = dir.path().join("big.bin");
+        let dst = dir.path().join("out.bin");
+        let payload = vec![0x5Au8; 64 * 1024 * 1024];
+        fs::write(&src, &payload).expect("write");
+        let dest_vpath = VPath::parse("/out.bin").expect("vpath");
+        let t0 = std::time::Instant::now();
+        let report = fast_copy_local(
+            &src,
+            &dst,
+            &dest_vpath,
+            &FastCopyOptions::default(),
+            &mut |_| true,
+        )
+        .expect("fast copy");
+        let dt = t0.elapsed();
+        eprintln!(
+            "fast_copy {:?} in {:?} mechanism={:?}",
+            report.bytes_copied, dt, report.mechanism
+        );
+        assert_eq!(report.bytes_copied, payload.len() as u64);
+        assert_eq!(fs::read(&dst).expect("read").len(), payload.len());
+    }
+
+    #[test]
+    fn tagged_staging_is_used_when_requested() {
+        let dir = tempdir().expect("tempdir");
+        let src = dir.path().join("src.bin");
+        fs::write(&src, b"tagged").expect("write");
+        let dest_vpath = VPath::parse("/dst.bin").expect("vpath");
+        let tag = StagingTag::new("job1item2").expect("tag");
+        // Interrupt on first progress so we can observe the staging name.
+        let staging_seen = std::sync::Mutex::new(None);
+        let _ = fast_copy_local(
+            &src,
+            &dir.path().join("dst.bin"),
+            &dest_vpath,
+            &FastCopyOptions {
+                staging_tag: Some(tag.clone()),
+            },
+            &mut |_| {
+                if let Ok(mut slot) = staging_seen.lock() {
+                    if slot.is_none() {
+                        let found = fs::read_dir(dir.path())
+                            .ok()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|e| e.ok())
+                            .find(|e| {
+                                e.file_name()
+                                    .to_string_lossy()
+                                    .contains(&format!("t-{tag}."))
+                            });
+                        *slot = found.map(|e| e.path());
+                    }
+                }
+                false
+            },
+        );
+        assert!(
+            staging_seen
+                .lock()
+                .expect("lock")
+                .as_ref()
+                .is_some_and(|p| {
+                    p.file_name()
+                        .map(|n| n.to_string_lossy().contains("t-job1item2."))
+                        .unwrap_or(false)
+                }),
+            "tagged staging basename must appear while the fast copy is in flight"
+        );
+        // After interrupt the staging file is removed by fast_copy_local's
+        // error path; a successful tagged copy must still publish cleanly.
+        let dst = dir.path().join("dst.bin");
+        fast_copy_local(
+            &src,
+            &dst,
+            &dest_vpath,
+            &FastCopyOptions {
+                staging_tag: Some(tag),
+            },
+            &mut |_| true,
+        )
+        .expect("tagged fast copy");
+        assert_eq!(fs::read(&dst).expect("read"), b"tagged");
+    }
+
+    #[test]
+    fn cross_device_io_error_is_typed_fast_copy_fallback() {
+        // map_copy_file_range_err is private; assert the public contract the
+        // engine relies on: CrossDevice and FastCopyFallback are silent
+        // fallback signals, while a plain Io is not.
+        let cross = VfsError::CrossDevice {
+            from: "/a".into(),
+            to: "/b".into(),
+        };
+        let fallback = VfsError::FastCopyFallback {
+            message: "injected".into(),
+        };
+        let io = VfsError::Io {
+            message: "disk full".into(),
+        };
+        assert!(cross.is_fast_copy_fallback());
+        assert!(fallback.is_fast_copy_fallback());
+        assert!(!io.is_fast_copy_fallback());
+    }
+}

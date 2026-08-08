@@ -72,14 +72,20 @@ pub enum VfsError {
         path: String,
     },
 
-    /// A rename cannot cross the boundary between the two paths, so the move
-    /// has to be performed as a copy followed by a delete.
+    /// A rename or fast-copy cannot cross the boundary between the two paths.
     ///
-    /// Distinct from [`Self::Io`] because it is the one rename failure that is
-    /// **not** a failure: the operation engine answers it by falling back
-    /// rather than by reporting anything. Folded into `Io` it would be
-    /// indistinguishable from a permission denial, and the engine would either
-    /// retry every refused rename as a copy or none of them.
+    /// Distinct from [`Self::Io`] because it is **not** a hard failure for the
+    /// operation that produced it:
+    ///
+    /// - For [`crate::VfsProvider::rename`]: the operation engine answers by
+    ///   falling back to copy-then-delete rather than reporting anything.
+    /// - For [`crate::VfsProvider::fast_copy`]: the engine answers with a
+    ///   silent single fallback to the generic streaming path for that item
+    ///   (see [`Self::is_fast_copy_fallback`]).
+    ///
+    /// Folded into `Io` it would be indistinguishable from a permission
+    /// denial, and the engine would either retry every refused rename/copy as
+    /// a fallback or none of them.
     ///
     /// Mirrors [`std::io::ErrorKind::CrossesDevices`] (`EXDEV`). A provider
     /// with no notion of devices never produces it.
@@ -89,6 +95,19 @@ pub enum VfsError {
         from: String,
         /// Display form of the destination.
         to: String,
+    },
+
+    /// The fast-copy path cannot complete this attempt; fall back to streaming.
+    ///
+    /// Not an item failure. Covers runtime "please fall back" cases that are
+    /// neither a capability miss ([`Self::Unsupported`]) nor EXDEV
+    /// ([`Self::CrossDevice`]) — e.g. the platform mechanism refused for a
+    /// reason the provider chooses not to surface as a hard error. See
+    /// [`Self::is_fast_copy_fallback`].
+    #[error("fast copy fell back: {message}")]
+    FastCopyFallback {
+        /// Human-readable reason suitable for debug / path-taken notes.
+        message: String,
     },
 
     /// The arguments cannot be honoured whatever the medium contains — e.g.
@@ -158,6 +177,25 @@ pub enum VfsError {
         /// Display form of the unresolvable path.
         path: String,
     },
+}
+
+impl VfsError {
+    /// True when a [`crate::VfsProvider::fast_copy`] error means "use the
+    /// generic streaming path for this item", not "the item failed".
+    ///
+    /// Silent-fallback set:
+    /// - [`Self::Unsupported`] with `op == "fast_copy"`
+    /// - [`Self::CrossDevice`] (EXDEV)
+    /// - [`Self::FastCopyFallback`] (other runtime fallback)
+    ///
+    /// Every other variant remains a hard item failure.
+    pub fn is_fast_copy_fallback(&self) -> bool {
+        match self {
+            Self::Unsupported { op } => *op == "fast_copy",
+            Self::CrossDevice { .. } | Self::FastCopyFallback { .. } => true,
+            _ => false,
+        }
+    }
 }
 
 /// Result alias for VFS fallible paths.

@@ -36,8 +36,12 @@ fn sftp_expectations() -> Expectations {
 ///
 /// `watch: false` does not produce runner skips today (no case requires
 /// `Capability::Watch`). Atomic-publish cases are **not** skipped because
-/// `SftpProvider` advertises `atomic_publish: true`.
-const SFTP_EXPECTED_SKIPS: &[&str] = &[];
+/// `SftpProvider` advertises `atomic_publish: true`. Fast-copy cases skip
+/// because SFTP does not advertise `fast_copy` (F75 — local-provider only).
+const SFTP_EXPECTED_SKIPS: &[&str] = &[
+    "fast_copy_round_trip_is_byte_exact",
+    "cancelled_fast_copy_leaves_no_destination_or_enumerable_temporary",
+];
 
 fn sftp_under_test() -> ProviderUnderTest {
     ProviderUnderTest::new("SftpProvider", sftp_expectations(), || {

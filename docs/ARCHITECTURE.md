@@ -96,7 +96,7 @@ Budgets are measured on mid-range hardware, release builds, warm OS cache unless
 | Scrolling the file panel | 60 fps, no dropped frames on page-scroll |
 | Navigation (Enter into an average directory) | < 50 ms perceived |
 | Idle memory (two panes, average dirs) | < 150 MB total incl. webview |
-| Copy throughput (local disk, large files) | ≥ 95% of `cp` / Explorer baseline |
+| Copy throughput (local disk, large files) | ≥ 95% of `cp` / Explorer baseline — **measured green** on the calibration host via `soak copy-tree --profile smoke --check` after `f75-local-copy-fast-path` (LocalProvider `copy_file_range` / reflink fast path; 0.95 floor unmoved, ADR-0064) |
 
 Rules of engagement:
 

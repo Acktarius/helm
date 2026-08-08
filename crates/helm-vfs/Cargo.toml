@@ -24,6 +24,10 @@ russh-sftp = { workspace = true }
 tokio = { workspace = true }
 rand = { workspace = true }
 
+# Platform fast-copy syscalls (`copy_file_range`, `FICLONE`, …). Unix only.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [dev-dependencies]
 proptest = "1.6"
 helm-testkit = { path = "../helm-testkit" }

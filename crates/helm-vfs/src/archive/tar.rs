@@ -194,6 +194,7 @@ impl VfsProvider for TarArchiveProvider {
             rename: true,
             watch: false,
             atomic_publish: true,
+            fast_copy: false,
         }
     }
 

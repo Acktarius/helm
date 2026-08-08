@@ -1,0 +1,88 @@
+<!-- forge-brief-specs-hash:353cd3977a13c0f3 -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Operator brief — f75-local-copy-fast-path</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 48rem; margin: 2rem auto; padding: 0 1rem; line-height: 1.5; color: #1a1a1a; }
+    h1 { font-size: 1.5rem; }
+    h2 { font-size: 1.15rem; margin-top: 1.75rem; }
+    ul { padding-left: 1.25rem; }
+    code { background: #f4f4f4; padding: 0.1em 0.35em; border-radius: 3px; font-size: 0.95em; }
+    .muted { color: #555; }
+  </style>
+  <script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+  <script>mermaid.initialize({ startOnLoad: true });</script>
+</head>
+<body>
+  <h1>Local copy fast path (F75)</h1>
+
+  <h2>TL;DR</h2>
+  <p>
+    Large local file copies currently run at about 20% of native
+    <code>cp</code> because Helm streams bytes in userspace. This change adds
+    an in-kernel fast path (same staging and cancel rules as today) so the
+    soak large-file gate can clear the ≥95% budget and unblock the MVP release
+    gate.
+  </p>
+
+  <h2>What you'll get</h2>
+  <ul>
+    <li>Same-disk local copies of large files near native <code>cp</code> speed.</li>
+    <li>Pause, cancel, and progress still work with bounded delay.</li>
+    <li>Destinations still appear only when complete (staged, then atomic publish).</li>
+    <li>Automatic silent fallback to the old streaming path when the fast path cannot run (cross-device, unsupported, etc.).</li>
+    <li><code>soak copy-tree --profile smoke --check</code> large-file ratio green (≥0.95); finding F75 closed.</li>
+  </ul>
+
+  <h2>How it works</h2>
+  <p>
+    Providers may advertise an optional fast-copy. The operation engine asks
+    per item: same provider + advertised → fast path into the usual staging
+    temp; otherwise the existing chunk loop. Any fast-path failure falls back
+    once, without failing the job. Fake/test providers stay on the generic
+    path so fault injection keeps working.
+  </p>
+  <pre class="mermaid">
+flowchart LR
+  Item[Copy item] --> Cap{Same provider advertises fast copy?}
+  Cap -->|no| Generic[Streaming chunk loop]
+  Cap -->|yes| Fast[Platform fast copy into staged temp]
+  Fast -->|EXDEV / error| Generic
+  Fast -->|ok| Publish[Atomic publish]
+  Generic --> Publish
+  </pre>
+
+  <h2>What changes for you</h2>
+  <ul>
+    <li>No new commands or UI — <code>copy</code> / F5 just get faster on local disk.</li>
+    <li>Release/soak: large-file throughput gate should go green; docs/calibration updated.</li>
+    <li>Product-loop proof also asserts which path ran (fast vs forced fallback) through the real CLI.</li>
+  </ul>
+
+  <h2>Risks and open questions</h2>
+  <ul>
+    <li>Segment size trades throughput vs cancel latency — chosen and recorded on the calibration host at implement time.</li>
+    <li>Reflink can make a run look “infinitely” fast; soak will record which mechanism ran so that does not hide regressions.</li>
+    <li>Non-Linux platforms compile-checked; full conformance where the OS actually runs.</li>
+  </ul>
+
+  <h2>Out of scope</h2>
+  <ul>
+    <li>Small-file aggregate throughput (F74).</li>
+    <li>Cross-provider / server-side copies (SFTP↔SFTP), archives.</li>
+    <li>Watch-pipeline memory (F77 — separate session).</li>
+  </ul>
+
+  <h2>Work overview</h2>
+  <ul>
+    <li>Provider contract + testkit path-taken knob (2 tasks)</li>
+    <li>LocalProvider platform implementations + conformance (3 tasks)</li>
+    <li>Engine negotiation, control/progress, fault regression (3 tasks)</li>
+    <li>Calibration, soak acceptance, spine/e2e, docs (4 tasks)</li>
+  </ul>
+
+  <p class="muted">Change: f75-local-copy-fast-path · Pace: standard · Related finding: F75</p>
+</body>
+</html>

@@ -151,6 +151,7 @@ impl VfsProvider for SftpProvider {
             rename: true,
             watch: false,
             atomic_publish: true,
+            fast_copy: false,
         }
     }
 

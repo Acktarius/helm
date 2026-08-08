@@ -401,22 +401,38 @@ impl Journal {
         }
     }
 
-    /// Append one record and make it durable.
+    /// Encode `record` and write it to the journal file **without** an fsync.
     ///
-    /// Fsync on every record, not only on checkpoints. The ordering that
-    /// matters most — the staging tag reaching the medium *before* the write
-    /// handle exists — is worth nothing if the record is still in a page
-    /// cache, and a journal that only sometimes survives is one nobody can
-    /// reason about.
-    fn append(&mut self, record: &Record) -> Result<()> {
+    /// Callers that need the record durable before returning (notably
+    /// [`Self::starting`], so a staging tag survives a kill) must follow with
+    /// [`Self::sync`]. Batching writers — [`Self::submitted`],
+    /// [`Self::finished`] — write several records then sync once so a
+    /// multi-thousand-item plan does not pay one fsync per line.
+    fn write_record(&mut self, record: &Record) -> Result<()> {
         let mut line = serde_json::to_vec(record).map_err(|err| OpsError::Journal {
             message: format!("cannot encode a journal record: {err}"),
         })?;
         line.push(b'\n');
         self.file
             .write_all(&line)
-            .and_then(|()| self.file.sync_data())
             .map_err(|err| Self::io(&self.path, "write to", &err))
+    }
+
+    /// Force every record written so far onto the medium.
+    fn sync(&mut self) -> Result<()> {
+        self.file
+            .sync_data()
+            .map_err(|err| Self::io(&self.path, "sync", &err))
+    }
+
+    /// Append one record and make it durable before returning.
+    ///
+    /// Used for records whose durability is load-bearing at the call boundary
+    /// — especially [`Self::starting`] (staging tag before the write begins).
+    /// See [`Self::write_record`] for the batched path.
+    fn append(&mut self, record: &Record) -> Result<()> {
+        self.write_record(record)?;
+        self.sync()
     }
 
     pub(crate) fn submitted(
@@ -427,14 +443,19 @@ impl Journal {
         error: ErrorPolicy,
         items: &[PlanItem],
     ) -> Result<()> {
-        self.append(&Record::Submitted {
+        // One fsync for the whole submission, not one per planned item: a
+        // large tree copy would otherwise spend its life in sync_data.
+        // Durability of the plan before any item runs is what matters, and
+        // that holds as long as this method does not return until the sync
+        // completes.
+        self.write_record(&Record::Submitted {
             job: job.get(),
             request: RequestRecord::of(request),
             conflict,
             error,
         })?;
         for item in items {
-            self.append(&Record::Item {
+            self.write_record(&Record::Item {
                 job: job.get(),
                 action: item.action(),
                 source: item.source().map(PathRecord::of),
@@ -443,7 +464,8 @@ impl Journal {
                 guarded: item.is_guarded(),
             })?;
         }
-        self.append(&Record::Planned { job: job.get() })
+        self.write_record(&Record::Planned { job: job.get() })?;
+        self.sync()
     }
 
     /// Record the intent to write, **before** the write begins.
@@ -454,6 +476,9 @@ impl Journal {
         tag: &str,
         target: &helm_vfs::VPath,
     ) -> Result<()> {
+        // Durable before return: this is the record recovery uses to find
+        // orphans. Also flushes any prior [`Self::finished`] writes that
+        // were left unsynced on purpose.
         self.append(&Record::Started {
             job: job.get(),
             index,
@@ -469,7 +494,11 @@ impl Journal {
         outcome: ItemOutcome,
         bytes: u64,
     ) -> Result<()> {
-        self.append(&Record::Finished {
+        // Write without syncing: the next [`Self::starting`] or
+        // [`Self::terminal`] fsync covers it. Losing a trailing Finished
+        // across a kill re-runs one completed item — acceptable and far
+        // cheaper than an fsync per item on large trees.
+        self.write_record(&Record::Finished {
             job: job.get(),
             index,
             outcome,

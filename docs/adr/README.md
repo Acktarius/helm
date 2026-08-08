@@ -68,3 +68,4 @@ Canonical index of ADRs for this project. See [decisions.md](../decisions.md) fo
 | 0062 | Relative desktop perf gate from a committed VM baseline | Accepted | 2026-08-07 |
 | 0063 | The release gate is a soak suite's exit code | Accepted | 2026-08-08 |
 | 0064 | Gate budgets calibrate to measurements, never to defects | Accepted | 2026-08-08 |
+| 0065 | Local same-provider fast copy via kernel mechanisms | Accepted | 2026-08-08 |

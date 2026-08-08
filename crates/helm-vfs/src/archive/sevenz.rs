@@ -129,6 +129,7 @@ impl VfsProvider for SevenZArchiveProvider {
             rename: false,
             watch: false,
             atomic_publish: false,
+            fast_copy: false,
         }
     }
 
