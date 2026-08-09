@@ -1,0 +1,18 @@
+{
+  "change": "copy-tree-disk-diet",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "unit-projection-and-cleanup",
+      "cmd": "cargo test -p helm-cli --features dev-fixtures copy_tree -- --nocapture",
+      "expect": "test result: ok",
+      "timeoutMs": 600000
+    },
+    {
+      "name": "smoke-soak-copy-tree-still-green",
+      "cmd": "TD=${CARGO_TARGET_DIR:-target}; cargo build --release -p helm-cli --features dev-fixtures && rm -rf target/e2e-copy-tree-disk-diet && mkdir -p target/e2e-copy-tree-disk-diet && HELM_SOAK_MULTIPLIER=1 \"$TD/release/helm-cli\" soak copy-tree --profile smoke --check --report target/e2e-copy-tree-disk-diet/report.jsonl --fixture-dir target/e2e-copy-tree-disk-diet/fixtures && python3 -c \"import json; r=json.loads(open('target/e2e-copy-tree-disk-diet/report.jsonl').read().strip().splitlines()[-1]); assert r.get('scenario')=='copy-tree' and r.get('outcome')=='pass', r; print('SOAK_COPY_TREE_SMOKE_PASS')\"",
+      "expect": "SOAK_COPY_TREE_SMOKE_PASS",
+      "timeoutMs": 900000
+    }
+  ]
+}

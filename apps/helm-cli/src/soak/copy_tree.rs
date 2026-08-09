@@ -87,8 +87,10 @@
 //!
 //! `ForestSpec::new`'s default large-file range (2-8 MiB, one file in 25) at
 //! full-profile scale (1,000,000 entries) would materialize on the order of
-//! 200 GB per tree — three trees live under the fixture root at once — so
-//! this scenario overrides the mix via [`ForestSpec::with_size_mix`].
+//! 200 GB per tree — far beyond commodity hosts — so this scenario overrides
+//! the mix via [`ForestSpec::with_size_mix`]. Peak concurrent disk is the max
+//! of the gated-phase and whole-forest-phase footprints (large-subset scratch
+//! is freed between phases); see [`projected_requirement`].
 //!
 //! An earlier lighter mix (256 KiB–1 MiB, one in 100) kept disk small but
 //! made the gated "large-file" subset ~1000 sub-MiB files. Against that
@@ -96,7 +98,7 @@
 //! staging overhead (finding F75 stayed red even after the in-kernel fast
 //! path landed). An intermediate multi-MiB mix (32–64 MiB × ~20) still
 //! left that noise in the ratio. The mix below keeps commodity-host disk
-//! within reach while gating on a handful of 256 MiB files so §3's
+//! within reach while gating on a handful of multi-tens-of-MiB files so §3's
 //! large-file throughput claim is what the gate measures. A shortfall
 //! still SKIPs rather than false-failing (see [`super::fixture::preflight`]).
 
@@ -240,21 +242,24 @@ fn spec_for(params: &CopyTreeParams) -> ForestSpec {
     )
 }
 
-/// Project `spec`'s footprint *before* generating anything (spec: "no
-/// partial tree created" on skip): an expected-value byte estimate from the
-/// size mix, times 3 (source + whole-forest native-baseline destination +
-/// whole-forest engine destination, all live under the same fixture root at
-/// once) plus three times the large-subset's own expected bytes/inodes: the
-/// mirrored single-source subset tree ([`build_large_subset_source`] — near-
-/// zero actual bytes via hard-link, but its real-copy fallback could cost a
-/// full copy, so this projects the conservative worst case) plus the
-/// large-only native-baseline and engine destinations — see this module's
-/// doc comment, "Two ratios, one honest measurement mechanism". `entries`
-/// inodes times 3 for the whole-forest trees, plus three times the expected
-/// large-file count for the three large-only trees. Treating every entry as
-/// a file (some are directories) over-estimates rather than under, which is
-/// the safe direction for a guard that exists to avoid running out of disk
-/// mid-copy.
+/// Project `spec`'s peak concurrent footprint *before* generating anything
+/// (spec: "no partial tree created" on skip): expected-value bytes/inodes
+/// from the size mix, then the max of the two sequential phase peaks — not
+/// a lifetime sum of every tree the scenario ever creates.
+///
+/// - **per_tree** / **large_only**: expected-value size of one whole forest
+///   and of the large-file subset alone (same mix math as before).
+/// - **Gated-phase peak**: `per_tree + 3 × large_only` — whole-forest source
+///   plus the mirrored subset source (conservative full-copy fallback for
+///   [`build_large_subset_source`]'s hard-links) plus large-only engine and
+///   native destinations.
+/// - **Whole-forest-phase peak**: `3 × per_tree` — source + engine dest +
+///   native dest (after large-subset scratch is freed).
+///
+/// See this module's doc comment, "Two ratios, one honest measurement
+/// mechanism". Treating every entry as a file (some are directories)
+/// over-estimates rather than under, which is the safe direction for a
+/// guard that exists to avoid running out of disk mid-copy.
 fn projected_requirement(spec: &ForestSpec) -> PreflightRequirement {
     let avg_small = (spec.small_min_bytes + spec.small_max_bytes) / 2;
     let entries = spec.entries as u64;
@@ -271,13 +276,15 @@ fn projected_requirement(spec: &ForestSpec) -> PreflightRequirement {
         .saturating_add(large_count.saturating_mul(avg_large));
     let large_only_tree_bytes = large_count.saturating_mul(avg_large);
 
+    let gated_peak_bytes = per_tree_bytes.saturating_add(large_only_tree_bytes.saturating_mul(3));
+    let whole_peak_bytes = per_tree_bytes.saturating_mul(3);
+
+    let gated_peak_inodes = entries.saturating_add(large_count.saturating_mul(3));
+    let whole_peak_inodes = entries.saturating_mul(3);
+
     PreflightRequirement {
-        bytes: per_tree_bytes
-            .saturating_mul(3)
-            .saturating_add(large_only_tree_bytes.saturating_mul(3)),
-        inodes: entries
-            .saturating_mul(3)
-            .saturating_add(large_count.saturating_mul(3)),
+        bytes: gated_peak_bytes.max(whole_peak_bytes),
+        inodes: gated_peak_inodes.max(whole_peak_inodes),
     }
 }
 
@@ -482,6 +489,10 @@ fn run_copy_tree(profile: SoakProfile, ctx: &ScenarioContext) -> Result<Scenario
     // unsupported — design honesty for CoW hosts (task 4.1).
     let mechanism_note = probe_fast_copy_mechanism(&subset_source, &large_files, &source)?;
 
+    // Spec: free large-subset scratch before whole-forest destinations grow
+    // so gated and whole-forest phases do not hold disk concurrently.
+    remove_large_subset_scratch(root.path())?;
+
     // Pair 2 (informational): whole forest, same engine-first order.
     let engine_start = Instant::now();
     run_copy(
@@ -546,6 +557,32 @@ fn run_copy_tree(profile: SoakProfile, ctx: &ScenarioContext) -> Result<Scenario
         metrics: vec![large_ratio_metric],
         note: Some(note),
     })
+}
+
+/// Recursively remove the three gated-pair scratch trees under `fixture_root`
+/// (`source-large-subset`, `engine-copy-large`, `native-baseline-large`).
+/// Called after the gated pair + mechanism probe and before the whole-forest
+/// engine copy. Any remove error FAILs with path context (not silent ignore).
+fn remove_large_subset_scratch(fixture_root: &Path) -> Result<(), CliError> {
+
+    for name in [
+        "source-large-subset",
+        "engine-copy-large",
+        "native-baseline-large",
+    ] {
+        let path = fixture_root.join(name);
+        match std::fs::remove_dir_all(&path) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                return Err(CliError::Msg(format!(
+                    "failed to remove large-subset scratch {}: {e}",
+                    path.display()
+                )));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Ask LocalProvider which fast-copy mechanism this host uses for one sample
@@ -848,6 +885,64 @@ fn verify_copy(
 mod tests {
     use super::*;
 
+    /// Peak-concurrent preflight: max(gated-phase peak, whole-forest-phase
+    /// peak), not the lifetime sum of every tree. Intermediate byte/inode
+    /// counts are derived from this fixture's fields — never from a
+    /// hard-coded GB figure — so a mix change updates the expectation in
+    /// lockstep. The fixture is discriminating: gated peak ≠ whole peak
+    /// (max is not vacuous), and both differ from the old lifetime sum
+    /// `3×per_tree + 3×large_only` (the guard that would pass under the
+    /// buggy formula).
+    #[test]
+    fn projected_requirement_is_peak_of_gated_and_whole_forest_phases() {
+        // small avg 100, large avg 10_000, 1/10 large → gated peak wins
+        // (per_tree + 3×large_only) over whole (3×per_tree); both beat the
+        // discarded candidate and the old sum.
+        let spec = ForestSpec::new(100, 3, 4, 1).with_size_mix(100, 100, 10_000, 10_000, 10);
+
+        let entries = spec.entries as u64;
+        let large_count = entries / spec.large_every_nth as u64;
+        let small_count = entries - large_count;
+        let avg_small = (spec.small_min_bytes + spec.small_max_bytes) / 2;
+        let avg_large = (spec.large_min_bytes + spec.large_max_bytes) / 2;
+        let per_tree_bytes = small_count * avg_small + large_count * avg_large;
+        let large_only_bytes = large_count * avg_large;
+
+        let gated_peak_bytes = per_tree_bytes + large_only_bytes * 3;
+        let whole_peak_bytes = per_tree_bytes * 3;
+        let expected_bytes = gated_peak_bytes.max(whole_peak_bytes);
+        let lifetime_sum_bytes = per_tree_bytes * 3 + large_only_bytes * 3;
+
+        let gated_peak_inodes = entries + large_count * 3;
+        let whole_peak_inodes = entries * 3;
+        let expected_inodes = gated_peak_inodes.max(whole_peak_inodes);
+        let lifetime_sum_inodes = entries * 3 + large_count * 3;
+
+        assert_ne!(
+            gated_peak_bytes, whole_peak_bytes,
+            "fixture must make gated ≠ whole so max is discriminating"
+        );
+        assert_ne!(
+            expected_bytes, lifetime_sum_bytes,
+            "peak must differ from the old lifetime-sum formula"
+        );
+
+        let got = projected_requirement(&spec);
+        assert_eq!(
+            got.bytes, expected_bytes,
+            "bytes must be max(gated={gated_peak_bytes}, whole={whole_peak_bytes}), \
+             not lifetime sum {lifetime_sum_bytes}"
+        );
+        assert_eq!(
+            got.inodes, expected_inodes,
+            "inodes must be max(gated={gated_peak_inodes}, whole={whole_peak_inodes}), \
+             not lifetime sum {lifetime_sum_inodes}"
+        );
+        // Guard: the pre-diet formula would have returned the lifetime sum.
+        assert_ne!(got.bytes, lifetime_sum_bytes);
+        assert_ne!(got.inodes, lifetime_sum_inodes);
+    }
+
     #[test]
     fn params_for_reads_entries_from_profile() {
         assert_eq!(params_for(SoakProfile::Smoke).entries, 100_000);
@@ -1099,6 +1194,63 @@ mod tests {
         assert!(
             corrupted.is_some(),
             "the corrupt-first-sample hook must force a verification failure"
+        );
+    }
+
+    /// After the gated large-file pair, the three large-subset scratch trees
+    /// must be gone so they do not stack with whole-forest destinations
+    /// (spec: "Large-subset scratch freed before whole-forest pair").
+    #[test]
+    fn remove_large_subset_scratch_deletes_the_three_scratch_trees() {
+        let root = tempfile::tempdir().expect("tempdir");
+        for name in [
+            "source-large-subset",
+            "engine-copy-large",
+            "native-baseline-large",
+        ] {
+            let path = root.path().join(name);
+            std::fs::create_dir_all(path.join("nested")).expect("mkdir scratch");
+            std::fs::write(path.join("nested/marker"), b"x").expect("write marker");
+        }
+        // Unrelated sibling must survive — proves the helper is not a
+        // blunt remove_dir_all of the fixture root.
+        std::fs::create_dir_all(root.path().join("source")).expect("mkdir source");
+
+        remove_large_subset_scratch(root.path()).expect("cleanup must succeed");
+
+        for name in [
+            "source-large-subset",
+            "engine-copy-large",
+            "native-baseline-large",
+        ] {
+            assert!(
+                !root.path().join(name).exists(),
+                "{name} must be removed before whole-forest copy"
+            );
+        }
+        assert!(
+            root.path().join("source").is_dir(),
+            "whole-forest source must not be touched by large-subset cleanup"
+        );
+    }
+
+    /// Cleanup failure must FAIL with path context — never silent ignore
+    /// (design: leftover disk + confusing state).
+    #[test]
+    fn remove_large_subset_scratch_fails_with_path_context_when_remove_errors() {
+        let root = tempfile::tempdir().expect("tempdir");
+        // A regular file where a directory is expected: remove_dir_all fails
+        // with a path-bearing error on every platform we ship.
+        let blocker = root.path().join("source-large-subset");
+        std::fs::write(&blocker, b"not a directory").expect("write blocker file");
+        std::fs::create_dir_all(root.path().join("engine-copy-large")).expect("mkdir engine");
+        std::fs::create_dir_all(root.path().join("native-baseline-large")).expect("mkdir native");
+
+        let err = remove_large_subset_scratch(root.path()).expect_err("must fail");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("source-large-subset"),
+            "error must name the failing scratch path, got: {msg}"
         );
     }
 }
