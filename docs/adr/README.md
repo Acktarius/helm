@@ -69,3 +69,4 @@ Canonical index of ADRs for this project. See [decisions.md](../decisions.md) fo
 | 0063 | The release gate is a soak suite's exit code | Accepted | 2026-08-08 |
 | 0064 | Gate budgets calibrate to measurements, never to defects | Accepted | 2026-08-08 |
 | 0065 | Local same-provider fast copy via kernel mechanisms | Accepted | 2026-08-08 |
+| 0066 | Desktop installers via Tauri bundling and draft GitHub Releases | Accepted | 2026-08-09 |

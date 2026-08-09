@@ -1,0 +1,30 @@
+{
+  "change": "phase-7-packaging",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "assert-bundle-config",
+      "cmd": "bash openspec/changes/phase-7-packaging/scripts/assert-bundle-config.sh",
+      "expect": "BUNDLE_CONFIG_OK",
+      "timeoutMs": 30000
+    },
+    {
+      "name": "assert-release-workflow",
+      "cmd": "bash openspec/changes/phase-7-packaging/scripts/assert-release-workflow.sh",
+      "expect": "RELEASE_WORKFLOW_OK",
+      "timeoutMs": 30000
+    },
+    {
+      "name": "assert-soak-docs-honest",
+      "cmd": "bash openspec/changes/phase-7-packaging/scripts/assert-soak-docs.sh",
+      "expect": "SOAK_DOCS_OK",
+      "timeoutMs": 30000
+    },
+    {
+      "name": "local-linux-bundle",
+      "cmd": "bash openspec/changes/phase-7-packaging/scripts/e2e-local-bundle.sh",
+      "expect": "LOCAL_BUNDLE_OK",
+      "timeoutMs": 1800000
+    }
+  ]
+}
