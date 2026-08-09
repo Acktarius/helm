@@ -365,9 +365,11 @@ The remaining daily-driver TC features, all VFS-generic so they work on archives
   notarization secrets are configured (omit-empty path; missing secrets do not
   fail the job). Still open vs the original bullet: winget, rpm/Flatpak,
   auto-update channel, and a populated signing pipeline (secrets not landed).
-- Docs: user guide, TC-migration one-pager ("your hands already know Helm"), keymap
-  reference generated from the command registry (shipped headless as `helm-cli keymap
-  list`; a desktop-rendered reference remains 7-ii's).
+- **Shipped (`phase-7-docs`) — Docs:** end-user [user-guide.md](user-guide.md) and
+  TC-migration cheat sheet [tc-migration.md](tc-migration.md) ("your hands already
+  know Helm"); keymap reference remains `helm-cli keymap list` (desktop-rendered
+  reference still a later polish). Linked from [AGENT-INDEX.md](AGENT-INDEX.md);
+  [running-helm.md](running-helm.md) points end users at those guides.
 - Budget hardening pass: every §3 budget re-verified on reference hardware for all three OSes; regressions fixed, not renegotiated.
 
 **Exit — MVP ships when:** all budgets green on all platforms; coverage gates at target; zero known data-loss bugs; the §1 definition holds — a TC user can do a full day's work, including against their NAS, without switching back.

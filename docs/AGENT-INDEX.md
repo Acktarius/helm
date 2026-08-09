@@ -10,7 +10,9 @@ Paths are relative to the repo root unless noted.
 | Topic | Path | When to read |
 | ----- | ---- | ------------ |
 | Agent instructions (canonical) | [../AGENTS.md](../AGENTS.md) | Any agent, any task — behavioral rules, tests, ecosystem impact, git, OpenSpec |
-| **Running Helm** | [running-helm.md](running-helm.md) | How to build and drive the product today — **Quick start** (desktop + CLI + TUI), every `helm-cli` command, queue semantics, workspace session grammar, and what the desktop and TUI shells do and do not do |
+| **User guide** | [user-guide.md](user-guide.md) | End-user daily driver — install/open, panes, file ops, archives, find/view, connections, settings |
+| **TC migration** | [tc-migration.md](tc-migration.md) | “Your hands already know Helm” — TC→Helm chord cheat sheet + §7.2 deviations |
+| **Running Helm** | [running-helm.md](running-helm.md) | How to build and drive the product today — **Quick start** (desktop + CLI + TUI), every `helm-cli` command, queue semantics, workspace session grammar, and what the desktop and TUI shells do and do not do (agent/developer surface; end users prefer the user guide) |
 | Conceptual architecture | [architecture.md](architecture.md) | High-level structure, layering, how pieces fit |
 | Founding architecture | [ARCHITECTURE.md](ARCHITECTURE.md) | Principles P1–P4, budgets, keymap, reliability, roadmap skeleton |
 | Repository layout | [monorepo.md](monorepo.md) | Workspace layout, cargo commands, what not to do |

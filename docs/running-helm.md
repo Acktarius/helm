@@ -1,5 +1,9 @@
 # Running Helm
 
+> **End users:** start with [user-guide.md](user-guide.md) and the Total Commander
+> cheat sheet [tc-migration.md](tc-migration.md). This file is the agent/developer
+> how-to for building and driving Helm (CLI, queues, fixtures).
+
 > **Status as of Phase 3½ (2026-07-31).** There is a window now, and it is a **file
 > manager**: it browses real directories, attaches an operation queue (default under the
 > platform data dir, or `HELM_QUEUE_DIR`), and dispatches `file.*` / job commands through

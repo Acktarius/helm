@@ -1,0 +1,59 @@
+# Your hands already know Helm
+
+Helm keeps Total Commander’s core chords so a TC user can switch without
+relearning muscle memory. This one-pager is the cheat sheet. The live map (after
+any rebinds) is always:
+
+```bash
+helm-cli keymap list
+```
+
+## Chord cheat sheet
+
+| Chord | Total Commander | Helm |
+| ----- | --------------- | ---- |
+| Tab | Other panel | Other pane |
+| F3 | View | Internal viewer |
+| F4 | Edit | External editor |
+| Shift+F4 | New file + edit | **Create empty file only** (no editor) |
+| F5 | Copy | Copy to other pane (queued) |
+| F6 | Move / rename | Move to other pane (queued) |
+| Shift+F6 | Rename | Rename in place |
+| F7 | Mkdir | New directory |
+| F8 / Del | Delete | Trash (OS recycle) |
+| Shift+Del | Delete permanently | Permanent delete (confirm on desktop) |
+| Enter | Open / enter | Open / enter dir or archive |
+| Backspace | Parent | Parent |
+| Ctrl+\\ | Root | Pane root |
+| Ctrl+PgUp | Parent | Parent |
+| Ctrl+PgDn | Enter archive/dir | Enter dir or archive |
+| Alt+F1 / Alt+F2 | Drive left / right | Locations menu left / right |
+| Ctrl+R | Refresh | Refresh |
+| Ctrl+U | Swap panels | Swap panes |
+| Ctrl+T / Ctrl+W | New / close tab | New / close tab |
+| Ctrl+D | Directory hotlist | Hotlist |
+| Alt+Down | History | Pane history |
+| Insert | Select + advance | Select + advance |
+| Space | Select (+ dir size) | Select (+ async dir size) |
+| Num + / − / \* | Pattern select | Same |
+| Ctrl+A | Select all | Select all |
+| Alt+F7 | Find files | Find files |
+| Ctrl+M | Multi-rename | Multi-rename |
+| Ctrl+Left / Right | Other panel path | Open cursor dir in other pane |
+| Ctrl+H | (often custom) | Toggle hidden files |
+| Alt+F5 | Pack | Pack to other pane |
+
+## Deliberate deviations (§7.2)
+
+These chords mean something different on purpose. TC behavior stays reachable via
+rebind or the vanilla-TC preset where noted.
+
+| Chord | In TC | In Helm | Why |
+| ----- | ----- | ------- | --- |
+| **Ctrl+F** | FTP connect | Quick filter in the panel | Modern “find in view” expectation; connections live in the palette / connection manager / hotlist |
+| **Ctrl+P** | Copy path to command line | **Command palette** | Discoverability backbone; `file.copy_path` exists as a palette command (no default chord until clipboard wiring is complete) |
+| **Alt+F4** | Exit (Windows) | Left to the OS | Window close is a platform convention |
+
+Everything else in the daily set above matches TC closely enough that your hands
+should land correctly. When in doubt: **Ctrl+P**, type the command name, read the
+chord shown, and run it.

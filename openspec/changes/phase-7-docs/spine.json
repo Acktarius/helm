@@ -1,0 +1,15 @@
+{
+  "change": "phase-7-docs",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "user-docs: user-guide + tc-migration + discoverability",
+      "library": "docs/user-guide.md; docs/tc-migration.md; docs/AGENT-INDEX.md; docs/running-helm.md pointer",
+      "runtimeOwner": "documentation consumed by end users / operators (no process binary)",
+      "writes": "markdown guides under docs/",
+      "reads": "ARCHITECTURE §7; packaging.md; shipped product behavior",
+      "uiConsumer": "N/A (docs)",
+      "evidence": "assert-user-guide.sh / assert-tc-migration.sh / assert-user-docs-index.sh via e2e.json"
+    }
+  ]
+}

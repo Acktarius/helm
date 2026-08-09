@@ -1,0 +1,24 @@
+{
+  "change": "phase-7-docs",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "assert-user-guide",
+      "cmd": "bash openspec/changes/phase-7-docs/scripts/assert-user-guide.sh",
+      "expect": "USER_GUIDE_OK",
+      "timeoutMs": 30000
+    },
+    {
+      "name": "assert-tc-migration",
+      "cmd": "bash openspec/changes/phase-7-docs/scripts/assert-tc-migration.sh",
+      "expect": "TC_MIGRATION_OK",
+      "timeoutMs": 30000
+    },
+    {
+      "name": "assert-user-docs-index",
+      "cmd": "bash openspec/changes/phase-7-docs/scripts/assert-user-docs-index.sh",
+      "expect": "USER_DOCS_INDEX_OK",
+      "timeoutMs": 30000
+    }
+  ]
+}

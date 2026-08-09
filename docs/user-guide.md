@@ -1,0 +1,119 @@
+# Helm user guide
+
+End-user guide for the Helm desktop file manager. For building from source,
+CLI scripting, and agent/developer workflows, see [running-helm.md](running-helm.md).
+Total Commander users: start with [tc-migration.md](tc-migration.md).
+
+## Install / open
+
+**From an installer** (when you have a release build): install the AppImage/deb,
+MSI, or macOS app from a GitHub Release, then launch Helm. Early builds may be
+**unsigned** — see [packaging.md](packaging.md) for Gatekeeper/SmartScreen
+expectations and how signed builds will work once secrets are configured.
+
+**From source** (developers):
+
+```bash
+cd apps/helm-desktop/frontend && npm ci && npm run build && cd ../../..
+cargo run --release -p helm-desktop -- /path/you/want
+```
+
+Omit the path to open on the current working directory. You get dual panes over
+real directories and an operation queue for file jobs.
+
+There is also a terminal UI (`helm-tui`) for ssh sessions; this guide focuses on
+the desktop app.
+
+## Navigation
+
+Helm is dual-pane. **Tab** switches the active pane. **Enter** opens a file or
+enters a directory (or archive). **Backspace** / **Ctrl+PgUp** go to the parent;
+**Ctrl+\\** jumps to the pane root. **Ctrl+PgDn** enters the directory or archive
+under the cursor.
+
+**Ctrl+T** / **Ctrl+W** open and close tabs. **Ctrl+U** swaps panes.
+**Ctrl+Left** / **Ctrl+Right** open the directory under the cursor in the other
+pane. **Alt+F1** / **Alt+F2** open the locations / drive menu for the left /
+right pane. **Ctrl+R** refreshes. **Ctrl+D** is the directory hotlist;
+**Alt+Down** is per-pane history. **Ctrl+H** toggles hidden files.
+
+## File operations
+
+Selection works like Total Commander: **Insert** toggles and advances; **Space**
+toggles (and on a directory, starts a size calculation); **Num+/−/\*** and
+**Ctrl+A** for pattern select / deselect / invert / select all.
+
+| Chord | Action |
+| ----- | ------ |
+| **F5** | Copy selection (or cursor entry) to the other pane |
+| **F6** | Move to the other pane |
+| **Shift+F6** | Rename in place |
+| **F7** | New directory |
+| **F8** / **Delete** | Send to OS trash |
+| **Shift+Delete** | Permanent delete (desktop asks for confirmation by default) |
+| **Shift+F4** | Create a new empty file (create-only; does not open an editor) |
+| **F4** | Open in your external editor (`VISUAL` / `EDITOR` / Settings → Tools) |
+| **Alt+F5** | Pack selection into a zip/tar/tar.gz in the other pane |
+
+Jobs run in a background **queue**: watch the progress strip, open the job panel
+for pause/resume/cancel, and resolve conflicts when Helm asks (overwrite / skip /
+rename / apply to all). After a crash, recovered jobs can be resumed — the queue
+is durable on disk.
+
+## Archives
+
+Archives behave like directories when the format supports it. **Enter** or
+**Ctrl+PgDn** on a `.zip`, `.tar`, `.tar.gz` / `.tgz`, or `.7z` enters it; copy
+in and out with the normal F5/F6 path. `.rar` needs a build with the optional
+`unrar` feature (off by default for licensing). Packing creates
+`.zip` / `.tar` / `.tar.gz` / `.tgz` only — not 7z/rar.
+
+## Find, view, and rename
+
+- **Alt+F7** — find files by name (optional content search); jump to a hit or
+  feed matches into the panel.
+- **F3** — internal viewer (text / hex / image metadata); does not load huge
+  files into memory all at once.
+- **Ctrl+Q** — quick view in the inactive pane; follows the cursor.
+- **Ctrl+M** — multi-rename with live preview and a single undo step.
+
+## Connections and network locations
+
+**SFTP:** open the connection manager from the command palette
+(`connections.manager_open`), save a host, connect with password from the OS
+keychain and host-key TOFU when prompted. Browse and copy with the same panes
+and queue as local disks.
+
+**NAS / SMB:** Helm browses shares the **OS already mounted** (and discovers
+candidates on the LAN). It does not auto-mount SMB inside the app for MVP — mount
+in the OS first, then open the location from **Alt+F1/F2**. See also discovery
+via `helm-cli discover` in [running-helm.md](running-helm.md).
+
+## Settings and keymap
+
+**Ctrl+P** opens the command palette (fuzzy search over every command and its
+live chords). From the palette, open **Settings** for theme, keymap rebinding,
+editor/viewer defaults, panel defaults, and delete confirmation.
+
+The **live keymap reference** is generated from whatever map is in effect:
+
+```bash
+helm-cli keymap list
+helm-cli keymap list --query copy
+```
+
+Presets include Helm’s default TC-friendly map and a vanilla-TC overlay. Bindings
+are data — rebind anything you need.
+
+## Honest limits (MVP)
+
+- Installers may be **unsigned** until signing secrets are configured ([packaging.md](packaging.md)).
+- Session restore brings back panes, tabs, cursor, and view options; **remote
+  tabs do not auto-reconnect** — they fall back to a safe local root.
+- No internal editor (F4 is external only); no FTP client mode; no directory sync
+  tool; cloud object storage is out of scope.
+- Scrolling a 100k listing at a hard 60 fps gate still needs real GPU hardware
+  (R9) — filter/sort budgets are already enforced in CI.
+
+When something fails mid-copy, read the job panel: it names the file, the error,
+and what you can do next.
