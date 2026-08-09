@@ -17,6 +17,14 @@ because §3's budget never covered small-file-dominated workloads, where per-ent
 queue overhead (journaling, progress) structurally dominates; gating it would gate
 a number §3 never promised.
 
+The scenario SHALL run the gated large-file copy pair before the informational
+whole-forest pair. After the gated pair completes, it SHALL remove the large-subset
+scratch trees (mirrored subset source and both large-only destinations) before
+materializing whole-forest destinations, so those phases do not hold disk
+concurrently. Disk/inode preflight projection for this scenario SHALL be the peak
+concurrent footprint across those sequential phases (not the lifetime sum of every
+tree the scenario ever creates).
+
 #### Scenario: Full profile copies a million entries
 - **WHEN** `soak copy-tree --profile full` runs with sufficient disk
 - **THEN** one million generated entries are copied through the operation queue, the destination entry count matches, and every sampled hash matches its source
@@ -32,6 +40,14 @@ a number §3 never promised.
 #### Scenario: Corrupt destination fails verification
 - **WHEN** a sampled destination file's content differs from its source
 - **THEN** the scenario FAILs identifying the mismatched path
+
+#### Scenario: Large-subset scratch freed before whole-forest pair
+- **WHEN** the gated large-file copy pair has finished
+- **THEN** the large-subset source and both large-only destinations are removed before the whole-forest engine copy begins
+
+#### Scenario: Preflight projects peak concurrent footprint
+- **WHEN** copy-tree computes its disk/inode preflight requirement for a profile
+- **THEN** the projected bytes and inodes equal the maximum of the gated-phase peak and the whole-forest-phase peak, not the sum of all trees across both phases
 
 ### Requirement: Watch-storm soak proves liveness, boundedness, and recovery
 `soak watch-storm` SHALL drive sustained filesystem event traffic (target 10,000
