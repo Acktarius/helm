@@ -357,7 +357,14 @@ The remaining daily-driver TC features, all VFS-generic so they work on archives
   post-cap) and the 2-hour 138GB/40-disconnect remote-transfer both green.
   The MVP release is no longer blocked on F77 — remaining full-gate hold is
   copy-tree disk headroom on reference hardware.
-- Packaging: MSI/winget, dmg + notarization, AppImage/deb/rpm/Flatpak; auto-update channel; signing pipeline.
+- **In progress (`phase-7-packaging`) — Packaging:** installers exist via
+  `bundle.active` + `.github/workflows/release.yml` (tag → draft GitHub Release;
+  `workflow_dispatch` → dry-run artifacts) for Linux AppImage/deb, Windows MSI,
+  and macOS app/dmg. Local path and secret table live in
+  [docs/packaging.md](packaging.md). Builds are **unsigned** until signing /
+  notarization secrets are configured (omit-empty path; missing secrets do not
+  fail the job). Still open vs the original bullet: winget, rpm/Flatpak,
+  auto-update channel, and a populated signing pipeline (secrets not landed).
 - Docs: user guide, TC-migration one-pager ("your hands already know Helm"), keymap
   reference generated from the command registry (shipped headless as `helm-cli keymap
   list`; a desktop-rendered reference remains 7-ii's).
@@ -480,9 +487,11 @@ items stay open (manager UI alone does not close NAS auto-appear or cross-locati
       `TabSession`, optional so an older session file still loads) — a restored tab keeps the view
       state it was saved with, which is the contract ADR-0059 draws; connections remain the only
       reason this item is unchecked.
-- [ ] Do all of the above on Linux, Windows, and macOS with signed, installable builds — not
-      started. `tauri.conf.json` has `bundle.active = false`, there is no release workflow, and no
-      signing or notarization config exists. Today the app runs only from a dev build.
+- [ ] Do all of the above on Linux, Windows, and macOS with signed, installable builds —
+      **installers exist** (AppImage/deb, MSI, app/dmg) via `release.yml` and local
+      `tauri build` ([docs/packaging.md](packaging.md)), but builds are still
+      **unsigned** until Apple/Windows signing secrets land. Not checked: signed
+      shipping on all three OSes remains open.
 
 ---
 

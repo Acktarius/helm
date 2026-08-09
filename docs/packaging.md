@@ -1,0 +1,140 @@
+# Packaging Helm Desktop
+
+How to build installers for `helm-desktop` locally, what the release workflow
+produces, and how signing secrets fit in. Driving the app itself is covered in
+[running-helm.md](running-helm.md); the soak release gate is in
+[soak.md](soak.md).
+
+Related: [`.github/workflows/release.yml`](../.github/workflows/release.yml),
+[`apps/helm-desktop/tauri.conf.json`](../apps/helm-desktop/tauri.conf.json).
+
+## Local build
+
+Work from `apps/helm-desktop` (Tauri config root). The default
+`beforeBuildCommand` expects that cwd — invoking the CLI from
+`apps/helm-desktop/frontend` makes `npm --prefix frontend` resolve to a nested
+`frontend/frontend` and fail.
+
+### Prerequisites
+
+- Rust toolchain that can build the workspace (`cargo build -p helm-desktop`).
+- Node.js + npm for the SolidJS frontend.
+- Platform bundler deps:
+  - **Linux:** WebKitGTK 4.1 (same stack as desktop CI), `patchelf` on `PATH`
+    for AppImage. If AppImageLauncher intercepts linuxdeploy, set
+    `APPIMAGELAUNCHER_DISABLE=1` (and often `APPIMAGE_EXTRACT_AND_RUN=1`).
+  - **Windows / macOS:** host OS tooling required by Tauri for MSI / app+dmg
+    (builds for those targets only succeed on matching hosts or CI).
+
+### Commands
+
+```bash
+cd apps/helm-desktop
+
+# Frontend (or rely on beforeBuildCommand during tauri build)
+npm --prefix frontend ci
+npm --prefix frontend run build
+
+# Prefer the pinned CLI via npm when `cargo tauri` is not installed globally.
+# Skip beforeBuildCommand when dist/ is already fresh:
+export APPIMAGELAUNCHER_DISABLE=1   # Linux AppImage hosts
+export APPIMAGE_EXTRACT_AND_RUN=1   # optional; helps some AppImage hosts
+
+npm exec --yes --package=@tauri-apps/cli@2 -- \
+  tauri build --bundles deb,appimage --ci \
+  --config '{"build":{"beforeBuildCommand":""}}'
+```
+
+On Windows use `--bundles msi`; on macOS `--bundles app,dmg` (or omit
+`--bundles` and let `bundle.targets` in `tauri.conf.json` drive the matrix for
+the current OS).
+
+Equivalent with a global Tauri CLI from the same directory:
+
+```bash
+cargo tauri build
+```
+
+## Artifact matrix
+
+Tauri writes under Cargo’s release target dir, then `bundle/`. With the default
+workspace `target/` at the repo root:
+
+| Kind | Relative path under `target/` |
+| ---- | ----------------------------- |
+| Binary | `release/helm-desktop` |
+| Debian | `release/bundle/deb/Helm_<version>_amd64.deb` |
+| AppImage | `release/bundle/appimage/Helm_<version>_amd64.AppImage` |
+| Windows MSI | `release/bundle/msi/…` (Windows hosts / CI) |
+| macOS app | `release/bundle/macos/Helm.app` (macOS hosts / CI) |
+| macOS dmg | `release/bundle/dmg/…` (macOS hosts / CI) |
+
+`bundle.targets` includes `appimage`, `deb`, `msi`, `app`, `dmg`. A given host
+only produces the formats for its OS. If `CARGO_TARGET_DIR` is redirected, the
+same layout lives under that directory instead of workspace `target/`.
+
+## Release workflow
+
+[`.github/workflows/release.yml`](../.github/workflows/release.yml):
+
+| Trigger | Behavior |
+| ------- | -------- |
+| Push tag `v*.*.*` | Matrix build (ubuntu / windows / macos) → **draft** GitHub Release with installer artifacts |
+| `workflow_dispatch` | Same matrix build → upload **workflow** artifacts only (no GitHub Release) |
+
+Draft Releases are intentional: humans review assets before publishing. The
+Release body reminds operators of the soak prerequisite in [soak.md](soak.md);
+the packaging job does **not** re-run or mechanically enforce full-profile soak.
+
+## Optional signing secrets
+
+Until these are configured in the GitHub repo/org secrets, draft Releases and
+dispatch dry-runs ship **unsigned** installers. Gatekeeper (macOS) and
+SmartScreen (Windows) warnings are expected. Missing or empty secrets must not
+fail the job.
+
+| Secret | Platform | Purpose |
+| ------ | -------- | ------- |
+| `APPLE_CERTIFICATE` | macOS | Base64-encoded Developer ID Application `.p12` |
+| `APPLE_CERTIFICATE_PASSWORD` | macOS | Password for the `.p12` |
+| `APPLE_SIGNING_IDENTITY` | macOS | codesign identity string (e.g. `Developer ID Application: …`) |
+| `APPLE_ID` | macOS | Apple ID for notarization |
+| `APPLE_APP_SPECIFIC_PASSWORD` | macOS | App-specific password for notarization; `release.yml` also maps it to `APPLE_PASSWORD` (what Tauri reads) |
+| `APPLE_TEAM_ID` | macOS | Team ID for notarization |
+| `WINDOWS_CERTIFICATE` | Windows | Base64-encoded Authenticode PFX/P12 |
+| `WINDOWS_CERTIFICATE_PASSWORD` | Windows | Password for the Windows certificate |
+
+`GITHUB_TOKEN` is provided by Actions automatically; it is not a signing secret.
+
+### Omit-empty mechanism
+
+GitHub Actions injects an **empty string** for unset secrets when you write
+`env: APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}` on a step. That is
+**not** the same as leaving the variable unset. `tauri-apps/tauri-action`
+treats a present-but-empty cert as “try to import”, which fails (especially on
+macOS). See [tauri-apps/tauri-action#809](https://github.com/tauri-apps/tauri-action/issues/809).
+
+`release.yml` therefore:
+
+1. Runs an **Export optional signing env** step that reads each secret into that
+   step’s `env` only.
+2. Appends a name to `$GITHUB_ENV` **only when** the value is non-empty
+   (`[ -n "$value" ]`), using a heredoc delimiter for multiline-safe values.
+3. Keeps `APPLE_*` / `WINDOWS_*` **out** of the tauri-action steps’ `env:`
+   blocks (those steps only set `GITHUB_TOKEN` and `APPIMAGELAUNCHER_DISABLE`).
+   Signing vars reach tauri-action solely via `GITHUB_ENV` when exported.
+
+If a secret is missing or empty, it is never written to `GITHUB_ENV`, so
+tauri-action never sees it and the unsigned path proceeds.
+
+## Cutting a release tag
+
+1. Confirm green full-profile soak on reference hardware per
+   [soak.md](soak.md) (human process gate — packaging CI does not replace it).
+2. Push a version tag matching `v*.*.*` (from the intended commit on `master`).
+3. Wait for `release.yml` to finish; open the **draft** GitHub Release.
+4. Verify installer artifacts for each OS; note whether builds are still
+   unsigned (secrets not configured).
+5. Publish the Release only when ready; clean up abandoned drafts deliberately.
+
+Do not treat a green packaging workflow as proof that soak passed.

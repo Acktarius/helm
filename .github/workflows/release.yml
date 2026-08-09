@@ -1,0 +1,168 @@
+# Build helm-desktop installers and attach them to a draft GitHub Release (tags)
+# or upload them as workflow artifacts (manual dry-run).
+#
+# Triggers:
+#   - push of v*.*.* tags → draft Release with installers
+#   - workflow_dispatch → build + workflow artifacts only (no GitHub Release)
+#
+# Signing is optional. When the secrets below are absent/empty, the job MUST
+# still succeed with unsigned installers (skip cleanly — do not fail the build).
+#
+# Optional signing / notarization secret names (see also
+# openspec/changes/phase-7-packaging/SECRETS.md; docs/packaging.md in task 3.1):
+#   APPLE_CERTIFICATE
+#   APPLE_CERTIFICATE_PASSWORD
+#   APPLE_SIGNING_IDENTITY
+#   APPLE_ID
+#   APPLE_APP_SPECIFIC_PASSWORD
+#   APPLE_TEAM_ID
+#   WINDOWS_CERTIFICATE
+#   WINDOWS_CERTIFICATE_PASSWORD
+#
+# Builds are unsigned until those secrets are configured.
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  release:
+    name: release (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # Mirror ci.yml WebKitGTK/etc. deps, plus packaging tools AppImage needs
+      # (patchelf, libfuse2, xdg-utils). APPIMAGELAUNCHER_DISABLE avoids
+      # AppImageLauncher intercepting linuxdeploy on hosts that ship it.
+      - name: Install Tauri system dependencies (Linux)
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            libxdo-dev \
+            libssl-dev \
+            patchelf \
+            libfuse2 \
+            xdg-utils \
+            xvfb
+
+      - name: Install Node
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: apps/helm-desktop/frontend/.nvmrc
+          cache: npm
+          cache-dependency-path: apps/helm-desktop/frontend/package-lock.json
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/helm-desktop -> target
+
+      # beforeBuildCommand in tauri.conf.json runs npm ci + build from
+      # projectPath (apps/helm-desktop). No separate frontend step required.
+
+      # Export signing vars to GITHUB_ENV only when each secret is non-empty.
+      # Unconditional `env: SECRET: ${{ secrets.X }}` on tauri-action injects ""
+      # for unset secrets; tauri-action then tries to import an empty cert and
+      # fails (esp. macOS). See tauri-apps/tauri-action#809.
+      - name: Export optional signing env
+        # Bash required on windows-latest (default shell is PowerShell).
+        shell: bash
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+        run: |
+          export_if_set() {
+            local name="$1"
+            local value="$2"
+            if [ -n "$value" ]; then
+              {
+                echo "${name}<<EOF"
+                printf '%s\n' "$value"
+                echo "EOF"
+              } >> "$GITHUB_ENV"
+            fi
+          }
+          export_if_set APPLE_CERTIFICATE "$APPLE_CERTIFICATE"
+          export_if_set APPLE_CERTIFICATE_PASSWORD "$APPLE_CERTIFICATE_PASSWORD"
+          export_if_set APPLE_SIGNING_IDENTITY "$APPLE_SIGNING_IDENTITY"
+          export_if_set APPLE_ID "$APPLE_ID"
+          export_if_set APPLE_APP_SPECIFIC_PASSWORD "$APPLE_APP_SPECIFIC_PASSWORD"
+          # Tauri notarization reads APPLE_PASSWORD; secret name is documented
+          # as APPLE_APP_SPECIFIC_PASSWORD (same value when configured).
+          export_if_set APPLE_PASSWORD "$APPLE_APP_SPECIFIC_PASSWORD"
+          export_if_set APPLE_TEAM_ID "$APPLE_TEAM_ID"
+          export_if_set WINDOWS_CERTIFICATE "$WINDOWS_CERTIFICATE"
+          export_if_set WINDOWS_CERTIFICATE_PASSWORD "$WINDOWS_CERTIFICATE_PASSWORD"
+
+      # --- Tag path: draft GitHub Release with installers ---
+      # Release body references docs/soak.md as a human prerequisite. This
+      # workflow does NOT run or verify full-profile soak.
+      # Signing vars (if any) come only from GITHUB_ENV above — do not list
+      # APPLE_* / WINDOWS_* here (empty strings would hard-fail unsigned builds).
+      - name: Build and draft Release (tag)
+        if: github.ref_type == 'tag'
+        uses: tauri-apps/tauri-action@v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          APPIMAGELAUNCHER_DISABLE: '1'
+        with:
+          projectPath: apps/helm-desktop
+          tagName: ${{ github.ref_name }}
+          releaseName: Helm ${{ github.ref_name }}
+          releaseBody: |
+            Draft packaging build for `${{ github.ref_name }}`.
+
+            **Unsigned until signing secrets are configured** — see packaging
+            docs / SECRETS notes. Gatekeeper and SmartScreen warnings are
+            expected for unsigned installers.
+
+            **Soak prerequisite (human gate):** cut this tag only after green
+            full-profile soak evidence on reference hardware per `docs/soak.md`.
+            This packaging workflow does not execute or verify that soak run.
+          releaseDraft: true
+          prerelease: false
+          uploadUpdaterJson: false
+          uploadWorkflowArtifacts: true
+
+      # --- Dispatch dry-run: workflow artifacts only; do NOT create a Release ---
+      - name: Build and upload workflow artifacts (dispatch)
+        if: github.ref_type != 'tag'
+        uses: tauri-apps/tauri-action@v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          APPIMAGELAUNCHER_DISABLE: '1'
+        with:
+          projectPath: apps/helm-desktop
+          uploadUpdaterJson: false
+          uploadWorkflowArtifacts: true
+          # Intentionally omit tagName / releaseName / releaseDraft so a
+          # workflow_dispatch run does not create a GitHub Release.

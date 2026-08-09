@@ -340,8 +340,14 @@ A release tag (`git tag v*.*.* master`) requires a green
 **within the release window**, evidenced by its JSONL report appended to the
 [Calibration](#calibration) section below.
 
-Operationally: the release workflow consumes the exit code (0 PASS, 1 FAIL, 3
-SKIPPED) and refuses to cut the tag if the gate does not pass (exit 0).
+This is a **human process gate** before cutting the tag: an operator confirms
+the green full-profile run (and records calibration evidence) and only then
+pushes `v*.*.*`. Packaging / release CI (`.github/workflows/release.yml`) does
+**not** re-run or mechanically enforce full-profile soak — GitHub runners lack
+the reference-hardware disk and time budget (~91 GB copy-tree headroom, hours).
+The packaging workflow may remind operators of this prerequisite in Release
+notes; it does **not** replace the full-profile soak requirement, and a green
+installer build is not soak evidence. See [packaging.md](packaging.md).
 
 ## Calibration
 
