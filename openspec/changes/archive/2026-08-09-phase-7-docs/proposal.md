@@ -34,3 +34,7 @@ already exists as `helm-cli keymap list`.
 - New markdown under `docs/`; AGENT-INDEX, running-helm pointer, MVP-PLAN status.
 - No runtime/product code changes; no `helm-api` impact.
 - Relies on existing packaging.md and ARCHITECTURE §7 for accuracy.
+
+## Decision record
+
+No ADR — non-architectural change
