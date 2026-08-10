@@ -281,18 +281,6 @@ impl VfsProvider for SftpProvider {
                 let guard = self.conn.lock().await?;
                 let state = SftpConnection::session_ref(&guard)?;
 
-                match state.sftp.symlink_metadata(&remote).await {
-                    Ok(attrs) if attrs.is_dir() => {
-                        return Err(VfsError::IsADirectory {
-                            path: path.display(),
-                        });
-                    }
-                    Ok(_) => {}
-                    Err(russh_sftp::client::error::Error::Status(status))
-                        if status.status_code == StatusCode::NoSuchFile => {}
-                    Err(err) => return Err(Self::map_sftp_err(err, path)),
-                }
-
                 if let Some(parent) = parent_remote_path(&remote) {
                     let parent_attrs =
                         state
@@ -314,6 +302,18 @@ impl VfsProvider for SftpProvider {
                             path: parent.to_owned(),
                         });
                     }
+                }
+
+                match state.sftp.symlink_metadata(&remote).await {
+                    Ok(attrs) if attrs.is_dir() => {
+                        return Err(VfsError::IsADirectory {
+                            path: path.display(),
+                        });
+                    }
+                    Ok(_) => {}
+                    Err(russh_sftp::client::error::Error::Status(status))
+                        if status.status_code == StatusCode::NoSuchFile => {}
+                    Err(err) => return Err(Self::map_sftp_err(err, path)),
                 }
 
                 // Exclusive create: never truncate someone else's in-flight stage.
@@ -511,21 +511,6 @@ impl VfsProvider for SftpProvider {
                     .await
                     .map_err(|err| Self::map_sftp_err(err, from))?;
 
-                let dest_exists = match state.sftp.symlink_metadata(&remote_to).await {
-                    Ok(existing) => {
-                        if existing.is_dir() || !opts.overwrite || from_attrs.is_dir() {
-                            return Err(VfsError::AlreadyExists { path: to.display() });
-                        }
-                        true
-                    }
-                    Err(russh_sftp::client::error::Error::Status(status))
-                        if status.status_code == StatusCode::NoSuchFile =>
-                    {
-                        false
-                    }
-                    Err(err) => return Err(Self::map_sftp_err(err, to)),
-                };
-
                 if let Some(parent) = parent_remote_path(&remote_to) {
                     let parent_attrs =
                         state
@@ -548,6 +533,21 @@ impl VfsProvider for SftpProvider {
                         });
                     }
                 }
+
+                let dest_exists = match state.sftp.symlink_metadata(&remote_to).await {
+                    Ok(existing) => {
+                        if existing.is_dir() || !opts.overwrite || from_attrs.is_dir() {
+                            return Err(VfsError::AlreadyExists { path: to.display() });
+                        }
+                        true
+                    }
+                    Err(russh_sftp::client::error::Error::Status(status))
+                        if status.status_code == StatusCode::NoSuchFile =>
+                    {
+                        false
+                    }
+                    Err(err) => return Err(Self::map_sftp_err(err, to)),
+                };
 
                 if dest_exists {
                     // SFTP rename does not replace; use rename-aside so a failed

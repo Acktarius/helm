@@ -81,7 +81,7 @@ fn sftp_parent_validation_distinguishes_missing_paths_from_files() {
     ));
     assert!(matches!(
         provider.write(&vp("/parent.txt/child"), WriteOptions::default()),
-        Err(VfsError::Io { .. })
+        Err(VfsError::NotADirectory { .. })
     ));
     assert!(matches!(
         provider.mkdir(&vp("/missing/child")),
@@ -99,12 +99,14 @@ fn sftp_parent_validation_distinguishes_missing_paths_from_files() {
         ),
         Err(VfsError::NotFound { .. })
     ));
-    let rename_under_file = provider.rename(
-        &vp("/source.txt"),
-        &vp("/parent.txt/renamed.txt"),
-        RenameOptions::default(),
-    );
-    assert!(matches!(rename_under_file, Err(VfsError::Io { .. })));
+    assert!(matches!(
+        provider.rename(
+            &vp("/source.txt"),
+            &vp("/parent.txt/renamed.txt"),
+            RenameOptions::default(),
+        ),
+        Err(VfsError::NotADirectory { .. })
+    ));
 
     let tag = StagingTag::new("missing-parent").expect("tag");
     provider
