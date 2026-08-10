@@ -433,6 +433,12 @@ struct Shared {
     /// `None` once taken.
     event_rx: Mutex<Option<Receiver<ListingUpdated>>>,
 
+    /// Test-only receipt count for synchronizing stepped-clock watch tests
+    /// with work accepted by the background worker. Compiled out of product
+    /// builds; production behavior and watch-path cost stay unchanged.
+    #[cfg(test)]
+    test_watch_events_received: std::sync::atomic::AtomicUsize,
+
     /// F77 diagnosis (group 1): high-water mark of `watch_worker_loop`'s
     /// local `pending: Vec<WatchEvent>` (the per-debounce-window
     /// accumulation) across this session's lifetime. `#[cfg(feature =
@@ -559,6 +565,8 @@ fn new_shared() -> Arc<Shared> {
         errors: Mutex::new(ErrorLog::default()),
         event_tx,
         event_rx: Mutex::new(Some(event_rx)),
+        #[cfg(test)]
+        test_watch_events_received: std::sync::atomic::AtomicUsize::new(0),
         #[cfg(feature = "soak-diag")]
         diag_pending_peak: AtomicUsize::new(0),
         #[cfg(feature = "soak-diag")]
@@ -1543,6 +1551,10 @@ fn watch_worker_loop(
                     .diag_pending_peak
                     .fetch_max(pending.len(), Ordering::Relaxed);
                 last_event_at = Some(now);
+                #[cfg(test)]
+                shared
+                    .test_watch_events_received
+                    .fetch_add(1, Ordering::SeqCst);
             }
             TryRecvResult::Event(Err(err)) => {
                 lock_or_recover(&shared.errors).record(CoreError::from(err));
@@ -2764,22 +2776,34 @@ mod tests {
             collected
         }
 
-        /// Give the watch worker a generous real-time head start to drain
-        /// whatever's currently queued in the script under the CURRENT
-        /// (not-yet-advanced) clock value, then move simulated time past
-        /// the debounce window.
-        ///
-        /// `WATCH_POLL_TICK` is 5 ms, so a 100 ms real sleep comfortably
-        /// covers the handful of events these tests script — in practice
-        /// this is what keeps "emit a burst, advance once" free of the
-        /// (real-time-scheduling) race [`watch_worker_loop`]'s docs
-        /// describe: as long as every scripted event is already drained
-        /// into `pending` under the OLD clock value before time moves, the
-        /// single `advance` crosses the debounce boundary for the whole
-        /// burst at once, not event-by-event.
-        fn settle_then_advance_past_debounce(clock: &LocalTestClock) {
-            thread::sleep(Duration::from_millis(100));
+        /// Wait for an exact amount of watch work to be accepted under the
+        /// current stepped-clock value, then cross the debounce boundary.
+        /// The old fixed sleep could advance first on a delayed worker,
+        /// leaving the newly received batch stamped at the advanced time
+        /// with no later clock step to flush it.
+        fn settle_then_advance_past_debounce(
+            session: &ListingSession,
+            clock: &LocalTestClock,
+            received_at_least: usize,
+        ) {
+            wait_for_watch_events(session, received_at_least);
             clock.advance(DEBOUNCE * 2);
+        }
+
+        fn wait_for_watch_events(session: &ListingSession, received_at_least: usize) {
+            assert!(
+                wait_for(
+                    || {
+                        session
+                            .shared
+                            .test_watch_events_received
+                            .load(Ordering::SeqCst)
+                            >= received_at_least
+                    },
+                    POLL_TIMEOUT,
+                ),
+                "watch worker did not receive {received_at_least} scripted events"
+            );
         }
 
         fn size_of(session: &ListingSession, name: &str) -> Option<u64> {
@@ -2824,7 +2848,7 @@ mod tests {
                 path: VPath::parse("/docs/mango.txt").expect("path"),
                 kind: WatchEventKind::Created,
             });
-            settle_then_advance_past_debounce(&clock);
+            settle_then_advance_past_debounce(&session, &clock, 1);
 
             assert!(
                 wait_for(|| session.len() == 3, POLL_TIMEOUT),
@@ -2877,7 +2901,7 @@ mod tests {
                     kind: WatchEventKind::Created,
                 });
             }
-            settle_then_advance_past_debounce(&clock);
+            settle_then_advance_past_debounce(&session, &clock, 3);
 
             assert!(
                 wait_for(|| session.len() == 3, POLL_TIMEOUT),
@@ -2923,7 +2947,7 @@ mod tests {
                 path: VPath::parse("/docs/gone.txt").expect("path"),
                 kind: WatchEventKind::Deleted,
             });
-            settle_then_advance_past_debounce(&clock);
+            settle_then_advance_past_debounce(&session, &clock, 1);
 
             assert!(
                 wait_for(|| session.len() == 1, POLL_TIMEOUT),
@@ -2959,7 +2983,7 @@ mod tests {
                 path: VPath::parse("/docs/report.txt").expect("path"),
                 kind: WatchEventKind::Modified,
             });
-            settle_then_advance_past_debounce(&clock);
+            settle_then_advance_past_debounce(&session, &clock, 1);
 
             assert!(
                 wait_for(|| size_of(&session, "report.txt") == Some(99), POLL_TIMEOUT),
@@ -3069,7 +3093,7 @@ mod tests {
                 path: path.clone(),
                 kind: WatchEventKind::Rescan,
             });
-            settle_then_advance_past_debounce(&clock);
+            settle_then_advance_past_debounce(&session, &clock, 1);
             assert!(
                 wait_for(|| session.len() == 2, POLL_TIMEOUT),
                 "rescan never landed the fresh directory contents"
@@ -3134,7 +3158,7 @@ mod tests {
                 path: path.clone(),
                 kind: WatchEventKind::Rescan,
             });
-            settle_then_advance_past_debounce(&clock);
+            settle_then_advance_past_debounce(&session, &clock, 1);
 
             assert!(
                 wait_for(|| session.len() == 2, POLL_TIMEOUT),
@@ -3219,7 +3243,7 @@ mod tests {
                 path: path.clone(),
                 kind: WatchEventKind::Rescan,
             });
-            settle_then_advance_past_debounce(&clock);
+            settle_then_advance_past_debounce(&session, &clock, 1);
 
             // Every fixture entry whose name matches the filter, hidden or
             // not, in the active sort's order (Name/Desc — dirs first is
@@ -3316,7 +3340,7 @@ mod tests {
                 path: path.clone(),
                 kind: WatchEventKind::Rescan,
             });
-            settle_then_advance_past_debounce(&clock);
+            settle_then_advance_past_debounce(&session, &clock, 1);
             assert!(
                 wait_for(|| session.enumeration_epoch() > 0, POLL_TIMEOUT),
                 "the rescan never landed"
@@ -3386,7 +3410,7 @@ mod tests {
                 path: VPath::parse("/docs/skip.txt").expect("path"),
                 kind: WatchEventKind::Created,
             });
-            settle_then_advance_past_debounce(&clock);
+            settle_then_advance_past_debounce(&session, &clock, 2);
 
             assert!(
                 wait_for(|| session.len() == 3, POLL_TIMEOUT),
@@ -3524,7 +3548,7 @@ mod tests {
                 path: VPath::parse("/docs/mango.txt").expect("path"),
                 kind: WatchEventKind::Created,
             });
-            settle_then_advance_past_debounce(&clock);
+            settle_then_advance_past_debounce(&session, &clock, 1);
 
             assert!(
                 wait_for(|| session.len() == 2, POLL_TIMEOUT),
@@ -3588,11 +3612,7 @@ mod tests {
                     path: VPath::parse(&format!("/docs/{name}")).expect("path"),
                     kind: WatchEventKind::Created,
                 });
-                // Real-time head start so the worker's poll drains this
-                // event into `pending` under the CURRENT (not-yet-advanced)
-                // clock value before time moves — same reasoning as
-                // `settle_then_advance_past_debounce`.
-                thread::sleep(WATCH_POLL_TICK * 4);
+                wait_for_watch_events(&session, i + 1);
                 clock.advance(step);
 
                 if !fired_mid_stream
@@ -3620,7 +3640,7 @@ mod tests {
             // Let the tail settle and confirm every scripted create actually
             // landed — the backstop flush is a real domain side effect, not
             // just a generation bump.
-            settle_then_advance_past_debounce(&clock);
+            settle_then_advance_past_debounce(&session, &clock, names.len());
             assert!(
                 wait_for(|| session.len() == names.len(), POLL_TIMEOUT),
                 "every scripted create must eventually land once the stream settles, got {}",
