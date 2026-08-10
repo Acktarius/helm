@@ -3,6 +3,72 @@
 
 use std::process::Command;
 
+fn is_expected_headroom_skip(
+    exit_code: Option<i32>,
+    stdout: &[u8],
+    stderr: &[u8],
+    fixture_dir: &std::path::Path,
+) -> bool {
+    if exit_code != Some(helm_cli::EXIT_SOAK_SKIPPED) || !stdout.is_empty() {
+        return false;
+    }
+    let Ok(stderr) = std::str::from_utf8(stderr) else {
+        return false;
+    };
+    let prefix = format!(
+        "copy layer timing SKIPPED: insufficient disk headroom at {}: need ",
+        fixture_dir.display()
+    );
+    let Some(rest) = stderr.strip_prefix(&prefix) else {
+        return false;
+    };
+    let Some(rest) = rest.strip_suffix(" available\n") else {
+        return false;
+    };
+    let Some((required, rest)) = rest.split_once(" bytes (2x the ") else {
+        return false;
+    };
+    let Some((projection, available)) = rest.split_once(" byte projection), have ") else {
+        return false;
+    };
+    let (Ok(required), Ok(projection), Ok(available)) = (
+        required.parse::<u64>(),
+        projection.parse::<u64>(),
+        available.parse::<u64>(),
+    ) else {
+        return false;
+    };
+    projection.checked_mul(2) == Some(required) && available < required
+}
+
+#[test]
+fn only_distinct_copy_layer_headroom_skip_is_accepted() {
+    let fixture = std::path::Path::new("/tmp/fixture");
+    let stderr = b"copy layer timing SKIPPED: insufficient disk headroom at /tmp/fixture: need 846262272 bytes (2x the 423131136 byte projection), have 387751936 available\n";
+
+    assert!(is_expected_headroom_skip(Some(3), b"", stderr, fixture));
+    assert!(!is_expected_headroom_skip(Some(1), b"", stderr, fixture));
+    assert!(!is_expected_headroom_skip(Some(3), b"{}", stderr, fixture));
+    assert!(!is_expected_headroom_skip(
+        Some(3),
+        b"",
+        b"copy layer timing SKIPPED: another precondition\n",
+        fixture
+    ));
+    assert!(!is_expected_headroom_skip(
+        Some(3),
+        b"",
+        b"copy layer timing SKIPPED: insufficient disk headroom at /tmp/fixture: need 846262271 bytes (2x the 423131136 byte projection), have 387751936 available\n",
+        fixture
+    ));
+    assert!(!is_expected_headroom_skip(
+        Some(3),
+        b"",
+        b"copy layer timing SKIPPED: insufficient disk headroom at /tmp/fixture: need 846262272 bytes (2x the 423131136 byte projection), have 846262272 available\n",
+        fixture
+    ));
+}
+
 #[test]
 fn diagnostic_copies_the_same_nonempty_large_subset_through_all_three_layers() {
     let fixture_parent = tempfile::tempdir().expect("fixture parent");
@@ -21,12 +87,20 @@ fn diagnostic_copies_the_same_nonempty_large_subset_through_all_three_layers() {
         .output()
         .expect("diagnostic must spawn");
 
-    assert!(
-        output.status.success(),
-        "stdout:\n{}\nstderr:\n{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
+    if !output.status.success() {
+        assert!(
+            is_expected_headroom_skip(
+                output.status.code(),
+                &output.stdout,
+                &output.stderr,
+                fixture_parent.path(),
+            ),
+            "stdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
 
     let report: serde_json::Value = serde_json::from_slice(&output.stdout)
         .expect("diagnostic stdout must be exactly one JSON document");

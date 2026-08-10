@@ -679,6 +679,8 @@ const NESTED_FUNCTION_DECLARATIONS: &[(&str, &str)] = &[
     // `walk_relative`'s own recursive walk, same shape, a different
     // enclosing function — hence two entries under the same name.
     ("copy_tree.rs", "go"),
+    // Local helper scoped inside the soak fixture-shape regression test.
+    ("copy_tree.rs", "expected_large_shape"),
     // `disk_stats`'s Windows branch: `extern "system" { fn
     // GetDiskFreeSpaceExW(...); }` *declares*, never defines, a function
     // inside `disk_stats`'s body — a signature ending in `;`, the case

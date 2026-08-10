@@ -244,14 +244,8 @@ impl ShellState {
 
         // Autorun / CI: inject an empty fake keychain so first-time
         // password → store_password does not need Secret Service.
-        if std::env::var("HELM_FAKE_CREDENTIALS")
-            .ok()
-            .as_deref()
-            == Some("1")
-            || std::env::var("HELM_FAKE_CREDENTIALS")
-                .ok()
-                .as_deref()
-                == Some("true")
+        if std::env::var("HELM_FAKE_CREDENTIALS").ok().as_deref() == Some("1")
+            || std::env::var("HELM_FAKE_CREDENTIALS").ok().as_deref() == Some("true")
         {
             use helm_platform::credentials::FakeCredentialStore;
             workspace.set_credential_store(Arc::new(FakeCredentialStore::new()));

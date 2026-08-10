@@ -32,7 +32,7 @@ use std::sync::Arc;
 
 use helm_platform::drives::{DriveCache, DriveEntry, DriveProbe, DriveSnapshot, VolumeKind};
 use helm_platform::PlatformError;
-use helm_vfs::{ListOptions, MountTable, VPath, VfsError};
+use helm_vfs::{ListOptions, MountTable, MountedProvider, VPath, VfsError};
 
 /// Counting fake [`DriveProbe`]: records how many times the OS would have
 /// been probed, and always reports one drive entry rooted at `root`.
@@ -141,6 +141,27 @@ fn from_drive_snapshot_never_mounts_a_candidate_reported_as_an_error() {
     }
 }
 
+#[test]
+fn malformed_drive_entry_is_skipped_instead_of_mounted() {
+    #[cfg(unix)]
+    let (root, label) = (PathBuf::from("relative-root"), "relative".to_owned());
+    #[cfg(windows)]
+    let (root, label) = (PathBuf::from("C:\\"), "not-a-drive-label".to_owned());
+    let snapshot = DriveSnapshot {
+        entries: vec![DriveEntry {
+            root,
+            label,
+            kind: VolumeKind::Local,
+        }],
+        errors: Vec::new(),
+    };
+    let table = MountTable::from_drive_snapshot(&snapshot);
+    assert!(matches!(
+        table.resolve(&VPath::parse("/anything").expect("path")),
+        Err(VfsError::NoMount { .. })
+    ));
+}
+
 /// Proves the mount table's providers are actually rooted at what the
 /// snapshot reports, not a hardcoded real-OS path: a fake entry pointed at
 /// a temp directory (with a marker file) must be listable through the
@@ -221,5 +242,19 @@ fn unix_multi_mount_snapshot_keeps_root_covering_ordinary_paths() {
     assert!(
         !std::sync::Arc::ptr_eq(&provider, &nas_provider),
         "nested network mount must be a distinct provider from `/`"
+    );
+}
+
+#[test]
+fn mounted_platform_local_routes_a_real_temp_path_through_public_provider() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let query = VPath::from_os_path(dir.path()).expect("temp path");
+    let mounted = MountedProvider::platform_local();
+    let provider = mounted.as_provider();
+
+    let routed = provider.to_os_path(&query).expect("route to OS path");
+    assert_eq!(
+        std::fs::canonicalize(routed).expect("routed canonical path"),
+        std::fs::canonicalize(dir.path()).expect("temp canonical path")
     );
 }

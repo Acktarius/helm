@@ -9,7 +9,6 @@
 
 use std::fs;
 use std::io::Write;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
@@ -18,7 +17,10 @@ fn helm_cli() -> Command {
     Command::new(env!("CARGO_BIN_EXE_helm-cli"))
 }
 
+#[cfg(unix)]
 fn write_stub_editor(dir: &Path, argv_log: &Path) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+
     let stub = dir.join("fake-editor.sh");
     let log = argv_log.display();
     fs::write(
@@ -29,6 +31,14 @@ fn write_stub_editor(dir: &Path, argv_log: &Path) -> PathBuf {
     let mut perms = fs::metadata(&stub).expect("stub meta").permissions();
     perms.set_mode(0o755);
     fs::set_permissions(&stub, perms).expect("chmod stub");
+    stub
+}
+
+#[cfg(windows)]
+fn write_stub_editor(dir: &Path, argv_log: &Path) -> PathBuf {
+    let stub = dir.join("fake-editor.bat");
+    let log = argv_log.display();
+    fs::write(&stub, format!("@echo off\r\n>>\"{log}\" echo %1\r\n")).expect("write stub editor");
     stub
 }
 

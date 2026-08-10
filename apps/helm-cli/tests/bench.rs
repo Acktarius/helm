@@ -74,6 +74,55 @@ const EXPECTED_STRICT_BUDGETS: [(&str, &str); 3] = [
     ("filter-keystroke", "30.000 ms"),
 ];
 
+/// Windows regression: valid bench startup used to exhaust the process main
+/// stack before measuring anything. Zero entries keeps fixture work out of
+/// the signal while still exercising the real binary's complete valid path.
+#[test]
+fn bench_empty_fixture_completes_without_main_stack_overflow() {
+    let output = run(&["bench".as_ref(), "--entries".as_ref(), "0".as_ref()]);
+    assert!(
+        output.status.success(),
+        "empty valid bench must complete, stderr:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    for (id, strict_ms_text) in EXPECTED_STRICT_BUDGETS {
+        let prefix = format!("{id}: ");
+        let line = stdout
+            .lines()
+            .find(|line| line.starts_with(&prefix))
+            .unwrap_or_else(|| panic!("missing `{id}` report line, got:\n{stdout}"));
+        assert!(
+            line.contains(&format!("budget {strict_ms_text}")),
+            "empty valid bench must report `{id}` with its strict budget, got:\n{line}"
+        );
+    }
+}
+
+/// Task 31 regression: the bench stack boundary must sit before Clap parsing
+/// and command dispatch, not inside `run_bench` after those frames are live.
+/// Linux normally gives `main` a much larger stack than Windows, so constrain
+/// the real binary to the smallest stable local reproduction of the hosted
+/// Windows failure. Task 29's late worker aborts here before printing metrics.
+#[cfg(unix)]
+#[test]
+fn bench_dispatch_survives_a_windows_sized_main_stack() {
+    let output = Command::new("sh")
+        .args([
+            "-c",
+            "ulimit -s 832; exec \"$1\" bench --entries 0",
+            "helm-bench-stack",
+            env!("CARGO_BIN_EXE_helm-cli"),
+        ])
+        .output()
+        .expect("constrained-stack helm-cli process must spawn");
+    assert!(
+        output.status.success(),
+        "valid bench dispatch must leave the constrained main stack before parsing, stderr:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
 /// No `--check`, small `--entries`: exit 0, stdout has one parseable line
 /// per metric id with a numeric millisecond value, and each line pins the
 /// exact strict §3 budget (see [`EXPECTED_STRICT_BUDGETS`]).

@@ -1465,11 +1465,7 @@ mod tests {
         );
 
         registry
-            .dispatch(
-                &mut ws,
-                "connections.manager_open",
-                serde_json::Value::Null,
-            )
+            .dispatch(&mut ws, "connections.manager_open", serde_json::Value::Null)
             .expect("connections.manager_open must succeed as a no-op");
 
         assert_eq!(

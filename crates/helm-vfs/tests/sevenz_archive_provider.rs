@@ -43,6 +43,16 @@ fn fixture_sevenz_bytes() -> (Vec<u8>, Vec<u8>) {
     let readme = b"hello-from-7z-fixture".to_vec();
     let mut sz = SevenZWriter::new(Cursor::new(Vec::new())).expect("sevenz writer");
     sz.set_encrypt_header(false);
+    let mut first = SevenZArchiveEntry::new();
+    first.name = "first.bin".to_owned();
+    first.has_stream = true;
+    sz.push_archive_entry(first, Some(Cursor::new(b"first-stream")))
+        .expect("push preceding member");
+    let mut hidden = SevenZArchiveEntry::new();
+    hidden.name = ".hidden/".to_owned();
+    hidden.is_directory = true;
+    sz.push_archive_entry(hidden, None::<Cursor<&[u8]>>)
+        .expect("push explicit directory");
     let mut entry = SevenZArchiveEntry::new();
     entry.name = "docs/readme.txt".to_owned();
     entry.has_stream = true;
@@ -78,7 +88,15 @@ fn list_and_read_a_sevenz_member() {
     let (_parent, sevenz, readme) = open_sevenz_on_fake();
 
     let root = list_names(&sevenz, &vp("/"));
-    assert_eq!(root, vec!["docs".to_string()], "fixture root children");
+    assert_eq!(
+        root,
+        vec![
+            ".hidden".to_string(),
+            "docs".to_string(),
+            "first.bin".to_string()
+        ],
+        "fixture root children"
+    );
 
     let docs = list_names(&sevenz, &vp("/docs"));
     assert_eq!(
@@ -154,4 +172,47 @@ fn mutations_into_sevenz_are_unsupported() {
         matches!(err, VfsError::Unsupported { op: "rename" }),
         "{err:?}"
     );
+}
+
+#[test]
+fn metadata_listing_and_reads_distinguish_roots_directories_files_and_missing_paths() {
+    let (_parent, sevenz, readme) = open_sevenz_on_fake();
+    assert_eq!(sevenz.archive_path(), &vp("/data/bundle.7z"));
+
+    let root = sevenz.metadata(&vp("/")).expect("root metadata");
+    assert_eq!(root.file_type, FileType::Dir);
+    let docs = sevenz.metadata(&vp("/docs")).expect("directory metadata");
+    assert_eq!(docs.file_type, FileType::Dir);
+    let hidden = sevenz
+        .metadata(&vp("/.hidden"))
+        .expect("hidden directory metadata");
+    assert_eq!(hidden.file_type, FileType::Dir);
+    assert!(hidden.is_hidden);
+    assert!(matches!(
+        sevenz.metadata(&vp("/missing")),
+        Err(VfsError::NotFound { .. })
+    ));
+
+    assert!(matches!(
+        sevenz.read(&vp("/")),
+        Err(VfsError::IsADirectory { .. })
+    ));
+    assert!(matches!(
+        sevenz.read(&vp("/docs")),
+        Err(VfsError::IsADirectory { .. })
+    ));
+    assert!(matches!(
+        sevenz.read(&vp("/missing")),
+        Err(VfsError::NotFound { .. })
+    ));
+    assert_eq!(read_all(&sevenz, &vp("/docs/readme.txt")), readme);
+
+    assert!(matches!(
+        sevenz.list(&vp("/docs/readme.txt"), ListOptions::default()),
+        Err(VfsError::NotADirectory { .. })
+    ));
+    assert!(matches!(
+        sevenz.list(&vp("/missing"), ListOptions::default()),
+        Err(VfsError::NotFound { .. })
+    ));
 }

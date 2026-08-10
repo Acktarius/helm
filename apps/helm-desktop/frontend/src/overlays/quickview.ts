@@ -1,7 +1,7 @@
 /**
  * Pure quick-view controller — first-window Query::QuickView load, display
  * model mapping, loading/error/disabled state. No DOM; inactive-pane chrome
- * is QuickView.tsx. Workspace chords stay live (no suppress registration).
+ * is QuickViewPane.tsx. Workspace chords stay live (no suppress registration).
  *
  * Task 3.2 also exports shell helpers (`inactiveSide`, `paneShowsQuickView`,
  * `applyQuickViewShellCommand`) so `main.tsx` can flip enablement and bump

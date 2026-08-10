@@ -270,6 +270,224 @@ fn rename_member_moves_within_archive() {
 }
 
 #[test]
+fn invalid_paths_limits_and_conflicts_return_precise_errors_without_mutation() {
+    let (_parent, tar, photo, _original) = open_tar_on_fake();
+    assert_eq!(tar.archive_path(), &vp("/data/backup.tar"));
+
+    assert!(matches!(
+        tar.read(&vp("/")),
+        Err(VfsError::IsADirectory { .. })
+    ));
+    assert!(matches!(
+        tar.read(&vp("/photos")),
+        Err(VfsError::IsADirectory { .. })
+    ));
+    assert!(matches!(
+        tar.read(&vp("/missing")),
+        Err(VfsError::NotFound { .. })
+    ));
+    assert!(matches!(
+        tar.list(&vp("/photos/a.jpg"), ListOptions::default()),
+        Err(VfsError::NotADirectory { .. })
+    ));
+    assert!(matches!(
+        tar.list(&vp("/missing"), ListOptions::default()),
+        Err(VfsError::NotFound { .. })
+    ));
+
+    assert!(matches!(
+        tar.write(&vp("/"), WriteOptions::default()),
+        Err(VfsError::InvalidInput { .. })
+    ));
+    assert!(matches!(
+        tar.write(&vp("/missing/file"), WriteOptions::default()),
+        Err(VfsError::NotFound { .. })
+    ));
+    assert!(matches!(
+        tar.write(&vp("/photos/a.jpg/file"), WriteOptions::default()),
+        Err(VfsError::NotADirectory { .. })
+    ));
+    assert!(matches!(
+        tar.write(&vp("/photos"), WriteOptions::default()),
+        Err(VfsError::IsADirectory { .. })
+    ));
+
+    assert!(matches!(
+        tar.mkdir(&vp("/")),
+        Err(VfsError::AlreadyExists { .. })
+    ));
+    assert!(matches!(
+        tar.mkdir(&vp("/photos")),
+        Err(VfsError::AlreadyExists { .. })
+    ));
+    assert!(matches!(
+        tar.mkdir(&vp("/missing/dir")),
+        Err(VfsError::NotFound { .. })
+    ));
+    assert!(matches!(
+        tar.mkdir(&vp("/photos/a.jpg/dir")),
+        Err(VfsError::NotADirectory { .. })
+    ));
+    let max_file = format!("/{}", "f".repeat(100));
+    assert!(tar.write(&vp(&max_file), WriteOptions::default()).is_ok());
+    assert!(matches!(
+        tar.mkdir(&vp(&max_file)),
+        Err(VfsError::InvalidInput { .. })
+    ));
+    let too_long = format!("/{}", "x".repeat(101));
+    assert!(matches!(
+        tar.write(&vp(&too_long), WriteOptions::default()),
+        Err(VfsError::InvalidInput { .. })
+    ));
+
+    assert!(matches!(
+        tar.delete(&vp("/"), DeleteMode::Single),
+        Err(VfsError::InvalidInput { .. })
+    ));
+    assert!(matches!(
+        tar.delete(&vp("/missing"), DeleteMode::Single),
+        Err(VfsError::NotFound { .. })
+    ));
+    assert!(matches!(
+        tar.delete(&vp("/photos"), DeleteMode::Single),
+        Err(VfsError::DirectoryNotEmpty { .. })
+    ));
+
+    assert!(matches!(
+        tar.rename(&vp("/"), &vp("/elsewhere"), RenameOptions::default()),
+        Err(VfsError::InvalidInput { .. })
+    ));
+    assert!(matches!(
+        tar.rename(
+            &vp("/photos"),
+            &vp("/photos/nested"),
+            RenameOptions::default()
+        ),
+        Err(VfsError::InvalidInput { .. })
+    ));
+    assert!(matches!(
+        tar.rename(&vp("/missing"), &vp("/renamed"), RenameOptions::default()),
+        Err(VfsError::NotFound { .. })
+    ));
+    assert!(matches!(
+        tar.rename(
+            &vp("/photos/a.jpg"),
+            &vp("/missing/a.jpg"),
+            RenameOptions::default()
+        ),
+        Err(VfsError::NotFound { .. })
+    ));
+    assert_eq!(read_all(&tar, &vp("/photos/a.jpg")), photo);
+}
+
+#[test]
+fn overwrite_directory_rename_and_recursive_delete_keep_archive_semantics() {
+    let (_parent, tar, photo, _original) = open_tar_on_fake();
+    {
+        let mut handle = tar
+            .write(&vp("/photos/b.jpg"), WriteOptions::default())
+            .expect("destination write");
+        handle.write_all(b"old destination").expect("write");
+        handle.finish().expect("finish");
+    }
+    assert!(matches!(
+        tar.rename(
+            &vp("/photos/a.jpg"),
+            &vp("/photos/b.jpg"),
+            RenameOptions::default()
+        ),
+        Err(VfsError::AlreadyExists { .. })
+    ));
+    tar.rename(
+        &vp("/photos/a.jpg"),
+        &vp("/photos/b.jpg"),
+        RenameOptions { overwrite: true },
+    )
+    .expect("overwrite file");
+    assert_eq!(read_all(&tar, &vp("/photos/b.jpg")), photo);
+
+    let (_parent, tar, photo, _original) = open_tar_on_fake();
+    tar.rename(&vp("/photos"), &vp("/gallery"), RenameOptions::default())
+        .expect("rename directory");
+    assert_eq!(read_all(&tar, &vp("/gallery/a.jpg")), photo);
+    tar.delete(&vp("/gallery"), DeleteMode::Recursive)
+        .expect("recursive delete");
+    assert!(matches!(
+        tar.metadata(&vp("/gallery")),
+        Err(VfsError::NotFound { .. })
+    ));
+}
+
+#[test]
+fn duplicate_and_implicit_entries_are_normalized_to_one_directory_child() {
+    let mut bytes = Vec::new();
+    {
+        let mut builder = tar::Builder::new(&mut bytes);
+        let mut root = tar::Header::new_gnu();
+        root.set_path(".").expect("root marker path");
+        root.set_entry_type(tar::EntryType::Directory);
+        root.set_size(0);
+        root.set_mode(0o755);
+        root.set_cksum();
+        builder
+            .append(&root, std::io::empty())
+            .expect("root marker");
+        for payload in [b"shadowed".as_slice(), b"duplicate".as_slice()] {
+            let mut header = tar::Header::new_gnu();
+            header.set_path("node").expect("node path");
+            header.set_size(payload.len() as u64);
+            header.set_mode(0o644);
+            header.set_cksum();
+            builder.append(&header, payload).expect("node entry");
+        }
+        let mut child = tar::Header::new_gnu();
+        child.set_path("node/child.txt").expect("child path");
+        child.set_size(5);
+        child.set_mode(0o644);
+        child.set_cksum();
+        builder.append(&child, b"child".as_slice()).expect("child");
+        let mut hidden = tar::Header::new_gnu();
+        hidden.set_path(".hidden/").expect("hidden path");
+        hidden.set_entry_type(tar::EntryType::Directory);
+        hidden.set_size(0);
+        hidden.set_mode(0o755);
+        hidden.set_cksum();
+        builder
+            .append(&hidden, std::io::empty())
+            .expect("hidden directory");
+        builder.finish().expect("finish tar");
+    }
+    let parent = Arc::new(
+        FakeVfs::builder()
+            .dir("/data")
+            .file_with_content("/data/edges.tar", bytes)
+            .build(),
+    );
+    let tar = TarArchiveProvider::new(
+        Arc::clone(&parent) as Arc<dyn VfsProvider + Send + Sync>,
+        vp("/data/edges.tar"),
+        ArchiveKind::Tar,
+    );
+
+    let root = tar
+        .list(&vp("/"), ListOptions::default())
+        .expect("root list")
+        .map(|entry| entry.expect("entry"))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        root.iter()
+            .map(|entry| entry.name.display())
+            .collect::<Vec<_>>(),
+        vec![".hidden", "node"]
+    );
+    assert_eq!(root[0].metadata.file_type, FileType::Dir);
+    assert!(root[0].metadata.is_hidden);
+    assert_eq!(root[1].metadata.file_type, FileType::Dir);
+    assert_eq!(list_names(&tar, &vp("/node")), vec!["child.txt"]);
+    assert_eq!(read_all(&tar, &vp("/node/child.txt")), b"child");
+}
+
+#[test]
 fn truncated_tar_list_returns_typed_error() {
     // Truncated after a partial header — must not panic.
     let truncated = {

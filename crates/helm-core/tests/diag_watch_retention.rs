@@ -257,8 +257,9 @@ fn spawn_unpaced_churn_writer(
         let mut slot = 0usize;
         while !stop.load(Ordering::Relaxed) && ops.load(Ordering::Relaxed) < target_ops {
             let i = slot % set_size.max(1);
-            churn_op(&dir, i, phase[i])
-                .unwrap_or_else(|err| panic!("churn op (slot {i}, phase {}) failed: {err}", phase[i]));
+            churn_op(&dir, i, phase[i]).unwrap_or_else(|err| {
+                panic!("churn op (slot {i}, phase {}) failed: {err}", phase[i])
+            });
             phase[i] = (phase[i] + 1) % 4;
             ops.fetch_add(1, Ordering::Relaxed);
             slot = slot.wrapping_add(1);

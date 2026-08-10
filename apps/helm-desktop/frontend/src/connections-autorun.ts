@@ -46,15 +46,17 @@ export async function reportConnectionsResult(
 ): Promise<void> {
   const ok = connectionsAutorunSucceeded(observed);
   await invoke("report_connections_result", {
-    ok,
-    saved: observed.saved,
-    connected: observed.connected,
-    credentialPresent: observed.credentialPresent,
-    remoteListingOk: observed.remoteListingOk,
-    disconnected: observed.disconnected,
-    deleted: observed.deleted,
-    mismatchRefused: observed.mismatchRefused,
-    tofuAccepted: observed.tofuAccepted,
+    result: {
+      ok,
+      saved: observed.saved,
+      connected: observed.connected,
+      credentialPresent: observed.credentialPresent,
+      remoteListingOk: observed.remoteListingOk,
+      disconnected: observed.disconnected,
+      deleted: observed.deleted,
+      mismatchRefused: observed.mismatchRefused,
+      tofuAccepted: observed.tofuAccepted,
+    },
   }).catch((err: unknown) => {
     console.error("could not deliver the connections autorun result", err);
   });

@@ -79,8 +79,7 @@ pub fn run(root: Option<PathBuf>) -> Result<(), ShellError> {
     // Connections autorun must prepare the SFTP fixture + isolated store
     // *before* ShellState::open attaches them.
     if matches!(mode, acceptance::AutorunMode::Connections) {
-        connections_autorun::prepare_before_shell_open()
-            .map_err(ShellError::Startup)?;
+        connections_autorun::prepare_before_shell_open().map_err(ShellError::Startup)?;
     }
     // Surface fixtures must land *before* ShellState::open so the initial
     // listing already contains them. Seeding in `.setup` (after open) races

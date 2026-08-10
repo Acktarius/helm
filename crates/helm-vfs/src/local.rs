@@ -252,11 +252,7 @@ impl VfsProvider for LocalProvider {
             // Platform fast-copy into the same staged artefact; see
             // `local_fast_copy`. Advertised only where the OS path is
             // implemented (linux/macos/windows).
-            fast_copy: cfg!(any(
-                target_os = "linux",
-                target_os = "macos",
-                windows
-            )),
+            fast_copy: cfg!(any(target_os = "linux", target_os = "macos", windows)),
         }
     }
 
@@ -385,13 +381,7 @@ impl VfsProvider for LocalProvider {
                 path: source.display(),
             });
         }
-        crate::local_fast_copy::fast_copy_local(
-            &source_os,
-            &dest_os,
-            dest,
-            &opts,
-            on_segment,
-        )
+        crate::local_fast_copy::fast_copy_local(&source_os, &dest_os, dest, &opts, on_segment)
     }
 
     /// Removes any staging artefact left beside `dest` under `tag`.

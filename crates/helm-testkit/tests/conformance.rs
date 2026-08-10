@@ -969,7 +969,8 @@ fn assert_discriminates(under_test: ProviderUnderTest, expected: &[(&str, &str)]
     let mut expected_skips = FAKE_VFS_FAST_COPY_SKIPS.to_vec();
     expected_skips.sort_unstable();
     assert_eq!(
-        actual_skips, expected_skips,
+        actual_skips,
+        expected_skips,
         "divergent FakeVfs wrappers may only skip the fast-copy cases\n{}",
         broken.render()
     );

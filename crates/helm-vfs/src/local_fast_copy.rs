@@ -506,12 +506,12 @@ fn segmented_std_copy(
             }
         }
     }
-    if since_cb > 0 || copied == 0 {
-        if !on_segment(FastCopyProgress {
+    if (since_cb > 0 || copied == 0)
+        && !on_segment(FastCopyProgress {
             bytes_copied: copied,
-        }) {
-            return Err(interrupted());
-        }
+        })
+    {
+        return Err(interrupted());
     }
     dst.sync_all()
         .map_err(|err| map_io(err, staging, "fsync staged copy"))?;

@@ -1127,9 +1127,19 @@ impl ListingTable {
                 + std::mem::size_of::<Option<i64>>()
                 + std::mem::size_of::<EntryFlags>()
                 + std::mem::size_of::<bool>());
-        let display_bytes: usize = self.columns.display_names.iter().map(String::capacity).sum();
+        let display_bytes: usize = self
+            .columns
+            .display_names
+            .iter()
+            .map(String::capacity)
+            .sum();
         let casefolded_bytes: usize = self.columns.casefolded.iter().map(String::capacity).sum();
-        let raw_name_bytes: usize = self.columns.raw_names.iter().map(|n| n.display().len()).sum();
+        let raw_name_bytes: usize = self
+            .columns
+            .raw_names
+            .iter()
+            .map(|n| n.display().len())
+            .sum();
         let free_list_bytes = self.free_list.len() * std::mem::size_of::<u32>();
         let view_bytes = self.view.len() * std::mem::size_of::<EntryId>();
         let filtered_bytes = self

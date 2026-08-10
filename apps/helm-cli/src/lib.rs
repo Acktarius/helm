@@ -1318,8 +1318,33 @@ pub enum ConnectionsAction {
     },
 }
 
+/// Stack reserved before parsing and dispatching the bench command. Windows
+/// gives the process main thread less stack than Rust-spawned threads, and
+/// Clap's full command graph consumes most of it before `run_bench` is called.
+/// Keep that platform detail out of every other command by crossing the stack
+/// boundary as soon as the raw bench subcommand is visible.
+#[cfg(feature = "dev-fixtures")]
+const BENCH_DISPATCH_STACK_BYTES: usize = 8 * 1024 * 1024;
+
 /// Run the CLI with process args; write listing rows to stdout.
 pub fn run_main() -> Result<(), CliError> {
+    #[cfg(feature = "dev-fixtures")]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("bench")) {
+        let worker = std::thread::Builder::new()
+            .name("helm-bench".to_owned())
+            .stack_size(BENCH_DISPATCH_STACK_BYTES)
+            .spawn(run_main_inner)
+            .map_err(|err| CliError::Msg(format!("failed to start bench worker: {err}")))?;
+        return worker
+            .join()
+            .map_err(|_| CliError::Msg("bench worker panicked".to_owned()))?;
+    }
+
+    run_main_inner()
+}
+
+#[inline(never)]
+fn run_main_inner() -> Result<(), CliError> {
     let cli = Cli::parse();
     match cli.command {
         Commands::Ls {
@@ -4246,7 +4271,7 @@ pub fn run_sftp_fixture() -> Result<(), CliError> {
         // SAFETY: installs an async-signal-safe flag store; the main loop
         // performs disconnect_clients outside the handler.
         unsafe {
-            libc::signal(libc::SIGUSR1, on_sigusr1 as usize);
+            libc::signal(libc::SIGUSR1, on_sigusr1 as *const () as usize);
         }
 
         loop {
@@ -4854,6 +4879,11 @@ fn measure_bench_sample(
 #[cfg(feature = "dev-fixtures")]
 pub fn run_bench(check: bool, entries: usize) -> Result<(), CliError> {
     let multiplier = bench_multiplier()?;
+    run_bench_inner(check, entries, multiplier)
+}
+
+#[cfg(feature = "dev-fixtures")]
+fn run_bench_inner(check: bool, entries: usize, multiplier: f64) -> Result<(), CliError> {
     if cfg!(debug_assertions) {
         eprintln!("note: this is a debug build; the numbers below are not budget-meaningful");
     }
@@ -6400,6 +6430,7 @@ mod tests {
         std::fs::write(&sibling, b"keep-me").expect("write sibling");
         assert!(target.is_file(), "precondition: target must exist");
         assert!(sibling.is_file(), "precondition: sibling must exist");
+        let canonical_target = target.canonicalize().expect("canonical target path");
 
         let queue = tempfile::tempdir().expect("queue dir");
         let fake = Arc::new(helm_platform::trash::FakeTrash::new());
@@ -6440,7 +6471,7 @@ mod tests {
         let moved = fake.moved_paths();
         assert_eq!(
             moved,
-            vec![target.clone()],
+            vec![canonical_target],
             "FakeTrash must record exactly the trashed OS path — proves \
              open_with_trash wired the port, not OsTrash or a no-op"
         );

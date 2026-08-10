@@ -36,12 +36,9 @@ static FIXTURE: Mutex<Option<ConnectionsFixture>> = Mutex::new(None);
 /// Sets `HELM_CONNECTIONS_FILE` and `HELM_FAKE_CREDENTIALS` so the workspace
 /// attaches an isolated empty store and a fake keychain.
 pub(crate) fn prepare_before_shell_open() -> Result<(), String> {
-    let workdir = std::env::temp_dir().join(format!(
-        "helm-connections-autorun-{}",
-        std::process::id()
-    ));
-    std::fs::create_dir_all(&workdir)
-        .map_err(|e| format!("connections autorun workdir: {e}"))?;
+    let workdir =
+        std::env::temp_dir().join(format!("helm-connections-autorun-{}", std::process::id()));
+    std::fs::create_dir_all(&workdir).map_err(|e| format!("connections autorun workdir: {e}"))?;
     let connections_file = workdir.join("connections.toml");
     let known_hosts = workdir.join("known_hosts");
     let mismatch_known_hosts = workdir.join("known_hosts.mismatch");
@@ -118,6 +115,21 @@ pub(crate) struct ConnectionsAutorunFixtureInfo {
     pub connections_file: String,
 }
 
+/// What the frontend observed while driving the connections product loop.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ConnectionsAutorunResult {
+    pub ok: bool,
+    pub saved: bool,
+    pub connected: bool,
+    pub credential_present: bool,
+    pub remote_listing_ok: bool,
+    pub disconnected: bool,
+    pub deleted: bool,
+    pub mismatch_refused: bool,
+    pub tofu_accepted: bool,
+}
+
 #[tauri::command]
 pub(crate) fn connections_autorun_requested() -> bool {
     crate::acceptance::autorun_mode() == crate::acceptance::AutorunMode::Connections
@@ -140,33 +152,67 @@ pub(crate) fn connections_autorun_fixture() -> Result<ConnectionsAutorunFixtureI
 
 /// Receive what the frontend observed and exit with CONNECTIONS_UI_OK or failure.
 #[tauri::command]
-pub(crate) fn report_connections_result(
-    ok: bool,
-    saved: bool,
-    connected: bool,
-    credential_present: bool,
-    remote_listing_ok: bool,
-    disconnected: bool,
-    deleted: bool,
-    mismatch_refused: bool,
-    tofu_accepted: bool,
-) {
-    if ok {
+pub(crate) fn report_connections_result(result: ConnectionsAutorunResult) {
+    if result.ok {
         println!(
-            "{CONNECTIONS_UI_OK} saved={saved} connected={connected} \
-             credential={credential_present} listing={remote_listing_ok} \
-             disconnected={disconnected} deleted={deleted} \
-             tofu={tofu_accepted} mismatch_refused={mismatch_refused}"
+            "{CONNECTIONS_UI_OK} saved={} connected={} credential={} listing={} \
+             disconnected={} deleted={} tofu={} mismatch_refused={}",
+            result.saved,
+            result.connected,
+            result.credential_present,
+            result.remote_listing_ok,
+            result.disconnected,
+            result.deleted,
+            result.tofu_accepted,
+            result.mismatch_refused
         );
     } else {
         eprintln!(
             "helm-desktop connections autorun: loop not proven \
-             (saved={saved}, connected={connected}, credential={credential_present}, \
-             listing={remote_listing_ok}, disconnected={disconnected}, deleted={deleted}, \
-             tofu={tofu_accepted}, mismatch_refused={mismatch_refused})"
+             (saved={}, connected={}, credential={}, listing={}, disconnected={}, deleted={}, \
+             tofu={}, mismatch_refused={})",
+            result.saved,
+            result.connected,
+            result.credential_present,
+            result.remote_listing_ok,
+            result.disconnected,
+            result.deleted,
+            result.tofu_accepted,
+            result.mismatch_refused
         );
     }
     use std::io::Write;
     let _ = std::io::stdout().flush();
-    std::process::exit(i32::from(!ok));
+    std::process::exit(i32::from(!result.ok));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ConnectionsAutorunResult;
+
+    #[test]
+    fn connections_result_deserializes_exact_camel_case_fields() {
+        let result: ConnectionsAutorunResult = serde_json::from_value(serde_json::json!({
+            "ok": true,
+            "saved": false,
+            "connected": true,
+            "credentialPresent": false,
+            "remoteListingOk": true,
+            "disconnected": false,
+            "deleted": true,
+            "mismatchRefused": false,
+            "tofuAccepted": true
+        }))
+        .expect("the frontend result payload should deserialize");
+
+        assert!(result.ok);
+        assert!(!result.saved);
+        assert!(result.connected);
+        assert!(!result.credential_present);
+        assert!(result.remote_listing_ok);
+        assert!(!result.disconnected);
+        assert!(result.deleted);
+        assert!(!result.mismatch_refused);
+        assert!(result.tofu_accepted);
+    }
 }
