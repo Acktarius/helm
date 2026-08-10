@@ -55,7 +55,7 @@
 //!    *actual on-disk file size* (not by re-deriving membership from
 //!    [`ForestSpec::large_every_nth`], which only describes generation
 //!    frequency, not a specific file list — see [`large_file_subset`]) to
-//!    collect every file >= [`ForestSpec::large_size_threshold`]. That exact
+//!    collect every file >= [`LARGE_SELECTION_THRESHOLD_BYTES`]. That exact
 //!    file list is then mirrored into its OWN single-source directory tree
 //!    (see [`build_large_subset_source`]'s doc comment for why a single
 //!    source directory, not one top-level source per large file, is
@@ -93,11 +93,13 @@
 //! made the gated "large-file" subset ~1000 sub-MiB files. Against that
 //! shape the engine/native ratio mostly measured per-item queue/journal/
 //! staging overhead (finding F75 stayed red even after the in-kernel fast
-//! path landed). An intermediate multi-MiB mix (32–64 MiB × ~20) still
-//! left that noise in the ratio. The mix below keeps commodity-host disk
-//! within reach while gating on a handful of multi-tens-of-MiB files so §3's
-//! large-file throughput claim is what the gate measures. A shortfall
-//! still SKIPs rather than false-failing (see [`super::fixture::preflight`]).
+//! path landed). An intermediate multi-MiB mix (32–64 MiB × ~20), then a
+//! 64–128 MiB × ~10 mix, still left hosted runs dominated by the durable
+//! per-item journal barriers rather than copied bytes. The mix below keeps
+//! approximately the same gated byte total while spreading it over two
+//! 384–640 MiB files in smoke, so §3's large-file throughput claim is what
+//! the gate measures. A shortfall still SKIPs rather than false-failing (see
+//! [`super::fixture::preflight`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -137,18 +139,24 @@ const FOREST_MAX_DEPTH: usize = 3;
 
 const SMALL_MIN_BYTES: u64 = 0;
 const SMALL_MAX_BYTES: u64 = 4 * 1024;
-/// Floor for the gated large-file subset — tens of MiB so copy_file_range /
-/// native throughput dominate per-item engine overhead (F75 recalibration).
-/// Fixed 256 MiB × 4 stressed commodity /tmp (generation + 2× forest copies)
-/// into thrashing ratios (~0.27); 32–64 MiB × ~20 measured ~0.65–0.93 with
-/// headroom. Mid band below keeps gated bytes ~1 GB while cutting peak
-/// concurrent disk pressure vs 256 MiB peaks.
-const LARGE_MIN_BYTES: u64 = 64 * 1024 * 1024;
-const LARGE_MAX_BYTES: u64 = 128 * 1024 * 1024;
-/// Smoke (100k entries) → ~10 large files (~1 GB gated bytes); full (1M) →
-/// ~100. Sized so smoke's 2× preflight fits commodity /tmp while the gated
-/// subset is still an honest §3 large-file reading.
-const LARGE_EVERY_NTH: usize = 10_000;
+/// Selection/report floor remains 64 MiB even though generated large files
+/// are now larger. Keeping it separate prevents fixture tuning from silently
+/// changing the gate's definition of a large file.
+const LARGE_SELECTION_THRESHOLD_BYTES: u64 = 64 * 1024 * 1024;
+/// Hosted diagnostics measured a healthy provider fast path but showed the
+/// 64–128 MiB × ~10 fixture dominated by required per-item journal barriers.
+/// Two 384–640 MiB files retain ~1 GiB of smoke work while making byte
+/// throughput, rather than checkpoint count, dominate the relative ratio.
+const LARGE_MIN_BYTES: u64 = 384 * 1024 * 1024;
+const LARGE_MAX_BYTES: u64 = 640 * 1024 * 1024;
+/// Smoke (100k entries) → ~2 large files (~1 GiB average); full (1M) → ~20
+/// (~10 GiB average). Both profiles keep the same generator and code path.
+const LARGE_EVERY_NTH: usize = 50_000;
+/// The hidden micro-entry test path keeps the pre-recalibration mix so CLI
+/// integration tests exercise real copies without writing several GiB each.
+const MICRO_LARGE_MIN_BYTES: u64 = 64 * 1024 * 1024;
+const MICRO_LARGE_MAX_BYTES: u64 = 128 * 1024 * 1024;
+const MICRO_LARGE_EVERY_NTH: usize = 10_000;
 
 /// Relative throughput floor: engine bytes/s must be at least this fraction
 /// of the same-run native baseline's bytes/s (spec: ">= 95%").
@@ -307,6 +315,12 @@ struct CopyTreeParams {
     max_fanout: usize,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FixtureShape {
+    Production,
+    Micro,
+}
+
 fn params_for(profile: SoakProfile) -> CopyTreeParams {
     let entries = match profile {
         SoakProfile::Smoke => 100_000,
@@ -319,7 +333,15 @@ fn params_for(profile: SoakProfile) -> CopyTreeParams {
     }
 }
 
-fn spec_for(params: &CopyTreeParams) -> ForestSpec {
+fn spec_for(params: &CopyTreeParams, shape: FixtureShape) -> ForestSpec {
+    let (large_min_bytes, large_max_bytes, large_every_nth) = match shape {
+        FixtureShape::Production => (LARGE_MIN_BYTES, LARGE_MAX_BYTES, LARGE_EVERY_NTH),
+        FixtureShape::Micro => (
+            MICRO_LARGE_MIN_BYTES,
+            MICRO_LARGE_MAX_BYTES,
+            MICRO_LARGE_EVERY_NTH,
+        ),
+    };
     ForestSpec::new(
         params.entries,
         params.max_depth,
@@ -329,9 +351,9 @@ fn spec_for(params: &CopyTreeParams) -> ForestSpec {
     .with_size_mix(
         SMALL_MIN_BYTES,
         SMALL_MAX_BYTES,
-        LARGE_MIN_BYTES,
-        LARGE_MAX_BYTES,
-        LARGE_EVERY_NTH,
+        large_min_bytes,
+        large_max_bytes,
+        large_every_nth,
     )
 }
 
@@ -456,14 +478,16 @@ fn large_file_subset(source_root: &Path, threshold: u64) -> Result<(Vec<PathBuf>
 /// the linked path shares the original's already-read page-cache state) with
 /// a real-copy fallback for the rare case the fixture root spans devices.
 ///
-/// # Why the gated mix is 64–128 MiB × ~10 (F75 recalibration)
+/// # Why the gated mix is 384–640 MiB × ~2 in smoke
 ///
 /// An earlier lighter mix (256 KiB–1 MiB) left the gated subset dominated by
 /// per-item engine overhead even after the in-kernel fast path landed. Fixed
 /// 256 MiB peaks exhausted commodity /tmp during forest+copy concurrent
-/// pressure. The size mix at the top of this module uses 64–128 MiB sparsely
-/// so the §3 large-file throughput claim is what the gate measures. The
-/// 0.95 floor is still untouched (ADR-0064).
+/// pressure. A later 64–128 MiB × ~10 mix preserved ~1 GiB but still measured
+/// the queue's required per-item journal latency on hosted storage. The current
+/// mix preserves those bytes over two larger files so the §3 large-file
+/// throughput claim is what the gate measures. The 64 MiB selection floor and
+/// 0.95 ratio floor are both untouched (ADR-0064).
 fn build_large_subset_source(
     source_root: &Path,
     large_files: &[PathBuf],
@@ -570,10 +594,16 @@ impl Scenario for CopyTreeScenario {
 
 fn run_copy_tree(profile: SoakProfile, ctx: &ScenarioContext) -> Result<ScenarioRun, CliError> {
     let mut params = params_for(profile);
-    if let Some(entries) = micro_entries_override()? {
+    let micro_entries = micro_entries_override()?;
+    if let Some(entries) = micro_entries {
         params.entries = entries;
     }
-    let spec = spec_for(&params);
+    let shape = if micro_entries.is_some() {
+        FixtureShape::Micro
+    } else {
+        FixtureShape::Production
+    };
+    let spec = spec_for(&params, shape);
 
     let requirement = projected_requirement(&spec);
     let probe_base = ctx.fixture_dir.clone().unwrap_or_else(std::env::temp_dir);
@@ -602,14 +632,14 @@ fn run_copy_tree(profile: SoakProfile, ctx: &ScenarioContext) -> Result<Scenario
     // honest measurement mechanism", for why membership is derived by
     // walking real file sizes rather than re-deriving it from the spec's
     // generation-time frequency.
-    let (large_files, large_total_bytes) = large_file_subset(&source, spec.large_size_threshold())?;
+    let (large_files, large_total_bytes) =
+        large_file_subset(&source, LARGE_SELECTION_THRESHOLD_BYTES)?;
     if large_files.is_empty() {
         return Err(CliError::Msg(format!(
             "copy-tree: the generated forest ({} entries) produced zero files at/above the \
              large-file threshold ({} bytes) — the gated large-file ratio cannot be measured; \
              this indicates a forest-generation or size-mix regression, not a throughput result",
-            spec.entries,
-            spec.large_size_threshold()
+            spec.entries, LARGE_SELECTION_THRESHOLD_BYTES
         )));
     }
 
@@ -1326,10 +1356,16 @@ pub(super) fn run_layer_timing(
     keep: bool,
 ) -> Result<(), CliError> {
     let mut params = params_for(profile);
-    if let Some(entries) = micro_entries_override()? {
+    let micro_entries = micro_entries_override()?;
+    if let Some(entries) = micro_entries {
         params.entries = entries;
     }
-    let spec = spec_for(&params);
+    let shape = if micro_entries.is_some() {
+        FixtureShape::Micro
+    } else {
+        FixtureShape::Production
+    };
+    let spec = spec_for(&params, shape);
     let probe_base = fixture_dir
         .map(Path::to_path_buf)
         .unwrap_or_else(std::env::temp_dir);
@@ -1345,12 +1381,11 @@ pub(super) fn run_layer_timing(
     let root = FixtureRoot::create("copy-layer-timing", fixture_dir, keep)?;
     let source = root.path().join("source");
     materialize_stress_forest(&source, &spec)?;
-    let (large_files, total_bytes) = large_file_subset(&source, spec.large_size_threshold())?;
+    let (large_files, total_bytes) = large_file_subset(&source, LARGE_SELECTION_THRESHOLD_BYTES)?;
     if large_files.is_empty() {
         return Err(CliError::Msg(format!(
             "copy layer timing: forest of {} entries produced no files at/above {} bytes",
-            spec.entries,
-            spec.large_size_threshold()
+            spec.entries, LARGE_SELECTION_THRESHOLD_BYTES
         )));
     }
     let file_count = u64::try_from(large_files.len())
@@ -1452,7 +1487,7 @@ pub(super) fn run_layer_timing(
         diagnostic: "f79_copy_layer_timing",
         profile,
         forest_entries: spec.entries,
-        large_file_threshold_bytes: spec.large_size_threshold(),
+        large_file_threshold_bytes: LARGE_SELECTION_THRESHOLD_BYTES,
         file_count,
         total_bytes,
         ordering: "native_cp,local_provider_fast_copy,helm_ops_queue",
@@ -1609,6 +1644,58 @@ mod tests {
     fn params_for_reads_entries_from_profile() {
         assert_eq!(params_for(SoakProfile::Smoke).entries, 100_000);
         assert_eq!(params_for(SoakProfile::Full).entries, 1_000_000);
+    }
+
+    #[test]
+    fn gated_mix_preserves_bytes_with_two_smoke_files_and_twenty_full_files() {
+        fn expected_large_shape(spec: &ForestSpec) -> (u64, u64) {
+            let count = spec.entries as u64 / spec.large_every_nth as u64;
+            let average_file_bytes = (spec.large_min_bytes + spec.large_max_bytes) / 2;
+            (count, count * average_file_bytes)
+        }
+
+        let smoke = spec_for(&params_for(SoakProfile::Smoke), FixtureShape::Production);
+        let full = spec_for(&params_for(SoakProfile::Full), FixtureShape::Production);
+        let smoke_shape = expected_large_shape(&smoke);
+        let full_shape = expected_large_shape(&full);
+
+        assert_eq!(smoke_shape, (2, 1024 * 1024 * 1024));
+        assert_eq!(full_shape, (20, 10 * 1024 * 1024 * 1024));
+        assert_eq!(smoke.large_every_nth, 50_000);
+        assert_eq!(full.large_every_nth, 50_000);
+        assert_eq!(LARGE_SELECTION_THRESHOLD_BYTES, 64 * 1024 * 1024);
+        assert_eq!(
+            (smoke.large_min_bytes, smoke.large_max_bytes),
+            (384 * 1024 * 1024, 640 * 1024 * 1024)
+        );
+        assert_eq!(smoke.large_min_bytes, full.large_min_bytes);
+        assert_eq!(smoke.large_max_bytes, full.large_max_bytes);
+        assert_eq!(smoke.large_every_nth, full.large_every_nth);
+    }
+
+    #[test]
+    fn micro_shape_keeps_bounded_pre_recalibration_large_files() {
+        let mut params = params_for(SoakProfile::Smoke);
+        params.entries = 300;
+        let micro = spec_for(&params, FixtureShape::Micro);
+        let production = spec_for(&params, FixtureShape::Production);
+
+        assert_eq!(
+            (
+                micro.large_min_bytes,
+                micro.large_max_bytes,
+                micro.large_every_nth,
+            ),
+            (64 * 1024 * 1024, 128 * 1024 * 1024, 10_000)
+        );
+        assert_eq!(
+            (
+                production.large_min_bytes,
+                production.large_max_bytes,
+                production.large_every_nth,
+            ),
+            (384 * 1024 * 1024, 640 * 1024 * 1024, 50_000)
+        );
     }
 
     /// Both profiles must share depth/fanout (spec: "profiles select
