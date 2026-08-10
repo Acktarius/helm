@@ -1203,12 +1203,35 @@ expression: rendered
     "id": "tab.close",
     "args_schema": {
       "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "`tab.close`'s optional argument: which tab to close, named by the opaque [`helm_api::TabId`] the frontend already holds (it is how `PaneSnapshot` lists tabs and how `Query::ListWindow` addresses them).\n\nOmitted means the active pane's active tab — the `Ctrl+W` behavior. A frontend with a per-tab close affordance (a tabstrip ✕) names the tab explicitly, so closing a background tab does not require activating it first. Unknown ids are refused with [`crate::CoreError::UnknownTab`], and closing the last tab of a column stays refused either way.",
+      "properties": {
+        "tab": {
+          "description": "The tab to close; `None` = the active tab of the active pane.",
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "title": "TabCloseArgs",
+      "type": "object"
+    },
+    "bindings": [
+      "Ctrl+W"
+    ]
+  },
+  {
+    "id": "tab.close_others",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
       "description": "Explicit \"this command takes no arguments\" marker — Task 3.1's required \"no-args representation\".\n\nA true unit struct: `serde` derives `Deserialize` for it as expecting JSON `null`, so a call carrying any other JSON value (an object, a string, …) fails to deserialize into `NoArgs` and is rejected as a typed [`crate::CoreError::InvalidArguments`] before a handler ever runs — the command-registry spec's \"a command registered as taking no arguments MUST reject a call carrying arguments\", satisfied without a hand-written check.",
       "title": "NoArgs",
       "type": "null"
     },
     "bindings": [
-      "Ctrl+W"
+      "Ctrl+Shift+W"
     ]
   },
   {

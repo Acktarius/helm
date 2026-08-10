@@ -155,6 +155,12 @@ command = "tab.new"
 chord = "Ctrl+W"
 command = "tab.close"
 
+# No TC counterpart (TC closes tabs one at a time) — an addition, not a
+# deviation, same status as the Ctrl+Tab pair below.
+[[binding]]
+chord = "Ctrl+Shift+W"
+command = "tab.close_others"
+
 # Group 5 follow-up: without these, tab.new can create tabs nothing can
 # switch back to.
 [[binding]]

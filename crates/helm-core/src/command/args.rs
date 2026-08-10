@@ -147,6 +147,43 @@ pub struct CursorToArgs {
     pub index: u64,
 }
 
+/// `tab.close`'s optional argument: which tab to close, named by the opaque
+/// [`helm_api::TabId`] the frontend already holds (it is how `PaneSnapshot`
+/// lists tabs and how `Query::ListWindow` addresses them).
+///
+/// Omitted means the active pane's active tab — the `Ctrl+W` behavior. A
+/// frontend with a per-tab close affordance (a tabstrip ✕) names the tab
+/// explicitly, so closing a background tab does not require activating it
+/// first. Unknown ids are refused with [`crate::CoreError::UnknownTab`], and
+/// closing the last tab of a column stays refused either way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, JsonSchema)]
+pub struct TabCloseArgs {
+    /// The tab to close; `None` = the active tab of the active pane.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tab: Option<u64>,
+}
+
+/// Deserializes from JSON `null` as well as `{}`, both meaning "close the
+/// active tab" — because a keymap chord dispatches with `null` and the
+/// shipped map binds `Ctrl+W` with no fixed args. Same shape, and same
+/// reason, as [`PageArgs`].
+impl<'de> Deserialize<'de> for TabCloseArgs {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct Raw {
+            #[serde(default)]
+            tab: Option<u64>,
+        }
+        let raw = Option::<Raw>::deserialize(deserializer)?;
+        Ok(match raw {
+            None => Self::default(),
+            Some(r) => Self { tab: r.tab },
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -384,6 +421,30 @@ mod tests {
         let value = serde_json::to_value(args).expect("CursorToArgs should serialize");
         let round_tripped: CursorToArgs =
             serde_json::from_value(value).expect("CursorToArgs should deserialize");
+        assert_eq!(round_tripped, args);
+    }
+
+    /// A keymap chord dispatches with `args: null`, and `Ctrl+W` is bound in
+    /// the shipped map with no fixed args — so `null` MUST mean "close the
+    /// active tab", exactly as `{}` does. Same contract as [`PageArgs`].
+    #[test]
+    fn tab_close_args_accept_null_and_empty_object_as_the_active_tab() {
+        let from_null: TabCloseArgs =
+            serde_json::from_value(serde_json::Value::Null).expect("null means active tab");
+        let from_empty: TabCloseArgs =
+            serde_json::from_value(serde_json::json!({})).expect("empty object");
+        assert_eq!(from_null, TabCloseArgs::default());
+        assert_eq!(from_null, from_empty);
+        assert_eq!(from_null.tab, None);
+    }
+
+    #[test]
+    fn tab_close_args_round_trips_an_explicit_tab_id() {
+        let args = TabCloseArgs { tab: Some(7) };
+        let value = serde_json::to_value(args).expect("TabCloseArgs should serialize");
+        assert_eq!(value, serde_json::json!({ "tab": 7 }));
+        let round_tripped: TabCloseArgs =
+            serde_json::from_value(value).expect("TabCloseArgs should deserialize");
         assert_eq!(round_tripped, args);
     }
 

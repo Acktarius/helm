@@ -488,6 +488,9 @@ body {
 }
 
 .tabstrip__tab {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
   padding: var(--space-1) var(--space-3);
   border-radius: var(--radius-md) var(--radius-md) 0 0;
   color: var(--text-secondary);
@@ -495,10 +498,40 @@ body {
   white-space: nowrap;
   max-width: 14rem;
   overflow: hidden;
-  text-overflow: ellipsis;
   transition:
     background-color var(--motion-fast) var(--ease-out),
     color var(--motion-fast) var(--ease-out);
+}
+
+/* The label carries the ellipsis now that the tab is a flex row (the ✕ must
+   never be what shrinks away). */
+.tabstrip__label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tabstrip__close {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  padding: 1px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: inherit;
+  opacity: 0.55;
+  cursor: pointer;
+}
+
+.tabstrip__close:hover {
+  opacity: 1;
+  background: var(--surface-hover);
+  color: var(--text-primary);
+}
+
+.tabstrip__close svg {
+  width: 10px;
+  height: 10px;
 }
 
 .tabstrip__tab:hover {

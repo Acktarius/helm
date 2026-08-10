@@ -51,7 +51,7 @@ use super::args::{
     DeletePermanentArgs, FileEditArgs, FindJumpArgs, FindStartArgs, HotlistTargetArgs, JobIdArgs,
     LocationsConnectArgs, LocationsDisconnectArgs, LocationsDiscoverArgs, LocationsListArgs,
     LocationsOpenArgs, MultiRenameArgs, NameArgs, NoArgs, PageArgs, PaneArgs, PatternArgs,
-    SortArgs, ViewGotoArgs, ViewOpenArgs, ViewSetModeArgs,
+    SortArgs, TabCloseArgs, ViewGotoArgs, ViewOpenArgs, ViewSetModeArgs,
 };
 use super::meta::{Category, CommandId, CommandMeta};
 
@@ -210,11 +210,19 @@ pub fn phase2a_commands() -> Vec<CommandMeta> {
             Category::Tabs,
             Some("Ctrl+T"),
         ),
-        CommandMeta::new::<NoArgs>(
+        CommandMeta::new::<TabCloseArgs>(
             CommandId::new("tab.close"),
             "Close Tab",
             Category::Tabs,
             Some("Ctrl+W"),
+        ),
+        // No TC counterpart (TC closes tabs one at a time) — an addition,
+        // not a deviation, same status as the `Ctrl+Tab` pair below.
+        CommandMeta::new::<NoArgs>(
+            CommandId::new("tab.close_others"),
+            "Close Other Tabs",
+            Category::Tabs,
+            Some("Ctrl+Shift+W"),
         ),
         // `Ctrl+Tab`/`Ctrl+Shift+Tab` (audit fix, group 5 follow-up): TC's
         // genuine tab-switching chords. Same "addition, not a deviation"

@@ -4,7 +4,7 @@
 use crate::command::PaneSide;
 use crate::error::Result;
 
-use super::tab::Tab;
+use super::tab::{Tab, TabId};
 use super::{open_session, Workspace};
 
 impl Workspace {
@@ -71,6 +71,39 @@ impl Workspace {
         let side = self.active_side();
         let index = self.column(side).active_index();
         self.close_tab(side, index)
+    }
+
+    /// `tab.close` with an explicit target: the tab carrying `id`, in
+    /// whichever column holds it. This is the tabstrip ✕ path — a frontend
+    /// names the tab it rendered without having to activate it (or even its
+    /// pane) first.
+    ///
+    /// # Errors
+    /// [`crate::CoreError::UnknownTab`] if no open tab carries `id`;
+    /// [`crate::CoreError::LastTabInColumn`] if it is its column's only tab.
+    pub fn close_tab_by_id(&mut self, id: TabId) -> Result<()> {
+        for side in [PaneSide::Left, PaneSide::Right] {
+            let index = self
+                .column(side)
+                .tabs()
+                .iter()
+                .position(|tab| tab.id() == id);
+            if let Some(index) = index {
+                return self.close_tab(side, index);
+            }
+        }
+        Err(crate::error::CoreError::UnknownTab(id.get()))
+    }
+
+    /// `tab.close_others`: close every tab in the active side's column
+    /// except the active one. Infallible at the column level (the active tab
+    /// is kept, so the never-empty invariant holds), and a no-op on a
+    /// single-tab column.
+    pub fn close_other_tabs(&mut self) -> Result<()> {
+        let side = self.active_side();
+        self.column_mut(side).close_others();
+        self.mark_session_dirty();
+        Ok(())
     }
 
     /// Switch `side`'s active tab to `index`.
@@ -364,6 +397,57 @@ mod tests {
 
         ws.close_tab(PaneSide::Left, 0).expect("close tab 0");
         assert_eq!(ws.column(PaneSide::Left).tabs().len(), 1);
+    }
+
+    /// The tabstrip-✕ path: closing a tab by its opaque id, without
+    /// activating it — or its pane — first.
+    #[test]
+    fn close_tab_by_id_closes_the_named_tab_in_whichever_column_holds_it() {
+        let vfs = FakeVfs::builder().dir("/a").build();
+        let mut ws = workspace(vfs, "/a", "/a");
+        ws.new_tab(PaneSide::Right).expect("new right tab");
+        let right_background = ws.column(PaneSide::Right).tab(0).expect("tab 0").id();
+        let left_only = ws.column(PaneSide::Left).active().id();
+
+        // The workspace's active side is left; the named tab sits in the
+        // right column and is not even active there.
+        ws.close_tab_by_id(right_background)
+            .expect("closing a background right tab by id must succeed");
+        assert_eq!(ws.column(PaneSide::Right).tabs().len(), 1);
+        assert_eq!(ws.active_side(), PaneSide::Left);
+
+        let err = ws
+            .close_tab_by_id(left_only)
+            .expect_err("the left column's only tab must be refused");
+        assert!(matches!(
+            err,
+            crate::error::CoreError::LastTabInColumn { side: "left" }
+        ));
+
+        let err = ws
+            .close_tab_by_id(TabId::new(999))
+            .expect_err("an id no tab carries must be refused");
+        assert!(matches!(err, crate::error::CoreError::UnknownTab(999)));
+    }
+
+    #[test]
+    fn close_other_tabs_keeps_only_the_active_tab_of_the_active_side() {
+        let vfs = FakeVfs::builder().dir("/a").build();
+        let mut ws = workspace(vfs, "/a", "/a");
+        ws.new_tab(PaneSide::Left).expect("left tab 1");
+        ws.new_tab(PaneSide::Left).expect("left tab 2"); // active: 2
+        ws.new_tab(PaneSide::Right).expect("right tab 1");
+        let kept = ws.column(PaneSide::Left).active().id();
+
+        ws.close_other_tabs().expect("close others must succeed");
+
+        assert_eq!(ws.column(PaneSide::Left).tabs().len(), 1);
+        assert_eq!(ws.column(PaneSide::Left).active().id(), kept);
+        assert_eq!(
+            ws.column(PaneSide::Right).tabs().len(),
+            2,
+            "the inactive side's column must be untouched"
+        );
     }
 
     #[test]

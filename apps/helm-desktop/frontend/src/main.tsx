@@ -264,6 +264,8 @@ function Pane(props: {
   /** Ctrl+Q: replace listing with quick-view in the inactive pane. */
   showQuickView: boolean;
   quickViewRevision: number;
+  /** Tabstrip ✕ — closes the named tab (by opaque id), active or not. */
+  onCloseTab: (tab: number) => void;
 }) {
   const activeTab = () => props.pane.tabs.find((tab) => tab.tab === props.pane.active_tab);
 
@@ -285,7 +287,29 @@ function Pane(props: {
               title={tab.path}
               data-tab-id={tab.tab}
             >
-              {tabLabel(tab.path)}
+              <span class="tabstrip__label">{tabLabel(tab.path)}</span>
+              {/* Core refuses to close a column's last tab; not rendering the
+                  ✕ at all says the same thing without an error round trip. */}
+              <Show when={props.pane.tabs.length > 1}>
+                <button
+                  type="button"
+                  class="tabstrip__close"
+                  aria-label={`Close tab ${tabLabel(tab.path)}`}
+                  title="Close tab"
+                  onClick={() => props.onCloseTab(tab.tab)}
+                >
+                  <svg
+                    viewBox="0 0 16 16"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.5"
+                    stroke-linecap="round"
+                    aria-hidden="true"
+                  >
+                    <path d="M4.5 4.5l7 7M11.5 4.5l-7 7" />
+                  </svg>
+                </button>
+              </Show>
             </span>
           )}
         </For>
@@ -1954,6 +1978,22 @@ function App(props: AppProps) {
   }
 
   /**
+   * Tabstrip ✕: close the named tab (opaque id, any column, active or not)
+   * and refresh through the same post-execute path a chord would take.
+   * `tab.close` is not cursor-only, so `handleExecutedCommand` refetches the
+   * workspace snapshot — which is what removes the tab from the strip.
+   */
+  async function closeTab(tab: number) {
+    setMessage(null);
+    try {
+      await execute("tab.close", { tab });
+      handleExecutedCommand("tab.close");
+    } catch (err) {
+      setMessage(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  /**
    * Sequencing lives in `keys/keyboardRoute.ts` — the mark placement and the
    * confirm-prompt's chord suppression are decisions a `.tsx` cannot have
    * tests for. What stays here is only the shell's own effects.
@@ -2201,6 +2241,7 @@ function App(props: AppProps) {
                         ws().active_side,
                       )}
                       quickViewRevision={quickView().revision}
+                      onCloseTab={(tab) => void closeTab(tab)}
                     />
                   )}
                 </For>

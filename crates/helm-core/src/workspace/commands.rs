@@ -12,7 +12,7 @@
 //! `nav.refresh`, `nav.open_in_other_pane`, `nav.quick_filter`, `view.sort`,
 //! `cursor.up`, `cursor.down`, `cursor.first`, `cursor.last`,
 //! `cursor.page_up`, `cursor.page_down`, `cursor.to`, `tab.new`,
-//! `tab.close`, `tab.next`, `tab.prev`, `nav.history_back`,
+//! `tab.close`, `tab.close_others`, `tab.next`, `tab.prev`, `nav.history_back`,
 //! `nav.history_forward`, `nav.history_list`, `hotlist.add`, `hotlist.go`,
 //! `select.toggle`, `select.toggle_size`, `select.pattern`,
 //! `select.pattern_deselect`, `select.invert`, `select.all`,
@@ -104,8 +104,8 @@ use crate::command::{
     ConnectionsSaveArgs, CursorToArgs, DeletePermanentArgs, FileEditArgs, FindJumpArgs,
     FindStartArgs, HotlistTargetArgs, JobIdArgs, LocationsConnectArgs, LocationsDisconnectArgs,
     LocationsDiscoverArgs, LocationsListArgs, LocationsOpenArgs, MultiRenameArgs, NameArgs, NoArgs,
-    PageArgs, PaneArgs, PatternArgs, Registry, SortArgs, ViewGotoArgs, ViewModeArg, ViewOpenArgs,
-    ViewSetModeArgs,
+    PageArgs, PaneArgs, PatternArgs, Registry, SortArgs, TabCloseArgs, ViewGotoArgs, ViewModeArg,
+    ViewOpenArgs, ViewSetModeArgs,
 };
 use crate::connections::{ConnectionKind, SavedConnection};
 use crate::error::{CoreError, Result};
@@ -314,8 +314,17 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
     registry.attach_handler::<NoArgs, _>(CommandId::new("tab.new"), |ws, NoArgs| {
         ws.new_tab(ws.active_side())
     })?;
-    registry.attach_handler::<NoArgs, _>(CommandId::new("tab.close"), |ws, NoArgs| {
-        ws.close_active_tab()
+    registry.attach_handler::<TabCloseArgs, _>(
+        CommandId::new("tab.close"),
+        |ws, args: TabCloseArgs| match args.tab {
+            // A chord (Ctrl+W) carries no target: the active pane's active tab.
+            None => ws.close_active_tab(),
+            // A tabstrip ✕ names its tab explicitly, active or not.
+            Some(id) => ws.close_tab_by_id(helm_api::TabId::new(id)),
+        },
+    )?;
+    registry.attach_handler::<NoArgs, _>(CommandId::new("tab.close_others"), |ws, NoArgs| {
+        ws.close_other_tabs()
     })?;
     registry.attach_handler::<NoArgs, _>(CommandId::new("tab.next"), |ws, NoArgs| {
         ws.next_tab(ws.active_side())
@@ -1115,6 +1124,56 @@ mod tests {
             .expect_err("closing the only tab must be refused");
         assert!(matches!(err, CoreError::LastTabInColumn { side: "left" }));
         assert_eq!(ws.column(PaneSide::Left).tabs().len(), 1);
+    }
+
+    /// `tab.close` with an explicit `tab` arg — the tabstrip-✕ dispatch —
+    /// must close THAT tab, not the active one, and without switching panes.
+    #[test]
+    fn dispatching_tab_close_with_an_explicit_tab_id_closes_that_tab() {
+        let registry = build_registry().expect("registry must build");
+        let vfs = FakeVfs::builder().dir("/a").build();
+        let mut ws = workspace(vfs, "/a", "/a");
+        registry
+            .dispatch(&mut ws, "tab.new", serde_json::Value::Null)
+            .expect("seed second tab"); // active: the new one
+        let background = ws.column(PaneSide::Left).tab(0).expect("tab 0").id();
+        let active = ws.column(PaneSide::Left).active().id();
+
+        registry
+            .dispatch(
+                &mut ws,
+                "tab.close",
+                serde_json::json!({ "tab": background.get() }),
+            )
+            .expect("closing a background tab by id must succeed");
+
+        assert_eq!(ws.column(PaneSide::Left).tabs().len(), 1);
+        assert_eq!(
+            ws.column(PaneSide::Left).active().id(),
+            active,
+            "the active tab must be the one that was NOT named"
+        );
+    }
+
+    #[test]
+    fn dispatching_tab_close_others_keeps_only_the_active_tab() {
+        let registry = build_registry().expect("registry must build");
+        let vfs = FakeVfs::builder().dir("/a").build();
+        let mut ws = workspace(vfs, "/a", "/a");
+        registry
+            .dispatch(&mut ws, "tab.new", serde_json::Value::Null)
+            .expect("tab 1");
+        registry
+            .dispatch(&mut ws, "tab.new", serde_json::Value::Null)
+            .expect("tab 2");
+        let kept = ws.column(PaneSide::Left).active().id();
+
+        registry
+            .dispatch(&mut ws, "tab.close_others", serde_json::Value::Null)
+            .expect("tab.close_others dispatch must succeed");
+
+        assert_eq!(ws.column(PaneSide::Left).tabs().len(), 1);
+        assert_eq!(ws.column(PaneSide::Left).active().id(), kept);
     }
 
     #[test]

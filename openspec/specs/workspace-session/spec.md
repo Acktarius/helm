@@ -65,6 +65,8 @@ Each tab SHALL maintain its own back/forward directory history. Navigating pushe
 ### Requirement: Tab lifecycle
 The workspace SHALL support opening a new tab in a column (duplicating the active tab's path) and closing a tab. Closing the last remaining tab in a column MUST be refused with a typed error rather than leaving the column empty.
 
+The close command SHALL accept an optional explicit tab id: named, it closes that tab in whichever column holds it (active or not) and MUST refuse an unknown id with a typed error; omitted, it closes the active pane's active tab. The workspace SHALL also provide a close-others command that closes every tab in the active column except the active one; it MUST be infallible (the active tab is kept, so the never-empty invariant holds) and MUST NOT touch the other column.
+
 #### Scenario: New tab inherits the current path
 - **WHEN** a new tab is opened in a column whose active tab is at `/a`
 - **THEN** the new tab is at `/a` and becomes the active tab
@@ -72,6 +74,14 @@ The workspace SHALL support opening a new tab in a column (duplicating the activ
 #### Scenario: Cannot close the last tab
 - **WHEN** the close command executes on a column with exactly one tab
 - **THEN** a typed error is returned and the tab remains open
+
+#### Scenario: Close a tab by id
+- **WHEN** the close command executes naming a background tab's id
+- **THEN** that tab is closed and the active tab and active pane are unchanged
+
+#### Scenario: Close other tabs
+- **WHEN** the close-others command executes on a column with three tabs
+- **THEN** only the active tab remains and the other column is untouched
 
 ### Requirement: Cursor tracks a stable entry
 Each tab SHALL track a cursor identifying at most one entry by stable `EntryId`. The cursor MUST remain on the same entry across sort and filter changes when that entry is still in the active view, and MUST be reported as absent when the entry is filtered out.

@@ -139,6 +139,16 @@ impl PaneColumn {
         }
         Ok(())
     }
+
+    /// Close every tab except the active one (`tab.close_others`).
+    ///
+    /// Infallible by construction: the active tab is kept, so the column's
+    /// never-empty invariant holds no matter how many tabs were open.
+    pub(super) fn close_others(&mut self) {
+        let kept = self.tabs.remove(self.active);
+        self.tabs = vec![kept];
+        self.active = 0;
+    }
 }
 
 #[cfg(test)]
@@ -263,6 +273,32 @@ mod tests {
 
         column.close_tab(2).expect("closing index 2 must succeed");
         assert_eq!(column.active_index(), 0, "active tab wasn't touched");
+        assert_eq!(column.active().path(), &vp("/a"));
+    }
+
+    #[test]
+    fn close_others_keeps_only_the_active_tab() {
+        let mut column = PaneColumn::new(PaneSide::Left, tab(1, "/a"));
+        column.push_tab(tab(2, "/b"));
+        column.push_tab(tab(3, "/c"));
+        column.set_active(1).expect("set active to 1");
+
+        column.close_others();
+
+        assert_eq!(column.tabs().len(), 1);
+        assert_eq!(column.active_index(), 0);
+        assert_eq!(column.active().path(), &vp("/b"));
+    }
+
+    /// The never-empty invariant: `close_others` on a single-tab column is a
+    /// no-op, not an error and never an empty strip.
+    #[test]
+    fn close_others_on_a_single_tab_column_is_a_no_op() {
+        let mut column = PaneColumn::new(PaneSide::Right, tab(1, "/a"));
+
+        column.close_others();
+
+        assert_eq!(column.tabs().len(), 1);
         assert_eq!(column.active().path(), &vp("/a"));
     }
 }
