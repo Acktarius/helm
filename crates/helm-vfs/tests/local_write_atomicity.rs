@@ -225,6 +225,29 @@ fn a_refused_finish_leaves_no_staging_file_on_the_real_disk() {
     );
 }
 
+#[test]
+fn externally_removed_staging_file_fails_publish_without_creating_destination() {
+    let (provider, dir) = provider();
+    let mut handle = provider
+        .write(&vp("/destination.bin"), WriteOptions::default())
+        .expect("write must open");
+    handle.write_all(b"staged bytes").expect("accepted");
+
+    let staging = fs::read_dir(dir.path())
+        .expect("directory")
+        .map(|entry| entry.expect("entry").path())
+        .find(|path| {
+            path.file_name()
+                .is_some_and(|name| name.to_string_lossy().starts_with(".helm-staging."))
+        })
+        .expect("staging file");
+    fs::remove_file(staging).expect("simulate external staging removal");
+
+    assert!(matches!(handle.finish(), Err(VfsError::Io { .. })));
+    assert!(real_names(dir.path()).is_empty());
+    assert!(!dir.path().join("destination.bin").exists());
+}
+
 /// A destination whose directory is not writable fails at `write`, before a
 /// single byte is offered — the commonest real write failure there is, and
 /// the one place `create_new` can genuinely fail.

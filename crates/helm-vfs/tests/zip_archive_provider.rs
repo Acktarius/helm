@@ -285,3 +285,195 @@ fn encrypted_member_read_is_refused() {
         "encrypted member must be a typed refusal, got {err:?}"
     );
 }
+
+#[test]
+fn invalid_paths_and_conflicts_return_precise_errors_without_mutation() {
+    let (_parent, zip, photo, _original) = open_zip_on_fake();
+    assert_eq!(zip.archive_path(), &vp("/data/backup.zip"));
+
+    assert!(matches!(
+        zip.read(&vp("/")),
+        Err(VfsError::IsADirectory { .. })
+    ));
+    assert!(matches!(
+        zip.read(&vp("/photos")),
+        Err(VfsError::IsADirectory { .. })
+    ));
+    assert!(matches!(
+        zip.read(&vp("/missing")),
+        Err(VfsError::NotFound { .. })
+    ));
+    assert!(matches!(
+        zip.list(&vp("/photos/a.jpg"), ListOptions::default()),
+        Err(VfsError::NotADirectory { .. })
+    ));
+    assert!(matches!(
+        zip.list(&vp("/missing"), ListOptions::default()),
+        Err(VfsError::NotFound { .. })
+    ));
+    assert!(matches!(
+        zip.metadata(&vp("/missing")),
+        Err(VfsError::NotFound { .. })
+    ));
+
+    assert!(matches!(
+        zip.write(&vp("/"), WriteOptions::default()),
+        Err(VfsError::InvalidInput { .. })
+    ));
+    assert!(matches!(
+        zip.write(&vp("/missing/file"), WriteOptions::default()),
+        Err(VfsError::NotFound { .. })
+    ));
+    assert!(matches!(
+        zip.write(&vp("/photos/a.jpg/file"), WriteOptions::default()),
+        Err(VfsError::NotADirectory { .. })
+    ));
+    assert!(matches!(
+        zip.write(&vp("/photos"), WriteOptions::default()),
+        Err(VfsError::IsADirectory { .. })
+    ));
+
+    assert!(matches!(
+        zip.mkdir(&vp("/")),
+        Err(VfsError::AlreadyExists { .. })
+    ));
+    assert!(matches!(
+        zip.mkdir(&vp("/photos")),
+        Err(VfsError::AlreadyExists { .. })
+    ));
+    assert!(matches!(
+        zip.mkdir(&vp("/missing/dir")),
+        Err(VfsError::NotFound { .. })
+    ));
+    assert!(matches!(
+        zip.mkdir(&vp("/photos/a.jpg/dir")),
+        Err(VfsError::NotADirectory { .. })
+    ));
+
+    assert!(matches!(
+        zip.delete(&vp("/"), DeleteMode::Single),
+        Err(VfsError::InvalidInput { .. })
+    ));
+    assert!(matches!(
+        zip.delete(&vp("/missing"), DeleteMode::Single),
+        Err(VfsError::NotFound { .. })
+    ));
+    assert!(matches!(
+        zip.delete(&vp("/photos"), DeleteMode::Single),
+        Err(VfsError::DirectoryNotEmpty { .. })
+    ));
+
+    assert!(matches!(
+        zip.rename(&vp("/"), &vp("/elsewhere"), RenameOptions::default()),
+        Err(VfsError::InvalidInput { .. })
+    ));
+    assert!(matches!(
+        zip.rename(
+            &vp("/photos"),
+            &vp("/photos/nested"),
+            RenameOptions::default()
+        ),
+        Err(VfsError::InvalidInput { .. })
+    ));
+    assert!(matches!(
+        zip.rename(&vp("/missing"), &vp("/renamed"), RenameOptions::default()),
+        Err(VfsError::NotFound { .. })
+    ));
+    assert!(matches!(
+        zip.rename(
+            &vp("/photos/a.jpg"),
+            &vp("/missing/a.jpg"),
+            RenameOptions::default()
+        ),
+        Err(VfsError::NotFound { .. })
+    ));
+    assert_eq!(read_all(&zip, &vp("/photos/a.jpg")), photo);
+}
+
+#[test]
+fn overwrite_directory_rename_and_recursive_delete_keep_archive_semantics() {
+    let (_parent, zip, photo, _original) = open_zip_on_fake();
+    {
+        let mut handle = zip
+            .write(&vp("/photos/b.jpg"), WriteOptions::default())
+            .expect("destination write");
+        handle.write_all(b"old destination").expect("write");
+        handle.finish().expect("finish");
+    }
+    assert!(matches!(
+        zip.rename(
+            &vp("/photos/a.jpg"),
+            &vp("/photos/b.jpg"),
+            RenameOptions::default()
+        ),
+        Err(VfsError::AlreadyExists { .. })
+    ));
+    zip.rename(
+        &vp("/photos/a.jpg"),
+        &vp("/photos/b.jpg"),
+        RenameOptions { overwrite: true },
+    )
+    .expect("overwrite file");
+    assert_eq!(read_all(&zip, &vp("/photos/b.jpg")), photo);
+
+    let (_parent, zip, photo, _original) = open_zip_on_fake();
+    zip.rename(&vp("/photos"), &vp("/gallery"), RenameOptions::default())
+        .expect("rename directory");
+    assert_eq!(read_all(&zip, &vp("/gallery/a.jpg")), photo);
+    zip.delete(&vp("/gallery"), DeleteMode::Recursive)
+        .expect("recursive delete");
+    assert!(matches!(
+        zip.metadata(&vp("/gallery")),
+        Err(VfsError::NotFound { .. })
+    ));
+}
+
+#[test]
+fn implicit_entries_are_normalized_to_one_directory_child() {
+    let mut cursor = Cursor::new(Vec::new());
+    {
+        let mut writer = ZipWriter::new(&mut cursor);
+        let options = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+        writer.start_file("node", options).expect("node file");
+        writer.write_all(b"shadowed file").expect("node bytes");
+        writer
+            .start_file("node/child.txt", options)
+            .expect("implicit child");
+        writer.write_all(b"child").expect("child bytes");
+        writer
+            .add_directory(".hidden/", options)
+            .expect("hidden directory");
+        writer
+            .start_file("/ignored.txt", options)
+            .expect("root-prefixed entry");
+        writer.write_all(b"ignored").expect("ignored bytes");
+        writer.finish().expect("finish zip");
+    }
+    let parent = Arc::new(
+        FakeVfs::builder()
+            .dir("/data")
+            .file_with_content("/data/edges.zip", cursor.into_inner())
+            .build(),
+    );
+    let zip = ZipArchiveProvider::new(
+        Arc::clone(&parent) as Arc<dyn VfsProvider + Send + Sync>,
+        vp("/data/edges.zip"),
+    );
+
+    let root = zip
+        .list(&vp("/"), ListOptions::default())
+        .expect("root list")
+        .map(|entry| entry.expect("entry"))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        root.iter()
+            .map(|entry| entry.name.display())
+            .collect::<Vec<_>>(),
+        vec![".hidden", "node"]
+    );
+    assert_eq!(root[0].metadata.file_type, FileType::Dir);
+    assert!(root[0].metadata.is_hidden);
+    assert_eq!(root[1].metadata.file_type, FileType::Dir);
+    assert_eq!(list_names(&zip, &vp("/node")), vec!["child.txt"]);
+    assert_eq!(read_all(&zip, &vp("/node/child.txt")), b"child");
+}

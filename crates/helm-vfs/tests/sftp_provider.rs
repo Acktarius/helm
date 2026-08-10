@@ -26,6 +26,123 @@ fn sftp_capabilities_advertise_write_mkdir_delete_rename_atomic_not_watch() {
 }
 
 #[test]
+fn sftp_non_root_mount_resolves_paths_and_root_mutations_fail_closed() {
+    let server = FixtureServer::start(&[(
+        "nested",
+        FixtureNode::Dir(&[("readme.txt", FixtureNode::File(b"nested bytes"))]),
+    )]);
+    let provider = SftpProvider::connect(SftpConnectOptions {
+        host: server.addr().ip().to_string(),
+        port: server.addr().port(),
+        username: FIXTURE_USER.to_owned(),
+        password: FIXTURE_PASS.to_owned(),
+        remote_root: "nested///".to_owned(),
+        insecure_accept_any_host_key: true,
+        accept_new_host_key: false,
+        known_hosts_path: None,
+    })
+    .expect("connect nested root");
+
+    let mut read = provider.read(&vp("/readme.txt")).expect("nested read");
+    assert_eq!(read.read_to_end().expect("bytes"), b"nested bytes");
+    assert!(matches!(
+        provider.write(&vp("/"), WriteOptions::default()),
+        Err(VfsError::InvalidInput { .. })
+    ));
+    assert!(matches!(
+        provider.mkdir(&vp("/")),
+        Err(VfsError::AlreadyExists { .. })
+    ));
+    assert!(matches!(
+        provider.delete(&vp("/"), DeleteMode::Single),
+        Err(VfsError::InvalidInput { .. })
+    ));
+    assert!(matches!(
+        provider.rename(&vp("/"), &vp("/renamed"), RenameOptions::default()),
+        Err(VfsError::InvalidInput { .. })
+    ));
+    assert!(matches!(
+        provider.to_os_path(&vp("/readme.txt")),
+        Err(VfsError::Unsupported { op: "to_os_path" })
+    ));
+}
+
+#[test]
+fn sftp_parent_validation_distinguishes_missing_paths_from_files() {
+    let server = FixtureServer::start(&[
+        ("parent.txt", FixtureNode::File(b"file parent")),
+        ("source.txt", FixtureNode::File(b"rename source")),
+    ]);
+    let provider = server.connect_provider();
+
+    assert!(matches!(
+        provider.write(&vp("/missing/child"), WriteOptions::default()),
+        Err(VfsError::NotFound { .. })
+    ));
+    assert!(matches!(
+        provider.write(&vp("/parent.txt/child"), WriteOptions::default()),
+        Err(VfsError::Io { .. })
+    ));
+    assert!(matches!(
+        provider.mkdir(&vp("/missing/child")),
+        Err(VfsError::NotFound { .. })
+    ));
+    assert!(matches!(
+        provider.mkdir(&vp("/parent.txt/child")),
+        Err(VfsError::NotADirectory { .. })
+    ));
+    assert!(matches!(
+        provider.rename(
+            &vp("/parent.txt"),
+            &vp("/missing/renamed.txt"),
+            RenameOptions::default(),
+        ),
+        Err(VfsError::NotFound { .. })
+    ));
+    let rename_under_file = provider.rename(
+        &vp("/source.txt"),
+        &vp("/parent.txt/renamed.txt"),
+        RenameOptions::default(),
+    );
+    assert!(matches!(rename_under_file, Err(VfsError::Io { .. })));
+
+    let tag = StagingTag::new("missing-parent").expect("tag");
+    provider
+        .discard_incomplete(&vp("/"), &tag)
+        .expect("provider root has no staging parent");
+    provider
+        .discard_incomplete(&vp("/missing/child"), &tag)
+        .expect("missing staging parent is already clean");
+    provider.mkdir(&vp("/nested")).expect("nested directory");
+    provider
+        .discard_incomplete(&vp("/nested/child"), &tag)
+        .expect("nested directory has no matching staging file");
+}
+
+#[test]
+fn sftp_empty_and_absolute_remote_roots_are_normalized() {
+    let server = FixtureServer::start(&[(
+        "nested",
+        FixtureNode::Dir(&[("readme.txt", FixtureNode::File(b"nested bytes"))]),
+    )]);
+    for (remote_root, path) in [("", "/nested/readme.txt"), ("/nested/", "/readme.txt")] {
+        let provider = SftpProvider::connect(SftpConnectOptions {
+            host: server.addr().ip().to_string(),
+            port: server.addr().port(),
+            username: FIXTURE_USER.to_owned(),
+            password: FIXTURE_PASS.to_owned(),
+            remote_root: remote_root.to_owned(),
+            insecure_accept_any_host_key: true,
+            accept_new_host_key: false,
+            known_hosts_path: None,
+        })
+        .expect("connect normalized root");
+        let mut read = provider.read(&vp(path)).expect("read through root");
+        assert_eq!(read.read_to_end().expect("bytes"), b"nested bytes");
+    }
+}
+
+#[test]
 fn sftp_write_in_flight_is_invisible_at_final_name() {
     let keep = b"keep-visible";
     let payload = b"mid-flight-staging-payload";
@@ -106,6 +223,42 @@ fn sftp_abandoned_overwrite_leaves_original_bytes() {
         reader.read_to_end().expect("bytes"),
         original,
         "abandon must not publish a partial overwrite"
+    );
+}
+
+#[test]
+fn sftp_finished_overwrite_replaces_exactly_and_cleans_publish_artifacts() {
+    let server = FixtureServer::start(&[("dest.bin", FixtureNode::File(b"original"))]);
+    let provider = server.connect_provider();
+    let replacement = b"complete replacement bytes";
+
+    let mut handle = provider
+        .write(&vp("/dest.bin"), WriteOptions::default())
+        .expect("overwrite write open");
+    handle.write_all(replacement).expect("write replacement");
+    handle.finish().expect("publish replacement");
+
+    let mut reader = provider.read(&vp("/dest.bin")).expect("read replacement");
+    assert_eq!(
+        reader.read_to_end().expect("replacement bytes"),
+        replacement
+    );
+    let names = std::fs::read_dir(server.root_path())
+        .expect("fixture root")
+        .map(|entry| {
+            entry
+                .expect("entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(names, vec!["dest.bin"]);
+    assert!(
+        names.iter().all(|name| {
+            !name.starts_with(".helm-staging.") && !name.starts_with(".helm-rename-aside.")
+        }),
+        "successful overwrite must clean staging and rename-aside files: {names:?}"
     );
 }
 
@@ -491,6 +644,37 @@ fn sftp_unknown_host_key_is_refused_without_insecure_flag() {
         }
         Err(other) => panic!("expected HostKeyUntrusted, got {other:?}"),
     }
+}
+
+#[test]
+fn sftp_default_known_hosts_and_bad_credentials_fail_closed() {
+    let server = FixtureServer::start(&[("a.txt", FixtureNode::File(b"a"))]);
+    let unknown = SftpProvider::connect(SftpConnectOptions {
+        host: server.addr().ip().to_string(),
+        port: server.addr().port(),
+        username: FIXTURE_USER.to_owned(),
+        password: FIXTURE_PASS.to_owned(),
+        remote_root: "/".to_owned(),
+        insecure_accept_any_host_key: false,
+        accept_new_host_key: false,
+        known_hosts_path: None,
+    });
+    assert!(matches!(unknown, Err(VfsError::HostKeyUntrusted { .. })));
+
+    let bad_password = SftpProvider::connect(SftpConnectOptions {
+        host: server.addr().ip().to_string(),
+        port: server.addr().port(),
+        username: FIXTURE_USER.to_owned(),
+        password: "wrong-password".to_owned(),
+        remote_root: "/".to_owned(),
+        insecure_accept_any_host_key: true,
+        accept_new_host_key: false,
+        known_hosts_path: None,
+    });
+    assert!(matches!(
+        bad_password,
+        Err(VfsError::Other { message }) if message.contains("authentication rejected")
+    ));
 }
 
 #[test]
