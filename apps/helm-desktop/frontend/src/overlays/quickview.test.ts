@@ -191,7 +191,7 @@ describe("createQuickViewController", () => {
  */
 describe("QuickView source shape", () => {
   const componentPath = fileURLToPath(
-    new URL("./QuickView.tsx", import.meta.url),
+    new URL("./QuickViewPane.tsx", import.meta.url),
   );
 
   function code(): string {
@@ -329,7 +329,7 @@ describe("quick-view toggle wiring source shape", () => {
     expect(source).toContain("applyQuickViewShellCommand");
     expect(source).toContain("paneShowsQuickView");
     expect(source).toContain("QuickView");
-    expect(source).toContain('from "./overlays/QuickView"');
+    expect(source).toContain('from "./overlays/QuickViewPane"');
     expect(source).toContain('from "./overlays/quickview"');
     expect(source).toContain("showQuickView");
     expect(source).toContain("quickViewRevision");

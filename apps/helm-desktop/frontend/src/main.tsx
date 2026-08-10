@@ -30,7 +30,7 @@ import {
 import { ConfirmDeletePrompt } from "./keys/ConfirmDeletePrompt";
 import { ConfirmDeleteGate, type ConfirmDeleteRequest } from "./keys/confirmDelete";
 import { routeKeyDown } from "./keys/keyboardRoute";
-import { NamePrompt } from "./keys/NamePrompt";
+import { NamePrompt } from "./keys/NamePromptDialog";
 import { confirmedNameArgs } from "./keys/namePrompt";
 import { isCursorOrSelectionOnly } from "./refreshClass";
 import { ChordResolver, type ExecutedPane } from "./keys/resolver";
@@ -50,7 +50,7 @@ import { SettingsOverlay } from "./overlays/SettingsOverlay";
 import { FindOverlay } from "./overlays/FindOverlay";
 import { MultiRenameOverlay } from "./overlays/MultiRenameOverlay";
 import { ViewerOverlay } from "./overlays/ViewerOverlay";
-import { QuickView } from "./overlays/QuickView";
+import { QuickView } from "./overlays/QuickViewPane";
 import {
   applyQuickViewShellCommand,
   paneShowsQuickView,

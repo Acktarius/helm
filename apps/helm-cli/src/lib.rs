@@ -4246,7 +4246,7 @@ pub fn run_sftp_fixture() -> Result<(), CliError> {
         // SAFETY: installs an async-signal-safe flag store; the main loop
         // performs disconnect_clients outside the handler.
         unsafe {
-            libc::signal(libc::SIGUSR1, on_sigusr1 as usize);
+            libc::signal(libc::SIGUSR1, on_sigusr1 as *const () as usize);
         }
 
         loop {
