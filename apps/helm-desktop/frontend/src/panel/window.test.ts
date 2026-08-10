@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   needsRefetch,
   OVERSCAN_ROWS,
+  pageRowCount,
   placeRows,
   scrollTopToRevealCursor,
   visibleRowCount,
@@ -45,6 +46,18 @@ describe("what crosses the IPC boundary", () => {
     // 800 / 22 = 36.36 rows: 37 are partly visible, so 38 must be fetched to
     // fill both clipped edges.
     expect(visibleRowCount(viewport(800))).toBe(38);
+  });
+
+  /**
+   * The page PgUp/PgDn move by is the count of FULLY visible rows — not
+   * `visibleRowCount`, which deliberately overshoots to cover clipped edge
+   * rows; paging by it would skip rows the user never saw.
+   */
+  it("pages by the fully visible row count, never less than one", () => {
+    expect(pageRowCount(viewport(800))).toBe(36);
+    expect(pageRowCount(viewport(ROW * 3))).toBe(3);
+    expect(pageRowCount(viewport(ROW - 1))).toBe(1);
+    expect(pageRowCount({ heightPx: 800, scrollTopPx: 0, rowHeightPx: 0 })).toBe(1);
   });
 
   it("keeps the offset within the listing", () => {

@@ -50,6 +50,23 @@ export function visibleRowCount(viewport: Viewport): number {
 }
 
 /**
+ * The page size `cursor.page_up`/`cursor.page_down` move by.
+ *
+ * Core has no notion of viewport geometry — `PageArgs.rows` is
+ * frontend-supplied (see its doc comment in `command/args.rs`), and a bare
+ * chord dispatch defaults it to 1, which is "PgUp moves one row". The count
+ * of *fully* visible rows is the honest page: `visibleRowCount` overshoots
+ * on purpose (it must cover partial rows at both edges), but paging by it
+ * would skip rows the user never saw.
+ */
+export function pageRowCount(viewport: Viewport): number {
+  if (viewport.rowHeightPx <= 0) {
+    return 1;
+  }
+  return Math.max(1, Math.floor(viewport.heightPx / viewport.rowHeightPx));
+}
+
+/**
  * The window to request for the current scroll position.
  *
  * `len` depends only on the viewport and the overscan. `offset` depends on

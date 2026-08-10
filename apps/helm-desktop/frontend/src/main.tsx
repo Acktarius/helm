@@ -74,6 +74,7 @@ import {
 import { dismissViewer, focusPaneRows, VIEW_WINDOW_LEN } from "./overlays/viewer";
 import { FilePanel } from "./panel/FilePanel";
 import { paneTestId } from "./panel/paneTestIds";
+import { pageRows } from "./panel/viewports";
 import { ConflictCard } from "./queue/ConflictCard";
 import { JobPanel } from "./queue/JobPanel";
 import { ProgressStrip } from "./queue/ProgressStrip";
@@ -396,7 +397,11 @@ function App(props: AppProps) {
   // not make the right pane re-read a directory nothing touched — which on a
   // slow network share would be a real cost, not a theoretical one.
   const [revisions, setRevisions] = createStore<Record<number, number>>({});
-  const resolver = new ChordResolver();
+  const resolver = new ChordResolver({
+    // The active pane's visible row count is the page PgUp/PgDn move by;
+    // the panel owning that pane measures it (`panel/viewports.ts`).
+    pageRows: () => pageRows(resolveActiveSide()),
+  });
   // Raised by core's typed `ConfirmationRequired` refusal of a permanent
   // delete, and the only thing that re-issues one confirmed. `onDeleted`
   // runs the same post-execute routing every other command gets, so a

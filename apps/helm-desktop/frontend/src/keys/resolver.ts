@@ -10,12 +10,26 @@
 import { execute, query } from "../api";
 import type { ChordResolution, QueryResult } from "../generated/api";
 import { requiresHotlistPicker } from "../overlays/hotlist";
+import { isPageCommand } from "../panel/viewports";
 import { chordFromEvent, type KeyEventLike } from "./chord";
 import { confirmableDeleteCommand, confirmationRequiredTarget } from "./confirmDelete";
 import { requiresNamePrompt } from "./namePrompt";
 
 /** Pane side carried on executed outcomes when chord args include `pane`. */
 export type ExecutedPane = "left" | "right";
+
+/** Optional collaborators a `ChordResolver` consults at execute time. */
+export interface ChordResolverOptions {
+  /**
+   * The active pane's current page size in rows, consulted when a resolved
+   * `cursor.page_up`/`cursor.page_down` carries no `rows` of its own. Core
+   * defaults a missing page size to 1 — "PgUp moves one row" — because
+   * viewport geometry is the frontend's to supply (see `PageArgs` in
+   * `command/args.rs`). Returning `undefined` (panel not mounted yet) keeps
+   * that core default.
+   */
+  pageRows?: () => number | undefined;
+}
 
 /** What happened to a key press, for a caller that wants to show something. */
 export type FeedOutcome =
@@ -48,6 +62,11 @@ export type FeedOutcome =
  */
 export class ChordResolver {
   #sequence: string[] = [];
+  #pageRows: (() => number | undefined) | undefined;
+
+  constructor(options: ChordResolverOptions = {}) {
+    this.#pageRows = options.pageRows;
+  }
 
   /** Chords fed so far and not yet resolved — for a "pending" indicator. */
   get sequence(): readonly string[] {
@@ -107,7 +126,7 @@ export class ChordResolver {
       return { kind: "needsName", id };
     }
     try {
-      const record = isRecord(args) ? args : undefined;
+      const record = this.#withPageRows(id, isRecord(args) ? args : undefined);
       await execute(id, record);
       const pane = paneFromArgs(record);
       return pane === undefined
@@ -123,6 +142,29 @@ export class ChordResolver {
       }
       return { kind: "failed", message: err instanceof Error ? err.message : String(err) };
     }
+  }
+
+  /**
+   * Supply the page size for the paging commands when the binding carried
+   * none — the one piece of viewport geometry core cannot know
+   * (`panel/viewports.ts` owns the id set; the key layer may not name it).
+   * An explicit `rows` in the keymap binding always wins.
+   */
+  #withPageRows(
+    id: string,
+    args: Record<string, unknown> | undefined,
+  ): Record<string, unknown> | undefined {
+    if (!isPageCommand(id)) {
+      return args;
+    }
+    if (args != null && args.rows != null) {
+      return args;
+    }
+    const rows = this.#pageRows?.();
+    if (rows == null) {
+      return args;
+    }
+    return { ...args, rows };
   }
 }
 

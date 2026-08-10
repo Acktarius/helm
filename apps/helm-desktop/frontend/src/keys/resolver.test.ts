@@ -94,6 +94,49 @@ describe("feeding chords to core", () => {
     expect(queryMock).not.toHaveBeenCalled();
   });
 
+  /**
+   * Regression: core defaults a missing `PageArgs.rows` to 1 — "PgDn moves
+   * one row", indistinguishable from broken. The page size is viewport
+   * geometry, which only the frontend knows, so the resolver injects the
+   * active pane's visible row count when the binding carried no `rows`.
+   */
+  it("injects the measured page size into cursor.page_down", async () => {
+    resolves({ Command: { id: "cursor.page_down", args: undefined } });
+    const resolver = new ChordResolver({ pageRows: () => 36 });
+
+    const outcome = await resolver.feed(press("PageDown"));
+
+    expect(executeMock).toHaveBeenCalledWith("cursor.page_down", { rows: 36 });
+    expect(outcome).toEqual({ kind: "executed", id: "cursor.page_down" });
+  });
+
+  it("keeps an explicit rows from the binding over the measured page size", async () => {
+    resolves({ Command: { id: "cursor.page_up", args: { rows: 5 } } });
+    const resolver = new ChordResolver({ pageRows: () => 36 });
+
+    await resolver.feed(press("PageUp"));
+
+    expect(executeMock).toHaveBeenCalledWith("cursor.page_up", { rows: 5 });
+  });
+
+  it("leaves page commands alone when no page size is measurable yet", async () => {
+    resolves({ Command: { id: "cursor.page_down", args: undefined } });
+    const resolver = new ChordResolver({ pageRows: () => undefined });
+
+    await resolver.feed(press("PageDown"));
+
+    expect(executeMock).toHaveBeenCalledWith("cursor.page_down", undefined);
+  });
+
+  it("does not inject page rows into non-page commands", async () => {
+    resolves({ Command: { id: "cursor.down", args: undefined } });
+    const resolver = new ChordResolver({ pageRows: () => 36 });
+
+    await resolver.feed(press("ArrowDown"));
+
+    expect(executeMock).toHaveBeenCalledWith("cursor.down", undefined);
+  });
+
   it("reports an unbound chord without dispatching anything", async () => {
     resolves("Unbound");
     const resolver = new ChordResolver();

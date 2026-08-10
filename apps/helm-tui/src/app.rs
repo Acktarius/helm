@@ -50,6 +50,13 @@ pub struct App {
     conflict_dismissed: HashSet<JobId>,
     left_scroll: PaneScroll,
     right_scroll: PaneScroll,
+    /// The last rendered pane's visible row count — the page size
+    /// `cursor.page_up`/`cursor.page_down` need, which only the renderer
+    /// knows (core's `PageArgs` doc: core has no viewport notion). `Cell`
+    /// because the value is produced on the `&self` draw path and consumed
+    /// on the `&mut self` key path. `1` before the first draw: the same
+    /// degenerate step `PageArgs` itself defaults to.
+    page_rows: std::cell::Cell<u32>,
     pub should_quit: bool,
     last_error: Option<String>,
 }
@@ -74,6 +81,7 @@ impl App {
             conflict_dismissed: HashSet::new(),
             left_scroll: PaneScroll::default(),
             right_scroll: PaneScroll::default(),
+            page_rows: std::cell::Cell::new(1),
             should_quit: false,
             last_error: None,
         }
@@ -152,7 +160,7 @@ impl App {
                     };
                     return self.record_outcome(FeedOutcome::NeedsName { id });
                 }
-                match self.dispatch_execute(&id, args) {
+                match self.dispatch_execute(&id, self.with_page_rows(&id, args)) {
                     Ok(()) => self.record_outcome(FeedOutcome::Executed { id }),
                     Err(err) => self.record_outcome(FeedOutcome::Failed {
                         message: format_api_error(&err),
@@ -160,6 +168,22 @@ impl App {
                 }
             }
         }
+    }
+
+    /// Fill in the page size for `cursor.page_up`/`cursor.page_down` when the
+    /// chord carried none: core's `PageArgs.rows` is frontend-supplied
+    /// viewport geometry (a bare chord dispatch defaults it to 1, which is
+    /// "PgUp moves one row" — the bug this closes), and the TUI's viewport is
+    /// the last rendered pane height. An explicit `rows` in the keymap
+    /// binding always wins.
+    fn with_page_rows(&self, id: &str, args: serde_json::Value) -> serde_json::Value {
+        if id != "cursor.page_up" && id != "cursor.page_down" {
+            return args;
+        }
+        if args.get("rows").is_some() {
+            return args;
+        }
+        serde_json::json!({ "rows": self.page_rows.get() })
     }
 
     /// Handle a crossterm key: local quit keys, then mode-specific input.
@@ -381,6 +405,7 @@ impl App {
         km: &helm_core::Keymap,
     ) -> Result<PaneRender, ApiError> {
         let visible_rows = u32::from(body_height.saturating_sub(1));
+        self.page_rows.set(visible_rows.max(1));
         let mut scroll_top = scroll_top;
         let mut request = window_for(
             Viewport {
@@ -871,6 +896,37 @@ mod tests {
         assert!(
             text.contains("alpha") || text.contains("beta"),
             "drawn buffer should list fixture entries"
+        );
+    }
+
+    /// Regression: a bare `PgDn` chord carries no args, and `PageArgs.rows`
+    /// defaults to 1 — so without the frontend injecting its viewport height,
+    /// PageUp/PageDown moved exactly one row ("doesn't work"). The page size
+    /// is the last rendered pane's visible row count.
+    #[test]
+    fn page_down_moves_cursor_by_the_rendered_page_size() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        for i in 0..60 {
+            std::fs::write(dir.path().join(format!("file-{i:02}.txt")), b"x").expect("write");
+        }
+        let mut app = open_app(dir.path());
+        render_buffer(&mut app, 100, 24);
+        let page = app.page_rows.get();
+        assert!(page > 1, "a 24-row terminal must yield a real page size");
+
+        app.execute_command("cursor.down", serde_json::Value::Null)
+            .expect("land cursor on row 0");
+        let outcome = app.handle_chord(Chord::from_str("PgDn").expect("PgDn"));
+        assert_eq!(
+            outcome,
+            FeedOutcome::Executed {
+                id: "cursor.page_down".to_string()
+            }
+        );
+        assert_eq!(
+            app.shell.with_workspace(active_cursor).expect("cursor"),
+            u64::from(page),
+            "PgDn must move by the rendered page size, not one row"
         );
     }
 

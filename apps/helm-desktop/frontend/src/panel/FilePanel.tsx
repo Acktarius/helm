@@ -16,14 +16,22 @@
  *   hazard ADR-0011 records for `EntryId`s.
  * - **sort or filter.** Both are commands; the panel only renders the result.
  */
-import { createEffect, createSignal, For, on, onMount, Show } from "solid-js";
+import { createEffect, createSignal, For, on, onCleanup, onMount, Show } from "solid-js";
 
 import { query } from "../api";
 import { recordRoundtrip, registerPanel } from "../instrument";
 import type { PaneSide, QueryResult, Row, WindowResult } from "../generated/api";
 import { panelState } from "./panelState";
 import { paneRowsTestId } from "./paneTestIds";
-import { needsRefetch, placeRows, scrollTopToRevealCursor, windowFor, type WindowRequest } from "./window";
+import { registerPageRows } from "./viewports";
+import {
+  needsRefetch,
+  pageRowCount,
+  placeRows,
+  scrollTopToRevealCursor,
+  windowFor,
+  type WindowRequest,
+} from "./window";
 
 /** Row height in CSS pixels — must match the `--row-height` token. */
 const ROW_HEIGHT = 22;
@@ -145,6 +153,12 @@ export function FilePanel(props: FilePanelProps) {
   const [failure, setFailure] = createSignal<string | null>(null);
 
   let scroller: HTMLDivElement | undefined;
+  // Sequences in-flight window requests. Every cursor move force-fetches, so
+  // under key repeat several requests overlap; without this guard a slow
+  // older response lands after a newer one and overwrites it — the cursor
+  // visibly jumps backward, then forward again ("moves weird"). Only the
+  // newest request's response may touch state.
+  let fetchSeq = 0;
 
   // The acceptance run needs a scroller to drive and a row count to check.
   // Registration is a no-op unless the run turned instrumentation on.
@@ -164,12 +178,18 @@ export function FilePanel(props: FilePanelProps) {
       return;
     }
     const request = windowFor(viewport, props.total);
+    const seq = ++fetchSeq;
     try {
       const started = performance.now();
       const result: QueryResult = await query({
         ListWindow: { tab: props.tab, offset: request.offset, len: request.len },
       });
       recordRoundtrip(performance.now() - started);
+      if (seq !== fetchSeq) {
+        // A newer request is in flight or has landed; applying this older
+        // response would resurrect a stale window (and a stale cursor).
+        return;
+      }
       if (!("Window" in result)) {
         throw new Error(`expected a Window result, got ${Object.keys(result)[0]}`);
       }
@@ -177,6 +197,9 @@ export function FilePanel(props: FilePanelProps) {
       setWindow(result.Window);
       setFailure(null);
     } catch (err) {
+      if (seq !== fetchSeq) {
+        return;
+      }
       // Surfaced in the panel rather than swallowed: a listing that silently
       // stops updating is indistinguishable from an empty directory.
       setFailure(err instanceof Error ? err.message : String(err));
@@ -212,7 +235,13 @@ export function FilePanel(props: FilePanelProps) {
   );
 
   const rows = () => window_()?.rows ?? [];
-  onMount(publish);
+  onMount(() => {
+    publish();
+    // The chord resolver asks for this pane's page size on every
+    // PgUp/PgDn — see `panel/viewports.ts` for why a registry and not a
+    // signal.
+    onCleanup(registerPageRows(props.side, () => pageRowCount(currentViewport())));
+  });
   const placed = () => placeRows(rows(), held()?.offset ?? 0, window_()?.cursor_index);
 
   // The three-way (really five-way, once "loading" and "streaming" split

@@ -1136,7 +1136,7 @@ Total Commander keymap and are snapshot-guarded in CI (ADR-0009).
 | `view.sort` | `Ctrl+F3`–`Ctrl+F6` | `{"key":"Name\|Ext\|Size\|Mtime","direction":"Asc\|Desc"}` |
 | `cursor.up` / `.down` | `Up` / `Down` | One row, in view order |
 | `cursor.first` / `.last` | `Home` / `End` | |
-| `cursor.page_up` / `.page_down` | `PgUp` / `PgDn` | Takes `{"rows":N}` |
+| `cursor.page_up` / `.page_down` | `PgUp` / `PgDn` | Takes `{"rows":N}`; the frontends inject their visible row count when the binding carries none (a bare dispatch defaults to 1 row) |
 | `cursor.to` | — | `{"index":N}`; rejects out-of-range rather than clamping |
 | `tab.new` / `tab.close` | `Ctrl+T` / `Ctrl+W` | Closing the last tab in a column is refused |
 | `tab.next` / `tab.prev` | `Ctrl+Tab` / `Ctrl+Shift+Tab` | Wraps |

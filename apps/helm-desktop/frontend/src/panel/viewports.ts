@@ -1,0 +1,40 @@
+/**
+ * How many rows each pane's scroller currently shows — the page size
+ * `cursor.page_up`/`cursor.page_down` need, which only the renderer knows
+ * (core's `PageArgs`: a bare chord dispatch defaults `rows` to 1, i.e.
+ * "PgUp moves one row").
+ *
+ * A tiny registry rather than a signal: the value is read at most once per
+ * keypress, by the chord resolver, which lives outside any component. The
+ * `FilePanel` owning each pane registers its own measurer and unregisters
+ * on cleanup, so a remounted panel never leaves a stale reader behind.
+ */
+import type { PaneSide } from "../generated/api";
+
+const measurers = new Map<PaneSide, () => number>();
+
+/** Register `measure` as `side`'s page-size source; returns the unregister. */
+export function registerPageRows(side: PaneSide, measure: () => number): () => void {
+  measurers.set(side, measure);
+  return () => {
+    measurers.delete(side);
+  };
+}
+
+/** `side`'s current page size in rows, or `undefined` before its panel mounts. */
+export function pageRows(side: PaneSide): number | undefined {
+  return measurers.get(side)?.();
+}
+
+/**
+ * Is `id` a command whose page size is the renderer's to supply?
+ *
+ * The set lives here, not in `keys/`: the key layer is guarded (by
+ * `keys/chord.test.ts`) against naming command namespaces, because a
+ * frontend that names commands is deciding what a key means. This is the
+ * opposite direction of knowledge — core resolved the command; the panel
+ * only recognizes the two ids whose `PageArgs.rows` it must measure for.
+ */
+export function isPageCommand(id: string): boolean {
+  return id === "cursor.page_up" || id === "cursor.page_down";
+}
