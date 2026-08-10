@@ -115,6 +115,25 @@ fn micro_copy_tree_passes_and_report_names_the_native_baseline_tool() {
         note.contains("cp"),
         "on unix the recorded native tool must be `cp`-based, got: {note}"
     );
+    let row_shape = note
+        .split("deterministic content-hash sample (")
+        .nth(1)
+        .and_then(|shape| shape.split_once(" files, "))
+        .and_then(|(files, rest)| {
+            rest.split_once(" bytes per row)")
+                .map(|(bytes, _)| (files, bytes))
+        })
+        .and_then(|(files, bytes)| Some((files.parse::<u64>().ok()?, bytes.parse::<u64>().ok()?)))
+        .expect("report note must carry validated file and byte totals");
+    assert_eq!(
+        row_shape.0, 1,
+        "the 300-entry micro fixture has one large file"
+    );
+    assert!(
+        (64 * 1024 * 1024..=128 * 1024 * 1024).contains(&row_shape.1),
+        "micro fixture must keep its bounded 64–128 MiB large file, got {} bytes",
+        row_shape.1
+    );
 
     let metrics = parsed["metrics"]
         .as_array()
