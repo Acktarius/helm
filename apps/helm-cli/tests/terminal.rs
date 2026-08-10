@@ -61,6 +61,19 @@ fn wait_for_cwd(log: &Path, timeout: Duration) -> String {
     }
 }
 
+fn assert_recorded_cwd(recorded: &str, expected: &Path, context: &str) {
+    let recorded_path = Path::new(recorded.trim())
+        .canonicalize()
+        .unwrap_or_else(|err| panic!("{context} recorded an invalid cwd {recorded:?}: {err}"));
+    let expected_path = expected
+        .canonicalize()
+        .unwrap_or_else(|err| panic!("canonicalize expected {context} cwd: {err}"));
+    assert_eq!(
+        recorded_path, expected_path,
+        "{context} must launch with cwd {expected_path:?}, got:\n{recorded}"
+    );
+}
+
 fn run_terminal(path: &Path, terminal: Option<&Path>) -> Output {
     let mut cmd = helm_cli();
     cmd.arg("terminal").arg(path);
@@ -131,10 +144,12 @@ fn run_workspace_hang_list(script: &str, terminal: &Path) -> Output {
 #[test]
 fn terminal_launches_stub_with_directory_cwd() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let pane = dir.path().join("pane");
+    let fixture = dir.path().join("terminal fixture with space");
+    fs::create_dir(&fixture).expect("fixture");
+    let pane = fixture.join("pane with space");
     fs::create_dir(&pane).expect("pane");
-    let cwd_log = dir.path().join("terminal-cwd.txt");
-    let stub = write_stub_terminal(dir.path(), &cwd_log);
+    let cwd_log = fixture.join("terminal-cwd.txt");
+    let stub = write_stub_terminal(&fixture, &cwd_log);
 
     let out = run_terminal(&pane, Some(&stub));
     assert!(
@@ -144,11 +159,7 @@ fn terminal_launches_stub_with_directory_cwd() {
     );
 
     let recorded = wait_for_cwd(&cwd_log, Duration::from_secs(2));
-    let expected = pane.canonicalize().expect("canonicalize pane");
-    assert!(
-        recorded.contains(expected.to_str().expect("utf-8 path")),
-        "stub cwd must contain OS path {expected:?}, got:\n{recorded}"
-    );
+    assert_recorded_cwd(&recorded, &pane, "terminal stub");
 }
 
 #[test]
@@ -172,11 +183,7 @@ fn open_terminal_alias_launches_stub() {
     );
 
     let recorded = wait_for_cwd(&cwd_log, Duration::from_secs(2));
-    let expected = pane.canonicalize().expect("canonicalize pane");
-    assert!(
-        recorded.contains(expected.to_str().expect("utf-8 path")),
-        "open-terminal stub cwd must contain OS path, got:\n{recorded}"
-    );
+    assert_recorded_cwd(&recorded, &pane, "open-terminal stub");
 }
 
 #[test]
@@ -214,11 +221,7 @@ fn workspace_exec_shell_open_terminal_launches_stub() {
     );
 
     let recorded = wait_for_cwd(&cwd_log, Duration::from_secs(2));
-    let expected = dir.path().canonicalize().expect("canonicalize root");
-    assert!(
-        recorded.contains(expected.to_str().expect("utf-8 path")),
-        "workspace shell.open_terminal stub cwd must contain OS path, got:\n{recorded}"
-    );
+    assert_recorded_cwd(&recorded, dir.path(), "workspace shell.open_terminal stub");
 }
 
 #[test]
