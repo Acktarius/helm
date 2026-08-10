@@ -161,8 +161,7 @@ fn disk_stats(path: &Path) -> Result<DiskStats, String> {
     // same minimal-FFI style as `helm-testkit/src/memory.rs`'s Windows RSS
     // probe, deliberately not pulling in the `windows`/`winapi` crates for
     // one call.
-    #[allow(non_camel_case_types)]
-    type BOOL = i32;
+    type Bool = i32;
 
     extern "system" {
         fn GetDiskFreeSpaceExW(
@@ -170,7 +169,7 @@ fn disk_stats(path: &Path) -> Result<DiskStats, String> {
             lp_free_bytes_available_to_caller: *mut u64,
             lp_total_number_of_bytes: *mut u64,
             lp_total_number_of_free_bytes: *mut u64,
-        ) -> BOOL;
+        ) -> Bool;
     }
 
     let mut free_available: u64 = 0;
