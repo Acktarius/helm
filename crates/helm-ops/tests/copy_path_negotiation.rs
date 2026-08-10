@@ -4,9 +4,7 @@
 
 use std::sync::Mutex;
 
-use helm_ops::{
-    execute, ConflictPolicy, Control, CopyPathKind, Executed, ItemContext, PlanItem,
-};
+use helm_ops::{execute, ConflictPolicy, Control, CopyPathKind, Executed, ItemContext, PlanItem};
 use helm_platform::trash::FakeTrash;
 use helm_testkit::{CopyPathTaken, FakeVfs, PathTakenLog};
 use helm_vfs::{LocalProvider, VPath, VfsError, VfsProvider};
@@ -309,11 +307,7 @@ impl VfsProvider for AlwaysFallbackFast {
     fn watch(&self, path: &VPath) -> helm_vfs::Result<helm_vfs::WatchStream> {
         self.inner.watch(path)
     }
-    fn discard_incomplete(
-        &self,
-        path: &VPath,
-        tag: &helm_vfs::StagingTag,
-    ) -> helm_vfs::Result<()> {
+    fn discard_incomplete(&self, path: &VPath, tag: &helm_vfs::StagingTag) -> helm_vfs::Result<()> {
         self.inner.discard_incomplete(path, tag)
     }
     fn fast_copy(
@@ -332,7 +326,9 @@ impl VfsProvider for AlwaysFallbackFast {
             VfsError::FastCopyFallback { message } => VfsError::FastCopyFallback {
                 message: message.clone(),
             },
-            other => panic!("test stub only injects typed fallbacks, got {other:?}"),
+            other => VfsError::InvalidInput {
+                message: format!("test stub only injects typed fallbacks, got {other:?}"),
+            },
         })
     }
 }

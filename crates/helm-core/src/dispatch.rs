@@ -65,8 +65,8 @@
 
 use helm_api::{
     ApiError, Category as ApiCategory, ChordResolution as ApiChordResolution, Command, CommandInfo,
-    ConnectionInfo, ConnectionKind as ApiConnectionKind, Event, HotlistEntry, JobConflict, JobError,
-    JobErrorWindow, JobInfo, JobProgress, JobSubmission, LocationInfo,
+    ConnectionInfo, ConnectionKind as ApiConnectionKind, Event, HotlistEntry, JobConflict,
+    JobError, JobErrorWindow, JobInfo, JobProgress, JobSubmission, LocationInfo,
     LocationKind as ApiLocationKind, PaneSide, PaneSnapshot, Query, QueryResult,
     SortDirection as ApiSortDirection, SortKey as ApiSortKey, TabHistory, TabSnapshot, VPathRepr,
     WorkspaceSnapshot,
@@ -756,9 +756,9 @@ fn handle_query_core(
         }
         Query::MultiRenamePreview => {
             let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
-            Ok(QueryResult::MultiRenamePreview(multi_rename_preview_result(
-                workspace,
-            )))
+            Ok(QueryResult::MultiRenamePreview(
+                multi_rename_preview_result(workspace),
+            ))
         }
         Query::Connections => {
             let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
@@ -819,9 +819,7 @@ fn view_query_result(
                 ViewQueryTarget::Viewer => workspace.query_view_image_info()?,
                 ViewQueryTarget::QuickView => workspace.query_quick_view_image_info()?,
             }
-            .ok_or_else(|| {
-                CoreError::Ops("viewer image mode has no image metadata".into())
-            })?;
+            .ok_or_else(|| CoreError::Ops("viewer image mode has no image metadata".into()))?;
             helm_api::ViewPayload::Image(to_api_view_image_info(info))
         }
     };
@@ -2251,12 +2249,8 @@ mod dispatch_tests {
         creds
             .delete(SFTP_SERVICE, &live_account)
             .expect("drop live credential after connect");
-        let expected_cold_cred = creds
-            .has(SFTP_SERVICE, &cold_account)
-            .expect("cold has()");
-        let expected_live_cred = creds
-            .has(SFTP_SERVICE, &live_account)
-            .expect("live has()");
+        let expected_cold_cred = creds.has(SFTP_SERVICE, &cold_account).expect("cold has()");
+        let expected_live_cred = creds.has(SFTP_SERVICE, &live_account).expect("live has()");
         assert!(expected_cold_cred, "fixture: cold secret remains");
         assert!(!expected_live_cred, "fixture: live credential deleted");
 
@@ -2686,10 +2680,7 @@ mod dispatch_tests {
                 Some(&mut ws),
                 &registry,
                 &keymap,
-                Query::View {
-                    offset: 0,
-                    len: 1,
-                },
+                Query::View { offset: 0, len: 1 },
             )
             .expect("Query::View image"),
         );
@@ -2722,10 +2713,7 @@ mod dispatch_tests {
             Some(&mut ws),
             &registry,
             &keymap,
-            Query::View {
-                offset: 0,
-                len: 10,
-            },
+            Query::View { offset: 0, len: 10 },
         )
         .expect_err("Query::View with no session must fail");
         assert_eq!(err.kind, ApiErrorKind::NoViewerSession);
@@ -2747,10 +2735,7 @@ mod dispatch_tests {
             Some(&mut ws),
             &registry,
             &keymap,
-            Query::QuickView {
-                offset: 0,
-                len: 10,
-            },
+            Query::QuickView { offset: 0, len: 10 },
         )
         .expect_err("Query::QuickView while disabled must fail");
         assert_eq!(err.kind, ApiErrorKind::QuickViewDisabled);
@@ -2786,10 +2771,7 @@ mod dispatch_tests {
                 Some(&mut ws),
                 &registry,
                 &keymap,
-                Query::QuickView {
-                    offset: 0,
-                    len: 5,
-                },
+                Query::QuickView { offset: 0, len: 5 },
             )
             .expect("QuickView for a.txt"),
         );
@@ -2809,10 +2791,7 @@ mod dispatch_tests {
                 Some(&mut ws),
                 &registry,
                 &keymap,
-                Query::QuickView {
-                    offset: 0,
-                    len: 5,
-                },
+                Query::QuickView { offset: 0, len: 5 },
             )
             .expect("QuickView for b.txt"),
         );
@@ -2852,9 +2831,13 @@ mod dispatch_tests {
             .file("/search/other.md", 1)
             .file("/search/charlie.txt", 1)
             .build();
-        let expected_hit_names: Vec<&str> = ["/search/alpha.txt", "/search/bravo.txt", "/search/charlie.txt"]
-            .into_iter()
-            .collect();
+        let expected_hit_names: Vec<&str> = [
+            "/search/alpha.txt",
+            "/search/bravo.txt",
+            "/search/charlie.txt",
+        ]
+        .into_iter()
+        .collect();
         let expected_total = expected_hit_names.len() as u64;
         let len = 2u32;
 
@@ -3087,13 +3070,8 @@ mod dispatch_tests {
         let keymap = test_keymap();
 
         let preview = expect_multi_rename_preview(
-            handle_query(
-                Some(&mut ws),
-                &registry,
-                &keymap,
-                Query::MultiRenamePreview,
-            )
-            .expect("unarmed MultiRenamePreview must succeed with empty data"),
+            handle_query(Some(&mut ws), &registry, &keymap, Query::MultiRenamePreview)
+                .expect("unarmed MultiRenamePreview must succeed with empty data"),
         );
         assert!(preview.rows.is_empty(), "no preview yet → empty rows");
         assert!(!preview.undo_slot_armed);
@@ -3115,8 +3093,16 @@ mod dispatch_tests {
         );
         // Fixture-derived expectations: replace ".txt" → ".bak" on selected *.txt.
         let expected: Vec<(&str, &str, helm_api::MultiRenamePreviewStatus)> = vec![
-            ("alpha.txt", "alpha.bak", helm_api::MultiRenamePreviewStatus::Ok),
-            ("beta.txt", "beta.bak", helm_api::MultiRenamePreviewStatus::Ok),
+            (
+                "alpha.txt",
+                "alpha.bak",
+                helm_api::MultiRenamePreviewStatus::Ok,
+            ),
+            (
+                "beta.txt",
+                "beta.bak",
+                helm_api::MultiRenamePreviewStatus::Ok,
+            ),
         ];
 
         let (mut ws, registry, keymap) = multi_rename_panel(vfs);
@@ -3132,13 +3118,8 @@ mod dispatch_tests {
         .expect("preview");
 
         let preview = expect_multi_rename_preview(
-            handle_query(
-                Some(&mut ws),
-                &registry,
-                &keymap,
-                Query::MultiRenamePreview,
-            )
-            .expect("MultiRenamePreview after preview command"),
+            handle_query(Some(&mut ws), &registry, &keymap, Query::MultiRenamePreview)
+                .expect("MultiRenamePreview after preview command"),
         );
 
         assert_eq!(preview.rows.len(), expected.len());
@@ -3196,13 +3177,8 @@ mod dispatch_tests {
         );
 
         let preview = expect_multi_rename_preview(
-            handle_query(
-                Some(&mut ws),
-                &registry,
-                &keymap,
-                Query::MultiRenamePreview,
-            )
-            .expect("MultiRenamePreview mid-apply must answer"),
+            handle_query(Some(&mut ws), &registry, &keymap, Query::MultiRenamePreview)
+                .expect("MultiRenamePreview mid-apply must answer"),
         );
         assert!(
             preview.undo_slot_armed,
@@ -3222,16 +3198,18 @@ mod dispatch_tests {
         // Drain the job so the hang does not leak into other tests.
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
-            let jobs = match handle_query(Some(&mut ws), &registry, &keymap, Query::Jobs)
-                .expect("jobs")
-            {
-                QueryResult::Jobs(j) => j,
-                other => panic!("expected Jobs, got {other:?}"),
-            };
+            let jobs =
+                match handle_query(Some(&mut ws), &registry, &keymap, Query::Jobs).expect("jobs") {
+                    QueryResult::Jobs(j) => j,
+                    other => panic!("expected Jobs, got {other:?}"),
+                };
             if jobs.iter().all(|j| j.state.is_terminal()) {
                 break;
             }
-            assert!(Instant::now() < deadline, "apply never finished after release");
+            assert!(
+                Instant::now() < deadline,
+                "apply never finished after release"
+            );
             std::thread::yield_now();
         }
     }
@@ -3261,12 +3239,11 @@ mod dispatch_tests {
 
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
-            let jobs = match handle_query(Some(&mut ws), &registry, &keymap, Query::Jobs)
-                .expect("jobs")
-            {
-                QueryResult::Jobs(j) => j,
-                other => panic!("expected Jobs, got {other:?}"),
-            };
+            let jobs =
+                match handle_query(Some(&mut ws), &registry, &keymap, Query::Jobs).expect("jobs") {
+                    QueryResult::Jobs(j) => j,
+                    other => panic!("expected Jobs, got {other:?}"),
+                };
             if jobs
                 .iter()
                 .any(|j| j.verb == "multi-rename" && j.state == helm_api::JobState::Completed)
@@ -3278,13 +3255,8 @@ mod dispatch_tests {
         }
 
         let preview = expect_multi_rename_preview(
-            handle_query(
-                Some(&mut ws),
-                &registry,
-                &keymap,
-                Query::MultiRenamePreview,
-            )
-            .expect("MultiRenamePreview after completed apply"),
+            handle_query(Some(&mut ws), &registry, &keymap, Query::MultiRenamePreview)
+                .expect("MultiRenamePreview after completed apply"),
         );
         assert!(preview.undo_slot_armed);
         assert!(
@@ -3561,26 +3533,15 @@ mod dispatch_tests {
             .expect_err("Query::CursorPath must require a live workspace");
         assert_eq!(err.kind, ApiErrorKind::NoWorkspace);
 
-        let err = handle_query(
-            None,
-            &registry,
-            &keymap,
-            Query::View {
-                offset: 0,
-                len: 10,
-            },
-        )
-        .expect_err("Query::View must require a live workspace");
+        let err = handle_query(None, &registry, &keymap, Query::View { offset: 0, len: 10 })
+            .expect_err("Query::View must require a live workspace");
         assert_eq!(err.kind, ApiErrorKind::NoWorkspace);
 
         let err = handle_query(
             None,
             &registry,
             &keymap,
-            Query::QuickView {
-                offset: 0,
-                len: 10,
-            },
+            Query::QuickView { offset: 0, len: 10 },
         )
         .expect_err("Query::QuickView must require a live workspace");
         assert_eq!(err.kind, ApiErrorKind::NoWorkspace);

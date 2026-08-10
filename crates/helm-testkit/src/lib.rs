@@ -14,9 +14,9 @@ pub use fake_vfs::{
     FakeVfs, FakeVfsBuilder, FakeVfsError, Fault, FaultReport, FaultRule, HangGate, MediumSnapshot,
     OpKind, StagedWrite, WatchScript,
 };
-pub use path_taken::{CopyPathTaken, PathTakenLog};
 pub use hostile::{
     apply_to_fake, fixtures, materialize, Applicability, AppliedFixture, HostileFixture, Os,
 };
 pub use memory::{current_rss_bytes, MemoryProbeError};
+pub use path_taken::{CopyPathTaken, PathTakenLog};
 pub use stress::{materialize_stress_forest, materialize_stress_tree, ForestSpec, ForestSummary};

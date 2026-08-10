@@ -678,10 +678,7 @@ mod tests {
     /// NoFindSession assertion unreachable.
     #[test]
     fn cancel_clears_the_session_so_query_find_is_refused() {
-        let vfs = FakeVfs::builder()
-            .dir("/")
-            .file("/hit.txt", 1)
-            .build();
+        let vfs = FakeVfs::builder().dir("/").file("/hit.txt", 1).build();
         let mut ws = workspace(vfs, "/", "/");
         let registry = build_registry().expect("registry");
 

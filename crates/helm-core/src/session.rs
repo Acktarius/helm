@@ -54,9 +54,9 @@
 //! whoever's subscribed via [`ListingSession::events`].
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 #[cfg(feature = "soak-diag")]
 use std::sync::atomic::{AtomicI64, AtomicUsize};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
 #[cfg(feature = "soak-diag")]
 use std::sync::OnceLock;
@@ -1539,7 +1539,9 @@ fn watch_worker_loop(
                 // F77 diagnosis: high-water mark of the per-debounce-window
                 // buffer. No-op with the feature off.
                 #[cfg(feature = "soak-diag")]
-                shared.diag_pending_peak.fetch_max(pending.len(), Ordering::Relaxed);
+                shared
+                    .diag_pending_peak
+                    .fetch_max(pending.len(), Ordering::Relaxed);
                 last_event_at = Some(now);
             }
             TryRecvResult::Event(Err(err)) => {
@@ -1624,7 +1626,9 @@ fn apply_watch_batch(
     // (dropped at the end of this function either way — this only records
     // how large it got). No-op with the feature off.
     #[cfg(feature = "soak-diag")]
-    shared.diag_folded_peak.fetch_max(folded.len(), Ordering::Relaxed);
+    shared
+        .diag_folded_peak
+        .fetch_max(folded.len(), Ordering::Relaxed);
 
     let mut upserts = Vec::new();
     let mut removals = Vec::new();

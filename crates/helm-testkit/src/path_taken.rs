@@ -55,9 +55,7 @@ impl PathTakenLog {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use helm_vfs::{
-        FastCopyOptions, FastCopyProgress, VPath, VfsError, VfsProvider,
-    };
+    use helm_vfs::{FastCopyOptions, FastCopyProgress, VPath, VfsError, VfsProvider};
 
     use crate::FakeVfs;
 
@@ -76,12 +74,7 @@ mod tests {
             .fast_copy(&src, &dst, FastCopyOptions::default(), &mut on_segment)
             .expect_err("FakeVfs must not implement fast_copy");
         assert!(
-            matches!(
-                err,
-                VfsError::Unsupported {
-                    op: "fast_copy"
-                }
-            ),
+            matches!(err, VfsError::Unsupported { op: "fast_copy" }),
             "expected Unsupported(fast_copy), got {err:?}"
         );
     }

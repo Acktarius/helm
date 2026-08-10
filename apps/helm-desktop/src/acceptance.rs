@@ -928,10 +928,7 @@ pub(crate) fn seed_viewer_fixture(root: &std::path::Path) {
         body.push_str(&format!("viewer-autorun-line-{i:04}\n"));
     }
     if let Err(err) = std::fs::write(&path, body) {
-        eprintln!(
-            "viewer autorun: could not seed {}: {err}",
-            path.display()
-        );
+        eprintln!("viewer autorun: could not seed {}: {err}", path.display());
     }
 }
 
@@ -960,10 +957,7 @@ pub(crate) fn seed_quickview_fixture(root: &std::path::Path) {
 pub(crate) fn seed_find_fixture(root: &std::path::Path) {
     let dir = root.join(FIND_AUTORUN_SEED_DIR);
     if let Err(err) = std::fs::create_dir_all(&dir) {
-        eprintln!(
-            "find autorun: could not create {}: {err}",
-            dir.display()
-        );
+        eprintln!("find autorun: could not create {}: {err}", dir.display());
         return;
     }
     let pairs = [
@@ -973,10 +967,7 @@ pub(crate) fn seed_find_fixture(root: &std::path::Path) {
     for (name, body) in pairs {
         let path = dir.join(name);
         if let Err(err) = std::fs::write(&path, body) {
-            eprintln!(
-                "find autorun: could not seed {}: {err}",
-                path.display()
-            );
+            eprintln!("find autorun: could not seed {}: {err}", path.display());
         }
     }
 }
@@ -998,7 +989,6 @@ pub(crate) fn seed_multi_rename_fixture(root: &std::path::Path) {
         }
     }
 }
-
 
 /// Receive the frontend's measurements, judge them, print, and exit.
 ///
@@ -1159,14 +1149,10 @@ mod tests {
         // a length-only check.
         assert_ne!(lines.first(), lines.last());
         assert!(lines[0].contains("viewer-autorun-line-0000"));
-        assert!(
-            lines
-                .last()
-                .is_some_and(|l| l.contains(&format!(
-                    "viewer-autorun-line-{:04}",
-                    VIEWER_AUTORUN_LARGE_LINES - 1
-                )))
-        );
+        assert!(lines.last().is_some_and(|l| l.contains(&format!(
+            "viewer-autorun-line-{:04}",
+            VIEWER_AUTORUN_LARGE_LINES - 1
+        ))));
     }
 
     /// Task 3.3: A and B fixtures differ in both basename and body so a

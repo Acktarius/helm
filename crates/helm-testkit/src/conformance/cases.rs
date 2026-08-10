@@ -1797,10 +1797,7 @@ fn cancelled_fast_copy_leaves_no_destination_or_enumerable_temporary(
     )?;
     ensure_eq!(
         listing(provider, &root()?)?,
-        vec![
-            "fast_cancel_src.bin".to_owned(),
-            "kept.txt".to_owned(),
-        ],
+        vec!["fast_cancel_src.bin".to_owned(), "kept.txt".to_owned(),],
         "cancelled fast_copy must leave neither the destination nor an enumerable staging name"
     );
     ensure_bytes_eq("untouched neighbour", &read_file(provider, &kept)?, b"kept")?;
