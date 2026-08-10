@@ -74,6 +74,31 @@ const EXPECTED_STRICT_BUDGETS: [(&str, &str); 3] = [
     ("filter-keystroke", "30.000 ms"),
 ];
 
+/// Windows regression: valid bench startup used to exhaust the process main
+/// stack before measuring anything. Zero entries keeps fixture work out of
+/// the signal while still exercising the real binary's complete valid path.
+#[test]
+fn bench_empty_fixture_completes_without_main_stack_overflow() {
+    let output = run(&["bench".as_ref(), "--entries".as_ref(), "0".as_ref()]);
+    assert!(
+        output.status.success(),
+        "empty valid bench must complete, stderr:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    for (id, strict_ms_text) in EXPECTED_STRICT_BUDGETS {
+        let prefix = format!("{id}: ");
+        let line = stdout
+            .lines()
+            .find(|line| line.starts_with(&prefix))
+            .unwrap_or_else(|| panic!("missing `{id}` report line, got:\n{stdout}"));
+        assert!(
+            line.contains(&format!("budget {strict_ms_text}")),
+            "empty valid bench must report `{id}` with its strict budget, got:\n{line}"
+        );
+    }
+}
+
 /// No `--check`, small `--entries`: exit 0, stdout has one parseable line
 /// per metric id with a numeric millisecond value, and each line pins the
 /// exact strict §3 budget (see [`EXPECTED_STRICT_BUDGETS`]).

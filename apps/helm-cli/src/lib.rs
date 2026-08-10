@@ -4792,6 +4792,14 @@ fn bench_multiplier() -> Result<f64, CliError> {
 #[cfg(feature = "dev-fixtures")]
 const BENCH_CHECK_SAMPLES: usize = 3;
 
+/// Stack reserved for the bench-only worker. Windows gives the process main
+/// thread less stack than Rust-spawned threads; clap's large command graph
+/// remains live while `run_main` dispatches, leaving too little for the valid
+/// bench path even with an empty fixture. Keep that platform detail out of
+/// every other command by moving only bench execution to this worker.
+#[cfg(feature = "dev-fixtures")]
+const BENCH_WORKER_STACK_BYTES: usize = 8 * 1024 * 1024;
+
 /// One full pass of the three budgeted measurements against an
 /// already-materialized stress tree, returned in the fixed order
 /// `[enumerate, re-sort, filter-keystroke]`.
@@ -4854,6 +4862,18 @@ fn measure_bench_sample(
 #[cfg(feature = "dev-fixtures")]
 pub fn run_bench(check: bool, entries: usize) -> Result<(), CliError> {
     let multiplier = bench_multiplier()?;
+    let worker = std::thread::Builder::new()
+        .name("helm-bench".to_owned())
+        .stack_size(BENCH_WORKER_STACK_BYTES)
+        .spawn(move || run_bench_inner(check, entries, multiplier))
+        .map_err(|err| CliError::Msg(format!("failed to start bench worker: {err}")))?;
+    worker
+        .join()
+        .map_err(|_| CliError::Msg("bench worker panicked".to_owned()))?
+}
+
+#[cfg(feature = "dev-fixtures")]
+fn run_bench_inner(check: bool, entries: usize, multiplier: f64) -> Result<(), CliError> {
     if cfg!(debug_assertions) {
         eprintln!("note: this is a debug build; the numbers below are not budget-meaningful");
     }
