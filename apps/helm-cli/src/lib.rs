@@ -6400,6 +6400,7 @@ mod tests {
         std::fs::write(&sibling, b"keep-me").expect("write sibling");
         assert!(target.is_file(), "precondition: target must exist");
         assert!(sibling.is_file(), "precondition: sibling must exist");
+        let canonical_target = target.canonicalize().expect("canonical target path");
 
         let queue = tempfile::tempdir().expect("queue dir");
         let fake = Arc::new(helm_platform::trash::FakeTrash::new());
@@ -6440,7 +6441,7 @@ mod tests {
         let moved = fake.moved_paths();
         assert_eq!(
             moved,
-            vec![target.clone()],
+            vec![canonical_target],
             "FakeTrash must record exactly the trashed OS path — proves \
              open_with_trash wired the port, not OsTrash or a no-op"
         );

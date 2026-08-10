@@ -470,7 +470,7 @@ const WINDOWS_DRIVE_FIXED: u32 = 3;
 const WINDOWS_DRIVE_REMOTE: u32 = 4;
 
 /// One Windows volume candidate for the pure classifier / fixture builder.
-#[cfg(any(windows, test))]
+#[cfg(test)]
 #[derive(Debug, Clone, Copy)]
 struct WindowsProbeRow<'a> {
     root: &'a str,
@@ -526,7 +526,7 @@ fn classify_windows_volume(
 }
 
 /// Pure Windows classifier over probe rows: fixture-testable, no Win32 I/O.
-#[cfg(any(windows, test))]
+#[cfg(test)]
 fn windows_drives_from_probe_rows(
     rows: &[WindowsProbeRow<'_>],
     system_drive: Option<&str>,
