@@ -741,6 +741,10 @@ describe("KeymapEditorController", () => {
 describe("the keymap editor never resolves or executes what it captures", () => {
   const dir = fileURLToPath(new URL(".", import.meta.url));
 
+  function sourceName(file: string): string | undefined {
+    return file.split(/[\\/]/).pop();
+  }
+
   function editorSources(): string[] {
     return readdirSync(dir)
       .filter(
@@ -761,10 +765,17 @@ describe("the keymap editor never resolves or executes what it captures", () => 
   }
 
   it("has both sources to inspect, so the guard cannot pass vacuously", () => {
-    expect(editorSources().map((f) => f.split("/").pop()).sort()).toEqual([
+    expect(editorSources().map(sourceName).sort()).toEqual([
       "KeymapSection.tsx",
       "keymap.ts",
     ]);
+  });
+
+  it("extracts source names from POSIX and Windows paths", () => {
+    expect([
+      sourceName("/work/helm/src/overlays/KeymapSection.tsx"),
+      sourceName("D:\\a\\helm\\src\\overlays\\KeymapSection.tsx"),
+    ]).toEqual(["KeymapSection.tsx", "KeymapSection.tsx"]);
   });
 
   it.each(["ChordResolver", "ResolveChord", "execute(", "Execute:"])(
