@@ -99,6 +99,30 @@ fn bench_empty_fixture_completes_without_main_stack_overflow() {
     }
 }
 
+/// Task 31 regression: the bench stack boundary must sit before Clap parsing
+/// and command dispatch, not inside `run_bench` after those frames are live.
+/// Linux normally gives `main` a much larger stack than Windows, so constrain
+/// the real binary to the smallest stable local reproduction of the hosted
+/// Windows failure. Task 29's late worker aborts here before printing metrics.
+#[cfg(unix)]
+#[test]
+fn bench_dispatch_survives_a_windows_sized_main_stack() {
+    let output = Command::new("sh")
+        .args([
+            "-c",
+            "ulimit -s 832; exec \"$1\" bench --entries 0",
+            "helm-bench-stack",
+            env!("CARGO_BIN_EXE_helm-cli"),
+        ])
+        .output()
+        .expect("constrained-stack helm-cli process must spawn");
+    assert!(
+        output.status.success(),
+        "valid bench dispatch must leave the constrained main stack before parsing, stderr:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
 /// No `--check`, small `--entries`: exit 0, stdout has one parseable line
 /// per metric id with a numeric millisecond value, and each line pins the
 /// exact strict §3 budget (see [`EXPECTED_STRICT_BUDGETS`]).
