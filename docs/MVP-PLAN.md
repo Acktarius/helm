@@ -1,7 +1,9 @@
 # Helm — MVP Implementation Plan
 
-**Status:** Planning document, v1.0 (2026-07-23)
+**Status:** MVP candidate / early release cut (2026-08-09) — planning document origin v1.0 (2026-07-23)
 **Companion to:** [ARCHITECTURE.md](ARCHITECTURE.md) — the founding principles (P1–P4), crate layout, budgets, and keymap defined there govern every phase below.
+
+**Honest labeling:** ship and talk about the next tagged build as an **MVP candidate / early release**, not as “every MVP exit criterion is green.” Several checklist items below are **explicit deferrals** for this cut (hardware, signing secrets, or design choices already recorded in ADRs) — they remain real gaps, stamped here so they are not mistaken for met criteria.
 
 ---
 
@@ -380,7 +382,9 @@ The remaining daily-driver TC features, all VFS-generic so they work on archives
   [running-helm.md](running-helm.md) points end users at those guides.
 - Budget hardening pass: every §3 budget re-verified on reference hardware for all three OSes; regressions fixed, not renegotiated.
 
-**Exit — MVP ships when:** all budgets green on all platforms; coverage gates at target; zero known data-loss bugs; the §1 definition holds — a TC user can do a full day's work, including against their NAS, without switching back.
+**Exit — full MVP ships when:** all budgets green on all platforms; coverage gates at target; zero known data-loss bugs; the §1 definition holds — a TC user can do a full day's work, including against their NAS, without switching back.
+
+**MVP candidate / early release (2026-08-09):** cut with the §5 checklist items marked **DEFERRED** below left open on purpose (no Windows/macOS reference soak host here, no signing secrets, NAS auto-appear / reconnect-on-restore scoped out by ADR). Do not claim the Phase 7 exit line above until those deferrals are closed or the checklist is formally reworded.
 
 ---
 
@@ -454,12 +458,19 @@ as amendment A1 in V2-PLAN §2. **Updated 2026-08-07:** find / view / multi-rena
 are checked now that 7-iii ships the desktop surfaces a user can perform; the connections-related
 items stay open (manager UI alone does not close NAS auto-appear or cross-location copy/disconnect).
 
+**Updated 2026-08-09 (MVP candidate cut):** open items below that cannot close on available
+hardware or without signing secrets / design reversals are stamped **DEFERRED** — explicit gaps
+for an early release, not silent unfinished work. Multi-OS budget proof and signed installers
+are deferred; Linux full-profile soak remains the gate we can run here ([soak.md](soak.md)).
+
 - [x] Navigate dual panes with pure TC muscle memory (full §7.1 keymap)
 - [ ] Scroll a 100k-entry directory at 60 fps; filter it as fast as I can type — **filter done**
       (4.3 ms/100k, hard-gated in CI); **60 fps unproven**: measured on every push but enforced
       nowhere, because every host so far is a software rasteriser. This is R9 (§4) and no code
       closes it — it needs bare metal, X11 *and* Wayland, more than one GPU vendor. Windows and
       macOS have never been frame-timed at all.
+      **DEFERRED (MVP candidate):** multi-OS / multi-GPU frame-time enforcement (R9) — no suitable
+      reference host in this cut; keep measuring, do not pretend the budget is gated.
 - [x] Copy/move/delete with a queue I can pause, resume, and trust after a crash — three-OS CI.
       One honest qualification: the SIGKILL-at-every-checkpoint suite is Unix-only by necessity;
       Windows crash-trust rests on an `abort()`-based analogue, a different mechanism.
@@ -471,12 +482,16 @@ items stay open (manager UI alone does not close NAS auto-appear or cross-locati
       *candidates*, and ADR-0039 explicitly rejected auto-registering them as Locations. SMB has no
       in-app connect path at all (ADR-0038) — the user mounts the share in the OS first. Either
       build in-app connect, or reword this item to match the shipped design.
+      **DEFERRED (MVP candidate):** NAS auto-appear / in-app SMB connect — keep ADR-0038/0039;
+      candidates + OS-mounted Network locations + SFTP connect path are what ship.
 - [ ] Copy from NAS → local → SFTP host through one identical workflow, surviving a disconnect —
       core, CLI, reconnect-with-backoff and mid-transfer offset resume all real and e2e-tested, but
       the disconnect is only ever simulated (a fixture killed with `SIGUSR1`); no real NAS and no
       pulled cable. **Desktop connection manager ships (7-iii)** — palette `connections.manager_open`
       can save/list/delete/connect SFTP with keychain + TOFU — but this checklist item still needs
       the cross-location copy/disconnect story (and NAS auto-appear above), not only the manager UI.
+      **DEFERRED (MVP candidate):** real-NAS / pulled-cable proof and the full cross-location story
+      tied to auto-appear — fixture-simulated disconnect stays the honesty bar for this cut.
 - [x] Find files by name and content anywhere, including inside archives and remote shares —
       **desktop Alt+F7 find panel ships (7-iii)** over the existing FindSession (form, virtualized
       results, jump / feed-to-listbox / cancel). Cross-provider search remains lightly exercised
@@ -497,11 +512,16 @@ items stay open (manager UI alone does not close NAS auto-appear or cross-locati
       `TabSession`, optional so an older session file still loads) — a restored tab keeps the view
       state it was saved with, which is the contract ADR-0059 draws; connections remain the only
       reason this item is unchecked.
+      **DEFERRED (MVP candidate):** reconnect-on-restore for remote tabs — scoped out on purpose;
+      local fallback on restore stays the contract until a dedicated reconnect-on-restore change.
 - [ ] Do all of the above on Linux, Windows, and macOS with signed, installable builds —
       **installers exist** (AppImage/deb, MSI, app/dmg) via `release.yml` and local
       `tauri build` ([docs/packaging.md](packaging.md)), but builds are still
       **unsigned** until Apple/Windows signing secrets land. Not checked: signed
       shipping on all three OSes remains open.
+      **DEFERRED (MVP candidate):** (1) multi-OS budget / full-profile soak proof beyond the
+      Linux calibration host — no Windows soak hardware in this cut; (2) signed / notarized
+      installers — omit-empty unsigned path ships; secrets not configured.
 
 ---
 
