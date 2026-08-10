@@ -144,12 +144,13 @@ small-file-dominated aggregate.
   `native-baseline-large`. Thus four lifetime pairs still need only two gated
   destination trees at peak. Large-subset scratch paths are removed before the
   whole-forest phase, so the existing peak-concurrent projection and 2×
-  preflight headroom remain ~39.4 GB / ~78.8 GB at Full (see
-  [Disk requirement](#reference-hardware)).
+  preflight headroom are 41.9 GiB (45.0 GB) / 83.8 GiB (90.0 GB) at Full
+  (see [Disk requirement](#reference-hardware)).
 - The large-file subset is derived by walking the generated forest's actual
   on-disk file sizes (not by re-deriving membership from the generator's
-  large-file frequency knob) — files ≥ 64 MiB for this scenario's size mix
-  (64–128 MiB, every 10 000th leaf; smoke ≈ 10 files / ~1 GB gated bytes).
+  large-file frequency knob). The selection floor remains ≥ 64 MiB; the
+  production generator creates 384–640 MiB files every 50,000th leaf (smoke:
+  2 files / ~1 GiB gated bytes; full: 20 files / ~10 GiB gated bytes).
 - The large-file subset is mirrored (hard-linked where possible) into its
   own single-source directory before being copied, rather than passed as
   many independent top-level sources — see `build_large_subset_source`'s
@@ -360,7 +361,8 @@ This is a **human process gate** before cutting the tag: an operator confirms
 the green full-profile run (and records calibration evidence) and only then
 pushes `v*.*.*`. Packaging / release CI (`.github/workflows/release.yml`) does
 **not** re-run or mechanically enforce full-profile soak — GitHub runners lack
-the reference-hardware disk and time budget (~79 GB copy-tree headroom, hours).
+the reference-hardware disk and time budget (~83.8 GiB / 90.0 GB copy-tree
+headroom, hours).
 The packaging workflow may remind operators of this prerequisite in Release
 notes; it does **not** replace the full-profile soak requirement, and a green
 installer build is not soak evidence. See [packaging.md](packaging.md).
@@ -376,15 +378,16 @@ filesystem, tmpfs available at /dev/shm; rustc 1.91.1; release build. (A VM/
 desktop-class host: numbers here are calibration evidence for the relative
 gates, not hardware-class claims.)
 
-**Disk requirement:** full-profile `copy-tree` projects ~39.4 GB peak concurrent
-disk (max of gated-phase and whole-forest-phase footprints after large-subset
-scratch cleanup — see `projected_requirement` in
-`apps/helm-cli/src/soak/copy_tree.rs`) and the preflight guard demands 2×
-headroom (~78.8 GB free) on the fixture filesystem before it will run; that ask
-fits hosts with ~80+ GB free. A machine with less records an honest SKIPPED with
-the shortfall named (the first full-profile attempt on the calibration host had
-32 GB free and SKIPPED under an older lifetime-sum projection / size mix — see
-the 2026-08-08 row below).
+**Disk requirement:** full-profile `copy-tree` projects 44,997,632,000 bytes
+(~41.9 GiB / 45.0 GB) peak concurrent disk (max of gated-phase and
+whole-forest-phase footprints after large-subset scratch cleanup — see
+`projected_requirement` in `apps/helm-cli/src/soak/copy_tree.rs`) and the
+preflight guard demands 2× headroom: 89,995,264,000 bytes (~83.8 GiB / 90.0 GB)
+free on the fixture filesystem before it will run. That ask fits hosts with
+at least ~84 GiB (90 GB) free. A machine with less records an honest SKIPPED
+with the shortfall named (the first full-profile attempt on the calibration
+host had 32 GB free and SKIPPED under an older lifetime-sum projection / size
+mix — see the 2026-08-08 row below).
 
 ### Baseline measurements
 
