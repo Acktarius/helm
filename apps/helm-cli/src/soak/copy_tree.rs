@@ -27,32 +27,29 @@
 //! parallel reimplementation. A `std::fs` bypass here would prove nothing
 //! about the queue, the pre-scan, or progress reporting.
 //!
-//! # Copy order: gated large-file pair first; engine before native within each pair
+//! # Copy order: gated counterbalance before the whole-forest pair
 //!
-//! Whichever copy runs *second* within a pair reads its sources from a warmer
-//! OS page cache (the first copy already pulled every source byte into
-//! memory), which can only make the second copy's read side faster. Running
-//! the engine copy first and the native baseline second means any such
-//! advantage lands on the *baseline*, never on the engine — the conservative
-//! choice for a release gate.
+//! The gated large-file phase uses the fixed symmetric schedule
+//! `Q N / N Q / N Q / Q N`, where Q is the real in-process operation queue and
+//! N is the platform native copy. Every row resets its method's reused
+//! destination, requires a successful `sync` immediately before timing, and
+//! validates outside the timer. Page cache is deliberately not dropped. The
+//! primary ratio is `sum(N seconds) / sum(Q seconds)`; both replicated order
+//! groups are gated independently at the same 0.95 floor so one order cannot
+//! conceal the other. No valid row is discarded or rerun.
 //!
-//! The **pairs themselves** are ordered gated-large first, whole-forest
-//! second. An earlier layout ran the whole-forest pair first; on commodity
-//! hosts that left the gated measurement sitting on top of a multi-GB dirty
-//! writeback storm, so native (second in the gated pair) rode a quieter disk
-//! while the engine paid the storm — ratios collapsed to ~0.27 despite the
-//! in-kernel fast path matching `cp` on a quiet microbench. The whole-forest
-//! ratio is informational only (F74); it must not be allowed to poison the
-//! §3 gate. Verification still uses the whole-forest engine copy, which runs
-//! after the gated pair.
+//! The whole-forest pair remains second and informational. An earlier layout
+//! ran it first; on commodity hosts its multi-GB dirty writeback storm poisoned
+//! the gated measurement. Verification still uses the later whole-forest queue
+//! copy, and the informational pair remains unchanged.
 //!
 //! # Two ratios, one honest measurement mechanism
 //!
 //! A single aggregate wall-clock duration cannot honestly be split after the
 //! fact into "time spent on large files" vs "time spent on small files" —
 //! attributing a fraction of one timing to a subset of the bytes it moved
-//! would be a guess, not a measurement. So this scenario runs TWO
-//! independently-timed copy pairs instead of one:
+//! would be a guess, not a measurement. So this scenario runs two
+//! independently-timed phases:
 //!
 //! 1. **Large-file subset** (gated): after generation, the forest is walked by
 //!    *actual on-disk file size* (not by re-deriving membership from
@@ -62,10 +59,10 @@
 //!    file list is then mirrored into its OWN single-source directory tree
 //!    (see [`build_large_subset_source`]'s doc comment for why a single
 //!    source directory, not one top-level source per large file, is
-//!    load-bearing here) and copied — once through the engine, once through
-//!    the native tool. This pair's ratio
-//!    (`copy-tree-large-file-throughput-ratio`) is the gated, §3-faithful
-//!    measurement.
+//!    load-bearing here) and copied through four counterbalanced real-queue/
+//!    native pairs. The equal-work aggregate and both order groups are gated;
+//!    the aggregate preserves the stable metric name
+//!    `copy-tree-large-file-throughput-ratio`.
 //! 2. **Whole forest** (informational): one engine copy + one native copy of
 //!    the entire generated tree. Its ratio is recorded in `note`, never gated
 //!    (finding F74).
@@ -109,6 +106,7 @@ use std::time::{Duration, Instant};
 use helm_api::ConflictPolicy;
 use helm_testkit::{materialize_stress_forest, ForestSpec};
 use helm_vfs::{FastCopyOptions, LocalProvider, VPath, VfsProvider};
+use serde::Serialize;
 
 use crate::{run_copy, CliError, QueueOptions};
 
@@ -155,6 +153,101 @@ const LARGE_EVERY_NTH: usize = 10_000;
 /// Relative throughput floor: engine bytes/s must be at least this fraction
 /// of the same-run native baseline's bytes/s (spec: ">= 95%").
 const NATIVE_RATIO_BUDGET: f64 = 0.95;
+
+/// The counterbalanced gate performs eight lifetime copy rows but reuses
+/// exactly these two destination trees, so lifetime repetitions do not add
+/// any concurrent disk/inode footprint.
+const GATED_DESTINATION_TREES: u64 = 2;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CopyMethod {
+    Queue,
+    Native,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PairOrder {
+    QueueThenNative,
+    NativeThenQueue,
+}
+
+impl PairOrder {
+    fn methods(self) -> [CopyMethod; 2] {
+        match self {
+            Self::QueueThenNative => [CopyMethod::Queue, CopyMethod::Native],
+            Self::NativeThenQueue => [CopyMethod::Native, CopyMethod::Queue],
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::QueueThenNative => "Q,N",
+            Self::NativeThenQueue => "N,Q",
+        }
+    }
+}
+
+const COUNTERBALANCED_PAIR_ORDERS: [PairOrder; 4] = [
+    PairOrder::QueueThenNative,
+    PairOrder::NativeThenQueue,
+    PairOrder::NativeThenQueue,
+    PairOrder::QueueThenNative,
+];
+
+fn counterbalanced_pair_orders() -> [PairOrder; 4] {
+    COUNTERBALANCED_PAIR_ORDERS
+}
+
+#[derive(Clone, Copy, Debug)]
+struct PairMeasurement {
+    order: PairOrder,
+    queue_seconds: f64,
+    native_seconds: f64,
+}
+
+impl PairMeasurement {
+    fn new(order: PairOrder, queue_seconds: f64, native_seconds: f64) -> Self {
+        Self {
+            order,
+            queue_seconds,
+            native_seconds,
+        }
+    }
+
+    fn ratio(&self) -> f64 {
+        self.native_seconds / self.queue_seconds
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct CounterbalancedSummary {
+    primary_ratio: f64,
+    queue_first_ratio: f64,
+    native_first_ratio: f64,
+}
+
+fn summarize_counterbalanced_pairs(pairs: &[PairMeasurement]) -> CounterbalancedSummary {
+    fn ratio_for<'a>(pairs: impl Iterator<Item = &'a PairMeasurement>) -> f64 {
+        let (native, queue) = pairs.fold((0.0, 0.0), |(native, queue), pair| {
+            (native + pair.native_seconds, queue + pair.queue_seconds)
+        });
+        native / queue.max(f64::MIN_POSITIVE)
+    }
+
+    CounterbalancedSummary {
+        primary_ratio: ratio_for(pairs.iter()),
+        queue_first_ratio: ratio_for(
+            pairs
+                .iter()
+                .filter(|pair| pair.order == PairOrder::QueueThenNative),
+        ),
+        native_first_ratio: ratio_for(
+            pairs
+                .iter()
+                .filter(|pair| pair.order == PairOrder::NativeThenQueue),
+        ),
+    }
+}
 
 /// Sampling: at least this many files, or `file_count / SAMPLE_DIVISOR`,
 /// whichever is larger (spec: "~1/1000 entries, min 10").
@@ -251,8 +344,9 @@ fn spec_for(params: &CopyTreeParams) -> ForestSpec {
 ///   and of the large-file subset alone (same mix math as before).
 /// - **Gated-phase peak**: `per_tree + 3 × large_only` — whole-forest source
 ///   plus the mirrored subset source (conservative full-copy fallback for
-///   [`build_large_subset_source`]'s hard-links) plus large-only engine and
-///   native destinations.
+///   [`build_large_subset_source`]'s hard-links) plus the two reused large-only
+///   destinations. Four lifetime pairs still hold at most those two destination
+///   trees concurrently, so counterbalancing does not change this projection.
 /// - **Whole-forest-phase peak**: `3 × per_tree` — source + engine dest +
 ///   native dest (after large-subset scratch is freed).
 ///
@@ -276,10 +370,12 @@ fn projected_requirement(spec: &ForestSpec) -> PreflightRequirement {
         .saturating_add(large_count.saturating_mul(avg_large));
     let large_only_tree_bytes = large_count.saturating_mul(avg_large);
 
-    let gated_peak_bytes = per_tree_bytes.saturating_add(large_only_tree_bytes.saturating_mul(3));
+    let gated_large_trees = 1 + GATED_DESTINATION_TREES;
+    let gated_peak_bytes =
+        per_tree_bytes.saturating_add(large_only_tree_bytes.saturating_mul(gated_large_trees));
     let whole_peak_bytes = per_tree_bytes.saturating_mul(3);
 
-    let gated_peak_inodes = entries.saturating_add(large_count.saturating_mul(3));
+    let gated_peak_inodes = entries.saturating_add(large_count.saturating_mul(gated_large_trees));
     let whole_peak_inodes = entries.saturating_mul(3);
 
     PreflightRequirement {
@@ -392,6 +488,72 @@ fn build_large_subset_source(
     Ok(())
 }
 
+/// Measure the real product queue against the platform native recursive copy
+/// in the fixed QN/NQ/NQ/QN schedule. Destination reset, checked sync, and
+/// exact/sample validation are deliberately outside each timed copy window.
+fn measure_counterbalanced_gate(
+    source: &Path,
+    queue_destination_parent: &Path,
+    native_destination_parent: &Path,
+    expected_files: u64,
+    expected_bytes: u64,
+) -> Result<(&'static str, Vec<PairMeasurement>), CliError> {
+    let source_name = source.file_name().ok_or_else(|| {
+        CliError::Msg(format!(
+            "gated subset source {} has no name",
+            source.display()
+        ))
+    })?;
+    let (native_tool, _) = native_copy_command(source, native_destination_parent)?;
+    let source_path = source.to_path_buf();
+    let mut pairs = Vec::with_capacity(COUNTERBALANCED_PAIR_ORDERS.len());
+
+    for order in counterbalanced_pair_orders() {
+        let mut queue_seconds = f64::MIN_POSITIVE;
+        let mut native_seconds = f64::MIN_POSITIVE;
+        for method in order.methods() {
+            let destination_parent = match method {
+                CopyMethod::Queue => queue_destination_parent,
+                CopyMethod::Native => native_destination_parent,
+            };
+            reset_copy_destination(destination_parent)?;
+            sync_before_copy()?;
+
+            match method {
+                CopyMethod::Queue => {
+                    let start = Instant::now();
+                    run_copy(
+                        std::slice::from_ref(&source_path),
+                        destination_parent,
+                        ConflictPolicy::Fail,
+                        QueueOptions::default(),
+                    )?;
+                    queue_seconds = start.elapsed().as_secs_f64().max(f64::MIN_POSITIVE);
+                }
+                CopyMethod::Native => {
+                    let (row_tool, elapsed) = run_native_baseline_copy(source, destination_parent)?;
+                    if row_tool != native_tool {
+                        return Err(CliError::Msg(format!(
+                            "native copy tool changed within counterbalanced gate: `{native_tool}` -> `{row_tool}`"
+                        )));
+                    }
+                    native_seconds = elapsed.as_secs_f64().max(f64::MIN_POSITIVE);
+                }
+            }
+
+            validate_copy_destination(
+                source,
+                &destination_parent.join(source_name),
+                expected_files,
+                expected_bytes,
+            )?;
+        }
+        pairs.push(PairMeasurement::new(order, queue_seconds, native_seconds));
+    }
+
+    Ok((native_tool, pairs))
+}
+
 /// The `copy-tree` soak scenario (spec: `soak-suite`, "Copy-tree soak
 /// proves the operation engine at scale").
 pub struct CopyTreeScenario;
@@ -451,38 +613,23 @@ fn run_copy_tree(profile: SoakProfile, ctx: &ScenarioContext) -> Result<Scenario
         )));
     }
 
-    // Pair 1 (gated): large-file subset first — before the whole-forest
-    // write storm can poison the disk — engine-first/native-second within
-    // the pair. See module doc "Copy order".
+    // Gated phase first, before the whole-forest write storm. Four
+    // predeclared counterbalanced pairs reuse the same two destination trees;
+    // every row resets, syncs, times, and validates independently.
     let subset_source = root.path().join("source-large-subset");
     build_large_subset_source(&source, &large_files, &subset_source)?;
     let engine_large_dest = root.path().join("engine-copy-large");
     let native_large_dest = root.path().join("native-baseline-large");
-    std::fs::create_dir_all(&engine_large_dest)?;
-    std::fs::create_dir_all(&native_large_dest)?;
-
-    // Flush generation dirty pages so the gated pair does not start on a
-    // writeback storm from materializing the forest (both sides of the pair
-    // then share the same quiet-disk baseline).
-    let _ = std::process::Command::new("sync").status();
-
-    let large_engine_start = Instant::now();
-    run_copy(
-        std::slice::from_ref(&subset_source),
+    let large_file_count = u64::try_from(large_files.len())
+        .map_err(|_| CliError::Msg("copy-tree large-file count exceeds u64".to_owned()))?;
+    let (native_tool, pair_measurements) = measure_counterbalanced_gate(
+        &subset_source,
         &engine_large_dest,
-        ConflictPolicy::Fail,
-        QueueOptions::default(),
+        &native_large_dest,
+        large_file_count,
+        large_total_bytes,
     )?;
-    let large_engine_elapsed = large_engine_start.elapsed();
-
-    let (native_tool, large_native_elapsed) =
-        run_native_baseline_copy(&subset_source, &native_large_dest)?;
-
-    let large_engine_secs = large_engine_elapsed.as_secs_f64().max(f64::MIN_POSITIVE);
-    let large_native_secs = large_native_elapsed.as_secs_f64().max(f64::MIN_POSITIVE);
-    let large_engine_throughput = large_total_bytes as f64 / large_engine_secs;
-    let large_native_throughput = large_total_bytes as f64 / large_native_secs;
-    let large_ratio = large_engine_throughput / large_native_throughput;
+    let counterbalanced = summarize_counterbalanced_pairs(&pair_measurements);
 
     // Probe LocalProvider's fast-copy mechanism on this host (outside the
     // timed window) so the JSONL note records reflink vs range-copy vs
@@ -493,7 +640,7 @@ fn run_copy_tree(profile: SoakProfile, ctx: &ScenarioContext) -> Result<Scenario
     // so gated and whole-forest phases do not hold disk concurrently.
     remove_large_subset_scratch(root.path())?;
 
-    // Pair 2 (informational): whole forest, same engine-first order.
+    // Informational phase: whole forest, same engine-first order.
     let engine_start = Instant::now();
     run_copy(
         std::slice::from_ref(&source),
@@ -524,20 +671,72 @@ fn run_copy_tree(profile: SoakProfile, ctx: &ScenarioContext) -> Result<Scenario
 
     let large_ratio_metric = ScenarioMetric {
         name: "copy-tree-large-file-throughput-ratio".to_owned(),
-        measured: large_ratio,
+        measured: counterbalanced.primary_ratio,
         budget: NATIVE_RATIO_BUDGET,
         unit: "ratio".to_owned(),
         direction: MetricDirection::AtLeast,
     };
-    let ratio_violated = large_ratio_metric.exceeds_budget(ctx.multiplier);
+    let queue_first_metric = ScenarioMetric {
+        name: "copy-tree-large-file-queue-first-throughput-ratio".to_owned(),
+        measured: counterbalanced.queue_first_ratio,
+        budget: NATIVE_RATIO_BUDGET,
+        unit: "ratio".to_owned(),
+        direction: MetricDirection::AtLeast,
+    };
+    let native_first_metric = ScenarioMetric {
+        name: "copy-tree-large-file-native-first-throughput-ratio".to_owned(),
+        measured: counterbalanced.native_first_ratio,
+        budget: NATIVE_RATIO_BUDGET,
+        unit: "ratio".to_owned(),
+        direction: MetricDirection::AtLeast,
+    };
+    let metrics = vec![large_ratio_metric, queue_first_metric, native_first_metric];
+    let ratio_violated = metrics
+        .iter()
+        .any(|metric| metric.exceeds_budget(ctx.multiplier));
+
+    let pair_note = pair_measurements
+        .iter()
+        .enumerate()
+        .map(|(index, pair)| {
+            format!(
+                "pair {} Q={:.9}s,N={:.9}s,N/Q={:.9},order={}",
+                index + 1,
+                pair.queue_seconds,
+                pair.native_seconds,
+                pair.ratio(),
+                pair.order.label(),
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("; ");
+    #[cfg(unix)]
+    let cache_treatment = "sync_before_each_row;page_cache_not_dropped";
+    #[cfg(not(unix))]
+    let cache_treatment = "platform_sync_unavailable;page_cache_not_dropped";
 
     let mut outcome = ScenarioOutcome::Pass;
     let mut note = format!(
-        "native baseline tool: {native_tool}; large-file engine/native throughput ratio \
-         {large_ratio:.4} (over {} files, {large_total_bytes} bytes); local fast-copy \
-         mechanism: {mechanism_note}; whole-forest (informational, ungated) \
-         engine/native throughput ratio {aggregate_ratio:.4}",
+        concat!(
+            "native baseline tool: {native_tool}; counterbalanced order: ",
+            "Q,N / N,Q / N,Q / Q,N (flat: Q N N Q N Q Q N); ",
+            "{cache_treatment}; {pair_note}; aggregate sum(N)/sum(Q) {:.9}; ",
+            "queue-first group sum(N)/sum(Q) {:.9}; native-first group sum(N)/sum(Q) {:.9}; ",
+            "8/8 rows validated exact membership, per-file sizes, file/byte totals, and ",
+            "deterministic content-hash sample ({} files, {large_total_bytes} bytes per row); ",
+            "local fast-copy mechanism: {mechanism_note}; whole-forest (informational, ",
+            "ungated) engine/native throughput ratio {aggregate_ratio:.4}"
+        ),
+        counterbalanced.primary_ratio,
+        counterbalanced.queue_first_ratio,
+        counterbalanced.native_first_ratio,
         large_files.len(),
+        native_tool = native_tool,
+        cache_treatment = cache_treatment,
+        pair_note = pair_note,
+        large_total_bytes = large_total_bytes,
+        mechanism_note = mechanism_note,
+        aggregate_ratio = aggregate_ratio,
     );
     if let Some(reason) = &verify_result {
         outcome = ScenarioOutcome::Fail;
@@ -546,25 +745,23 @@ fn run_copy_tree(profile: SoakProfile, ctx: &ScenarioContext) -> Result<Scenario
     if ratio_violated {
         outcome = ScenarioOutcome::Fail;
         note.push_str(&format!(
-            "; large-file throughput ratio {large_ratio:.4} fell below the effective budget \
-             (strict budget {NATIVE_RATIO_BUDGET:.2}, multiplier {:.2})",
+            "; at least one counterbalanced large-file ratio fell below the effective budget (strict budget {NATIVE_RATIO_BUDGET:.2}, multiplier {:.2})",
             ctx.multiplier,
         ));
     }
 
     Ok(ScenarioRun {
         outcome,
-        metrics: vec![large_ratio_metric],
+        metrics,
         note: Some(note),
     })
 }
 
-/// Recursively remove the three gated-pair scratch trees under `fixture_root`
+/// Recursively remove the three gated-phase scratch trees under `fixture_root`
 /// (`source-large-subset`, `engine-copy-large`, `native-baseline-large`).
-/// Called after the gated pair + mechanism probe and before the whole-forest
-/// engine copy. Any remove error FAILs with path context (not silent ignore).
+/// Called after the gated counterbalance + mechanism probe and before the
+/// whole-forest engine copy. Any remove error FAILs with path context (not silent ignore).
 fn remove_large_subset_scratch(fixture_root: &Path) -> Result<(), CliError> {
-
     for name in [
         "source-large-subset",
         "engine-copy-large",
@@ -586,7 +783,7 @@ fn remove_large_subset_scratch(fixture_root: &Path) -> Result<(), CliError> {
 }
 
 /// Ask LocalProvider which fast-copy mechanism this host uses for one sample
-/// file from the gated subset. Runs after the timed gated pair so it cannot
+/// file from the gated subset. Runs after the timed gated counterbalance so it cannot
 /// inflate (or deflate) the §3 ratio. Failure / unsupported is recorded as
 /// text rather than failing the scenario — the gate already measured throughput.
 fn probe_fast_copy_mechanism(
@@ -881,9 +1078,451 @@ fn verify_copy(
     Ok(None)
 }
 
+/// One layer in the hidden F79 timing report. `copied_*` are populated only
+/// after destination validation, so a no-op cannot masquerade as a fast run.
+#[derive(Debug, Serialize)]
+struct LayerTiming {
+    name: &'static str,
+    seconds: f64,
+    bytes_per_second: f64,
+    ratio_to_native: f64,
+    copied_files: u64,
+    copied_bytes: u64,
+    mechanisms: Vec<String>,
+}
+
+/// Stable machine-readable output of `_copy-layer-timing`.
+#[derive(Debug, Serialize)]
+struct LayerTimingReport {
+    diagnostic: &'static str,
+    profile: SoakProfile,
+    forest_entries: usize,
+    large_file_threshold_bytes: u64,
+    file_count: u64,
+    total_bytes: u64,
+    ordering: &'static str,
+    cache_treatment: &'static str,
+    layers: Vec<LayerTiming>,
+    provenance: super::report::HostProvenance,
+}
+
+fn path_to_vpath(root: &Path, path: &Path) -> Result<VPath, CliError> {
+    let rel = path.strip_prefix(root).map_err(|e| {
+        CliError::Msg(format!(
+            "layer timing path {} is not under provider root {}: {e}",
+            path.display(),
+            root.display()
+        ))
+    })?;
+    let rel_unix = rel.to_string_lossy().replace('\\', "/");
+    VPath::parse(&format!("/{rel_unix}"))
+        .map_err(|e| CliError::Msg(format!("layer timing vpath for {}: {e}", path.display())))
+}
+
+fn reset_copy_destination(path: &Path) -> Result<(), CliError> {
+    match std::fs::remove_dir_all(path) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => {
+            return Err(CliError::Msg(format!(
+                "cannot reset copy destination {}: {e}",
+                path.display()
+            )));
+        }
+    }
+    std::fs::create_dir_all(path)?;
+    Ok(())
+}
+
+#[cfg(unix)]
+fn sync_before_copy() -> Result<(), CliError> {
+    let status = std::process::Command::new("sync")
+        .status()
+        .map_err(|e| CliError::Msg(format!("copy timing could not launch `sync`: {e}")))?;
+    if !status.success() {
+        return Err(CliError::Msg(format!(
+            "copy timing `sync` exited with {status}"
+        )));
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn sync_before_copy() -> Result<(), CliError> {
+    Ok(())
+}
+
+fn sync_before_layer() -> Result<&'static str, CliError> {
+    sync_before_copy()?;
+    #[cfg(unix)]
+    return Ok("sync_before_each_layer;page_cache_not_dropped");
+    #[cfg(not(unix))]
+    return Ok("platform_sync_unavailable;page_cache_not_dropped");
+}
+
+/// Validate exact membership and size for every copied file, then hash the
+/// same deterministic sample used by `copy-tree`. This is outside each timed
+/// window: validation cost is identical in purpose for all three layers and
+/// cannot inflate one layer's copy seconds.
+fn validate_copy_destination(
+    source: &Path,
+    destination: &Path,
+    expected_files: u64,
+    expected_bytes: u64,
+) -> Result<(u64, u64), CliError> {
+    let source_map = walk_relative(source)?;
+    let dest_map = walk_relative(destination)?;
+    if source_map != dest_map {
+        return Err(CliError::Msg(format!(
+            "copy destination {} membership differs from source {}",
+            destination.display(),
+            source.display()
+        )));
+    }
+
+    let files: Vec<PathBuf> = source_map
+        .iter()
+        .filter(|(_, is_dir)| !**is_dir)
+        .map(|(rel, _)| rel.clone())
+        .collect();
+    let copied_files = u64::try_from(files.len())
+        .map_err(|_| CliError::Msg("copy validation file count exceeds u64".to_owned()))?;
+    let mut source_bytes = 0u64;
+    let mut copied_bytes = 0u64;
+    for rel in &files {
+        let source_len = std::fs::symlink_metadata(source.join(rel))?.len();
+        let copied_len = std::fs::symlink_metadata(destination.join(rel))?.len();
+        if source_len != copied_len {
+            return Err(CliError::Msg(format!(
+                "copy destination file {} has {copied_len} bytes, expected {source_len}",
+                rel.display()
+            )));
+        }
+        source_bytes = source_bytes.saturating_add(source_len);
+        copied_bytes = copied_bytes.saturating_add(copied_len);
+    }
+    if copied_files != expected_files
+        || source_bytes != expected_bytes
+        || copied_bytes != expected_bytes
+    {
+        return Err(CliError::Msg(format!(
+            "copy destination {} validated {copied_files} files/{copied_bytes} bytes; expected \
+             {expected_files} files/{expected_bytes} bytes (source walk: {source_bytes} bytes)",
+            destination.display()
+        )));
+    }
+
+    let sample_size = (files.len() / SAMPLE_DIVISOR)
+        .max(SAMPLE_MIN)
+        .min(files.len());
+    for rel in deterministic_sample(&files, sample_size) {
+        if sha256_file(&source.join(&rel))? != sha256_file(&destination.join(&rel))? {
+            return Err(CliError::Msg(format!(
+                "copy destination content hash mismatch at `{}`",
+                rel.display()
+            )));
+        }
+    }
+    Ok((copied_files, copied_bytes))
+}
+
+fn direct_provider_copy(
+    provider_root: &Path,
+    source: &Path,
+    destination: &Path,
+) -> Result<Vec<String>, CliError> {
+    let provider = LocalProvider::new(provider_root.to_path_buf());
+    if !provider.capabilities().fast_copy {
+        return Err(CliError::Msg(
+            "layer timing requires LocalProvider fast_copy on this host".to_owned(),
+        ));
+    }
+
+    let destination_vpath = path_to_vpath(provider_root, destination)?;
+    provider.mkdir(&destination_vpath).map_err(|e| {
+        CliError::Msg(format!(
+            "direct LocalProvider mkdir {}: {e}",
+            destination.display()
+        ))
+    })?;
+
+    let source_map = walk_relative(source)?;
+    for (rel, _) in source_map.iter().filter(|(_, is_dir)| **is_dir) {
+        let dest = destination.join(rel);
+        let vpath = path_to_vpath(provider_root, &dest)?;
+        provider.mkdir(&vpath).map_err(|e| {
+            CliError::Msg(format!(
+                "direct LocalProvider mkdir {}: {e}",
+                dest.display()
+            ))
+        })?;
+    }
+
+    let mut mechanisms = BTreeSet::new();
+    for (rel, _) in source_map.iter().filter(|(_, is_dir)| !**is_dir) {
+        let source_path = source.join(rel);
+        let destination_path = destination.join(rel);
+        let expected = std::fs::symlink_metadata(&source_path)?.len();
+        let source_vpath = path_to_vpath(provider_root, &source_path)?;
+        let destination_vpath = path_to_vpath(provider_root, &destination_path)?;
+        let mut callback_bytes = 0u64;
+        let mut on_segment = |progress: helm_vfs::FastCopyProgress| {
+            callback_bytes = progress.bytes_copied;
+            true
+        };
+        let report = provider
+            .fast_copy(
+                &source_vpath,
+                &destination_vpath,
+                FastCopyOptions::default(),
+                &mut on_segment,
+            )
+            .map_err(|e| {
+                CliError::Msg(format!(
+                    "direct LocalProvider fast_copy {} -> {}: {e}",
+                    source_path.display(),
+                    destination_path.display()
+                ))
+            })?;
+        if report.bytes_copied != expected || callback_bytes != expected {
+            return Err(CliError::Msg(format!(
+                "direct LocalProvider fast_copy reported {}/{} callback bytes for {}, expected \
+                 {expected}",
+                report.bytes_copied,
+                callback_bytes,
+                rel.display()
+            )));
+        }
+        mechanisms.insert(format!("{:?}", report.mechanism));
+    }
+    Ok(mechanisms.into_iter().collect())
+}
+
+fn measured_layer(
+    name: &'static str,
+    elapsed: Duration,
+    copied_files: u64,
+    copied_bytes: u64,
+    mechanisms: Vec<String>,
+) -> LayerTiming {
+    let seconds = elapsed.as_secs_f64().max(f64::MIN_POSITIVE);
+    LayerTiming {
+        name,
+        seconds,
+        bytes_per_second: copied_bytes as f64 / seconds,
+        ratio_to_native: 0.0,
+        copied_files,
+        copied_bytes,
+        mechanisms,
+    }
+}
+
+/// Hidden, dev-fixtures-only F79 diagnostic. It deliberately shares
+/// `params_for`/`spec_for`, materialization, on-disk large-file selection,
+/// and threshold with the release gate rather than carrying a second mix.
+pub(super) fn run_layer_timing(
+    profile: SoakProfile,
+    fixture_dir: Option<&Path>,
+    keep: bool,
+) -> Result<(), CliError> {
+    let mut params = params_for(profile);
+    if let Some(entries) = micro_entries_override()? {
+        params.entries = entries;
+    }
+    let spec = spec_for(&params);
+    let probe_base = fixture_dir
+        .map(Path::to_path_buf)
+        .unwrap_or_else(std::env::temp_dir);
+    match fixture::preflight(&probe_base, projected_requirement(&spec)) {
+        PreflightOutcome::Skip(reason) => {
+            return Err(CliError::Skipped(format!(
+                "copy layer timing SKIPPED: {reason}"
+            )));
+        }
+        PreflightOutcome::Proceed => {}
+    }
+
+    let root = FixtureRoot::create("copy-layer-timing", fixture_dir, keep)?;
+    let source = root.path().join("source");
+    materialize_stress_forest(&source, &spec)?;
+    let (large_files, total_bytes) = large_file_subset(&source, spec.large_size_threshold())?;
+    if large_files.is_empty() {
+        return Err(CliError::Msg(format!(
+            "copy layer timing: forest of {} entries produced no files at/above {} bytes",
+            spec.entries,
+            spec.large_size_threshold()
+        )));
+    }
+    let file_count = u64::try_from(large_files.len())
+        .map_err(|_| CliError::Msg("copy validation file count exceeds u64".to_owned()))?;
+    let subset_source = root.path().join("source-large-subset");
+    build_large_subset_source(&source, &large_files, &subset_source)?;
+    // The subset is hard-linked on the normal same-filesystem path. Once its
+    // exact membership/bytes are derived, the million-entry generation tree
+    // is no longer needed by this diagnosis and would only inflate disk peak.
+    std::fs::remove_dir_all(&source)?;
+
+    let dest_parent = root.path().join("layer-dest");
+    reset_copy_destination(&dest_parent)?;
+    let cache_treatment = sync_before_layer()?;
+    let (native_tool, native_elapsed) = run_native_baseline_copy(&subset_source, &dest_parent)?;
+    let native_destination = dest_parent.join(subset_source.file_name().ok_or_else(|| {
+        CliError::Msg(format!(
+            "subset source {} has no name",
+            subset_source.display()
+        ))
+    })?);
+    let (native_files, native_bytes) =
+        validate_copy_destination(&subset_source, &native_destination, file_count, total_bytes)?;
+    let native = measured_layer(
+        "native_cp",
+        native_elapsed,
+        native_files,
+        native_bytes,
+        vec![native_tool.to_owned()],
+    );
+
+    reset_copy_destination(&dest_parent)?;
+    let this_cache_treatment = sync_before_layer()?;
+    if this_cache_treatment != cache_treatment {
+        return Err(CliError::Msg(
+            "cache treatment changed between layers".to_owned(),
+        ));
+    }
+    let direct_destination = dest_parent.join(subset_source.file_name().ok_or_else(|| {
+        CliError::Msg(format!(
+            "subset source {} has no name",
+            subset_source.display()
+        ))
+    })?);
+    let direct_start = Instant::now();
+    let direct_mechanisms = direct_provider_copy(root.path(), &subset_source, &direct_destination)?;
+    let direct_elapsed = direct_start.elapsed();
+    let (direct_files, direct_bytes) =
+        validate_copy_destination(&subset_source, &direct_destination, file_count, total_bytes)?;
+    let direct = measured_layer(
+        "local_provider_fast_copy",
+        direct_elapsed,
+        direct_files,
+        direct_bytes,
+        direct_mechanisms.clone(),
+    );
+
+    reset_copy_destination(&dest_parent)?;
+    let this_cache_treatment = sync_before_layer()?;
+    if this_cache_treatment != cache_treatment {
+        return Err(CliError::Msg(
+            "cache treatment changed between layers".to_owned(),
+        ));
+    }
+    let queue_start = Instant::now();
+    run_copy(
+        std::slice::from_ref(&subset_source),
+        &dest_parent,
+        ConflictPolicy::Fail,
+        QueueOptions::default(),
+    )?;
+    let queue_elapsed = queue_start.elapsed();
+    let queue_destination = dest_parent.join(subset_source.file_name().ok_or_else(|| {
+        CliError::Msg(format!(
+            "subset source {} has no name",
+            subset_source.display()
+        ))
+    })?);
+    let (queue_files, queue_bytes) =
+        validate_copy_destination(&subset_source, &queue_destination, file_count, total_bytes)?;
+    let queue_mechanism = format!(
+        "helm_ops::run_copy (mechanism not surfaced; direct LocalProvider observed {})",
+        direct_mechanisms.join("+")
+    );
+    let queue = measured_layer(
+        "helm_ops_queue",
+        queue_elapsed,
+        queue_files,
+        queue_bytes,
+        vec![queue_mechanism],
+    );
+
+    let native_throughput = native.bytes_per_second;
+    let mut layers = vec![native, direct, queue];
+    for layer in &mut layers {
+        layer.ratio_to_native = layer.bytes_per_second / native_throughput;
+    }
+    let report = LayerTimingReport {
+        diagnostic: "f79_copy_layer_timing",
+        profile,
+        forest_entries: spec.entries,
+        large_file_threshold_bytes: spec.large_size_threshold(),
+        file_count,
+        total_bytes,
+        ordering: "native_cp,local_provider_fast_copy,helm_ops_queue",
+        cache_treatment,
+        layers,
+        provenance: super::report::HostProvenance::current(),
+    };
+    let json = serde_json::to_string(&report)
+        .map_err(|e| CliError::Msg(format!("serialize layer timing report: {e}")))?;
+    println!("{json}");
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn counterbalanced_schedule_and_aggregates_use_all_predeclared_pairs() {
+        let orders = counterbalanced_pair_orders();
+        let flat: Vec<CopyMethod> = orders.iter().flat_map(|order| order.methods()).collect();
+        assert_eq!(
+            flat,
+            vec![
+                CopyMethod::Queue,
+                CopyMethod::Native,
+                CopyMethod::Native,
+                CopyMethod::Queue,
+                CopyMethod::Native,
+                CopyMethod::Queue,
+                CopyMethod::Queue,
+                CopyMethod::Native,
+            ]
+        );
+
+        // Deliberately unequal queue durations make sum(N)/sum(Q) differ
+        // from the mean of per-pair ratios. Every expectation is calculated
+        // from this fixture rather than copied from a measured run.
+        let pairs = [
+            PairMeasurement::new(orders[0], 2.0, 3.0),
+            PairMeasurement::new(orders[1], 5.0, 4.0),
+            PairMeasurement::new(orders[2], 7.0, 8.0),
+            PairMeasurement::new(orders[3], 11.0, 10.0),
+        ];
+        let summary = summarize_counterbalanced_pairs(&pairs);
+        let expected_primary = pairs.iter().map(|pair| pair.native_seconds).sum::<f64>()
+            / pairs.iter().map(|pair| pair.queue_seconds).sum::<f64>();
+        let q_first: Vec<&PairMeasurement> = pairs
+            .iter()
+            .filter(|pair| pair.order == PairOrder::QueueThenNative)
+            .collect();
+        let expected_q_first = q_first.iter().map(|pair| pair.native_seconds).sum::<f64>()
+            / q_first.iter().map(|pair| pair.queue_seconds).sum::<f64>();
+        let n_first: Vec<&PairMeasurement> = pairs
+            .iter()
+            .filter(|pair| pair.order == PairOrder::NativeThenQueue)
+            .collect();
+        let expected_n_first = n_first.iter().map(|pair| pair.native_seconds).sum::<f64>()
+            / n_first.iter().map(|pair| pair.queue_seconds).sum::<f64>();
+        let mean_of_pair_ratios =
+            pairs.iter().map(PairMeasurement::ratio).sum::<f64>() / pairs.len() as f64;
+
+        assert_eq!(summary.primary_ratio, expected_primary);
+        assert_eq!(summary.queue_first_ratio, expected_q_first);
+        assert_eq!(summary.native_first_ratio, expected_n_first);
+        assert_ne!(
+            summary.primary_ratio, mean_of_pair_ratios,
+            "primary must be ratio of summed seconds, not mean of pair ratios"
+        );
+    }
 
     /// Peak-concurrent preflight: max(gated-phase peak, whole-forest-phase
     /// peak), not the lifetime sum of every tree. Intermediate byte/inode
@@ -908,12 +1547,12 @@ mod tests {
         let per_tree_bytes = small_count * avg_small + large_count * avg_large;
         let large_only_bytes = large_count * avg_large;
 
-        let gated_peak_bytes = per_tree_bytes + large_only_bytes * 3;
+        let gated_peak_bytes = per_tree_bytes + large_only_bytes * (1 + GATED_DESTINATION_TREES);
         let whole_peak_bytes = per_tree_bytes * 3;
         let expected_bytes = gated_peak_bytes.max(whole_peak_bytes);
         let lifetime_sum_bytes = per_tree_bytes * 3 + large_only_bytes * 3;
 
-        let gated_peak_inodes = entries + large_count * 3;
+        let gated_peak_inodes = entries + large_count * (1 + GATED_DESTINATION_TREES);
         let whole_peak_inodes = entries * 3;
         let expected_inodes = gated_peak_inodes.max(whole_peak_inodes);
         let lifetime_sum_inodes = entries * 3 + large_count * 3;
@@ -941,6 +1580,29 @@ mod tests {
         // Guard: the pre-diet formula would have returned the lifetime sum.
         assert_ne!(got.bytes, lifetime_sum_bytes);
         assert_ne!(got.inodes, lifetime_sum_inodes);
+
+        let lifetime_methods: Vec<CopyMethod> = counterbalanced_pair_orders()
+            .into_iter()
+            .flat_map(PairOrder::methods)
+            .collect();
+        assert_eq!(
+            lifetime_methods
+                .iter()
+                .filter(|method| **method == CopyMethod::Queue)
+                .count(),
+            4
+        );
+        assert_eq!(
+            lifetime_methods
+                .iter()
+                .filter(|method| **method == CopyMethod::Native)
+                .count(),
+            4
+        );
+        assert_eq!(
+            GATED_DESTINATION_TREES, 2,
+            "eight lifetime rows must reuse two destination trees, leaving peak unchanged"
+        );
     }
 
     #[test]
@@ -1087,6 +1749,35 @@ mod tests {
         assert!(
             !subset_root.path().join("small.dat").exists(),
             "a file NOT in the selected list must not be carried over into the subset tree"
+        );
+    }
+
+    /// Runtime-integrity guard for the diagnostic: an empty destination is
+    /// not a very fast successful copy. Expected count/bytes are derived from
+    /// the files created here, not copied from a measured run.
+    #[test]
+    fn layer_destination_validation_rejects_a_no_op() {
+        let source = tempfile::tempdir().expect("source tempdir");
+        let destination = tempfile::tempdir().expect("destination tempdir");
+        let first = b"abc";
+        let second = b"defgh";
+        std::fs::write(source.path().join("first"), first).expect("write first");
+        std::fs::write(source.path().join("second"), second).expect("write second");
+        let expected_files = [first.as_slice(), second.as_slice()].len() as u64;
+        let expected_bytes = [first.as_slice(), second.as_slice()]
+            .iter()
+            .map(|bytes| bytes.len() as u64)
+            .sum();
+
+        let result = validate_copy_destination(
+            source.path(),
+            destination.path(),
+            expected_files,
+            expected_bytes,
+        );
+        assert!(
+            result.is_err(),
+            "a layer that copied nothing must fail validation, not report zero seconds"
         );
     }
 

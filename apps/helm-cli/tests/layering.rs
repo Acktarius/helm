@@ -85,6 +85,11 @@ const HANDS_ON: &str = "resolves a provider and hands it on";
 /// The reason each entry is here is on the line above it. A reason that has
 /// stopped being true is a bug in this list, not a detail.
 const ALLOWED: &[(&str, &str)] = &[
+    // Dev-fixtures-only hidden F79 layer diagnostic: deliberately bypasses
+    // the queue solely to isolate `LocalProvider`, never product
+    // `run_copy_tree`. This is diagnosis/calibration, not a shipped
+    // file-operation path.
+    ("copy_tree.rs::direct_provider_copy", CALLS),
     // F75 soak calibration note (not on the timed path): after the gated
     // pair, asks `LocalProvider::fast_copy` which mechanism this host used
     // so the JSONL report can name FICLONE vs copy_file_range vs fallback.
@@ -664,6 +669,9 @@ fn nested_function_declarations() -> Vec<(String, String)> {
 /// walk stops finding is as much a lie as a nested `fn` the walk finds that
 /// is not written down.
 const NESTED_FUNCTION_DECLARATIONS: &[(&str, &str)] = &[
+    // Local fold helper scoped inside `summarize_counterbalanced_pairs`,
+    // where it derives one ratio while counterbalanced results are folded.
+    ("copy_tree.rs", "ratio_for"),
     // `large_file_subset`'s recursive directory walk, folded into its
     // parent's section rather than pulled out as a free function — see
     // `functions`'s doc comment for why that is the right owner.

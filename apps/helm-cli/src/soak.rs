@@ -378,6 +378,17 @@ pub enum SoakAction {
         #[command(flatten)]
         args: SoakArgs,
     },
+    /// Hidden F79 diagnostic: time the native, direct-provider, and real
+    /// operation-queue layers over copy-tree's deterministic large subset.
+    #[command(name = "_copy-layer-timing", hide = true)]
+    CopyLayerTiming {
+        #[arg(long, value_enum, default_value_t = SoakProfile::Full)]
+        profile: SoakProfile,
+        #[arg(long, value_name = "DIR")]
+        fixture_dir: Option<PathBuf>,
+        #[arg(long)]
+        keep: bool,
+    },
 }
 
 /// Entry point for `Commands::Soak` — see `lib.rs`'s dispatch match.
@@ -389,6 +400,11 @@ pub fn run_soak(action: SoakAction) -> Result<(), CliError> {
         SoakAction::RemoteTransfer { args } => run_named("remote-transfer", args),
         SoakAction::All { args } => run_all(args),
         SoakAction::SelfTest { outcome, args } => run_selftest(outcome, args),
+        SoakAction::CopyLayerTiming {
+            profile,
+            fixture_dir,
+            keep,
+        } => copy_tree::run_layer_timing(profile, fixture_dir.as_deref(), keep),
     }
 }
 

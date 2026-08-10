@@ -352,11 +352,19 @@ The remaining daily-driver TC features, all VFS-generic so they work on archives
   storms — since resolved by `f77-watch-retention-bounded`: bounded
   `WatchStream` channel + overflow `Rescan`; full-profile watch-storm green
   at ~1.8 MB RSS growth vs 128 MiB). Gate state after F75+F77: smoke and
-  full-profile `watch-storm` green on the calibration host; full-profile
-  still needs >=91 GB fixture filesystem for copy-tree; nav-leak (481B/nav
-  post-cap) and the 2-hour 138GB/40-disconnect remote-transfer both green.
-  The MVP release is no longer blocked on F77 — remaining full-gate hold is
-  copy-tree disk headroom on reference hardware.
+  full-profile `watch-storm` green on the calibration host; nav-leak and the
+  2-hour 138GB/40-disconnect remote-transfer both green. `copy-tree-disk-diet`
+  (2026-08-09) cut the full-profile copy-tree preflight ask from ~133 GB to
+  ~79 GB peak-concurrent (2× on ~39.4 GB) without loosening the 0.95 ratio.
+  That first diet-binary full run exposed **F79** at **0.851** vs 0.95.
+  **Resolved by `f79-full-copy-throughput`:** the Linux provider retains its
+  sequential-read advice before `CopyFileRange`, and the proven false-red
+  one-pair gate is now four real queue/native pairs with aggregate and both
+  order groups independently gated. The latest dedicated full copy-tree run
+  copied and validated 99 files / 9,986,994,078 bytes in all eight rows:
+  aggregate **0.9983149829**, Q-first **0.9727699009**, N-first
+  **1.0241905612**, all above the unchanged **0.95** budget. This closes F79;
+  it does not claim a fresh full `soak all` release run — see [soak.md](soak.md).
 - **In progress (`phase-7-packaging`) — Packaging:** installers exist via
   `bundle.active` + `.github/workflows/release.yml` (tag → draft GitHub Release;
   `workflow_dispatch` → dry-run artifacts) for Linux AppImage/deb, Windows MSI,

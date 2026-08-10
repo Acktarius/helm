@@ -129,8 +129,12 @@ fn micro_copy_tree_passes_and_report_names_the_native_baseline_tool() {
         .collect();
     assert_eq!(
         metric_names,
-        vec!["copy-tree-large-file-throughput-ratio"],
-        "only the gated large-file ratio must be a ScenarioMetric, got: {metric_names:?}"
+        vec![
+            "copy-tree-large-file-throughput-ratio",
+            "copy-tree-large-file-queue-first-throughput-ratio",
+            "copy-tree-large-file-native-first-throughput-ratio",
+        ],
+        "the aggregate and both order groups must be gated metrics, got: {metric_names:?}"
     );
 }
 
@@ -305,4 +309,75 @@ fn without_the_corrupt_hook_the_same_micro_run_reports_no_hash_mismatch() {
         !stderr.contains("content hash mismatch"),
         "an uncorrupted copy must never report a hash mismatch, got:\n{stderr}"
     );
+}
+
+/// A product-level micro run large enough to materialize the normal gated
+/// subset drives all eight real queue/native rows. It asserts report shape and
+/// validation evidence only, never host-sensitive timing thresholds.
+#[test]
+fn counterbalanced_product_gate_reports_all_metrics_order_and_validated_work() {
+    let dir = tempfile::tempdir().expect("tempdir must succeed");
+    let report_path = dir.path().join("report.jsonl");
+
+    let output = helm_cli()
+        .args([
+            "soak",
+            "copy-tree",
+            "--check",
+            "--report",
+            report_path.to_str().expect("utf8 path"),
+        ])
+        .env("HELM_SOAK_COPY_TREE_MICRO_ENTRIES", "10000")
+        .env("HELM_SOAK_MULTIPLIER", LOOSENED_MULTIPLIER)
+        .output()
+        .expect("helm-cli binary must spawn and run to completion");
+
+    assert_eq!(
+        exit_code(&output),
+        EXIT_PASS,
+        "stdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let contents = std::fs::read_to_string(&report_path).expect("report file must exist");
+    let parsed: serde_json::Value =
+        serde_json::from_str(contents.lines().next().expect("one report line"))
+            .expect("valid JSON");
+    let metric_names: Vec<&str> = parsed["metrics"]
+        .as_array()
+        .expect("metrics array")
+        .iter()
+        .map(|metric| metric["name"].as_str().expect("metric name"))
+        .collect();
+    assert_eq!(
+        metric_names,
+        vec![
+            "copy-tree-large-file-throughput-ratio",
+            "copy-tree-large-file-queue-first-throughput-ratio",
+            "copy-tree-large-file-native-first-throughput-ratio",
+        ]
+    );
+    assert!(
+        parsed["metrics"]
+            .as_array()
+            .expect("metrics array")
+            .iter()
+            .all(|metric| metric["budget"] == 0.95),
+        "all three counterbalanced ratios must retain the strict 0.95 gate: {parsed}"
+    );
+
+    let note = parsed["note"].as_str().expect("report note");
+    for evidence in [
+        "counterbalanced order: Q,N / N,Q / N,Q / Q,N (flat: Q N N Q N Q Q N)",
+        "pair 1 Q=",
+        "pair 2 Q=",
+        "pair 3 Q=",
+        "pair 4 Q=",
+        "sync_before_each_row;page_cache_not_dropped",
+        "8/8 rows validated exact membership, per-file sizes, file/byte totals, and deterministic content-hash sample",
+        "local fast-copy mechanism:",
+    ] {
+        assert!(note.contains(evidence), "note missing `{evidence}`: {note}");
+    }
 }

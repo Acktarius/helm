@@ -161,7 +161,10 @@ fn linux_fast_copy(
         .create_new(true)
         .open(staging)
         .map_err(|err| VfsError::Io {
-            message: format!("cannot stage a fast-copy for {}: {err}", dest_vpath.display()),
+            message: format!(
+                "cannot stage a fast-copy for {}: {err}",
+                dest_vpath.display()
+            ),
         })?;
 
     // Reflink first on capable same-fs targets (FICLONE). Success copies the
@@ -171,11 +174,15 @@ fn linux_fast_copy(
         if !on_segment(FastCopyProgress { bytes_copied: len }) {
             return Err(interrupted());
         }
-                return Ok(FastCopyReport {
+        return Ok(FastCopyReport {
             bytes_copied: len,
             mechanism: FastCopyMechanism::Reflink,
         });
     }
+
+    // Match the access-pattern hint used by native cp before range-copying.
+    // It is advisory: unsupported filesystems must not change copy correctness.
+    let _ = advise_sequential(&src);
 
     // Fall through to copy_file_range in bounded segments.
     let mut offset_src: u64 = 0;
@@ -211,13 +218,92 @@ fn linux_fast_copy(
     })
 }
 
+#[cfg(all(test, target_os = "linux"))]
+thread_local! {
+    static FORCE_FICLONE_FAILURE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(all(test, target_os = "linux"))]
+struct ForceFicloneFailureGuard {
+    previous: bool,
+    _not_send: std::marker::PhantomData<std::rc::Rc<()>>,
+}
+
+#[cfg(all(test, target_os = "linux"))]
+impl Drop for ForceFicloneFailureGuard {
+    fn drop(&mut self) {
+        FORCE_FICLONE_FAILURE.with(|force| force.set(self.previous));
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+fn force_ficlone_failure() -> ForceFicloneFailureGuard {
+    let previous = FORCE_FICLONE_FAILURE.with(|force| force.replace(true));
+    ForceFicloneFailureGuard {
+        previous,
+        _not_send: std::marker::PhantomData,
+    }
+}
+
 #[cfg(target_os = "linux")]
 fn try_ficlone(src: &File, dst: &File) -> bool {
+    #[cfg(test)]
+    if FORCE_FICLONE_FAILURE.with(std::cell::Cell::get) {
+        return false;
+    }
+
     // FICLONE: _IOW(0x94, 9, int) — clone src into dst (reflink).
     const FICLONE: libc::c_ulong = 0x4004_9409;
     // SAFETY: both fds are open files we own; ioctl either clones or fails.
     let rc = unsafe { libc::ioctl(dst.as_raw_fd(), FICLONE, src.as_raw_fd()) };
     rc == 0
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LinuxFastCopyTestEvent {
+    SequentialAdvice,
+    CopyFileRange,
+}
+
+#[cfg(all(test, target_os = "linux"))]
+thread_local! {
+    static LINUX_FAST_COPY_TEST_EVENTS: std::cell::RefCell<Option<Vec<LinuxFastCopyTestEvent>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(all(test, target_os = "linux"))]
+fn observe_linux_fast_copy_events() {
+    LINUX_FAST_COPY_TEST_EVENTS.with(|events| *events.borrow_mut() = Some(Vec::new()));
+}
+
+#[cfg(all(test, target_os = "linux"))]
+fn take_linux_fast_copy_events() -> Vec<LinuxFastCopyTestEvent> {
+    LINUX_FAST_COPY_TEST_EVENTS.with(|events| events.borrow_mut().take().unwrap_or_default())
+}
+
+#[cfg(all(test, target_os = "linux"))]
+fn record_linux_fast_copy_event(event: LinuxFastCopyTestEvent) {
+    LINUX_FAST_COPY_TEST_EVENTS.with(|events| {
+        if let Some(events) = events.borrow_mut().as_mut() {
+            events.push(event);
+        }
+    });
+}
+
+#[cfg(target_os = "linux")]
+fn advise_sequential(src: &File) -> io::Result<()> {
+    #[cfg(test)]
+    record_linux_fast_copy_event(LinuxFastCopyTestEvent::SequentialAdvice);
+
+    // SAFETY: `src` is an open file we own; posix_fadvise only records an
+    // advisory access pattern and returns an error number directly.
+    let rc = unsafe { libc::posix_fadvise(src.as_raw_fd(), 0, 0, libc::POSIX_FADV_SEQUENTIAL) };
+    if rc == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::from_raw_os_error(rc))
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -228,13 +314,22 @@ fn copy_file_range_loop(
     offset_dst: &mut u64,
     mut remaining: u64,
 ) -> io::Result<u64> {
+    #[cfg(test)]
+    record_linux_fast_copy_event(LinuxFastCopyTestEvent::CopyFileRange);
+
     use std::os::unix::io::AsRawFd;
     let mut total = 0u64;
     let mut off_src = i64::try_from(*offset_src).map_err(|_| {
-        io::Error::new(io::ErrorKind::InvalidInput, "source offset does not fit off64_t")
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "source offset does not fit off64_t",
+        )
     })?;
     let mut off_dst = i64::try_from(*offset_dst).map_err(|_| {
-        io::Error::new(io::ErrorKind::InvalidInput, "dest offset does not fit off64_t")
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "dest offset does not fit off64_t",
+        )
     })?;
     while remaining > 0 {
         let chunk = usize::try_from(remaining.min(usize::MAX as u64)).unwrap_or(usize::MAX);
@@ -312,12 +407,18 @@ fn macos_fast_copy(
     // clonefile into the staging path when possible; otherwise copyfile.
     let src_c = std::ffi::CString::new(source_os.as_os_str().as_encoded_bytes()).map_err(|_| {
         VfsError::InvalidInput {
-            message: format!("source path is not a valid C string: {}", source_os.display()),
+            message: format!(
+                "source path is not a valid C string: {}",
+                source_os.display()
+            ),
         }
     })?;
     let dst_c = std::ffi::CString::new(staging.as_os_str().as_encoded_bytes()).map_err(|_| {
         VfsError::InvalidInput {
-            message: format!("staging path is not a valid C string: {}", staging.display()),
+            message: format!(
+                "staging path is not a valid C string: {}",
+                staging.display()
+            ),
         }
     })?;
 
@@ -377,7 +478,10 @@ fn segmented_std_copy(
         .create_new(true)
         .open(staging)
         .map_err(|err| VfsError::Io {
-            message: format!("cannot stage a fast-copy for {}: {err}", dest_vpath.display()),
+            message: format!(
+                "cannot stage a fast-copy for {}: {err}",
+                dest_vpath.display()
+            ),
         })?;
     let mut buf = vec![0u8; (FAST_COPY_SEGMENT_BYTES as usize).min(1024 * 1024)];
     let mut copied = 0u64;
@@ -464,11 +568,7 @@ mod tests {
         let leftovers: Vec<_> = fs::read_dir(dir.path())
             .expect("readdir")
             .filter_map(|e| e.ok())
-            .filter(|e| {
-                e.file_name()
-                    .to_string_lossy()
-                    .starts_with(STAGING_PREFIX)
-            })
+            .filter(|e| e.file_name().to_string_lossy().starts_with(STAGING_PREFIX))
             .collect();
         assert!(
             leftovers.is_empty(),
@@ -508,6 +608,94 @@ mod tests {
         assert!(
             !dst.exists(),
             "destination must not be published after interrupt"
+        );
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn sequential_advice_preserves_source_cursor_and_bytes() {
+        use std::io::{Read, Seek, SeekFrom};
+
+        let dir = tempdir().expect("tempdir");
+        let src = dir.path().join("source.bin");
+        let payload: Vec<u8> = (0..(64 * 1024 + 37))
+            .map(|index| ((index * 31 + 7) % 251) as u8)
+            .collect();
+        fs::write(&src, &payload).expect("write source fixture");
+
+        let mut source = File::open(&src).expect("open source fixture");
+        assert_eq!(
+            source.metadata().expect("stat source fixture").len(),
+            payload.len() as u64
+        );
+        let fixture_position = (payload.len() / 3) as u64;
+        source
+            .seek(SeekFrom::Start(fixture_position))
+            .expect("position source cursor");
+
+        advise_sequential(&source).expect("calibration filesystem supports sequential advice");
+
+        assert_eq!(
+            source.stream_position().expect("read source cursor"),
+            fixture_position,
+            "advice must not move the source cursor"
+        );
+        source.rewind().expect("rewind source fixture");
+        let mut copied = Vec::new();
+        source
+            .read_to_end(&mut copied)
+            .expect("read advised source");
+        assert_eq!(copied, payload, "advice must not alter source bytes");
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn linux_cfr_invokes_sequential_advice_before_range_copy() {
+        let dir = tempdir().expect("tempdir");
+        let src = dir.path().join("source.bin");
+        let dst = dir.path().join("destination.bin");
+        let payload: Vec<u8> = (0..(64 * 1024 + 37))
+            .map(|index| ((index * 31 + 7) % 251) as u8)
+            .collect();
+        fs::write(&src, &payload).expect("write source fixture");
+        let dest_vpath = VPath::parse("/destination.bin").expect("vpath");
+
+        let _force_ficlone_failure = force_ficlone_failure();
+        observe_linux_fast_copy_events();
+        let report = fast_copy_local(
+            &src,
+            &dst,
+            &dest_vpath,
+            &FastCopyOptions::default(),
+            &mut |_| true,
+        )
+        .expect("fast copy on the forced CFR test path");
+        let events = take_linux_fast_copy_events();
+
+        assert_eq!(report.mechanism, FastCopyMechanism::CopyFileRange);
+        assert_eq!(report.bytes_copied, payload.len() as u64);
+        assert_eq!(fs::read(&dst).expect("read destination"), payload);
+        assert_eq!(
+            events,
+            vec![
+                LinuxFastCopyTestEvent::SequentialAdvice,
+                LinuxFastCopyTestEvent::CopyFileRange,
+            ],
+            "sequential advice must be invoked exactly once before range copy"
+        );
+        let staging_leftovers: Vec<_> = fs::read_dir(dir.path())
+            .expect("read fixture directory")
+            .filter_map(|entry| entry.ok())
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(STAGING_PREFIX)
+            })
+            .collect();
+        assert!(
+            staging_leftovers.is_empty(),
+            "successful publish must leave no staging artefacts: {staging_leftovers:?}"
         );
     }
 

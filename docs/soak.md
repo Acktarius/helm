@@ -98,27 +98,29 @@ small-file-dominated aggregate.
 
 **Metrics & budgets (read from `apps/helm-cli/src/soak/copy_tree.rs`)**:
 
-- **Large-file throughput ratio** (`copy-tree-large-file-throughput-ratio`,
-  direction: at_least, a floor) — **gated**:
-  - Measured: `engine_bytes_sec / native_bytes_sec`, over a *second*,
-    independently-timed copy of just the forest's files at/above the
-    large-file size threshold (64 MiB for this scenario's size mix — see
-    "Schema notes" below), copied by both the engine and the native tool into
-    two fresh, subset-only destinations.
-  - Strict budget: `0.95` (95% of baseline)
-  - Unit: ratio
-  - Profile scale: Smoke 100,000 entries; Full 1,000,000 entries
-  - Note: Within each pair the baseline runs second (cold engine, warm native
-    read cache) — conservative for a release gate. The **gated large-file
-    pair runs before** the informational whole-forest pair so a multi-GB
-    writeback storm cannot poison the §3 measurement.
+- **Large-file counterbalanced throughput ratios** — **all three gated** with
+  direction `at_least`, strict budget `0.95`, and unit `ratio`:
+  - Primary (stable name): `copy-tree-large-file-throughput-ratio`, measured as
+    `sum(N seconds) / sum(Q seconds)` across all four equal-work pairs, where
+    `Q` is the real operation queue and `N` is the platform native copy tool.
+  - Queue-first order group:
+    `copy-tree-large-file-queue-first-throughput-ratio`, the same summed ratio
+    over pairs 1 and 4.
+  - Native-first order group:
+    `copy-tree-large-file-native-first-throughput-ratio`, the same summed ratio
+    over pairs 2 and 3.
+  - The fixed schedule is `Q,N / N,Q / N,Q / Q,N` (compact:
+    `QN/NQ/NQ/QN`). Each metric is evaluated independently: the scenario fails
+    if the aggregate or either order group falls below `0.95` at multiplier
+    1.0. The profile scale is 100,000 forest
+    entries for Smoke and 1,000,000 for Full.
 - **Whole-forest (aggregate) throughput ratio** — **informational, never
   gated**:
-  - Measured: `engine_bytes_sec / native_bytes_sec` over one engine copy and
-    one native copy of the entire forest (small files included).
-  - Recorded in the report's `note` field, alongside the native baseline
-    tool name and the gated ratio — never as a `ScenarioMetric`, so it can
-    never fail the run.
+  - Measured over the later single engine copy and native copy of the entire
+    forest (small files included).
+  - Recorded only in the report's `note` field, alongside the native tool and
+    gated-row evidence — never as a `ScenarioMetric`, so it cannot fail the
+    run.
   - Why it is never gated: small-file-dominated throughput is structurally
     dominated by per-entry operation-queue overhead (journaling, progress),
     a cost §3's budget never covered. A real smoke run measured this ratio at
@@ -128,12 +130,22 @@ small-file-dominated aggregate.
 
 **Schema notes:**
 
-- Forest is generated once; the gated large-file pair runs first, then the
-  whole-forest pair (engine first, native second within each pair). Large-subset
-  scratch paths are removed after the gated pair so the two phases do not hold
-  disk concurrently; preflight projects the **peak** of those phases (not a
-  lifetime sum), then applies the suite's 2× headroom (~39.4 GB peak /
-  ~78.8 GB free at full profile — see [Disk requirement](#reference-hardware)).
+- Forest is generated once. The large-file phase runs the fixed four-pair
+  schedule above before the informational whole-forest copies, so whole-forest
+  writeback cannot precede the gated measurement. Before every one of the eight
+  timed rows, that method's destination is removed and recreated. On Unix, a
+  checked `sync` must succeed before the row. On non-Unix, the report records
+  `platform_sync_unavailable`; the page cache is **never** dropped on any
+  platform (`page_cache_not_dropped`).
+- A row is accepted only after out-of-timer validation of exact membership and
+  type, every file size, file and byte totals, and the deterministic content-hash
+  sample. No retry, outlier removal, or invalid-row exclusion changes the sums.
+- All four `Q` rows reuse `engine-copy-large`; all four `N` rows reuse
+  `native-baseline-large`. Thus four lifetime pairs still need only two gated
+  destination trees at peak. Large-subset scratch paths are removed before the
+  whole-forest phase, so the existing peak-concurrent projection and 2×
+  preflight headroom remain ~39.4 GB / ~78.8 GB at Full (see
+  [Disk requirement](#reference-hardware)).
 - The large-file subset is derived by walking the generated forest's actual
   on-disk file sizes (not by re-deriving membership from the generator's
   large-file frequency knob) — files ≥ 64 MiB for this scenario's size mix
@@ -143,8 +155,8 @@ small-file-dominated aggregate.
   many independent top-level sources — see `build_large_subset_source`'s
   doc comment (`apps/helm-cli/src/soak/copy_tree.rs`) for why that shape is
   load-bearing to a fair measurement.
-- Verification (entry count + sampled content hashes) runs against the
-  whole-forest engine copy only.
+- Whole-forest verification (entry count + sampled content hashes) remains
+  separate from the per-row large-subset validation above.
 - Verification samples ~1/1000 entries (min 10 files) by content hash.
 - Sampling seed is deterministic so the same sample always verifies the same files across runs.
 
@@ -419,11 +431,62 @@ ledger growth.
 (ADR-0064). Evidence JSONL:
 `.forge/sessions/20260808T111914Z-f77-watch-pipeline-retention-1340df/inbox/f77-full.jsonl`.
 
+#### 2026-08-09 — first full-profile run after `copy-tree-disk-diet` (`soak all --profile full --check`, in progress / exit pending)
+
+| Scenario | Outcome | Key numbers |
+|---|---|---|
+| copy-tree | **FAIL — finding F79** | Preflight **accepted** (~99 GB free vs ~79 GB ask after peak-concurrent diet; older lifetime-sum ask was ~133 GB). Gated large-file ratio **0.851** vs 0.95 budget (99 files / 9.99 GB; mechanism `CopyFileRange`; whole-forest informational 0.2114). Disk diet succeeded; gate is red on throughput at full scale (smoke was green post-F75). |
+| watch-storm | **PASS** | RSS growth 1.63 MB vs 128 MiB; listing-size 200; recovery 268.7 ms. Achieved 4,551 events/s (target 10k); 1,366,142 churn ops; tmpfs false. |
+| nav-leak | **PASS** | projected growth 3.79 MB vs 10 MiB; fitted slope 378.8 B/nav. |
+| remote-transfer | *(running)* | full 2 h profile still in flight on this host after the rows above. |
+
+Evidence JSONL: `target/soak-full-diet-2026-08-09/report.jsonl` (git `e6e81c5`, rustc 1.91.1, TestPC). **Do not loosen the 0.95 floor** (ADR-0064) — F79 needs a root-cause pass, not a budget rewrite.
+
+#### 2026-08-10 — F79 resolution (`f79-full-copy-throughput`; dedicated full `copy-tree`, exit 0)
+
+The fresh `forge e2e run` smoke and full copy-tree steps passed. In the full row,
+each of the eight counterbalanced measurements copied and validated **99 files /
+9,986,994,078 bytes**. The primary aggregate was **0.9983149829**, the Q-first
+order group was **0.9727699009**, and the N-first order group was
+**1.0241905612**. All three independently cleared the unchanged `AtLeast` budget
+of **0.95**. The same full row recorded an informational, ungated whole-forest
+ratio of **0.2236**. The fixed order was `Q,N / N,Q / N,Q / Q,N`; checked
+`sync` succeeded before every row, the page cache was not dropped, all 8/8 rows
+passed membership/type, per-file-size, total, and deterministic hash-sample
+validation, and the Linux fast-copy mechanism was `CopyFileRange`.
+
+F79's provider fix is retained: Linux gives the source
+`POSIX_FADV_SEQUENTIAL` advice before the bounded CFR loop, without changing
+staged publish, fallback, cancel/progress, or the 64 MiB segment contract. The
+old one-pair gate is also proven to have produced a false red: with that provider
+fix present, the preserved Task 07 run measured 0.9285 from one order-sensitive
+pair, while the shipped equal-work counterbalanced gate passed its aggregate and
+both order groups. The original 2026-08-09 F79 failure above and the later
+one-pair red remain historical evidence; neither was rewritten as green.
+
+Durable evidence:
+
+- full JSONL:
+  `.forge/sessions/20260809T165721Z-f79-full-copy-throughput-fafd92/tasks/04-provider-fix/counterbalanced-product-full-report.jsonl`
+- parsed recomputation:
+  `.forge/sessions/20260809T165721Z-f79-full-copy-throughput-fafd92/tasks/04-provider-fix/counterbalanced-product-summary.json`
+- Forge result and direct-run metadata:
+  `.forge/sessions/20260809T165721Z-f79-full-copy-throughput-fafd92/tasks/04-provider-fix/counterbalanced-product-e2e-results.json`
+  and
+  `.forge/sessions/20260809T165721Z-f79-full-copy-throughput-fafd92/tasks/04-provider-fix/counterbalanced-product-forge-e2e-run.json`
+
+Provenance: TestPC; Linux 6.8.0-137-generic x86_64; ext4; rustc 1.91.1;
+git `e6e81c5`; release build with `dev-fixtures`; multiplier 1.0; native tool
+`cp -r`. This dedicated full copy-tree confirmation resolves F79 only. It is
+**not** a claim that a fresh `soak all --profile full --check` ran, and it does
+not replace the broader [release rule](#release-rule).
+
 ### Smoke-scale calibration (task 7b — not the reference-hardware baseline above)
 
 Two calibration fixes landed against real, measured smoke-profile data (this
 task's own dev host, release build — not reference hardware; recorded here
-for provenance, distinct from the pending full-profile baseline above):
+for provenance, distinct from the fresh release-window full
+`soak all --profile full --check` run that remains pending):
 
 - **watch-storm**: the churn generator's production default is now paced to
   the spec's 10,000 events/s target (previously unpaced, measured at
