@@ -129,27 +129,23 @@ pub fn current_rss_bytes() -> Result<u64, MemoryProbeError> {
 pub fn current_rss_bytes() -> Result<u64, MemoryProbeError> {
     // Minimal local FFI bindings for `GetProcessMemoryInfo` (Psapi.dll) —
     // deliberately not pulling in the `windows`/`winapi` crates for one call.
-    #[allow(non_camel_case_types)]
-    type BOOL = i32;
-    #[allow(non_camel_case_types)]
-    type DWORD = u32;
-    #[allow(non_camel_case_types)]
-    type HANDLE = *mut std::ffi::c_void;
-    #[allow(non_camel_case_types)]
-    type SIZE_T = usize;
+    type Bool = i32;
+    type Dword = u32;
+    type Handle = *mut std::ffi::c_void;
+    type SizeT = usize;
 
     #[repr(C)]
     struct ProcessMemoryCounters {
-        cb: DWORD,
-        page_fault_count: DWORD,
-        peak_working_set_size: SIZE_T,
-        working_set_size: SIZE_T,
-        quota_peak_paged_pool_usage: SIZE_T,
-        quota_paged_pool_usage: SIZE_T,
-        quota_peak_non_paged_pool_usage: SIZE_T,
-        quota_non_paged_pool_usage: SIZE_T,
-        pagefile_usage: SIZE_T,
-        peak_pagefile_usage: SIZE_T,
+        cb: Dword,
+        page_fault_count: Dword,
+        peak_working_set_size: SizeT,
+        working_set_size: SizeT,
+        quota_peak_paged_pool_usage: SizeT,
+        quota_paged_pool_usage: SizeT,
+        quota_peak_non_paged_pool_usage: SizeT,
+        quota_non_paged_pool_usage: SizeT,
+        pagefile_usage: SizeT,
+        peak_pagefile_usage: SizeT,
     }
 
     // `GetCurrentProcess` is a kernel32 intrinsic-ish call implicitly
@@ -157,20 +153,20 @@ pub fn current_rss_bytes() -> Result<u64, MemoryProbeError> {
     // is the symbol Psapi.dll actually exports — the `K32`-prefixed variant
     // lives in kernel32.dll instead and would fail to link against "psapi".
     extern "system" {
-        fn GetCurrentProcess() -> HANDLE;
+        fn GetCurrentProcess() -> Handle;
     }
 
     #[link(name = "psapi")]
     extern "system" {
         fn GetProcessMemoryInfo(
-            process: HANDLE,
+            process: Handle,
             counters: *mut ProcessMemoryCounters,
-            cb: DWORD,
-        ) -> BOOL;
+            cb: Dword,
+        ) -> Bool;
     }
 
     let mut counters = ProcessMemoryCounters {
-        cb: std::mem::size_of::<ProcessMemoryCounters>() as DWORD,
+        cb: std::mem::size_of::<ProcessMemoryCounters>() as Dword,
         page_fault_count: 0,
         peak_working_set_size: 0,
         working_set_size: 0,
