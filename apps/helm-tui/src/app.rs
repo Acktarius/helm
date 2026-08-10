@@ -829,17 +829,23 @@ mod tests {
     #[test]
     fn draw_shows_both_pane_paths_after_open() {
         let fixture = fixture();
-        let mut app = open_app(fixture.path());
-        let text = buffer_text(&render_buffer(&mut app, 100, 24));
-        let path = fixture
-            .path()
+        let long_root = fixture.path().join(
+            "a-deliberately-long-workspace-path-that-exceeds-one-half-of-the-test-terminal-width",
+        );
+        std::fs::create_dir(&long_root).expect("create long workspace path");
+        let path = long_root
             .canonicalize()
             .expect("canonicalize")
             .display()
             .to_string();
-        assert!(
-            text.contains(&path),
-            "buffer should show workspace path in a pane header"
+        let terminal_width = u16::try_from((path.chars().count() + 4) * 2)
+            .expect("test workspace path should fit a terminal width");
+        let mut app = open_app(&long_root);
+        let text = buffer_text(&render_buffer(&mut app, terminal_width, 24));
+        assert_eq!(
+            text.matches(&path).count(),
+            2,
+            "buffer should show the exact workspace path in both pane headers; got: {text}"
         );
     }
 
