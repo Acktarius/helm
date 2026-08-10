@@ -1,0 +1,18 @@
+{
+  "change": "f79-full-copy-throughput",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "smoke-soak-copy-tree-still-green",
+      "cmd": "TD=${CARGO_TARGET_DIR:-target}; mkdir -p \"$TD\" && cargo build --release -p helm-cli --features dev-fixtures && rm -rf target/e2e-f79-smoke && mkdir -p target/e2e-f79-smoke && HELM_SOAK_MULTIPLIER=1 \"$TD/release/helm-cli\" soak copy-tree --profile smoke --check --report target/e2e-f79-smoke/report.jsonl --fixture-dir target/e2e-f79-smoke/fixtures && python3 -c \"import json; r=json.loads(open('target/e2e-f79-smoke/report.jsonl').read().strip().splitlines()[-1]); assert r.get('scenario')=='copy-tree' and r.get('outcome')=='pass', r; print('SOAK_COPY_TREE_SMOKE_PASS')\"",
+      "expect": "SOAK_COPY_TREE_SMOKE_PASS",
+      "timeoutMs": 900000
+    },
+    {
+      "name": "full-soak-copy-tree-f79-gate",
+      "cmd": "TD=${CARGO_TARGET_DIR:-target}; mkdir -p \"$TD\" && cargo build --release -p helm-cli --features dev-fixtures && rm -rf /home/irena/Projects/helm-soak-f79-e2e && mkdir -p /home/irena/Projects/helm-soak-f79-e2e && HELM_SOAK_MULTIPLIER=1 \"$TD/release/helm-cli\" soak copy-tree --profile full --check --report /home/irena/Projects/helm-soak-f79-e2e/report.jsonl --fixture-dir /home/irena/Projects/helm-soak-f79-e2e/fixtures && python3 -c \"import json; r=json.loads(open('/home/irena/Projects/helm-soak-f79-e2e/report.jsonl').read().strip().splitlines()[-1]); assert r.get('scenario')=='copy-tree' and r.get('outcome')=='pass', r; m=next(x for x in r['metrics'] if x['name']=='copy-tree-large-file-throughput-ratio'); assert m['measured']>=0.95, m; print('SOAK_COPY_TREE_FULL_PASS', m['measured'])\"",
+      "expect": "SOAK_COPY_TREE_FULL_PASS",
+      "timeoutMs": 14400000
+    }
+  ]
+}

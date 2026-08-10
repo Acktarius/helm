@@ -1,0 +1,33 @@
+{
+  "change": "f79-full-copy-throughput",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "local-provider: full-profile large-file fast copy ≥0.95",
+      "library": "crates/helm-vfs/src/local_fast_copy.rs (+ LocalProvider::fast_copy)",
+      "runtimeOwner": "helm-ops Engine copy item → LocalProvider::fast_copy; helm-cli soak copy-tree gated pair",
+      "writes": "staged artefact then published destination under soak fixture-dir",
+      "reads": "source large-file subset; platform CFR/FICLONE",
+      "uiConsumer": "N/A (headless soak / ops)",
+      "evidence": "e2e: smoke + full soak copy-tree --check; layer-timing harness when diagnose needs it"
+    },
+    {
+      "capability": "operation-engine: fast-path ceremony must not break 0.95 gate",
+      "library": "crates/helm-ops/src/runner.rs (copy item fast_path negotiation)",
+      "runtimeOwner": "helm-cli soak copy-tree (real operation queue, not a bypass)",
+      "writes": "same as local-provider row (engine-orchestrated copy destinations)",
+      "reads": "VfsProvider capabilities / fast_copy reports",
+      "uiConsumer": "N/A",
+      "evidence": "same soak product loop as local-provider row"
+    },
+    {
+      "capability": "soak-scenarios: F79 calibration / budget honesty",
+      "library": "apps/helm-cli/src/soak/copy_tree.rs (NATIVE_RATIO_BUDGET unchanged)",
+      "runtimeOwner": "helm-cli soak copy-tree --check",
+      "writes": "JSONL report metrics + docs/soak.md calibration row",
+      "reads": "ForestSpec gated mix; native cp baseline",
+      "uiConsumer": "N/A",
+      "evidence": "docs/soak.md calibration update + e2e full/smoke report.jsonl"
+    }
+  ]
+}

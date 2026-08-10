@@ -1,0 +1,84 @@
+<!-- forge-brief-specs-hash:61699d084ee028d9 -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>F79 — full-profile copy throughput</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 48rem; margin: 2rem auto; padding: 0 1rem; line-height: 1.5; color: #1a1a1a; }
+    h1 { font-size: 1.5rem; }
+    h2 { font-size: 1.15rem; margin-top: 1.75rem; }
+    ul { padding-left: 1.25rem; }
+    code { font-size: 0.9em; }
+    .muted { color: #555; }
+  </style>
+</head>
+<body>
+  <h1>F79 — full-profile copy throughput</h1>
+
+  <h2>TL;DR</h2>
+  <p>
+    The release soak can finally run the big copy test on this machine (disk diet fixed the “not enough space” skip),
+    but the engine only reaches about <strong>85%</strong> of native <code>cp</code> speed on large files — the bar is
+    <strong>95%</strong>. This change diagnoses where the missing ~15% goes, then fixes that layer so the full soak passes
+    without lowering the bar.
+  </p>
+
+  <h2>What you'll get</h2>
+  <ul>
+    <li>A green full-profile copy-tree soak on the Linux calibration host (gated large-file ratio ≥ 0.95).</li>
+    <li>Smoke soak still green (no regression of the earlier F75 fix).</li>
+    <li>Calibration notes updated; finding F79 closed when green.</li>
+    <li>The 0.95 budget untouched — we fix performance or unfair measurement, we do not redefine success.</li>
+  </ul>
+
+  <h2>How it works</h2>
+  <p>
+    First we re-run the full copy soak alone and, if it’s still red, time three layers on the same large files:
+    raw kernel copy, Helm’s local fast-copy helper, and the real operation queue. Then we change only the layer
+    that owns the gap.
+  </p>
+  <pre class="mermaid">
+flowchart LR
+  D[Reproduce full soak] --> H{Ratio still below 0.95?}
+  H -->|yes| T[Time CFR vs fast_copy vs queue]
+  H -->|noise| R[Second solo run]
+  T --> F[Fix implicated layer]
+  R --> F
+  F --> G[Full soak green + smoke green]
+  </pre>
+
+  <h2>What changes for you</h2>
+  <ul>
+    <li>No new user-facing commands for normal use.</li>
+    <li>Operators: expect a long full <code>soak copy-tree</code> run (~hour-scale) and ~80+ GB free disk.</li>
+    <li>Do not delete the soak fixture directory mid-run (a previous run lost its <code>target/</code> tree).</li>
+  </ul>
+
+  <h2>Risks and open questions</h2>
+  <ul>
+    <li>0.851 might be one-off host noise — we confirm with a second run before coding if it’s close.</li>
+    <li>A fix that helps throughput must not break cancel-within-segment or crash-safe staging.</li>
+    <li>Root-cause layer is unknown until diagnose finishes (local fast-copy vs op-queue vs harness).</li>
+  </ul>
+
+  <h2>Out of scope</h2>
+  <ul>
+    <li>Lowering the 0.95 floor or gating the whole-forest (small-file) ratio.</li>
+    <li>Windows/macOS soak proof or signing.</li>
+    <li>Requiring reflink/FICLONE on stock ext4.</li>
+  </ul>
+
+  <h2>Work overview</h2>
+  <ul>
+    <li>Diagnose — reproduce + layer timing (3 tasks).</li>
+    <li>Fix — minimal change + regression tests (2 tasks).</li>
+    <li>Product loop + docs — smoke, full gate, calibration, e2e (3 tasks).</li>
+  </ul>
+
+  <p class="muted">OpenSpec change: <code>f79-full-copy-throughput</code></p>
+
+  <script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+  <script>mermaid.initialize({ startOnLoad: true });</script>
+</body>
+</html>
