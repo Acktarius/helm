@@ -126,7 +126,6 @@ const LISTING_SIZE_MARGIN: usize = 3;
 
 /// tmpfs churn directory, when present and writable — see this module's
 /// doc comment and `resolve_churn_base`'s.
-#[cfg(unix)]
 const SHM_PATH: &str = "/dev/shm";
 
 /// How the churn writer paces its operations. Replaces a bare `op_delay:
