@@ -5,14 +5,18 @@
 
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 
+#[cfg(target_os = "linux")]
 use std::ffi::OsStr;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(target_os = "linux")]
+use std::path::PathBuf;
 
 use helm_api::{Query, QueryResult};
 use tempfile::TempDir;
 
 mod support;
 
+#[cfg(target_os = "linux")]
 fn restore(key: &str, previous: Option<std::ffi::OsString>) {
     match previous {
         Some(value) => std::env::set_var(key, value),
