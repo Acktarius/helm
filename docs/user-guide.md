@@ -7,9 +7,12 @@ Total Commander users: start with [tc-migration.md](tc-migration.md).
 ## Install / open
 
 **From an installer** (when you have a release build): install the AppImage/deb,
-MSI, or macOS app from a GitHub Release, then launch Helm. Early builds may be
-**unsigned** — see [packaging.md](packaging.md) for Gatekeeper/SmartScreen
-expectations and how signed builds will work once secrets are configured.
+MSI, or macOS app from a GitHub Release, then launch Helm. Current tags are an
+**MVP candidate / early release** — not every MVP checklist item is green (see
+[MVP-PLAN.md](MVP-PLAN.md) §5). Early builds may be **unsigned** — see
+[packaging.md](packaging.md) for Gatekeeper/SmartScreen expectations and how
+signed builds will work once secrets are configured (signing is deferred for
+this candidate cut).
 
 **From source** (developers):
 

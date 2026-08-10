@@ -129,12 +129,18 @@ tauri-action never sees it and the unsigned path proceeds.
 
 ## Cutting a release tag
 
+Treat the next tag as an **MVP candidate / early release** until the deferred §5
+checklist items in [MVP-PLAN.md](MVP-PLAN.md) are closed (multi-OS soak/budgets,
+signed builds, NAS auto-appear, reconnect-on-restore). Do not market it as every
+MVP exit criterion green.
+
 1. Confirm green full-profile soak on reference hardware per
    [soak.md](soak.md) (human process gate — packaging CI does not replace it).
 2. Push a version tag matching `v*.*.*` (from the intended commit on `master`).
 3. Wait for `release.yml` to finish; open the **draft** GitHub Release.
 4. Verify installer artifacts for each OS; note whether builds are still
-   unsigned (secrets not configured).
+   unsigned (secrets not configured) — **signed builds are deferred** for the
+   candidate cut.
 5. Publish the Release only when ready; clean up abandoned drafts deliberately.
 
 Do not treat a green packaging workflow as proof that soak passed.
