@@ -244,6 +244,125 @@ fn local_fast_copy_pause_stops_at_segment_boundary() {
     );
 }
 
+/// Models a platform fast path such as macOS clonefile that reports one
+/// completed-copy progress callback before publishing.
+struct OneShotProgressFast {
+    inner: LocalProvider,
+    bytes: u64,
+}
+
+impl VfsProvider for OneShotProgressFast {
+    fn capabilities(&self) -> helm_vfs::Capabilities {
+        self.inner.capabilities()
+    }
+
+    fn list(
+        &self,
+        path: &VPath,
+        opts: helm_vfs::ListOptions,
+    ) -> helm_vfs::Result<helm_vfs::ListingStream> {
+        self.inner.list(path, opts)
+    }
+    fn metadata(&self, path: &VPath) -> helm_vfs::Result<helm_vfs::Metadata> {
+        self.inner.metadata(path)
+    }
+    fn read(&self, path: &VPath) -> helm_vfs::Result<helm_vfs::ReadHandle> {
+        self.inner.read(path)
+    }
+    fn write(
+        &self,
+        path: &VPath,
+        opts: helm_vfs::WriteOptions,
+    ) -> helm_vfs::Result<helm_vfs::WriteHandle> {
+        self.inner.write(path, opts)
+    }
+    fn mkdir(&self, path: &VPath) -> helm_vfs::Result<()> {
+        self.inner.mkdir(path)
+    }
+    fn delete(&self, path: &VPath, mode: helm_vfs::DeleteMode) -> helm_vfs::Result<()> {
+        self.inner.delete(path, mode)
+    }
+    fn rename(
+        &self,
+        from: &VPath,
+        to: &VPath,
+        opts: helm_vfs::RenameOptions,
+    ) -> helm_vfs::Result<()> {
+        self.inner.rename(from, to, opts)
+    }
+    fn watch(&self, path: &VPath) -> helm_vfs::Result<helm_vfs::WatchStream> {
+        self.inner.watch(path)
+    }
+    fn discard_incomplete(&self, path: &VPath, tag: &helm_vfs::StagingTag) -> helm_vfs::Result<()> {
+        self.inner.discard_incomplete(path, tag)
+    }
+    fn fast_copy(
+        &self,
+        source: &VPath,
+        dest: &VPath,
+        opts: helm_vfs::FastCopyOptions,
+        on_segment: &mut dyn FnMut(helm_vfs::FastCopyProgress) -> bool,
+    ) -> helm_vfs::Result<helm_vfs::FastCopyReport> {
+        if !on_segment(helm_vfs::FastCopyProgress {
+            bytes_copied: self.bytes,
+        }) {
+            return Err(VfsError::Other {
+                message: "operation interrupted".to_owned(),
+            });
+        }
+        self.inner.fast_copy(source, dest, opts, &mut |_| true)
+    }
+}
+
+#[test]
+fn one_shot_fast_progress_observes_control_changed_by_progress_sink() {
+    for pause in [false, true] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let payload = vec![0x5Au8; 1024 * 1024];
+        std::fs::write(dir.path().join("a.bin"), &payload).expect("write");
+        let provider = OneShotProgressFast {
+            inner: LocalProvider::new(dir.path().to_path_buf()),
+            bytes: payload.len() as u64,
+        };
+        let trash = FakeTrash::default();
+        let control = Control::default();
+        let progress_values = Mutex::new(Vec::new());
+        let progress = |bytes: u64| {
+            progress_values.lock().expect("lock").push(bytes);
+            if pause {
+                control.pause();
+            } else {
+                control.cancel();
+            }
+        };
+        let ctx = ItemContext {
+            provider: &provider,
+            policy: ConflictPolicy::Fail,
+            control: control.clone(),
+            progress: Some(&progress),
+            staging_tag: None,
+            on_copy_path: None,
+            force_generic_copy: false,
+            trash: &trash,
+        };
+        let item = PlanItem::copy_file(vp("/a.bin"), vp("/b.bin"), payload.len() as u64);
+
+        match execute(&item, &ctx) {
+            Executed::Interrupted => {}
+            other => panic!("one-shot progress must observe changed control, got {other:?}"),
+        }
+        assert_eq!(
+            progress_values.lock().expect("lock").as_slice(),
+            &[payload.len() as u64],
+            "the accepted one-shot progress callback must be the interruption boundary"
+        );
+        assert!(
+            !dir.path().join("b.bin").exists(),
+            "interrupted one-shot fast copy must not publish"
+        );
+    }
+}
+
 /// Provider that advertises fast_copy but always returns a typed fallback
 /// signal — engine must fall through to generic once and record
 /// `FallbackAfterFast`.

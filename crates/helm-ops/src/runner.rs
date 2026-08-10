@@ -673,6 +673,13 @@ fn copy_bytes(ctx: &ItemContext<'_>, source: &VPath, target: &VPath) -> Result<u
                 if progress.bytes_copied - announced >= PROGRESS_STEP {
                     announced = progress.bytes_copied;
                     sink(progress.bytes_copied);
+                    // A progress sink may synchronously pause or cancel. A
+                    // one-shot fast path (for example macOS clonefile) has no
+                    // later segment callback to observe that change.
+                    if ctx.control.interrupted() {
+                        stop_for_control = true;
+                        return false;
+                    }
                 }
             }
             true
