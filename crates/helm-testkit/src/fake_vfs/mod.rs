@@ -269,6 +269,10 @@ impl FakeVfs {
 }
 
 impl VfsProvider for FakeVfs {
+    fn kind(&self) -> helm_vfs::ProviderKind {
+        helm_vfs::ProviderKind::Virtual
+    }
+
     /// Every flag is `true`, and each one is an obligation the tests in this
     /// module discharge against the contract on [`VfsProvider`] — including
     /// `atomic_publish`, which the fake honours by staging content outside

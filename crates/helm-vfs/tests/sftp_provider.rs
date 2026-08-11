@@ -18,6 +18,7 @@ fn vp(path: &str) -> VPath {
 fn sftp_capabilities_advertise_write_mkdir_delete_rename_atomic_not_watch() {
     let server = FixtureServer::start(&[("readme.txt", FixtureNode::File(b"hi"))]);
     let provider = server.connect_provider();
+    assert_eq!(provider.kind(), helm_vfs::ProviderKind::Sftp);
     let caps = provider.capabilities();
     assert!(caps.list && caps.metadata && caps.read && caps.write);
     assert!(caps.mkdir && caps.delete && caps.rename);

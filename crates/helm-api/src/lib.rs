@@ -1063,6 +1063,22 @@ pub struct HotlistEntry {
     pub path: VPathRepr,
 }
 
+/// Versioned provider identity exposed across the frontend API boundary.
+///
+/// Unlike the evolving VFS-layer enum, this transport enum is exhaustive. A
+/// future wire variant is therefore an explicit schema-version change rather
+/// than something old clients silently accept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum ProviderKind {
+    Unknown,
+    System,
+    Local,
+    Network,
+    Sftp,
+    Archive,
+    Virtual,
+}
+
 /// Coarse classification of a browsable location root — wire mirror of
 /// `helm_core::LocationKind` (kept distinct so the wire crate does not
 /// depend on core; see [`SortKey`]'s doc comment).
@@ -1730,6 +1746,7 @@ pub struct PublicApiSurface {
     pub window_result: WindowResult,
     pub row: Row,
     pub path: VPathRepr,
+    pub provider_kind: ProviderKind,
     pub error: ApiError,
 }
 
@@ -2587,6 +2604,7 @@ mod tests {
                 selected: false,
             },
             path: VPathRepr::from("/docs"),
+            provider_kind: ProviderKind::Virtual,
             error: ApiError {
                 kind: ApiErrorKind::UnknownTab,
                 target: Some("7".into()),

@@ -1033,6 +1033,27 @@ impl Iterator for WatchStream {
     }
 }
 
+/// Coarse identity of a VFS provider at the storage layer.
+///
+/// This enum is deliberately non-exhaustive so new provider implementations can
+/// be classified without making downstream VFS consumers exhaustively match an
+/// evolving storage-layer contract. The versioned frontend mirror is owned by
+/// `helm-api`, with explicit conversion in `helm-core`.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ProviderKind {
+    /// Provider exists but has not classified itself.
+    Unknown,
+    /// Host filesystem provider.
+    Local,
+    /// SFTP-backed remote filesystem.
+    Sftp,
+    /// Archive mounted as a filesystem.
+    Archive,
+    /// Synthetic or in-memory filesystem.
+    Virtual,
+}
+
 /// Central VFS abstraction (ARCHITECTURE §5.2).
 ///
 /// Required methods: [`list`](Self::list), [`metadata`](Self::metadata),
@@ -1110,6 +1131,15 @@ impl Iterator for WatchStream {
 /// `false` obliges the operation to return [`VfsError::Unsupported`] having
 /// changed nothing.
 pub trait VfsProvider {
+    /// Return this provider's coarse storage-layer identity.
+    ///
+    /// The default preserves source compatibility for existing and third-party
+    /// providers: an implementation that does not classify itself remains an
+    /// explicit [`ProviderKind::Unknown`].
+    fn kind(&self) -> ProviderKind {
+        ProviderKind::Unknown
+    }
+
     /// List directory entries at `path` as a stream.
     ///
     /// # Errors

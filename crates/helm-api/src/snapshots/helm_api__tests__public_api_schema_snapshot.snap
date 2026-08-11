@@ -1,5 +1,6 @@
 ---
 source: crates/helm-api/src/lib.rs
+assertion_line: 3350
 expression: rendered
 ---
 {
@@ -14,6 +15,7 @@ expression: rendered
     "event_job",
     "job_submission",
     "path",
+    "provider_kind",
     "query",
     "query_result_chord_resolution",
     "query_result_commands",
@@ -55,6 +57,9 @@ expression: rendered
     },
     "path": {
       "type": "string"
+    },
+    "provider_kind": {
+      "$ref": "#/definitions/ProviderKind"
     },
     "query": {
       "$ref": "#/definitions/Query"
@@ -1966,6 +1971,19 @@ expression: rendered
           "$ref": "#/definitions/SortKey"
         }
       }
+    },
+    "ProviderKind": {
+      "description": "Versioned provider identity exposed across the frontend API boundary.\n\nUnlike the evolving VFS-layer enum, this transport enum is exhaustive. A future wire variant is therefore an explicit schema-version change rather than something old clients silently accept.",
+      "type": "string",
+      "enum": [
+        "Unknown",
+        "System",
+        "Local",
+        "Network",
+        "Sftp",
+        "Archive",
+        "Virtual"
+      ]
     },
     "Query": {
       "description": "Synchronous-feeling reads with bounded payloads.",

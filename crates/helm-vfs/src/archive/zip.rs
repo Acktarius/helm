@@ -122,6 +122,10 @@ enum ZipEdit<'a> {
 }
 
 impl VfsProvider for ZipArchiveProvider {
+    fn kind(&self) -> crate::ProviderKind {
+        crate::ProviderKind::Archive
+    }
+
     fn capabilities(&self) -> Capabilities {
         Capabilities {
             list: true,

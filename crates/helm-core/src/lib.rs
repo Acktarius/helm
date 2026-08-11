@@ -12,6 +12,7 @@ mod listing_deadline;
 mod locations;
 mod multi_rename;
 mod name_filter;
+mod provider_identity;
 mod selection;
 mod session;
 mod session_store;
@@ -55,6 +56,7 @@ pub use locations::{
 pub use multi_rename::{
     preview as multi_rename_preview, CaseTransform, MultiRenameRules, PreviewRow, PreviewStatus,
 };
+pub use provider_identity::{provider_identity, ProviderIdentity};
 pub use session::{DirectorySizeHandle, ListingSession, ListingUpdated};
 // F77 diagnosis (group 1): dev/test-only session-level size accessor — see
 // `ListingSession::diag_sizes`'s doc comment.
