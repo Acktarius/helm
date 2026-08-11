@@ -33,7 +33,8 @@
  * keystroke the user has already made, and a refusal never settles on a value
  * an in-flight write is about to invalidate.
  */
-import { dispatch, query } from "../api";
+import { query } from "../api";
+import { dispatch } from "../coreCommandGateway";
 import type { Command, QueryResult, SettingsSnapshot } from "../generated/api";
 
 /**

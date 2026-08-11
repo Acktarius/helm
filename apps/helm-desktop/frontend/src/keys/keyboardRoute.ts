@@ -29,7 +29,10 @@ import type { KeyEventLike } from "./chord";
 import type { ExecutedPane, FeedOutcome } from "./resolver";
 
 /** A key event this can both read and claim. */
-export type RoutableKeyEvent = KeyEventLike & { preventDefault: () => void };
+export type RoutableKeyEvent = KeyEventLike & {
+  preventDefault: () => void;
+  target?: unknown;
+};
 
 /** The part of `ConfirmDeleteGate` the route touches. */
 export interface ChordConfirmGate {
@@ -65,6 +68,10 @@ export async function routeKeyDown(
   event: RoutableKeyEvent,
   deps: KeyboardRouteDeps,
 ): Promise<void> {
+  if (isEditableTarget(event.target)) {
+    return;
+  }
+
   // While any modal chrome owns focus, do not feed chords (Esc/Enter belong to
   // the dialog — cancel must never dispatch a workspace command). This has to
   // come before `feed` below: feeding the resolver mutates its pending-chord
@@ -124,4 +131,18 @@ export async function routeKeyDown(
     default:
       break;
   }
+}
+
+
+function isEditableTarget(target: unknown): boolean {
+  if (typeof target !== "object" || target === null) return false;
+  const element = target as {
+    tagName?: unknown;
+    isContentEditable?: unknown;
+    closest?: (selector: string) => unknown;
+  };
+  const tag = typeof element.tagName === "string" ? element.tagName.toUpperCase() : "";
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
+  if (element.isContentEditable === true) return true;
+  return typeof element.closest === "function" && element.closest("[contenteditable]") !== null;
 }

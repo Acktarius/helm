@@ -7,7 +7,8 @@
  * and not yet resolved. That is not a keymap, it is a cursor into one, and
  * core tells it on every feed whether to keep going.
  */
-import { execute, query } from "../api";
+import { query } from "../api";
+import { execute } from "../coreCommandGateway";
 import type { ChordResolution, QueryResult } from "../generated/api";
 import { requiresHotlistPicker } from "../overlays/hotlist";
 import { isPageCommand } from "../panel/viewports";

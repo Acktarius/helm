@@ -6,6 +6,8 @@ const queryMock = vi.fn();
 const executeMock = vi.fn();
 vi.mock("../api", () => ({
   query: (...args: unknown[]) => queryMock(...args),
+}));
+vi.mock("../coreCommandGateway", () => ({
   execute: (...args: unknown[]) => executeMock(...args),
 }));
 

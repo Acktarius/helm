@@ -8,7 +8,8 @@
  * (`Query::Settings` in, `Command::UpdateSettings` out, `applyTheme` for the
  * live `data-theme` attribute), rather than inventing a second one.
  */
-import { dispatch, query } from "../api";
+import { query } from "../api";
+import { dispatch } from "../coreCommandGateway";
 import { applyTheme, EXPLICIT_THEMES } from "../theme";
 import { SettingChoiceController } from "./setting-controls";
 import type { QueryResult, ThemeChoice } from "../generated/api";

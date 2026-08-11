@@ -284,3 +284,31 @@ describe("the remaining outcomes", () => {
     expect(h.executed).toEqual([{ id: "panel.drive_menu", pane: "right" }]);
   });
 });
+
+
+describe("native editable target routing", () => {
+  it.each(["INPUT", "TEXTAREA", "SELECT"])("ignores global chords from %s", async (tagName) => {
+    const h = harness(() => Promise.resolve({ kind: "executed", id: "ui.quick_filter_open" }));
+    await routeKeyDown({ ...event(h, "f"), ctrlKey: true, target: { tagName } }, h.deps);
+    expect(h.fed).toEqual([]);
+    expect(h.prevented).toBe(0);
+  });
+
+  it("ignores contenteditable without a Ctrl+F special case", async () => {
+    const h = harness(() => Promise.resolve({ kind: "executed", id: "ui.quick_filter_open" }));
+    await routeKeyDown({ ...event(h, "f"), ctrlKey: true, target: { tagName: "DIV", isContentEditable: true } }, h.deps);
+    expect(h.fed).toEqual([]);
+  });
+
+  it("ignores a descendant whose contenteditable ancestor owns the key", async () => {
+    const h = harness(() => Promise.resolve({ kind: "executed", id: "ui.quick_filter_open" }));
+    const selectors: string[] = [];
+    await routeKeyDown({
+      ...event(h, "f"), ctrlKey: true,
+      target: { tagName: "SPAN", closest: (selector: string) => { selectors.push(selector); return { tagName: "DIV" }; } },
+    }, h.deps);
+    expect(selectors).toEqual(["[contenteditable]"]);
+    expect(h.fed).toEqual([]);
+    expect(h.prevented).toBe(0);
+  });
+});

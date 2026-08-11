@@ -52,7 +52,8 @@
  *   rather than left to find out at keypress time. They cannot express that
  *   sequence here yet; nothing they type is silently accepted-and-discarded.
  */
-import { dispatch, query } from "../api";
+import { query } from "../api";
+import { dispatch } from "../coreCommandGateway";
 import { formatBindingsForIntro } from "../intro/registry";
 import { chordFromEvent, type KeyEventLike } from "../keys/chord";
 import { loadPaletteCommands } from "./palette";

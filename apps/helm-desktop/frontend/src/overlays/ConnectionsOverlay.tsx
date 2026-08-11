@@ -13,7 +13,8 @@ import {
   type Accessor,
 } from "solid-js";
 
-import { dispatch, query } from "../api";
+import { query } from "../api";
+import { dispatch } from "../coreCommandGateway";
 import { closeShellDialog } from "./dialog";
 import {
   canAcceptHostKey,

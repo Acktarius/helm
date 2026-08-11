@@ -10,7 +10,8 @@ import { render } from "solid-js/web";
 import { createStore } from "solid-js/store";
 import { createResource, createSignal, ErrorBoundary, For, onMount, Show } from "solid-js";
 
-import { dispatch, execute, query, queueStatus, CoreError } from "./api";
+import { query, queueStatus, CoreError } from "./api";
+import { dispatch, execute } from "./coreCommandGateway";
 import { autorunRequested, runAcceptance } from "./acceptance";
 import { onJobUpdated, onListingInvalidated } from "./events";
 import {

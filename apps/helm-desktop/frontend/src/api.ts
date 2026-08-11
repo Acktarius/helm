@@ -1,62 +1,14 @@
 /**
- * The frontend's whole view of the core: two calls.
+ * Read-only core queries and shell-owned status calls.
  *
- * Everything the UI can ask of Helm goes through `dispatch` or `query`, typed
- * against {@link ../generated/api}, which is generated from `helm-api`'s own
- * schema snapshot. There is deliberately no third function — a convenience
- * wrapper that "just" sorts or filters locally would be product behaviour
- * living above the API, and the first thing lost when the shell is swapped.
+ * Product commands deliberately do not live here: every Command/Execute must
+ * enter the workspace-wide `CoreCommandGateway`. Keeping this module
+ * query-only makes the exclusion boundary visible to imports and guardable.
  */
 import { invoke } from "@tauri-apps/api/core";
-import type { ApiError, Command, Query, QueryResult } from "./generated/api";
-
-/**
- * A core refusal, as it arrives from the bridge.
- *
- * Carries `target`, `reason` and `action` — the last being what the user can
- * do next. A UI that shows only `reason` is throwing away the half of the
- * error that helps.
- */
-export class CoreError extends Error {
-  readonly api: ApiError;
-
-  constructor(api: ApiError) {
-    super(api.action ? `${api.reason} — ${api.action}` : api.reason);
-    this.name = "CoreError";
-    this.api = api;
-  }
-}
-
-/** Tauri rejects with the serialised `ApiError`; give it a real type. */
-function asCoreError(err: unknown): CoreError {
-  if (typeof err === "object" && err !== null && "reason" in err) {
-    return new CoreError(err as ApiError);
-  }
-  // A failure that is not an ApiError is a bridge or transport fault, not a
-  // core refusal — surfaced as such rather than dressed up as one.
-  return new CoreError({
-    kind: "Vfs",
-    reason: `unexpected failure from the shell bridge: ${String(err)}`,
-    target: null,
-    action: null,
-  } as ApiError);
-}
-
-/**
- * Send one command to core.
- *
- * Answers `null` for every command but `SubmitJob`, which names the job it
- * queued (`QueryResult::JobQueued`) — a command that produces a value is
- * deliberate there: a caller that could not learn the id would have to guess
- * which of the queue's jobs was its own.
- */
-export async function dispatch(command: Command): Promise<QueryResult | null> {
-  try {
-    return await invoke<QueryResult | null>("dispatch_command", { command });
-  } catch (err) {
-    throw asCoreError(err);
-  }
-}
+import type { Query, QueryResult } from "./generated/api";
+export { CoreError } from "./coreError";
+import { asCoreError } from "./coreError";
 
 /** Ask core one question. */
 export async function query(q: Query): Promise<QueryResult> {
@@ -102,15 +54,4 @@ export interface ConfigDiagnostics {
 
 export async function configDiagnostics(): Promise<ConfigDiagnostics> {
   return invoke<ConfigDiagnostics>("config_diagnostics");
-}
-
-/**
- * Run a registered command by id — the shape the 33 §7.1 bindings use.
- *
- * `Command::Execute` is how core exposes its registry; the frontend never
- * needs to know what a command *does*, only its id, which is what keeps the
- * keymap a data file rather than a switch statement.
- */
-export function execute(id: string, args?: Record<string, unknown>): Promise<QueryResult | null> {
-  return dispatch({ Execute: { id, ...(args ? { args } : {}) } });
 }

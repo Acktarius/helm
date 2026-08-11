@@ -2,7 +2,8 @@
  * Pure helpers for the command palette overlay — query/execute only.
  * Fuzzy ranking stays in core (`Query::Commands`); the shell never invents it.
  */
-import { execute, query } from "../api";
+import { query } from "../api";
+import { execute } from "../coreCommandGateway";
 import type { CommandInfo, QueryResult } from "../generated/api";
 import { formatBindingsForIntro } from "../intro/registry";
 

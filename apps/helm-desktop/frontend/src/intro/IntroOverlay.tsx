@@ -23,7 +23,8 @@
  */
 import { createResource, For, onMount, Show } from "solid-js";
 
-import { dispatch, query } from "../api";
+import { query } from "../api";
+import { dispatch } from "../coreCommandGateway";
 import type { CommandInfo, QueryResult } from "../generated/api";
 import {
   buildDismissalCommand,

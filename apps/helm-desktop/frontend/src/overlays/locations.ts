@@ -1,7 +1,8 @@
 /**
  * Pure helpers for the locations / drive-menu overlay.
  */
-import { execute, query } from "../api";
+import { query } from "../api";
+import { execute } from "../coreCommandGateway";
 import type { LocationInfo, QueryResult } from "../generated/api";
 import type { ExecutedPane } from "../keys/resolver";
 
