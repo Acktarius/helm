@@ -23,10 +23,10 @@
 
 ## 5. Accessible persisted splitter
 
-- [ ] 5.1 Test-drive pure pointer-to-percent conversion, clamping, keyboard steps/reset, and persistence sequencing.
-- [ ] 5.2 Test-drive and implement the separator component with pointer capture, ARIA values, keyboard input, and no row motion.
-- [ ] 5.3 Test-drive boot loading, completion-only persistence, and typed failure surfacing against the shared settings field.
-- [ ] 5.4 Add responsive/focus/error styles using existing role tokens and pass typecheck, contrast, and row-motion gates.
+- [x] 5.1 Test-drive pure pointer-to-percent conversion, clamping, keyboard steps/reset, and persistence sequencing.
+- [x] 5.2 Test-drive and implement the separator component with pointer capture, ARIA values, keyboard input, and no row motion.
+- [x] 5.3 Test-drive boot loading, completion-only persistence, and typed failure surfacing against the shared settings field.
+- [x] 5.4 Add responsive/focus/error styles using existing role tokens and pass typecheck, contrast, and row-motion gates.
 
 ## 6. Product-loop acceptance and documentation
 

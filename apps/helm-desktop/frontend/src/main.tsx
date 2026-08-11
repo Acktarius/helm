@@ -47,6 +47,7 @@ import {
 } from "./overlays/diagnostics";
 import { shellOverlayForCommand } from "./overlays/routing";
 import { SettingsOverlay } from "./overlays/SettingsOverlay";
+import { updateSettings } from "./overlays/setting-controls";
 import { FindOverlay } from "./overlays/FindOverlay";
 import { MultiRenameOverlay } from "./overlays/MultiRenameOverlay";
 import { ViewerOverlay } from "./overlays/ViewerOverlay";
@@ -73,7 +74,14 @@ import {
 } from "./connections-autorun";
 import { dismissViewer, focusPaneRows, VIEW_WINDOW_LEN } from "./overlays/viewer";
 import { FilePanel } from "./panel/FilePanel";
+import { PaneSplitter } from "./panel/PaneSplitter";
 import { paneTestId } from "./panel/paneTestIds";
+import {
+  completePaneSplit as completePaneSplitPersistence,
+  createPaneSplitPersistence,
+  paneSplitFromSettings,
+  persistPaneSplitSetting,
+} from "./panel/paneSplitPersistence";
 import { activateTabCommand, closeTabCommand } from "./panel/tabActions";
 import { pointerCommandPlan, type PointerModifiers } from "./panel/pointerRoute";
 import { pageRows } from "./panel/viewports";
@@ -376,10 +384,26 @@ interface AppProps {
    *  intro has not been dismissed yet — decided before mount (`shouldShowIntro`)
    *  so the dialog either exists or doesn't from the very first frame. */
   initialShowIntro: boolean;
+  /** Persisted pane geometry from that same pre-render settings snapshot. */
+  initialPaneSplitPercent: number;
 }
 
 function App(props: AppProps) {
   const [workspace, { refetch }] = createResource(loadWorkspace);
+  const [liveSplitPercent, setLiveSplitPercent] = createSignal(props.initialPaneSplitPercent);
+  const [paneSplitError, setPaneSplitError] = createSignal<string | null>(null);
+  const paneSplitPersistence = createPaneSplitPersistence({
+    write: (percent) => persistPaneSplitSetting(updateSettings, percent),
+    onSuccess: () => setPaneSplitError(null),
+    onFailure: (error) =>
+      setPaneSplitError(error instanceof Error ? error.message : String(error)),
+  });
+  const completePaneSplit = (percent: number) =>
+    completePaneSplitPersistence(
+      paneSplitPersistence,
+      () => setPaneSplitError(null),
+      percent,
+    );
   const [pending, setPending] = createSignal<readonly string[]>([]);
   const [message, setMessage] = createSignal<string | null>(null);
   // Shell queue attach status — surface prepare/attach failures in the statusbar.
@@ -2320,28 +2344,51 @@ function App(props: AppProps) {
         fallback={
           <Show when={workspace()} fallback={<div class="pane__body">opening…</div>}>
             {(ws) => (
-              <div class="panes">
-                <For each={[ws().left, ws().right]}>
-                  {(pane) => (
-                    <Pane
-                      pane={pane}
-                      active={pane.side === ws().active_side}
-                      revisionOf={(tab) => revisions[tab] ?? 0}
-                      showQuickView={paneShowsQuickView(
-                        quickView().enabled,
-                        pane.side,
-                        ws().active_side,
-                      )}
-                      quickViewRevision={quickView().revision}
-                      onActivateTab={(tab) => void activateTab(tab)}
-                      onCloseTab={(tab) => void closeTab(tab)}
-                      onRowClick={(side, index, modifiers) =>
-                        void routePointerFromMouse(side, index, modifiers)
-                      }
-                      onRowActivate={(side, index) => void activateRowFromMouse(side, index)}
-                    />
+              <div
+                class="panes"
+                style={{
+                  "grid-template-columns": `minmax(0, calc(${liveSplitPercent()}% - var(--pane-separator-width) / 2)) var(--pane-separator-width) minmax(0, calc(${100 - liveSplitPercent()}% - var(--pane-separator-width) / 2))`,
+                }}
+              >
+                <Pane
+                  pane={ws().left}
+                  active={ws().left.side === ws().active_side}
+                  revisionOf={(tab) => revisions[tab] ?? 0}
+                  showQuickView={paneShowsQuickView(
+                    quickView().enabled,
+                    ws().left.side,
+                    ws().active_side,
                   )}
-                </For>
+                  quickViewRevision={quickView().revision}
+                  onActivateTab={(tab) => void activateTab(tab)}
+                  onCloseTab={(tab) => void closeTab(tab)}
+                  onRowClick={(side, index, modifiers) =>
+                    void routePointerFromMouse(side, index, modifiers)
+                  }
+                  onRowActivate={(side, index) => void activateRowFromMouse(side, index)}
+                />
+                <PaneSplitter
+                  value={liveSplitPercent()}
+                  onPreview={setLiveSplitPercent}
+                  onComplete={completePaneSplit}
+                />
+                <Pane
+                  pane={ws().right}
+                  active={ws().right.side === ws().active_side}
+                  revisionOf={(tab) => revisions[tab] ?? 0}
+                  showQuickView={paneShowsQuickView(
+                    quickView().enabled,
+                    ws().right.side,
+                    ws().active_side,
+                  )}
+                  quickViewRevision={quickView().revision}
+                  onActivateTab={(tab) => void activateTab(tab)}
+                  onCloseTab={(tab) => void closeTab(tab)}
+                  onRowClick={(side, index, modifiers) =>
+                    void routePointerFromMouse(side, index, modifiers)
+                  }
+                  onRowActivate={(side, index) => void activateRowFromMouse(side, index)}
+                />
               </div>
             )}
           </Show>
@@ -2492,6 +2539,13 @@ function App(props: AppProps) {
       />
       <footer class="statusbar">
         <span>Helm</span>
+        <Show when={paneSplitError()}>
+          {(text) => (
+            <span class="statusbar__error" data-pane-split-status="error">
+              Pane layout: {text()}
+            </span>
+          )}
+        </Show>
         <Show when={!writesAvailable() && !queueError()}>
           <span class="statusbar__error" data-queue-status="unavailable">
             File operations unavailable — no operation engine attached
@@ -2565,7 +2619,10 @@ void loadAndApplyTheme().then((settings) => {
           </div>
         )}
       >
-        <App initialShowIntro={settings != null && shouldShowIntro(settings)} />
+        <App
+          initialShowIntro={settings != null && shouldShowIntro(settings)}
+          initialPaneSplitPercent={paneSplitFromSettings(settings)}
+        />
       </ErrorBoundary>
     ),
     root,

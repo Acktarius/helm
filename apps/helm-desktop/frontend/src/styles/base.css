@@ -50,11 +50,30 @@ body {
 /* ---- the two panes ---- */
 
 .panes {
+  --pane-separator-width: var(--space-1);
+
   display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 1px;
+  grid-template-columns: 1fr var(--pane-separator-width) 1fr;
   background: var(--border-subtle);
   min-height: 0; /* so the panes may shrink and scroll internally */
+}
+
+.pane-separator {
+  width: var(--pane-separator-width);
+  background: var(--border-strong);
+  cursor: ew-resize;
+  touch-action: none;
+}
+
+.pane-separator:focus-visible {
+  background: var(--surface-raised);
+  outline-color: var(--accent);
+}
+
+@media (max-width: 48rem) {
+  .panes {
+    --pane-separator-width: var(--space-3);
+  }
 }
 
 .pane {
@@ -205,6 +224,13 @@ body {
 
 .statusbar__error {
   color: var(--danger);
+}
+
+[data-pane-split-status="error"] {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  white-space: normal;
 }
 
 /* ---- the virtualized file panel ---- */
