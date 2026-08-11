@@ -2166,6 +2166,88 @@ mod dispatch_tests {
     }
 
     #[test]
+    fn tab_activate_execute_switches_inactive_owner_without_disturbing_sibling_pane() {
+        let vfs = FakeVfs::builder()
+            .dir("/left")
+            .file("/left/left.txt", 1)
+            .dir("/right")
+            .file("/right/right.txt", 2)
+            .build();
+        let mut ws = workspace(vfs, "/left", "/right");
+        let registry = build_registry().expect("registry must build");
+        let keymap = test_keymap();
+
+        // Give the right pane a background tab, then return to the left so
+        // direct activation has to locate an opaque id in the inactive pane.
+        handle_command(
+            &mut ws,
+            &registry,
+            Command::Execute {
+                id: "panel.switch".into(),
+                args: serde_json::Value::Null,
+            },
+        )
+        .expect("switch to right pane");
+        handle_command(
+            &mut ws,
+            &registry,
+            Command::Execute {
+                id: "tab.new".into(),
+                args: serde_json::Value::Null,
+            },
+        )
+        .expect("open a second right tab");
+        handle_command(
+            &mut ws,
+            &registry,
+            Command::Execute {
+                id: "panel.switch".into(),
+                args: serde_json::Value::Null,
+            },
+        )
+        .expect("return to left pane");
+
+        let before = match handle_query(Some(&mut ws), &registry, &keymap, Query::Workspace)
+            .expect("fresh pre-command workspace query")
+        {
+            QueryResult::Workspace(snapshot) => snapshot,
+            other => panic!("expected QueryResult::Workspace, got {other:?}"),
+        };
+        let target = before
+            .right
+            .tabs
+            .iter()
+            .find(|tab| tab.tab != before.right.active_tab)
+            .expect("right fixture must contain a background tab")
+            .tab;
+        let sibling_before = before.left.clone();
+        assert_eq!(before.active_side, PaneSide::Left);
+
+        handle_command(
+            &mut ws,
+            &registry,
+            Command::Execute {
+                id: "tab.activate".into(),
+                args: serde_json::json!({ "tab": target.get() }),
+            },
+        )
+        .expect("tab.activate Execute dispatch");
+
+        let after = match handle_query(Some(&mut ws), &registry, &keymap, Query::Workspace)
+            .expect("fresh post-command workspace query")
+        {
+            QueryResult::Workspace(snapshot) => snapshot,
+            other => panic!("expected QueryResult::Workspace, got {other:?}"),
+        };
+        assert_eq!(after.active_side, PaneSide::Right);
+        assert_eq!(after.right.active_tab, target);
+        assert_eq!(
+            after.left, sibling_before,
+            "activating a right tab must leave the entire sibling pane snapshot intact"
+        );
+    }
+
+    #[test]
     fn query_workspace_reports_pane_and_tab_structure() {
         let vfs = FakeVfs::builder()
             .dir("/a")

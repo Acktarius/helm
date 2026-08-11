@@ -12,8 +12,8 @@
 
 ## 3. Opaque tab activation
 
-- [ ] 3.1 Test-drive `tab.activate { tab }` through args/catalog/workspace behavior for same-pane, inactive-pane, idempotent, and unknown ids.
-- [ ] 3.2 Test-drive the API/CLI path through fresh Workspace queries proving active side/tab changes while sibling tab state remains intact.
+- [x] 3.1 Test-drive `tab.activate { tab }` through args/catalog/workspace behavior for same-pane, inactive-pane, idempotent, and unknown ids.
+- [x] 3.2 Test-drive the API/CLI path through fresh Workspace queries proving active side/tab changes while sibling tab state remains intact.
 
 ## 4. Desktop row and tab interaction
 

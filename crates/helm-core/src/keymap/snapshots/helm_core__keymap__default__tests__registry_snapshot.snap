@@ -1,5 +1,6 @@
 ---
 source: crates/helm-core/src/keymap/default.rs
+assertion_line: 320
 expression: rendered
 ---
 [
@@ -1242,6 +1243,27 @@ expression: rendered
     "bindings": [
       "F9"
     ]
+  },
+  {
+    "id": "tab.activate",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "`tab.activate`'s required opaque tab identity.\n\nThe owning pane is intentionally not transported: core locates the id across both columns and activates that pane atomically with the tab.",
+      "properties": {
+        "tab": {
+          "description": "The tab to activate.",
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "tab"
+      ],
+      "title": "TabActivateArgs",
+      "type": "object"
+    },
+    "bindings": []
   },
   {
     "id": "tab.close",

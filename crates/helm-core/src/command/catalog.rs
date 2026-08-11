@@ -51,8 +51,8 @@ use super::args::{
     DeletePermanentArgs, FileEditArgs, FindJumpArgs, FindStartArgs, HotlistTargetArgs, JobIdArgs,
     LocationsConnectArgs, LocationsDisconnectArgs, LocationsDiscoverArgs, LocationsListArgs,
     LocationsOpenArgs, MultiRenameArgs, NameArgs, NoArgs, PageArgs, PaneArgs, PatternArgs,
-    SelectRangeToArgs, SelectToggleAtArgs, SortArgs, TabCloseArgs, ViewGotoArgs, ViewOpenArgs,
-    ViewSetModeArgs,
+    SelectRangeToArgs, SelectToggleAtArgs, SortArgs, TabActivateArgs, TabCloseArgs, ViewGotoArgs,
+    ViewOpenArgs, ViewSetModeArgs,
 };
 use super::meta::{Category, CommandId, CommandMeta};
 
@@ -210,6 +210,12 @@ pub fn phase2a_commands() -> Vec<CommandMeta> {
             "New Tab",
             Category::Tabs,
             Some("Ctrl+T"),
+        ),
+        CommandMeta::new::<TabActivateArgs>(
+            CommandId::new("tab.activate"),
+            "Activate Tab",
+            Category::Tabs,
+            None,
         ),
         CommandMeta::new::<TabCloseArgs>(
             CommandId::new("tab.close"),
@@ -1428,5 +1434,21 @@ mod tests {
                 .any(|m| m.id.as_str() == "panel.toggle_hidden"),
             "fuzzy must find panel.toggle_hidden for a subsequence of its title"
         );
+    }
+
+    #[test]
+    fn tab_activate_is_discoverable_with_required_id_and_no_default_binding() {
+        let registry = build_registry();
+        let meta = registry
+            .enumerate()
+            .into_iter()
+            .find(|meta| meta.id.as_str() == "tab.activate")
+            .expect("tab.activate must be registered");
+        assert_eq!(meta.title, "Activate Tab");
+        assert_eq!(meta.category, Category::Tabs);
+        assert_eq!(meta.default_binding, None);
+        let args_schema =
+            schemars::gen::SchemaGenerator::default().into_root_schema_for::<TabActivateArgs>();
+        assert_eq!(meta.args_schema, args_schema);
     }
 }

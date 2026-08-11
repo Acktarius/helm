@@ -165,6 +165,16 @@ pub struct SelectToggleAtArgs {
     pub index: u64,
 }
 
+/// `tab.activate`'s required opaque tab identity.
+///
+/// The owning pane is intentionally not transported: core locates the id
+/// across both columns and activates that pane atomically with the tab.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TabActivateArgs {
+    /// The tab to activate.
+    pub tab: u64,
+}
+
 /// `tab.close`'s optional argument: which tab to close, named by the opaque
 /// [`helm_api::TabId`] the frontend already holds (it is how `PaneSnapshot`
 /// lists tabs and how `Query::ListWindow` addresses them).
@@ -1035,5 +1045,24 @@ impl<'de> Deserialize<'de> for MultiRenameArgs {
                 case: r.case,
             },
         })
+    }
+}
+
+#[cfg(test)]
+mod tab_activate_tests {
+    use super::*;
+
+    #[test]
+    fn tab_activate_args_requires_and_round_trips_the_opaque_tab_id() {
+        let args = TabActivateArgs { tab: 41 };
+        let value = serde_json::to_value(args).expect("TabActivateArgs should serialize");
+        assert_eq!(value, serde_json::json!({ "tab": 41 }));
+        let round_tripped: TabActivateArgs =
+            serde_json::from_value(value).expect("TabActivateArgs should deserialize");
+        assert_eq!(round_tripped, args);
+        assert!(
+            serde_json::from_value::<TabActivateArgs>(serde_json::json!({})).is_err(),
+            "tab.activate must require an opaque tab id"
+        );
     }
 }

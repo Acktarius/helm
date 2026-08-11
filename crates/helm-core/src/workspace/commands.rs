@@ -12,12 +12,13 @@
 //! `nav.refresh`, `nav.open_in_other_pane`, `nav.quick_filter`, `view.sort`,
 //! `cursor.up`, `cursor.down`, `cursor.first`, `cursor.last`,
 //! `cursor.page_up`, `cursor.page_down`, `cursor.to`, `tab.new`,
-//! `tab.close`, `tab.close_others`, `tab.next`, `tab.prev`, `nav.history_back`,
+//! `tab.activate`, `tab.close`, `tab.close_others`, `tab.next`, `tab.prev`,
+//! `nav.history_back`,
 //! `nav.history_forward`, `nav.history_list`, `hotlist.add`, `hotlist.go`,
 //! `select.toggle`, `select.toggle_size`, `select.pattern`,
 //! `select.pattern_deselect`, `select.invert`, `select.all`,
-//! `palette.open`, `panel.drive_menu` — 33 ids (including UI entry-point
-//! no-ops). `panel.toggle_hidden` is a 34th, added below alongside the
+//! `palette.open`, `panel.drive_menu` — 34 ids (including UI entry-point
+//! no-ops). `panel.toggle_hidden` is a 35th, added below alongside the
 //! others.
 //!
 //! Phase 3A-ii added the file operations, wired by [`attach_file_handlers`]
@@ -105,7 +106,7 @@ use crate::command::{
     FindStartArgs, HotlistTargetArgs, JobIdArgs, LocationsConnectArgs, LocationsDisconnectArgs,
     LocationsDiscoverArgs, LocationsListArgs, LocationsOpenArgs, MultiRenameArgs, NameArgs, NoArgs,
     PageArgs, PaneArgs, PatternArgs, Registry, SelectRangeToArgs, SelectToggleAtArgs, SortArgs,
-    TabCloseArgs, ViewGotoArgs, ViewModeArg, ViewOpenArgs, ViewSetModeArgs,
+    TabActivateArgs, TabCloseArgs, ViewGotoArgs, ViewModeArg, ViewOpenArgs, ViewSetModeArgs,
 };
 use crate::connections::{ConnectionKind, SavedConnection};
 use crate::error::{CoreError, Result};
@@ -314,6 +315,10 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
     registry.attach_handler::<NoArgs, _>(CommandId::new("tab.new"), |ws, NoArgs| {
         ws.new_tab(ws.active_side())
     })?;
+    registry.attach_handler::<TabActivateArgs, _>(
+        CommandId::new("tab.activate"),
+        |ws, args: TabActivateArgs| ws.activate_tab_by_id(helm_api::TabId::new(args.tab)),
+    )?;
     registry.attach_handler::<TabCloseArgs, _>(
         CommandId::new("tab.close"),
         |ws, args: TabCloseArgs| match args.tab {
@@ -2220,5 +2225,45 @@ mod tests {
             }
         }
         panic!("`{name}` must be in the view");
+    }
+
+    #[test]
+    fn dispatching_tab_activate_selects_opaque_id_owner_and_rejects_unknown_ids() {
+        let registry = build_registry().expect("registry must build");
+        let vfs = FakeVfs::builder().dir("/a").build();
+        let mut ws = workspace(vfs, "/a", "/a");
+        ws.new_tab(PaneSide::Right).expect("seed right tab");
+        let target = ws.column(PaneSide::Right).tab(0).expect("right tab 0").id();
+        ws.set_active_side(PaneSide::Left);
+
+        registry
+            .dispatch(&mut ws, "tab.activate", json!({ "tab": target.get() }))
+            .expect("tab.activate dispatch must succeed");
+        assert_eq!(ws.active_side(), PaneSide::Right);
+        assert_eq!(ws.column(PaneSide::Right).active().id(), target);
+
+        let unknown_raw = [PaneSide::Left, PaneSide::Right]
+            .into_iter()
+            .flat_map(|side| ws.column(side).tabs().iter().map(|tab| tab.id().get()))
+            .max()
+            .expect("workspace has tabs")
+            + 1;
+        let side_before = ws.active_side();
+        let indices_before = [
+            ws.column(PaneSide::Left).active_index(),
+            ws.column(PaneSide::Right).active_index(),
+        ];
+        let err = registry
+            .dispatch(&mut ws, "tab.activate", json!({ "tab": unknown_raw }))
+            .expect_err("unknown id must fail through the shipping registry");
+        assert!(matches!(err, CoreError::UnknownTab(id) if id == unknown_raw));
+        assert_eq!(ws.active_side(), side_before);
+        assert_eq!(
+            [
+                ws.column(PaneSide::Left).active_index(),
+                ws.column(PaneSide::Right).active_index(),
+            ],
+            indices_before
+        );
     }
 }
