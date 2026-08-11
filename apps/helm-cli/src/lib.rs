@@ -781,8 +781,26 @@ pub enum Commands {
         action: SoakAction,
     },
     /// Open one real [`helm_core::Workspace`] rooted at `--root` (both
-    /// panes) and drive it with newline-delimited `exec`/`query` directives
-    /// read from stdin — see [`run_workspace`] for the directive grammar.
+    /// panes) and drive it with newline-delimited directives read from stdin.
+    #[command(
+        long_about = "Open one real workspace rooted at --root and drive it with newline-delimited directives from stdin.
+
+Stdin grammar:
+  exec <command-id>
+  exec <command-id> <JSON argument object>
+  exec-nowait <command-id> [<JSON argument object>]
+  navigate <JSON-encoded VPathRepr string>
+  wait
+  flush-session
+  query window <left|right>
+  query pane-chrome <left|right>
+  query selection|cursor|path|listing-status <left|right>
+  query locations
+  query connections
+  query find|view|quick-view|tab-history|session
+
+Pane directives require the literal side `left` or `right`."
+    )]
     Workspace {
         /// OS path both panes' initial tab open at.
         ///
@@ -2974,11 +2992,13 @@ enum Directive {
     /// Like [`Self::Exec`], but does **not** wait for listings — used to
     /// probe Slow / mid-hang `query window` before first-batch timeout.
     ExecNoWait { id: String, args: serde_json::Value },
+    /// `navigate <JSON-encoded VPathRepr string>`: dispatch typed navigation
+    /// through the same frontend command surface, then wait for its listing.
+    Navigate { path: VPathRepr },
     /// `wait`: block until every open tab's listing is `complete` (or timeout).
     Wait,
-    /// `query window <pane>`: print the pane's active tab's window, one
-    /// `name\tsize` line per entry (size is `Row.size` — `0` for dirs until
-    /// `select.toggle_size` lands a recursive total).
+    /// `query window <pane>`: print the pane's active tab's window rows and
+    /// a deterministic JSON summary from the same result.
     QueryWindow { pane: PaneSide },
     /// `query selection <pane>`: print `selection: <name> <name> …` (sorted)
     /// or `selection: (none)`.
@@ -2991,9 +3011,15 @@ enum Directive {
     /// `listing_error:` from the pane's active window (listing deadlines).
     QueryListingStatus { pane: PaneSide },
     /// `query locations`: print each Location via [`Query::Locations`]
-    /// (ids/labels/kinds/roots). Does **not** go through `locations.list`'s
-    /// command handler, which discards the `Vec`.
+    /// (ids/labels/kinds/roots/availability). Does **not** go through
+    /// `locations.list`'s command handler, which discards the `Vec`.
     QueryLocations,
+    /// `query pane-chrome <pane>`: resolve the pane's opaque active tab and
+    /// print its bounded core-owned chrome (never rows or total).
+    QueryPaneChrome { pane: PaneSide },
+    /// `query connections`: print saved connection status and shared Location
+    /// identity via [`Query::Connections`].
+    QueryConnections,
     /// `query find`: print active find-session hits (full VPath per line), or
     /// fail when no session is attached.
     QueryFind,
@@ -3066,6 +3092,19 @@ fn parse_directive(line: &str) -> Result<Directive, CliError> {
                 Ok(Directive::Exec { id, args })
             }
         }
+        "navigate" => {
+            if rest.is_empty() {
+                return Err(CliError::Msg(
+                    "navigate requires a JSON-encoded VPathRepr string".into(),
+                ));
+            }
+            let path = serde_json::from_str::<VPathRepr>(rest).map_err(|error| {
+                CliError::Msg(format!(
+                    "invalid JSON VPathRepr for `navigate`: {error} (got `{rest}`)"
+                ))
+            })?;
+            Ok(Directive::Navigate { path })
+        }
         "wait" => {
             if !rest.is_empty() {
                 return Err(CliError::Msg(format!(
@@ -3078,13 +3117,17 @@ fn parse_directive(line: &str) -> Result<Directive, CliError> {
             let mut it = rest.splitn(2, char::is_whitespace);
             let sub = it.next().unwrap_or("");
             match sub {
-                "locations" => {
+                "locations" | "connections" => {
                     if !it.next().unwrap_or("").trim().is_empty() {
-                        return Err(CliError::Msg(
-                            "query locations takes no pane (got trailing tokens)".into(),
-                        ));
+                        return Err(CliError::Msg(format!(
+                            "query {sub} takes no pane (got trailing tokens)"
+                        )));
                     }
-                    Ok(Directive::QueryLocations)
+                    Ok(if sub == "locations" {
+                        Directive::QueryLocations
+                    } else {
+                        Directive::QueryConnections
+                    })
                 }
                 "find" => {
                     if !it.next().unwrap_or("").trim().is_empty() {
@@ -3126,10 +3169,12 @@ fn parse_directive(line: &str) -> Result<Directive, CliError> {
                     }
                     Ok(Directive::QuerySession)
                 }
-                "window" | "selection" | "cursor" | "path" | "listing-status" => {
+                "window" | "pane-chrome" | "selection" | "cursor" | "path"
+                | "listing-status" => {
                     let pane = parse_pane(it.next().unwrap_or("").trim())?;
                     Ok(match sub {
                         "window" => Directive::QueryWindow { pane },
+                        "pane-chrome" => Directive::QueryPaneChrome { pane },
                         "selection" => Directive::QuerySelection { pane },
                         "cursor" => Directive::QueryCursor { pane },
                         "path" => Directive::QueryPath { pane },
@@ -3138,12 +3183,12 @@ fn parse_directive(line: &str) -> Result<Directive, CliError> {
                     })
                 }
                 other => Err(CliError::Msg(format!(
-                    "unknown query `{other}` (expected `window`, `selection`, `cursor`, `path`, `listing-status`, `locations`, `find`, `view`, `quick-view`, `tab-history`, or `session`)"
+                    "unknown query `{other}` (expected `window`, `pane-chrome`, `selection`, `cursor`, `path`, `listing-status`, `locations`, `connections`, `find`, `view`, `quick-view`, `tab-history`, or `session`)"
                 ))),
             }
         }
         other => Err(CliError::Msg(format!(
-            "unknown directive `{other}` (expected `exec`, `exec-nowait`, `wait`, `flush-session`, or `query`): {line:?}"
+            "unknown directive `{other}` (expected `exec`, `exec-nowait`, `navigate`, `wait`, `flush-session`, or `query`): {line:?}"
         ))),
     }
 }
@@ -3428,13 +3473,64 @@ fn format_location_kind(kind: helm_core::LocationKind) -> &'static str {
     }
 }
 
-fn format_api_location_kind(kind: helm_api::LocationKind) -> &'static str {
-    match kind {
-        helm_api::LocationKind::System => "system",
-        helm_api::LocationKind::Local => "local",
-        helm_api::LocationKind::Network => "network",
-        helm_api::LocationKind::Remote => "remote",
+fn json_record(prefix: &str, value: &impl serde::Serialize) -> Result<String, CliError> {
+    let payload = serde_json::to_string(value)
+        .map_err(|error| CliError::Msg(format!("could not serialize {prefix} record: {error}")))?;
+    Ok(format!("{prefix}: {payload}\n"))
+}
+
+fn format_pane_chrome(
+    ws: &mut Workspace,
+    ctx: &DispatchContext,
+    pane: PaneSide,
+) -> Result<String, CliError> {
+    let tab = active_tab_id(ws, ctx, pane)?;
+    let result = handle_query(
+        Some(ws),
+        &ctx.registry,
+        &ctx.keymap,
+        Query::PaneChrome { tab },
+    )
+    .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
+    let chrome = match result {
+        QueryResult::PaneChrome(chrome) => chrome,
+        other => unreachable!(
+            "Query::PaneChrome always answers with QueryResult::PaneChrome, got {other:?}"
+        ),
+    };
+    let pane = match pane {
+        PaneSide::Left => "left",
+        PaneSide::Right => "right",
+    };
+    json_record(
+        "pane-chrome",
+        &serde_json::json!({
+            "pane": pane,
+            "path": chrome.path,
+            "provider_kind": chrome.provider_kind,
+            "provider_label": chrome.provider_label,
+            "sort_key": chrome.sort_key,
+            "sort_direction": chrome.sort_direction,
+            "filter": chrome.filter,
+            "breadcrumbs": chrome.breadcrumbs,
+        }),
+    )
+}
+
+fn format_connections(ws: &mut Workspace, ctx: &DispatchContext) -> Result<String, CliError> {
+    let result = handle_query(Some(ws), &ctx.registry, &ctx.keymap, Query::Connections)
+        .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
+    let infos = match result {
+        QueryResult::Connections(infos) => infos,
+        other => unreachable!(
+            "Query::Connections always answers with QueryResult::Connections, got {other:?}"
+        ),
+    };
+    let mut out = String::new();
+    for info in &infos {
+        out.push_str(&json_record("connection", info)?);
     }
+    Ok(out)
 }
 
 /// Locations registry through [`Query::Locations`] — same wire as desktop.
@@ -3449,13 +3545,7 @@ fn format_locations(ws: &mut Workspace, ctx: &DispatchContext) -> Result<String,
     };
     let mut out = String::new();
     for loc in &infos {
-        out.push_str(&format!(
-            "location: id={} kind={} label={} root={}\n",
-            loc.id,
-            format_api_location_kind(loc.kind),
-            loc.label,
-            loc.root.as_str()
-        ));
+        out.push_str(&json_record("location", loc)?);
     }
     Ok(out)
 }
@@ -3486,10 +3576,17 @@ fn print_location(loc: &helm_core::Location) {
 /// - `exec-nowait <command-id>` — same dispatch, but skips the listing wait
 ///   (and queue settle). Used with `query listing-status` / `query window`
 ///   to prove mid-hang queries stay non-blocking under `--hang-list`.
+/// - `navigate <JSON-encoded VPathRepr string>` — dispatch typed
+///   [`Command::Navigate`] and wait for its listing to complete.
 /// - `wait` — block until every open tab's listing is `complete`.
 /// - `query window <pane>` — one `name\tsize` line per entry (`Row.size`;
-///   directories stay `0` until `select.toggle_size` lands a recursive total).
+///   directories stay `0` until `select.toggle_size` lands a recursive total),
+///   followed by `window: <json>` containing exact `total`, `offset`,
+///   `row_count`, and `complete` facts from that same fresh [`WindowResult`].
 ///   One-shot `ls` still prints names only.
+/// - `query pane-chrome <pane>` — one `pane-chrome: <json>` record containing
+///   side/provider/path/sort/filter and the typed breadcrumb array for the
+///   internally resolved active opaque tab. Chrome has no listing rows/total.
 /// - `query selection <pane>` — `selection: <name> <name> …` sorted, or
 ///   `selection: (none)`.
 /// - `query cursor <pane>` — `cursor: <name>`, or `cursor: (none)` when
@@ -3497,9 +3594,13 @@ fn print_location(loc: &helm_core::Location) {
 /// - `query path <pane>` — `path: <vpath>` for the pane's active tab.
 /// - `query listing-status <pane>` — `enumeration_phase:` / `listing_error:`
 ///   from the pane's active window (Slow / Failed / ListingTimeout, …).
-/// - `query locations` — one `location: id=… kind=… label=… root=…` line per
-///   Location via [`Query::Locations`] (not the discarding `locations.list`
-///   command handler).
+/// - `query locations` — one `location: <json>` [`helm_api::LocationInfo`]
+///   DTO per Location via [`Query::Locations`] (not the discarding
+///   `locations.list` handler).
+/// - `query connections` — one `connection: <json>` non-secret
+///   [`helm_api::ConnectionInfo`] DTO per saved connection, including separate
+///   credential presence / connected / availability facts and the shared
+///   mounted-Location id.
 /// - `query find` — one full VPath per line from the active find session via
 ///   [`Query::Find`]; errors when no session is active.
 ///   After `exec find.start`, the session waits for find completion before
@@ -3662,6 +3763,11 @@ pub fn run_workspace(
                 handle_command(&mut ws, &ctx.registry, Command::Execute { id, args })
                     .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
             }
+            Directive::Navigate { path } => {
+                handle_command(&mut ws, &ctx.registry, Command::Navigate { path })
+                    .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
+                wait_workspace_ready(&mut ws, &ctx)?;
+            }
             Directive::Wait => {
                 wait_workspace_ready(&mut ws, &ctx)?;
             }
@@ -3672,6 +3778,21 @@ pub fn run_workspace(
             Directive::QueryWindow { pane } => {
                 let window = window_for_pane(&mut ws, &ctx, pane)?;
                 print!("{}", format_window_with_sizes(&window));
+                print!(
+                    "{}",
+                    json_record(
+                        "window",
+                        &serde_json::json!({
+                            "total": window.total,
+                            "offset": 0,
+                            "row_count": window.rows.len(),
+                            "complete": window.complete,
+                        }),
+                    )?
+                );
+            }
+            Directive::QueryPaneChrome { pane } => {
+                print!("{}", format_pane_chrome(&mut ws, &ctx, pane)?);
             }
             Directive::QuerySelection { pane } => {
                 let window = window_for_pane(&mut ws, &ctx, pane)?;
@@ -3709,6 +3830,9 @@ pub fn run_workspace(
             }
             Directive::QueryLocations => {
                 print!("{}", format_locations(&mut ws, &ctx)?);
+            }
+            Directive::QueryConnections => {
+                print!("{}", format_connections(&mut ws, &ctx)?);
             }
             Directive::QueryFind => {
                 let result = handle_query(

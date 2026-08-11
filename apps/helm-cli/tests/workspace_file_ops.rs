@@ -148,6 +148,7 @@ fn f5_copies_the_selection_into_the_other_panes_directory() {
     assert_eq!(
         stdout
             .lines()
+            .filter(|line| line.contains('\t'))
             .map(|line| line.split('\t').next().unwrap_or(line))
             .collect::<Vec<_>>(),
         vec!["alpha.txt", "beta.txt"],
@@ -423,6 +424,7 @@ fn a_script_with_no_file_operation_is_unchanged() {
     assert_eq!(
         String::from_utf8_lossy(&output.stdout)
             .lines()
+            .filter(|line| !line.starts_with("window: "))
             .map(|line| {
                 if let Some(rest) = line.strip_prefix("selection: ") {
                     format!("selection: {rest}")

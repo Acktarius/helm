@@ -76,6 +76,7 @@ fn window_lines(root: &Path, script: &str) -> Vec<String> {
     );
     String::from_utf8_lossy(&output.stdout)
         .lines()
+        .filter(|line| line.contains('\t'))
         .map(|line| {
             line.split_once('\t')
                 .map(|(name, _)| name.to_owned())

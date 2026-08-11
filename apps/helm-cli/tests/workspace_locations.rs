@@ -10,10 +10,6 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
-fn helm_cli() -> Command {
-    Command::new(env!("CARGO_BIN_EXE_helm-cli"))
-}
-
 fn write_drives_fixture(path: &Path, entries: &[(&str, &str, &str)]) {
     let mut items = Vec::new();
     for (root, label, kind) in entries {
@@ -35,12 +31,30 @@ fn run_workspace_script(root: &Path, drives_fixture: &Path, script: &str) -> Out
     // present store and open_from_session would fall back to VFS `/`.
     let session_dir = tempfile::tempdir().expect("session store dir");
     let session_path = session_dir.path().join("session.toml");
-    let mut child = helm_cli()
+    let home = session_dir.path().join("home");
+    let config = session_dir.path().join("config");
+    let data = session_dir.path().join("data");
+    fs::create_dir_all(&home).expect("HOME");
+    fs::create_dir_all(&config).expect("XDG_CONFIG_HOME");
+    fs::create_dir_all(&data).expect("XDG_DATA_HOME");
+    let mut command = Command::new(env!("CARGO_BIN_EXE_helm-cli"));
+    command
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .env("HOME", home)
+        .env("XDG_CONFIG_HOME", config)
+        .env("XDG_DATA_HOME", data);
+    let mut child = command
         .arg("workspace")
         .arg("--root")
         .arg(root)
         .arg("--session-store")
         .arg(&session_path)
+        .arg("--connections-store")
+        .arg(session_dir.path().join("connections.toml"))
+        .arg("--settings-store")
+        .arg(session_dir.path().join("settings.toml"))
+        .arg("--no-auto-reconnect")
         .arg("--drives-fixture")
         .arg(drives_fixture)
         .stdin(Stdio::piped())
@@ -57,6 +71,14 @@ fn run_workspace_script(root: &Path, drives_fixture: &Path, script: &str) -> Out
     child
         .wait_with_output()
         .expect("helm-cli workspace must run to completion")
+}
+
+fn location_records(stdout: &str) -> Vec<serde_json::Value> {
+    stdout
+        .lines()
+        .filter_map(|line| line.strip_prefix("location: "))
+        .map(|payload| serde_json::from_str(payload).expect("location JSON DTO"))
+        .collect()
 }
 
 fn fixture_tree() -> (tempfile::TempDir, PathBuf, PathBuf, PathBuf) {
@@ -92,18 +114,20 @@ fn query_locations_lists_injected_fixture_ids_and_labels() {
         String::from_utf8_lossy(&output.stderr)
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
+    let locations = location_records(&stdout);
     assert!(
-        stdout.contains("kind=network") && stdout.contains("label=nas"),
+        locations.iter().any(|location| {
+            location["kind"] == "Network"
+                && location["label"] == "nas"
+                && location["root"] == nas.to_string_lossy().as_ref()
+        }),
         "expected network nas location in:\n{stdout}"
     );
     assert!(
-        stdout.contains("kind=system") && stdout.contains("label=home"),
+        locations
+            .iter()
+            .any(|location| { location["kind"] == "System" && location["label"] == "home" }),
         "expected system home location in:\n{stdout}"
-    );
-    let nas_disp = nas.to_string_lossy();
-    assert!(
-        stdout.contains(nas_disp.as_ref()),
-        "expected nas root {nas_disp} in:\n{stdout}"
     );
 }
 
@@ -121,20 +145,20 @@ fn locations_open_moves_pane_path_to_injected_network_root() {
         String::from_utf8_lossy(&list.stderr)
     );
     let stdout = String::from_utf8_lossy(&list.stdout);
-    let nas_line = stdout
-        .lines()
-        .find(|l| l.contains("label=nas") && l.contains("kind=network"))
-        .unwrap_or_else(|| panic!("missing nas location line in:\n{stdout}"));
-    let id = nas_line
-        .split_whitespace()
-        .find_map(|tok| tok.strip_prefix("id="))
-        .unwrap_or_else(|| panic!("missing id= in {nas_line}"));
+    let locations = location_records(&stdout);
+    let id = locations
+        .iter()
+        .find(|location| location["label"] == "nas" && location["kind"] == "Network")
+        .and_then(|location| location["id"].as_str())
+        .unwrap_or_else(|| panic!("missing nas location DTO in:\n{stdout}"));
 
+    let args = serde_json::json!({"id": id, "pane": "left"});
     let script = format!(
-        "exec locations.open {{\"id\":\"{id}\",\"pane\":\"left\"}}\n\
+        "exec locations.open {args}\n\
          query path left\n\
          query window left\n"
     );
+
     let output = run_workspace_script(&home, &fixture, &script);
     assert!(
         output.status.success(),

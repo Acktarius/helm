@@ -442,11 +442,16 @@ one-shot command cannot express.
 | --- | --- |
 | `exec <command-id>` | Run a registry command with no arguments |
 | `exec <command-id> <json>` | Run a command with a JSON argument object |
-| `query window <pane>` | Print the pane's active tab window, one entry name per line |
+| `exec-nowait <command-id> [<json>]` | Run without waiting for listing completion (diagnostic scripts) |
+| `navigate <JSON-encoded VPathRepr string>` | Dispatch typed `Command::Navigate`; pass a parsed breadcrumb `target` back with JSON string encoding |
+| `wait` | Wait for all open-tab listings to complete |
+| `query window <pane>` | Print legacy `name\tsize` rows plus one `window: <json>` summary with exact `total`, `offset`, `row_count`, and `complete` fields from the same fresh result |
+| `query pane-chrome <pane>` | Print one `pane-chrome: <json>` object with side/path/provider/sort/filter and a typed breadcrumb array (no rows or total) |
 | `query selection <pane>` | Print `selection: <name> <name> …` sorted, or `selection: (none)` |
 | `query cursor <pane>` | Print `cursor: <name>`, or `cursor: (none)` |
 | `query path <pane>` | Print `path: <vpath>` for the pane's active tab |
-| `query locations` | Print each Location as `location: id=… kind=… label=… root=…` (via `Workspace::list_locations`) |
+| `query locations` | Print one `location: <json>` `LocationInfo` DTO per Location |
+| `query connections` | Print one non-secret `connection: <json>` `ConnectionInfo` DTO per saved connection |
 | `query find` | Print the active find-session hit window (full VPath per line); errors if no session |
 | `query view` | Print the active viewer window (text / hex / image meta); uses `view.goto` offset (default 0), length 50; errors if no session |
 | `query quick-view` | Print the quick-view preview window (same shapes as `query view`); errors if quick view is off or has no file preview |
@@ -454,7 +459,11 @@ one-shot command cannot express.
 | `query session` | Print the workspace session snapshot (active side, per-pane tabs/paths/cursor/selection/history) |
 | `flush-session` | Write the attached session store immediately (`Command::SessionFlush`) |
 
-`<pane>` is `left` or `right`.
+`<pane>` is `left` or `right`. For the four structured prefixes, parse the
+entire text after the fixed prefix as JSON; do not split it on whitespace.
+Free-form strings (including breadcrumb labels/targets) therefore use normal
+JSON escaping. Connection records expose only `credential_present`, never
+credential data.
 
 Optional `--session-store <PATH>` injects the session TOML path (default:
 `data_dir()/session.toml`). On open, a missing file keeps both panes on
