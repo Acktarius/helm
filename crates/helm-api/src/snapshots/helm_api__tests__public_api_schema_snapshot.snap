@@ -1,6 +1,6 @@
 ---
 source: crates/helm-api/src/lib.rs
-assertion_line: 3350
+assertion_line: 3401
 expression: rendered
 ---
 {
@@ -1152,14 +1152,16 @@ expression: rendered
       ]
     },
     "ConnectionInfo": {
-      "description": "One saved remote connection — answers part of [`Query::Connections`].\n\nNon-secret fields only (nickname, kind, host, port, username, remote root, auto-reconnect) plus status flags. Secrets MUST NEVER appear here.",
+      "description": "One saved remote connection — answers part of [`Query::Connections`].\n\nNon-secret fields only (nickname, kind, host, port, username, remote root, auto-reconnect, shared location identity) plus separate availability, connected, and credential-presence facts. Secrets MUST NEVER appear here.",
       "type": "object",
       "required": [
         "auto_reconnect",
+        "availability",
         "connected",
         "credential_present",
         "host",
         "kind",
+        "location_id",
         "nickname",
         "port",
         "username"
@@ -1167,6 +1169,14 @@ expression: rendered
       "properties": {
         "auto_reconnect": {
           "type": "boolean"
+        },
+        "availability": {
+          "description": "Cached reachability only; separate from `connected` and action selection.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/LocationAvailability"
+            }
+          ]
         },
         "connected": {
           "description": "True when a remote [`LocationInfo`] matching this connection is mounted.",
@@ -1181,6 +1191,10 @@ expression: rendered
         },
         "kind": {
           "$ref": "#/definitions/ConnectionKind"
+        },
+        "location_id": {
+          "description": "Deterministic id shared with this connection's mounted [`LocationInfo`].",
+          "type": "string"
         },
         "nickname": {
           "type": "string"
@@ -1793,16 +1807,34 @@ expression: rendered
         }
       }
     },
+    "LocationAvailability": {
+      "description": "Known current reachability of a Location or saved connection.\n\nThis is deliberately separate from mounted/connected action state. `Unknown` means no cached reachability fact; it must not be presented as offline.",
+      "type": "string",
+      "enum": [
+        "Available",
+        "Unavailable",
+        "Unknown"
+      ]
+    },
     "LocationInfo": {
-      "description": "One browsable location root — answers part of [`Query::Locations`].\n\nBounded fields only (id, label, kind, root path); never a directory listing (ADR-0002).",
+      "description": "One browsable location root — answers part of [`Query::Locations`].\n\nBounded fields only (id, label, kind, root path, cached availability); never a directory listing (ADR-0002).",
       "type": "object",
       "required": [
+        "availability",
         "id",
         "kind",
         "label",
         "root"
       ],
       "properties": {
+        "availability": {
+          "description": "Cached reachability only; never an instruction to open or connect.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/LocationAvailability"
+            }
+          ]
+        },
         "id": {
           "type": "string"
         },
@@ -2278,7 +2310,7 @@ expression: rendered
           ]
         },
         {
-          "description": "Saved remote connections plus per-connection connected / credential presence flags — see [`ConnectionInfo`]. Non-secret fields only; passwords and keychain secrets MUST NOT appear in the payload.\n\nNo store (or an empty store) answers with an empty list — absence is data, not an error. Requires a live workspace ([`ApiErrorKind::NoWorkspace`] otherwise).",
+          "description": "Saved remote connections plus shared location identity, availability, connected, and credential-presence facts — see [`ConnectionInfo`]. Non-secret fields only; passwords and keychain secrets MUST NOT appear in the payload.\n\nNo store (or an empty store) answers with an empty list — absence is data, not an error. Requires a live workspace ([`ApiErrorKind::NoWorkspace`] otherwise).",
           "type": "string",
           "enum": [
             "Connections"

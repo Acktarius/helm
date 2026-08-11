@@ -1,5 +1,6 @@
 //! Helm core (session, listing engine, commands).
 
+mod availability;
 mod clock;
 mod command;
 mod connections;
@@ -20,6 +21,7 @@ mod settings;
 mod viewer;
 mod workspace;
 
+pub use availability::{connection_availability, location_availability};
 pub use clock::{Clock, SystemClock};
 pub use command::{
     phase2a_commands, CaseArg, Category, CommandId, CommandMeta, ConnectionsConnectArgs,

@@ -7943,7 +7943,7 @@ mod tests {
     /// Status flags are intentionally omitted from the printed line.
     #[test]
     fn format_connection_info_matches_legacy_list_line() {
-        use helm_api::{ConnectionInfo, ConnectionKind};
+        use helm_api::{ConnectionInfo, ConnectionKind, LocationAvailability};
         let info = ConnectionInfo {
             nickname: "lab".into(),
             kind: ConnectionKind::Sftp,
@@ -7952,7 +7952,9 @@ mod tests {
             username: "alice".into(),
             remote_root: Some("/data".into()),
             auto_reconnect: true,
+            location_id: "loc:sftp:alice@sftp.example:2222/data".into(),
             connected: true,
+            availability: LocationAvailability::Available,
             credential_present: true,
         };
         let out = format_connection_info(&info);
@@ -7970,7 +7972,7 @@ mod tests {
     /// Default remote_root when absent is `/` — same as print_saved_connection.
     #[test]
     fn format_connection_info_defaults_remote_root_to_slash() {
-        use helm_api::{ConnectionInfo, ConnectionKind};
+        use helm_api::{ConnectionInfo, ConnectionKind, LocationAvailability};
         let info = ConnectionInfo {
             nickname: "n".into(),
             kind: ConnectionKind::Sftp,
@@ -7979,7 +7981,9 @@ mod tests {
             username: "u".into(),
             remote_root: None,
             auto_reconnect: false,
+            location_id: "loc:sftp:u@h:22/".into(),
             connected: false,
+            availability: LocationAvailability::Unknown,
             credential_present: false,
         };
         let out = format_connection_info(&info);

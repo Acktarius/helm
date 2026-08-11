@@ -1230,6 +1230,7 @@ fn locations_snapshot(workspace: &Workspace) -> Vec<LocationInfo> {
             id: loc.id,
             label: loc.label,
             kind: to_api_location_kind(loc.kind),
+            availability: crate::location_availability(loc.kind),
             root: match VPath::from_os_path(&loc.root) {
                 Ok(vp) => VPathRepr::from(vp.display()),
                 Err(_) => VPathRepr::from(loc.root.to_string_lossy().into_owned()),
@@ -1286,7 +1287,9 @@ fn connections_snapshot(workspace: &Workspace) -> Result<Vec<ConnectionInfo>> {
             username: conn.username,
             remote_root: conn.remote_root,
             auto_reconnect: conn.auto_reconnect,
+            location_id,
             connected,
+            availability: crate::connection_availability(connected),
             credential_present,
         });
     }
@@ -2353,6 +2356,11 @@ mod dispatch_tests {
                 label: "data".to_owned(),
                 kind: VolumeKind::Local,
             },
+            DriveEntry {
+                root: PathBuf::from("/mnt/nas"),
+                label: "nas".to_owned(),
+                kind: VolumeKind::Network,
+            },
         ];
         let probe = FixedProbe {
             snapshot: Mutex::new(DriveSnapshot {
@@ -2364,6 +2372,7 @@ mod dispatch_tests {
             .dir("/")
             .dir("/mnt")
             .dir("/mnt/data")
+            .dir("/mnt/nas")
             .build();
         let mut ws = Workspace::new_with_drives(
             mounts(vfs),
@@ -2406,7 +2415,25 @@ mod dispatch_tests {
                 crate::LocationKind::Remote => helm_api::LocationKind::Remote,
             };
             assert_eq!(info.kind, expected_kind);
+            let expected_availability = crate::location_availability(loc.kind);
+            assert_eq!(info.availability, expected_availability);
         }
+        assert!(
+            infos.iter().any(|i| {
+                i.kind == helm_api::LocationKind::Network
+                    && i.availability == helm_api::LocationAvailability::Unknown
+            }),
+            "unprobed OS network location must remain Unknown, got {infos:?}"
+        );
+        assert!(infos
+            .iter()
+            .filter(|i| {
+                matches!(
+                    i.kind,
+                    helm_api::LocationKind::System | helm_api::LocationKind::Local
+                )
+            })
+            .all(|i| i.availability == helm_api::LocationAvailability::Available));
         // Discriminating fixture: both System and Local must appear, so a
         // buggy mapper that collapsed every kind to System would fail.
         assert!(
@@ -2569,6 +2596,8 @@ mod dispatch_tests {
         assert_eq!(live.remote_root.as_deref(), Some("/"));
         assert!(!live.auto_reconnect);
         assert_eq!(live.kind, helm_api::ConnectionKind::Sftp);
+        assert_eq!(live.location_id, expected_live_id);
+        assert_eq!(live.availability, helm_api::LocationAvailability::Available);
         assert!(
             live.connected,
             "live must be connected after connect_saved, got {live:?}"
@@ -2580,8 +2609,33 @@ mod dispatch_tests {
         assert_eq!(cold.username, "cold-user");
         assert_eq!(cold.remote_root.as_deref(), Some("/srv"));
         assert!(cold.auto_reconnect);
+        assert_eq!(
+            cold.location_id,
+            sftp_location_id("cold-user", "cold.example", 2222, "/srv")
+        );
         assert!(!cold.connected, "cold must not be connected, got {cold:?}");
+        assert_eq!(cold.availability, helm_api::LocationAvailability::Unknown);
+        assert_ne!(
+            cold.availability,
+            helm_api::LocationAvailability::Unavailable,
+            "disconnected means Unknown, never Unavailable"
+        );
         assert_eq!(cold.credential_present, expected_cold_cred);
+
+        let mounted_infos = match handle_query(Some(&mut ws), &registry, &keymap, Query::Locations)
+            .expect("Query::Locations must succeed")
+        {
+            QueryResult::Locations(infos) => infos,
+            other => panic!("expected QueryResult::Locations, got {other:?}"),
+        };
+        let mounted = mounted_infos
+            .iter()
+            .find(|location| location.id == live.location_id)
+            .expect("connected saved SFTP must share its mounted Location id");
+        assert_eq!(
+            mounted.availability,
+            helm_api::LocationAvailability::Available
+        );
 
         // Discriminating: connected XOR credential_present across the two.
         assert_ne!(live.connected, cold.connected);

@@ -542,8 +542,8 @@ pub enum Query {
     /// data, not an error. Requires a live workspace
     /// ([`ApiErrorKind::NoWorkspace`] otherwise).
     MultiRenamePreview,
-    /// Saved remote connections plus per-connection connected / credential
-    /// presence flags — see [`ConnectionInfo`]. Non-secret fields only;
+    /// Saved remote connections plus shared location identity, availability,
+    /// connected, and credential-presence facts — see [`ConnectionInfo`]. Non-secret fields only;
     /// passwords and keychain secrets MUST NOT appear in the payload.
     ///
     /// No store (or an empty store) answers with an empty list — absence is
@@ -625,6 +625,17 @@ pub enum QueryResult {
     Connections(Vec<ConnectionInfo>),
 }
 
+/// Known current reachability of a Location or saved connection.
+///
+/// This is deliberately separate from mounted/connected action state. `Unknown`
+/// means no cached reachability fact; it must not be presented as offline.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum LocationAvailability {
+    Available,
+    Unavailable,
+    Unknown,
+}
+
 /// Connection kind on the wire (MVP: SFTP only).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
@@ -636,7 +647,8 @@ pub enum ConnectionKind {
 /// One saved remote connection — answers part of [`Query::Connections`].
 ///
 /// Non-secret fields only (nickname, kind, host, port, username, remote root,
-/// auto-reconnect) plus status flags. Secrets MUST NEVER appear here.
+/// auto-reconnect, shared location identity) plus separate availability,
+/// connected, and credential-presence facts. Secrets MUST NEVER appear here.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ConnectionInfo {
     pub nickname: String,
@@ -646,8 +658,12 @@ pub struct ConnectionInfo {
     pub username: String,
     pub remote_root: Option<String>,
     pub auto_reconnect: bool,
+    /// Deterministic id shared with this connection's mounted [`LocationInfo`].
+    pub location_id: String,
     /// True when a remote [`LocationInfo`] matching this connection is mounted.
     pub connected: bool,
+    /// Cached reachability only; separate from `connected` and action selection.
+    pub availability: LocationAvailability,
     /// True when the keychain reports a credential for this account (no secret).
     pub credential_present: bool,
 }
@@ -1124,14 +1140,16 @@ pub enum LocationKind {
 
 /// One browsable location root — answers part of [`Query::Locations`].
 ///
-/// Bounded fields only (id, label, kind, root path); never a directory
-/// listing (ADR-0002).
+/// Bounded fields only (id, label, kind, root path, cached availability); never
+/// a directory listing (ADR-0002).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct LocationInfo {
     pub id: String,
     pub label: String,
     pub kind: LocationKind,
     pub root: VPathRepr,
+    /// Cached reachability only; never an instruction to open or connect.
+    pub availability: LocationAvailability,
 }
 
 /// Bounded back/forward directory history for the active tab of the active
@@ -2172,12 +2190,14 @@ mod tests {
                 label: "/".into(),
                 kind: LocationKind::System,
                 root: VPathRepr::from("/"),
+                availability: LocationAvailability::Available,
             },
             LocationInfo {
                 id: "loc:/mnt/nas".into(),
                 label: "nas".into(),
                 kind: LocationKind::Network,
                 root: VPathRepr::from("/mnt/nas"),
+                availability: LocationAvailability::Unknown,
             },
         ];
         let result = QueryResult::Locations(entries.clone());
@@ -2432,6 +2452,7 @@ mod tests {
                 label: "/".into(),
                 kind: LocationKind::System,
                 root: VPathRepr::from("/"),
+                availability: LocationAvailability::Available,
             }]),
             query_result_tab_history: QueryResult::TabHistory(TabHistory {
                 back: vec![VPathRepr::from("/a"), VPathRepr::from("/b")],
@@ -2591,7 +2612,9 @@ mod tests {
                 username: "alice".into(),
                 remote_root: Some("/media".into()),
                 auto_reconnect: true,
+                location_id: "loc:sftp:alice@nas.local:22/media".into(),
                 connected: false,
+                availability: LocationAvailability::Unknown,
                 credential_present: true,
             }]),
             job_submission: JobSubmission::Copy {
