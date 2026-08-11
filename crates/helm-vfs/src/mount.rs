@@ -316,6 +316,16 @@ impl MountedProvider {
         Ok(provider.capabilities())
     }
 
+    /// Coarse identity of the provider serving `path`.
+    ///
+    /// Resolution clones the provider out under the same short read lock used
+    /// by [`Self::resolve`]; the lock is released before `kind` is read and
+    /// before callers perform any additional projection work.
+    pub fn provider_kind_at(&self, path: &VPath) -> Result<crate::ProviderKind> {
+        let (provider, _) = self.resolve(path)?;
+        Ok(provider.kind())
+    }
+
     fn with_table<R>(&self, f: impl FnOnce(&MountTable) -> R) -> R {
         let guard = self
             .table

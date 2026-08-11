@@ -1079,6 +1079,34 @@ pub enum ProviderKind {
     Virtual,
 }
 
+/// One cumulative, core-built breadcrumb in [`PaneChromeSnapshot`].
+///
+/// `label` is presentation text. `target` is the typed logical path a caller
+/// echoes into navigation; frontends must not reconstruct it by parsing labels.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct BreadcrumbItem {
+    pub label: String,
+    pub target: VPathRepr,
+}
+
+/// Bounded core-owned chrome for one opaque tab.
+///
+/// This projection is bounded by logical path depth. Listing rows, totals, and
+/// lifecycle deliberately remain in the exact [`WindowResult`] being rendered.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PaneChromeSnapshot {
+    /// Full logical path, not a provider-relative listing-session path.
+    pub path: VPathRepr,
+    /// Root plus one cumulative typed target per logical path segment.
+    pub breadcrumbs: Vec<BreadcrumbItem>,
+    pub provider_kind: ProviderKind,
+    pub provider_label: String,
+    pub sort_key: SortKey,
+    pub sort_direction: SortDirection,
+    /// Committed core filter; frontend edit drafts do not appear here.
+    pub filter: Option<String>,
+}
+
 /// Coarse classification of a browsable location root — wire mirror of
 /// `helm_core::LocationKind` (kept distinct so the wire crate does not
 /// depend on core; see [`SortKey`]'s doc comment).

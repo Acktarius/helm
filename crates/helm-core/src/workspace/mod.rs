@@ -54,6 +54,7 @@
 //! `locations.open` (frontend-rendered from the list, or later
 //! `Query::Locations`).
 
+mod chrome;
 mod connections;
 mod cursor;
 mod edit;
