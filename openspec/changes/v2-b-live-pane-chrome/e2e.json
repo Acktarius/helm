@@ -1,0 +1,30 @@
+{
+  "change": "v2-b-live-pane-chrome",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "run actual CLI binary live-chrome integration coverage",
+      "cmd": "cargo test -p helm-cli",
+      "expect": "test result: ok",
+      "timeoutMs": 300000
+    },
+    {
+      "name": "build live-pane-chrome frontend assets",
+      "cmd": "cd apps/helm-desktop/frontend && npm run build",
+      "expect": "built in",
+      "timeoutMs": 240000
+    },
+    {
+      "name": "build exact e2e-featured release desktop",
+      "cmd": "cargo build -p helm-desktop --release --features e2e-testing",
+      "expect": "Finished `release` profile",
+      "timeoutMs": 600000
+    },
+    {
+      "name": "run dedicated real-WebKit live-pane-chrome loop",
+      "cmd": "cd apps/helm-desktop/frontend && HELM_DESKTOP_BIN=../../../target/release/helm-desktop npm run test:e2e -- e2e/live-pane-chrome.spec.ts",
+      "expect": "[1-9][0-9]* passed",
+      "timeoutMs": 300000
+    }
+  ]
+}
