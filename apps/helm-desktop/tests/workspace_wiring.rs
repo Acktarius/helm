@@ -17,7 +17,7 @@
 
 use std::time::{Duration, Instant};
 
-use helm_api::{Command, PaneSide, Query, QueryResult, WorkspaceSnapshot};
+use helm_api::{Command, PaneSide, Query, QueryResult, TabId, WindowResult, WorkspaceSnapshot};
 use helm_desktop::ShellState;
 use tempfile::TempDir;
 
@@ -96,6 +96,41 @@ fn execute(state: &ShellState, id: &str) {
             helm_core::handle_command(ws, reg, command)
         })
         .unwrap_or_else(|err| panic!("{id} must dispatch: {err:?}"));
+}
+
+/// Run an argument-bearing registered command through the bridge's exact
+/// mutable workspace path. Keep this separate from [`execute`] so tests for
+/// ordinary commands continue proving that their wire arguments are null.
+fn execute_with_args(state: &ShellState, id: &str, args: serde_json::Value) {
+    let command = Command::Execute {
+        id: id.to_owned(),
+        args,
+    };
+    state
+        .with_workspace_mut(command, |ws, reg, command| {
+            helm_core::handle_command(ws, reg, command)
+        })
+        .unwrap_or_else(|err| panic!("{id} with arguments must dispatch: {err:?}"));
+}
+
+fn list_window(state: &ShellState, tab: TabId) -> WindowResult {
+    let result = state.with_workspace(|ws, reg, km| {
+        helm_core::handle_query(
+            Some(ws),
+            reg,
+            km,
+            Query::ListWindow {
+                tab,
+                offset: 0,
+                len: u32::MAX,
+            },
+        )
+        .expect("list window query")
+    });
+    match result {
+        QueryResult::Window(window) => window,
+        other => panic!("expected a listing window, got {other:?}"),
+    }
 }
 
 fn active_pane(ws: &WorkspaceSnapshot) -> &helm_api::PaneSnapshot {
@@ -206,7 +241,91 @@ fn switching_panes_retargets_the_next_command() {
     );
 }
 
+/// Argument-bearing pointer selection stays a core concern: the desktop shell
+/// forwards view indices and learns both cursor and selection from fresh
+/// listing queries rather than retaining either locally.
+#[test]
+fn modifier_selection_round_trips_through_fresh_listing_queries() {
+    let (state, _dir) = shell();
+    wait_for_listing(&state);
+
+    let ws = snapshot(&state);
+    let tab = active_pane(&ws).active_tab;
+    let initial = list_window(&state, tab);
+    let mut visible = initial.rows.iter().enumerate().map(|(index, row)| {
+        (
+            u64::try_from(index).expect("a bounded window index fits u64"),
+            row.name.clone(),
+        )
+    });
+    let toggle_target = visible.next().expect("fixture has a first visible row");
+    let range_target = visible.next().expect("fixture has a second visible row");
+
+    execute_with_args(
+        &state,
+        "select.toggle_at",
+        serde_json::json!({ "index": toggle_target.0 }),
+    );
+    let toggled = list_window(&state, tab);
+    let toggled_names: Vec<String> = toggled
+        .rows
+        .iter()
+        .filter(|row| row.selected)
+        .map(|row| row.name.clone())
+        .collect();
+    assert_eq!(toggled_names, vec![toggle_target.1.clone()]);
+    assert_eq!(toggled.cursor_index, Some(toggle_target.0));
+
+    execute_with_args(
+        &state,
+        "select.range_to",
+        serde_json::json!({ "index": range_target.0, "additive": false }),
+    );
+    let ranged = list_window(&state, tab);
+    let ranged_names: Vec<String> = ranged
+        .rows
+        .iter()
+        .filter(|row| row.selected)
+        .map(|row| row.name.clone())
+        .collect();
+    let expected_names = vec![toggle_target.1, range_target.1];
+    assert_eq!(ranged_names, expected_names);
+    assert_eq!(ranged.cursor_index, Some(range_target.0));
+}
+
 // -------------------------------------------------------------- the tabs ---
+
+/// Direct activation forwards the opaque id from a fresh workspace snapshot.
+/// Core owns the cross-pane lookup and atomically reports the new active side;
+/// the sibling pane must remain byte-for-byte the same snapshot.
+#[test]
+fn opaque_tab_activation_switches_owning_pane_without_touching_its_sibling() {
+    let (state, _dir) = shell();
+    let before = snapshot(&state);
+    let (target_side, target, sibling_before) = match before.active_side {
+        PaneSide::Left => (
+            PaneSide::Right,
+            before.right.active_tab,
+            before.left.clone(),
+        ),
+        PaneSide::Right => (PaneSide::Left, before.left.active_tab, before.right.clone()),
+    };
+
+    execute_with_args(
+        &state,
+        "tab.activate",
+        serde_json::json!({ "tab": target.get() }),
+    );
+
+    let after = snapshot(&state);
+    assert_eq!(after.active_side, target_side);
+    assert_eq!(active_pane(&after).active_tab, target);
+    let sibling_after = match target_side {
+        PaneSide::Left => &after.right,
+        PaneSide::Right => &after.left,
+    };
+    assert_eq!(sibling_after, &sibling_before);
+}
 
 /// Task 4.1: a pane's tabs are addressed by opaque id, and two tabs on the
 /// same directory are distinct entities.

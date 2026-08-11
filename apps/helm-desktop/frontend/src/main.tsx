@@ -74,6 +74,8 @@ import {
 import { dismissViewer, focusPaneRows, VIEW_WINDOW_LEN } from "./overlays/viewer";
 import { FilePanel } from "./panel/FilePanel";
 import { paneTestId } from "./panel/paneTestIds";
+import { activateTabCommand, closeTabCommand } from "./panel/tabActions";
+import { pointerCommandPlan, type PointerModifiers } from "./panel/pointerRoute";
 import { pageRows } from "./panel/viewports";
 import { ConflictCard } from "./queue/ConflictCard";
 import { JobPanel } from "./queue/JobPanel";
@@ -265,10 +267,12 @@ function Pane(props: {
   /** Ctrl+Q: replace listing with quick-view in the inactive pane. */
   showQuickView: boolean;
   quickViewRevision: number;
+  /** Tab label — activates the named tab by opaque id. */
+  onActivateTab: (tab: number) => void;
   /** Tabstrip ✕ — closes the named tab (by opaque id), active or not. */
   onCloseTab: (tab: number) => void;
-  /** Row single click: place the cursor (switching panes first if needed). */
-  onRowClick: (side: PaneSide, index: number) => void;
+  /** Row single click: route its index and native selection modifiers. */
+  onRowClick: (side: PaneSide, index: number, modifiers: PointerModifiers) => void;
   /** Row double-click: cursor there, then enter. */
   onRowActivate: (side: PaneSide, index: number) => void;
 }) {
@@ -290,18 +294,29 @@ function Pane(props: {
               class="tabstrip__tab"
               classList={{ "tabstrip__tab--active": tab.tab === props.pane.active_tab }}
               title={tab.path}
-              data-tab-id={tab.tab}
             >
-              <span class="tabstrip__label">{tabLabel(tab.path)}</span>
+              <button
+                type="button"
+                class="tabstrip__label"
+                data-tab-id={tab.tab}
+                aria-label={tab.path}
+                aria-current={tab.tab === props.pane.active_tab ? "page" : undefined}
+                onClick={() => props.onActivateTab(tab.tab)}
+              >
+                {tabLabel(tab.path)}
+              </button>
               {/* Core refuses to close a column's last tab; not rendering the
                   ✕ at all says the same thing without an error round trip. */}
               <Show when={props.pane.tabs.length > 1}>
                 <button
                   type="button"
                   class="tabstrip__close"
-                  aria-label={`Close tab ${tabLabel(tab.path)}`}
+                  aria-label={`Close tab ${tab.path}`}
                   title="Close tab"
-                  onClick={() => props.onCloseTab(tab.tab)}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    props.onCloseTab(tab.tab);
+                  }}
                 >
                   <svg
                     viewBox="0 0 16 16"
@@ -341,7 +356,9 @@ function Pane(props: {
                 total={tab().total}
                 revision={props.revisionOf(tab().tab)}
                 side={props.pane.side}
-                onRowClick={(index) => props.onRowClick(props.pane.side, index)}
+                onRowClick={(index, modifiers) =>
+                  props.onRowClick(props.pane.side, index, modifiers)
+                }
                 onRowActivate={(index) => props.onRowActivate(props.pane.side, index)}
               />
             }
@@ -1915,7 +1932,11 @@ function App(props: AppProps) {
    * Shared post-execute shell effects for chord resolve and palette confirm:
    * refresh classification, theme re-apply, and overlay routing.
    */
-  function handleExecutedCommand(id: string, pane?: ExecutedPane) {
+  function handleExecutedCommand(
+    id: string,
+    pane?: ExecutedPane,
+    options: { refresh?: boolean } = {},
+  ) {
     setMessage(null);
     // Any executed command may have moved the cursor or the selection, and so
     // what a permanent delete would resolve to. The chord path witnesses this
@@ -1936,20 +1957,22 @@ function App(props: AppProps) {
     // Cursor / selection only change marks inside an unchanged directory —
     // re-query the active tab window instead of remounting both panes via
     // a full Workspace reload (that was the Up/Down flicker).
-    if (isCursorOrSelectionOnly(id)) {
-      // `workspace()` throws while the resource sits in a terminal error
-      // state (Solid's Suspense-oriented contract) — checked first so an
-      // uncaught throw here would not surface as an unhandled rejection.
-      if (workspace.error == null) {
-        const ws = workspace();
-        if (ws) {
-          const active = ws.active_side === "left" ? ws.left : ws.right;
-          setStale(active.active_tab, (n) => n + 1);
+    if (options.refresh !== false) {
+      if (isCursorOrSelectionOnly(id)) {
+        // `workspace()` throws while the resource sits in a terminal error
+        // state (Solid's Suspense-oriented contract) — checked first so an
+        // uncaught throw here would not surface as an unhandled rejection.
+        if (workspace.error == null) {
+          const ws = workspace();
+          if (ws) {
+            const active = ws.active_side === "left" ? ws.left : ws.right;
+            setStale(active.active_tab, (n) => n + 1);
+          }
         }
+      } else {
+        // Path, tabs, file ops, pane switch: snapshot must catch up.
+        void refetch();
       }
-    } else {
-      // Path, tabs, file ops, pane switch: snapshot must catch up.
-      void refetch();
     }
     // theme_cycle wrote the next theme to the settings store (core owns
     // the cycle order) — the shell only knows to re-read and re-apply.
@@ -1984,6 +2007,18 @@ function App(props: AppProps) {
     return ws.active_side === "left" ? ws.left.active_tab : ws.right.active_tab;
   }
 
+  /** Activate the named opaque tab and refetch its owning pane's state. */
+  async function activateTab(tab: number) {
+    setMessage(null);
+    const command = activateTabCommand(tab);
+    try {
+      await execute(command.id, command.args);
+      handleExecutedCommand(command.id);
+    } catch (err) {
+      setMessage(err instanceof Error ? err.message : String(err));
+    }
+  }
+
   /**
    * Tabstrip ✕: close the named tab (opaque id, any column, active or not)
    * and refresh through the same post-execute path a chord would take.
@@ -1992,32 +2027,44 @@ function App(props: AppProps) {
    */
   async function closeTab(tab: number) {
     setMessage(null);
+    const command = closeTabCommand(tab);
     try {
-      await execute("tab.close", { tab });
-      handleExecutedCommand("tab.close");
+      await execute(command.id, command.args);
+      handleExecutedCommand(command.id);
     } catch (err) {
       setMessage(err instanceof Error ? err.message : String(err));
     }
   }
 
   /**
-   * Mouse parity with the keyboard. A click is `cursor.to` — but `cursor.to`
-   * acts on core's ACTIVE pane, so a click into the inactive pane switches
-   * panes first (TC focuses what you click). The refresh path differs on
-   * purpose: a switch needs the full snapshot (both panes' chrome changes),
-   * while a same-pane cursor move takes the cheap revision bump — and asking
-   * for the cheap one after a switch would bump the pre-switch tab, since
-   * the workspace snapshot is still stale at that moment.
+   * Execute the pure pointer plan in order. An inactive-pane switch must land
+   * in the Workspace snapshot before the index command's light refresh, or
+   * that refresh would target the tab which was active before the click.
    */
-  async function placeCursorFromMouse(side: PaneSide, index: number): Promise<boolean> {
+  async function routePointerFromMouse(
+    side: PaneSide,
+    index: number,
+    modifiers: PointerModifiers,
+  ): Promise<boolean> {
     setMessage(null);
-    const switching = side !== resolveActiveSide();
+    const plan = pointerCommandPlan({
+      activePane: resolveActiveSide(),
+      targetPane: side,
+      index,
+      ...modifiers,
+    });
     try {
-      if (switching) {
-        await execute("panel.switch");
+      for (const step of plan) {
+        await execute(step.id, step.args);
+        if (step.refresh === "workspace") {
+          // Preserve the other shared shell effects, but own this refetch so
+          // it can be awaited before the active-pane index command runs.
+          handleExecutedCommand(step.id, undefined, { refresh: false });
+          await refetch();
+        } else {
+          handleExecutedCommand(step.id);
+        }
       }
-      await execute("cursor.to", { index });
-      handleExecutedCommand(switching ? "panel.switch" : "cursor.to");
       return true;
     } catch (err) {
       setMessage(err instanceof Error ? err.message : String(err));
@@ -2025,9 +2072,9 @@ function App(props: AppProps) {
     }
   }
 
-  /** Double-click: cursor onto the row, then `nav.enter` (a no-op on files). */
+  /** Double-click: plain cursor placement, then `nav.enter` (a no-op on files). */
   async function activateRowFromMouse(side: PaneSide, index: number) {
-    if (!(await placeCursorFromMouse(side, index))) {
+    if (!(await routePointerFromMouse(side, index, { ctrl: false, shift: false }))) {
       return;
     }
     try {
@@ -2286,8 +2333,11 @@ function App(props: AppProps) {
                         ws().active_side,
                       )}
                       quickViewRevision={quickView().revision}
+                      onActivateTab={(tab) => void activateTab(tab)}
                       onCloseTab={(tab) => void closeTab(tab)}
-                      onRowClick={(side, index) => void placeCursorFromMouse(side, index)}
+                      onRowClick={(side, index, modifiers) =>
+                        void routePointerFromMouse(side, index, modifiers)
+                      }
                       onRowActivate={(side, index) => void activateRowFromMouse(side, index)}
                     />
                   )}

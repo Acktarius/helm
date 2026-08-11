@@ -223,6 +223,13 @@ mod tests {
             "Path::new",
             "to_lowercase",
             "chars()",
+            "select.toggle_at",
+            "select.range_to",
+            "tab.activate",
+            "pane_split_percent",
+            "paneSplitPercent",
+            "PANE_SPLIT_",
+            "validate_pane_split",
         ] {
             assert!(
                 !code.contains(forbidden),

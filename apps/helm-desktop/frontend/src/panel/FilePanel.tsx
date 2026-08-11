@@ -23,6 +23,7 @@ import { recordRoundtrip, registerPanel } from "../instrument";
 import type { PaneSide, QueryResult, Row, WindowResult } from "../generated/api";
 import { panelState } from "./panelState";
 import { paneRowsTestId } from "./paneTestIds";
+import type { PointerModifiers } from "./pointerRoute";
 import { registerPageRows } from "./viewports";
 import {
   needsRefetch,
@@ -145,8 +146,8 @@ export interface FilePanelProps {
   revision?: number;
   /** Owning pane side — drives the stable `data-testid` on the row scroller. */
   side: PaneSide;
-  /** Single click on a row: place the cursor there (`cursor.to`). */
-  onRowClick: (index: number) => void;
+  /** Single click on a row: forward its position and native selection modifiers. */
+  onRowClick: (index: number, modifiers: PointerModifiers) => void;
   /** Double-click on a row: cursor there, then `nav.enter`. */
   onRowActivate: (index: number) => void;
 }
@@ -305,7 +306,12 @@ export function FilePanel(props: FilePanelProps) {
                         "row--hidden": entry().row.is_hidden,
                       }}
                       style={{ height: `${ROW_HEIGHT}px` }}
-                      onClick={() => props.onRowClick(entry().index)}
+                      onClick={(event) =>
+                        props.onRowClick(entry().index, {
+                          ctrl: event.ctrlKey,
+                          shift: event.shiftKey,
+                        })
+                      }
                       onDblClick={() => props.onRowActivate(entry().index)}
                     >
                       <EntryIcon row={entry().row} />

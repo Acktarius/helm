@@ -506,8 +506,17 @@ body {
 /* The label carries the ellipsis now that the tab is a flex row (the ✕ must
    never be what shrinks away). */
 .tabstrip__label {
+  min-width: 0;
+  padding: 0;
   overflow: hidden;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  white-space: nowrap;
+  text-align: left;
   text-overflow: ellipsis;
+  cursor: pointer;
 }
 
 .tabstrip__close {

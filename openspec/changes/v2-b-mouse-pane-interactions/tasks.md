@@ -17,9 +17,9 @@
 
 ## 4. Desktop row and tab interaction
 
-- [ ] 4.1 Test-drive mouse-modifier routing and inactive-pane sequencing to the approved core commands, keeping cursor/selection refresh window-scoped.
-- [ ] 4.2 Test-drive accessible tab activation and close controls using opaque ids, including background-close propagation behavior.
-- [ ] 4.3 Extend desktop bridge-purity/structural guards for the new production callers and run scoped frontend plus `helm-desktop` tests.
+- [x] 4.1 Test-drive mouse-modifier routing and inactive-pane sequencing to the approved core commands, keeping cursor/selection refresh window-scoped.
+- [x] 4.2 Test-drive accessible tab activation and close controls using opaque ids, including background-close propagation behavior.
+- [x] 4.3 Extend desktop bridge-purity/structural guards for the new production callers and run scoped frontend plus `helm-desktop` tests.
 
 ## 5. Accessible persisted splitter
 
