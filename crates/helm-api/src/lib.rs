@@ -402,6 +402,10 @@ pub enum Query {
     ///
     /// `len` is required — there is no unbounded list query.
     ListWindow { tab: TabId, offset: u64, len: u32 },
+    /// Bounded core-owned chrome for any open opaque tab. Contains typed path,
+    /// breadcrumbs, provider identity, sort, and committed filter, but never
+    /// listing rows or totals. Requires a live workspace.
+    PaneChrome { tab: TabId },
     /// The workspace's pane/tab structure: each pane's open tabs with their
     /// path, sort, filter, and counts. Bounded by tab count, never by
     /// directory size (ADR-0002) — see [`WorkspaceSnapshot`].
@@ -561,6 +565,8 @@ pub enum QueryResult {
     Window(WindowResult),
     /// Answers [`Query::Workspace`].
     Workspace(WorkspaceSnapshot),
+    /// Answers [`Query::PaneChrome`].
+    PaneChrome(PaneChromeSnapshot),
     /// Answers [`Query::Commands`].
     Commands(Vec<CommandInfo>),
     /// Answers [`Query::Hotlist`].
@@ -1769,6 +1775,7 @@ pub struct PublicApiSurface {
     pub query: Query,
     pub query_result_window: QueryResult,
     pub query_result_workspace: QueryResult,
+    pub query_result_pane_chrome: QueryResult,
     pub query_result_commands: QueryResult,
     pub query_result_hotlist: QueryResult,
     pub query_result_locations: QueryResult,
@@ -2431,6 +2438,18 @@ mod tests {
                     }],
                     active_tab: TabId::new(2),
                 },
+            }),
+            query_result_pane_chrome: QueryResult::PaneChrome(PaneChromeSnapshot {
+                path: VPathRepr::from("/docs"),
+                breadcrumbs: vec![BreadcrumbItem {
+                    label: "/".into(),
+                    target: VPathRepr::from("/"),
+                }],
+                provider_kind: ProviderKind::Virtual,
+                provider_label: "Virtual".into(),
+                sort_key: SortKey::Size,
+                sort_direction: SortDirection::Desc,
+                filter: Some("*.rs".into()),
             }),
             query_result_commands: QueryResult::Commands(vec![CommandInfo {
                 id: "hotlist.go".into(),

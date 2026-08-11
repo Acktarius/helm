@@ -187,6 +187,65 @@ mod tests {
     /// where the file is, and cannot silently read a stale copy.
     const SOURCE: &str = include_str!("bridge.rs");
 
+    /// Plain JSON crosses the real desktop query adapter unchanged.
+    ///
+    /// The `State`-taking Tauri command remains a structural thin-wrapper
+    /// concern; this test exercises the private production adapter it calls,
+    /// rather than duplicating `with_workspace` and core dispatch in a test.
+    #[test]
+    fn pane_chrome_json_round_trips_through_ask() {
+        let root = tempfile::tempdir().expect("workspace tempdir");
+        let stores = tempfile::tempdir().expect("store tempdir");
+        let state = {
+            let _guard = helm_testkit::env::env_lock();
+            let _pinned = crate::test_support::pin_stores_in(stores.path());
+            crate::ShellState::open(root.path()).expect("isolated shell must open")
+        };
+
+        let workspace = super::ask(&state, helm_api::Query::Workspace)
+            .expect("workspace query must pass through ask");
+        let tab = match workspace {
+            helm_api::QueryResult::Workspace(snapshot) => snapshot.left.active_tab,
+            other => panic!("expected workspace response, got {other:?}"),
+        };
+        let request_json = serde_json::json!({"PaneChrome": {"tab": tab.get()}});
+        let request: helm_api::Query =
+            serde_json::from_value(request_json.clone()).expect("decode exact query JSON");
+        assert_eq!(request, helm_api::Query::PaneChrome { tab });
+
+        let result = super::ask(&state, request).expect("pane chrome must pass through ask");
+        let chrome = match &result {
+            helm_api::QueryResult::PaneChrome(chrome) => chrome,
+            other => panic!("expected pane chrome response, got {other:?}"),
+        };
+        let canonical = std::fs::canonicalize(root.path()).expect("canonical workspace root");
+        let logical = helm_vfs::VPath::from_os_path(&canonical).expect("absolute workspace root");
+        let mut breadcrumbs = vec![serde_json::json!({"label": "/", "target": "/"})];
+        for depth in 1..=logical.segments().len() {
+            let target = helm_vfs::VPath::from_segments(logical.segments()[..depth].to_vec());
+            breadcrumbs.push(serde_json::json!({
+                "label": logical.segments()[depth - 1].display(),
+                "target": target.display(),
+            }));
+        }
+
+        let response_json = serde_json::to_value(&result).expect("serialize bridge result");
+        assert_eq!(
+            response_json,
+            serde_json::json!({
+                "PaneChrome": {
+                    "path": logical.display(),
+                    "breadcrumbs": breadcrumbs,
+                    "provider_kind": chrome.provider_kind,
+                    "provider_label": chrome.provider_label,
+                    "sort_key": "Name",
+                    "sort_direction": "Asc",
+                    "filter": null,
+                }
+            })
+        );
+    }
+
     fn bridge_code() -> String {
         let source = SOURCE;
 

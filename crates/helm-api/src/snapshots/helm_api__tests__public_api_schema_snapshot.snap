@@ -1,6 +1,5 @@
 ---
 source: crates/helm-api/src/lib.rs
-assertion_line: 3401
 expression: rendered
 ---
 {
@@ -30,6 +29,7 @@ expression: rendered
     "query_result_keymap_rebound",
     "query_result_locations",
     "query_result_multi_rename_preview",
+    "query_result_pane_chrome",
     "query_result_session",
     "query_result_settings",
     "query_result_tab_history",
@@ -101,6 +101,9 @@ expression: rendered
       "$ref": "#/definitions/QueryResult"
     },
     "query_result_multi_rename_preview": {
+      "$ref": "#/definitions/QueryResult"
+    },
+    "query_result_pane_chrome": {
       "$ref": "#/definitions/QueryResult"
     },
     "query_result_session": {
@@ -572,6 +575,22 @@ expression: rendered
           ]
         }
       ]
+    },
+    "BreadcrumbItem": {
+      "description": "One cumulative, core-built breadcrumb in [`PaneChromeSnapshot`].\n\n`label` is presentation text. `target` is the typed logical path a caller echoes into navigation; frontends must not reconstruct it by parsing labels.",
+      "type": "object",
+      "required": [
+        "label",
+        "target"
+      ],
+      "properties": {
+        "label": {
+          "type": "string"
+        },
+        "target": {
+          "type": "string"
+        }
+      }
     },
     "Category": {
       "description": "Palette/enumeration grouping for [`CommandInfo`].\n\nWire-level mirror of `helm_core::command::Category` — see [`SortKey`]'s doc comment for why this is a distinct type rather than a shared one.",
@@ -1938,6 +1957,50 @@ expression: rendered
         "invalid"
       ]
     },
+    "PaneChromeSnapshot": {
+      "description": "Bounded core-owned chrome for one opaque tab.\n\nThis projection is bounded by logical path depth. Listing rows, totals, and lifecycle deliberately remain in the exact [`WindowResult`] being rendered.",
+      "type": "object",
+      "required": [
+        "breadcrumbs",
+        "path",
+        "provider_kind",
+        "provider_label",
+        "sort_direction",
+        "sort_key"
+      ],
+      "properties": {
+        "breadcrumbs": {
+          "description": "Root plus one cumulative typed target per logical path segment.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/BreadcrumbItem"
+          }
+        },
+        "filter": {
+          "description": "Committed core filter; frontend edit drafts do not appear here.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "path": {
+          "description": "Full logical path, not a provider-relative listing-session path.",
+          "type": "string"
+        },
+        "provider_kind": {
+          "$ref": "#/definitions/ProviderKind"
+        },
+        "provider_label": {
+          "type": "string"
+        },
+        "sort_direction": {
+          "$ref": "#/definitions/SortDirection"
+        },
+        "sort_key": {
+          "$ref": "#/definitions/SortKey"
+        }
+      }
+    },
     "PaneSide": {
       "description": "Which pane a pane-targeted value refers to.\n\nMoved here from `helm-core` (Phase 2, group 7): it already appeared inside command argument payloads that cross the wire as JSON (e.g. `nav.open_in_other_pane`'s pane argument), so its schema was always part of the public surface even before `helm-api` had a copy of its own. `helm-core` re-exports this one definition (`pub use helm_api::PaneSide`) instead of keeping a second, parallel type with a boundary conversion — see the group-7 report for the reasoning.",
       "oneOf": [
@@ -2045,6 +2108,29 @@ expression: rendered
                   "format": "uint64",
                   "minimum": 0.0
                 },
+                "tab": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Bounded core-owned chrome for any open opaque tab. Contains typed path, breadcrumbs, provider identity, sort, and committed filter, but never listing rows or totals. Requires a live workspace.",
+          "type": "object",
+          "required": [
+            "PaneChrome"
+          ],
+          "properties": {
+            "PaneChrome": {
+              "type": "object",
+              "required": [
+                "tab"
+              ],
+              "properties": {
                 "tab": {
                   "type": "integer",
                   "format": "uint64",
@@ -2343,6 +2429,19 @@ expression: rendered
           "properties": {
             "Workspace": {
               "$ref": "#/definitions/WorkspaceSnapshot"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Answers [`Query::PaneChrome`].",
+          "type": "object",
+          "required": [
+            "PaneChrome"
+          ],
+          "properties": {
+            "PaneChrome": {
+              "$ref": "#/definitions/PaneChromeSnapshot"
             }
           },
           "additionalProperties": false

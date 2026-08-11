@@ -33,6 +33,15 @@ function conn(partial: Partial<ConnectionInfo> & Pick<ConnectionInfo, "nickname"
     username: partial.username ?? "helm",
     remote_root: partial.remote_root ?? "/",
     auto_reconnect: partial.auto_reconnect ?? false,
+    availability: partial.availability ?? "Unknown",
+    location_id:
+      partial.location_id ??
+      sftpLocationId(
+        partial.username ?? "helm",
+        partial.host ?? "127.0.0.1",
+        partial.port ?? 22,
+        partial.remote_root ?? "/",
+      ),
     connected: partial.connected ?? false,
     credential_present: partial.credential_present ?? false,
   };

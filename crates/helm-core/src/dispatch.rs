@@ -662,6 +662,10 @@ fn handle_query_core(
                 .ok_or(CoreError::UnknownTab(tab.get()))?;
             Ok(QueryResult::Window(found.query_window(offset, len)))
         }
+        Query::PaneChrome { tab } => {
+            let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
+            Ok(QueryResult::PaneChrome(workspace.pane_chrome(tab)?))
+        }
         Query::Workspace => {
             let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
             Ok(QueryResult::Workspace(workspace_snapshot(workspace)))

@@ -24,8 +24,20 @@ beforeEach(() => {
 describe("loadLocations", () => {
   it("returns entries from Query::Locations", async () => {
     const fixture: LocationInfo[] = [
-      { id: "sys-home", label: "Home", kind: "System", root: "/home/user" },
-      { id: "local-data", label: "Data", kind: "Local", root: "/mnt/data" },
+      {
+        id: "sys-home",
+        label: "Home",
+        kind: "System",
+        root: "/home/user",
+        availability: "Available",
+      },
+      {
+        id: "local-data",
+        label: "Data",
+        kind: "Local",
+        root: "/mnt/data",
+        availability: "Available",
+      },
     ];
     queryMock.mockResolvedValueOnce({ Locations: fixture });
 
