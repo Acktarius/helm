@@ -1,6 +1,6 @@
 /**
  * Real-webview acceptance for core-owned modifier selection and opaque tab
- * activation. This deliberately uses the packaged Tauri/WebKit application:
+ * activation/close independence. This deliberately uses the packaged Tauri/WebKit application:
  * no mock bridge, direct command dispatch, or direct core query is involved.
  *
  * @srsholmes/tauri-playwright's locator.click cannot carry keyboard
@@ -40,7 +40,7 @@ test.describe("real-webview modifier selection, tabs, and splitter", () => {
   test.describe.configure({ mode: "serial" });
   test.use({ mode: "tauri" });
 
-  test("selection refreshes from core and a background tab activates its inactive pane", async ({
+  test("selection refreshes from core and opaque tab activation/close stay independent", async ({
     tauriPage,
   }) => {
     test.setTimeout(120_000);
@@ -199,6 +199,16 @@ test.describe("real-webview modifier selection, tabs, and splitter", () => {
       observed.filter(({ current }) => current === "page"),
       "exactly one tab must be current before switching panes",
     ).toHaveLength(1);
+    const current = observed.find(({ current }) => current === "page");
+    expect(
+      current,
+      "one native tab label must be identifiable as current",
+    ).toBeDefined();
+    const closeTargetId = current!.id;
+    expect(
+      closeTargetId,
+      "the current tab label must expose its opaque id",
+    ).not.toBeNull();
     const background = observed.find(({ current }) => current !== "page");
     expect(
       background,
@@ -228,6 +238,41 @@ test.describe("real-webview modifier selection, tabs, and splitter", () => {
     await expect(
       page.locator(`${paneSelector}[data-active="true"]`),
       `activating opaque tab ${backgroundId} did not reactivate its ${owningSide} pane`,
+    ).toBeVisible({ timeout: ASSERT_TIMEOUT_MS });
+
+    // The tab that was current before opaque activation is now the background
+    // close target. Find its native close sibling through the wrapper carrying
+    // that opaque label id; neither render order nor the shared path identifies it.
+    const closeTargetLabel = page.locator(
+      `${paneSelector} button[data-tab-id="${closeTargetId}"]`,
+    );
+    const closeTargetTab = page.locator(
+      `${paneSelector} .tabstrip__tab:has(button[data-tab-id="${closeTargetId}"])`,
+    );
+    await expect(
+      closeTargetTab,
+      `opaque background tab ${closeTargetId} did not have one wrapper`,
+    ).toHaveCount(1, { timeout: ASSERT_TIMEOUT_MS });
+    await closeTargetTab.locator(".tabstrip__close").click();
+
+    // Keep observations sequential: the plugin transport has one in-flight
+    // resolver. Closing the background tab must not activate it or close the
+    // current tab, and it must leave exactly the same pane active.
+    await expect(
+      closeTargetLabel,
+      `native close did not remove background tab ${closeTargetId}`,
+    ).toHaveCount(0, { timeout: ASSERT_TIMEOUT_MS });
+    await expect(
+      backgroundLabel,
+      `closing background tab ${closeTargetId} changed current tab ${backgroundId}`,
+    ).toHaveAttribute("aria-current", "page", { timeout: ASSERT_TIMEOUT_MS });
+    await expect(
+      page.locator(`.pane[data-active="true"]`),
+      "background close changed the number of active panes",
+    ).toHaveCount(1, { timeout: ASSERT_TIMEOUT_MS });
+    await expect(
+      page.locator(`${paneSelector}[data-active="true"]`),
+      `background close moved activation away from the ${owningSide} pane`,
     ).toBeVisible({ timeout: ASSERT_TIMEOUT_MS });
   });
 
