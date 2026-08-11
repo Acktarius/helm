@@ -688,6 +688,22 @@ impl Workspace {
         }
         None
     }
+
+    /// Mutable [`Self::find_tab`], for query paths that must reconcile a tab
+    /// before reading it (e.g. applying a settled cursor landing).
+    pub fn find_tab_mut(&mut self, id: TabId) -> Option<&mut Tab> {
+        for side in [PaneSide::Left, PaneSide::Right] {
+            let index = self
+                .column(side)
+                .tabs()
+                .iter()
+                .position(|tab| tab.id() == id);
+            if let Some(index) = index {
+                return self.column_mut(side).tab_mut(index);
+            }
+        }
+        None
+    }
 }
 
 #[cfg(test)]

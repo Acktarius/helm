@@ -1271,6 +1271,9 @@ loop: `openspec/changes/archive/2026-08-04-phase-2b-ii-session-restore/scripts/e
 - The §7.1 navigation and selection keys — every chord is resolved by `helm-core`, not by the
   frontend. **Parent directory:** `Backspace` or `Ctrl+PgUp` (there is no clickable `..` row yet)
 - The list scrolls to keep the cursor visible when you move with the keys
+- The mouse works like TC: click places the cursor (clicking the inactive pane switches to it
+  first), double-click enters a directory. Entering a directory lands the cursor on its first
+  row; going back to the parent lands it on the directory you came from
 - Live refresh: change a directory underneath and the panel updates without being asked
 - **File operations and the queue UI:** `F5`/`F6`/`Shift+F6`/`F7`/`Shift+F4`/`F8`/`Delete`/`Shift+Delete`
   submit through the attached engine; `F8`/`Delete` trash, `Shift+Delete` deletes permanently,

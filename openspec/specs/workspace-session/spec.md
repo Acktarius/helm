@@ -35,9 +35,19 @@ Navigating a tab to a new path SHALL construct a new `ListingSession` for that p
 ### Requirement: Navigation command set
 The workspace SHALL implement navigation as named commands covering: enter the directory or archive under the cursor, go to parent, go to root, refresh the pane, swap the two panes, and open the directory under the cursor in the other pane.
 
+Navigation SHALL place the cursor once the fresh listing settles: entering a directory lands it on the first row; returning to a parent directory lands it on the entry just exited. A landing queued this way MUST NOT override a cursor the user placed while the listing was still streaming, and the polled window query MUST apply a settled landing (a landing only the next command applied would show no cursor until the user touched a key).
+
 #### Scenario: Parent navigation
 - **WHEN** the parent command executes on a tab at `/a/b`
 - **THEN** the tab navigates to `/a`
+
+#### Scenario: Parent lands the cursor on the exited directory
+- **WHEN** the parent command executes on a tab at `/a/b` and the `/a` listing settles
+- **THEN** the cursor is on the `b` entry
+
+#### Scenario: Enter lands the cursor on the first row
+- **WHEN** the enter command navigates into a directory and its listing settles
+- **THEN** the cursor is on the first row (absent for an empty directory)
 
 #### Scenario: Parent at root is a no-op
 - **WHEN** the parent command executes on a tab already at the mount root

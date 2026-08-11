@@ -647,6 +647,14 @@ fn handle_query_core(
     match q {
         Query::ListWindow { tab, offset, len } => {
             let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
+            // Apply a settled cursor landing (navigation's parent/enter
+            // placement, or a session-restore rebind) before answering: this
+            // is the query the panels poll, so it is the earliest moment the
+            // landing can become visible — deferring to the next command
+            // would show no cursor until the user touched a key.
+            if let Some(found) = workspace.find_tab_mut(tab) {
+                found.try_rebind_pending();
+            }
             let found = workspace
                 .find_tab(tab)
                 .ok_or(CoreError::UnknownTab(tab.get()))?;
@@ -1910,6 +1918,42 @@ mod dispatch_tests {
             "bbb.txt must report selected = true"
         );
         assert!(window.rows[2].name == "ccc.txt" && !window.rows[2].selected);
+    }
+
+    /// The wiring the navigation cursor landings depend on: `nav.parent`'s
+    /// exited-directory landing (and `nav.enter`'s first-row one) is queued
+    /// until the fresh listing settles, and it is the polled `ListWindow`
+    /// query that must apply it — a landing that only the next *command*
+    /// applied would show no cursor until the user touched a key.
+    #[test]
+    fn list_window_applies_a_settled_navigation_cursor_landing() {
+        let vfs = FakeVfs::builder()
+            .dir("/a")
+            .dir("/a/alpha")
+            .dir("/a/beta")
+            .build();
+        let mut ws = workspace(vfs, "/a/beta", "/a");
+        let registry = build_registry().expect("registry must build");
+        let keymap = test_keymap();
+        let tab_id = ws.column(PaneSide::Left).active().id();
+
+        ws.parent().expect("parent must succeed");
+        wait_complete(ws.column(PaneSide::Left).active().session());
+
+        let window = expect_window(
+            handle_query(
+                Some(&mut ws),
+                &registry,
+                &keymap,
+                list_window(tab_id, 0, 10),
+            )
+            .expect("query must succeed"),
+        );
+        assert_eq!(
+            window.cursor_index,
+            Some(1),
+            "the polled window must already carry the landing on `beta` (alpha=0, beta=1)"
+        );
     }
 
     /// The mutation-testing guard named in the group brief: the cursor's

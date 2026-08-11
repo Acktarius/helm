@@ -111,6 +111,21 @@ Moving the cursor or toggling selection SHALL update the rendered window without
 - **WHEN** the user presses Down and core advances the cursor
 - **THEN** the panel shows the new cursor row and does not recreate the pane chrome solely to apply that update
 
+### Requirement: The mouse places the cursor
+A single click on a row SHALL dispatch `cursor.to` with that row's view index; when the click lands in the inactive pane, the shell SHALL switch the active pane first (`panel.switch`), because `cursor.to` acts on core's active pane. A double-click SHALL place the cursor and then dispatch `nav.enter`. Row DOM nodes SHALL be position-keyed, so a re-fetched window updates row contents without re-creating the nodes — a re-created row under the pointer visibly drops the hover state on every cursor move.
+
+#### Scenario: Click places the cursor
+- **WHEN** the user clicks a row in the active pane
+- **THEN** the cursor lands on that row
+
+#### Scenario: Click in the inactive pane switches first
+- **WHEN** the user clicks a row in the inactive pane
+- **THEN** that pane becomes active and the cursor lands on the clicked row
+
+#### Scenario: Double-click enters the directory
+- **WHEN** the user double-clicks a directory row
+- **THEN** the pane navigates into it and the cursor lands on its first row
+
 ### Requirement: The panel distinguishes empty, loading, and failed
 
 The file panel SHALL render three visibly distinct states for a directory

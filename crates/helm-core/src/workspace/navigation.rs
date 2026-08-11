@@ -18,7 +18,7 @@ use crate::error::{CoreError, Result};
 use crate::listing::{SortDirection, SortKey};
 
 use super::history::HistoryMode;
-use super::tab::Tab;
+use super::tab::{PendingCursor, Tab};
 use super::{open_session, side_label, Workspace};
 
 /// Parent of `path`, or `None` if `path` is already the mount root (no
@@ -207,12 +207,26 @@ impl Workspace {
         let side = self.active_side;
         let index = self.column(side).active_index();
         if let Some(target) = cursor_target(self.column(side).active()) {
-            return self.navigate_tab(side, index, target, HistoryMode::Push);
+            self.navigate_tab(side, index, target, HistoryMode::Push)?;
+            self.queue_first_row_landing(side, index);
+            return Ok(());
         }
         if let Some(archive) = cursor_archive_path(self.column(side).active()) {
-            return self.mount_and_navigate_archive(side, index, archive);
+            self.mount_and_navigate_archive(side, index, archive)?;
+            self.queue_first_row_landing(side, index);
         }
         Ok(())
+    }
+
+    /// Queue the `nav.enter` cursor landing on the tab just navigated: the
+    /// first row of the freshly opened directory, applied once its listing
+    /// settles (Total Commander starts an entered directory at the top). A
+    /// no-op landing on an empty directory, and skipped entirely if the user
+    /// moves the cursor before the listing completes.
+    fn queue_first_row_landing(&mut self, side: PaneSide, index: usize) {
+        if let Some(tab) = self.column_mut(side).tab_mut(index) {
+            tab.set_pending_cursor(PendingCursor::FirstRow);
+        }
     }
 
     /// `nav.parent`: navigate the active side's active tab to its parent
@@ -232,6 +246,16 @@ impl Workspace {
         };
         let leaving_exact_mount = is_exact_mount_point(&self.mounts, &current);
         self.navigate_tab(side, index, target, HistoryMode::Push)?;
+        // Total Commander's return landing: the cursor goes back onto the
+        // directory just exited. Queued by name — the fresh parent listing
+        // is still enumerating, so the rebind resolves when it settles (and
+        // yields an absent cursor if a filter hides the name).
+        if let Some(leaf) = current.segments().last() {
+            let name = leaf.display();
+            if let Some(tab) = self.column_mut(side).tab_mut(index) {
+                tab.set_pending_cursor(PendingCursor::Name(name));
+            }
+        }
         if leaving_exact_mount
             && !current.segments().is_empty()
             && !self.any_tab_under_prefix(&current)
@@ -306,10 +330,13 @@ impl Workspace {
         let source = self.column(source_side).active();
         let index = self.column(target_side).active_index();
         if let Some(target) = cursor_target(source) {
-            return self.navigate_tab(target_side, index, target, HistoryMode::Push);
+            self.navigate_tab(target_side, index, target, HistoryMode::Push)?;
+            self.queue_first_row_landing(target_side, index);
+            return Ok(());
         }
         if let Some(archive) = cursor_archive_path(source) {
-            return self.mount_and_navigate_archive(target_side, index, archive);
+            self.mount_and_navigate_archive(target_side, index, archive)?;
+            self.queue_first_row_landing(target_side, index);
         }
         Ok(())
     }
@@ -558,6 +585,131 @@ mod tests {
         let mut ws = workspace(vfs, "/a/b", "/a");
         ws.parent().expect("parent must succeed");
         assert_eq!(ws.column(PaneSide::Left).active().path(), &vp("/a"));
+    }
+
+    /// Total Commander's return landing: going back to the parent puts the
+    /// cursor on the directory just exited — queued by name until the fresh
+    /// parent listing settles.
+    #[test]
+    fn parent_lands_the_cursor_on_the_exited_directory() {
+        let vfs = FakeVfs::builder()
+            .dir("/a")
+            .dir("/a/alpha")
+            .dir("/a/beta")
+            .file("/a/zebra.txt", 1)
+            .build();
+        let mut ws = workspace(vfs, "/a/beta", "/a");
+
+        ws.parent().expect("parent must succeed");
+        {
+            let tab = ws.column(PaneSide::Left).active();
+            assert_eq!(tab.path(), &vp("/a"));
+            assert_eq!(
+                tab.cursor_view_index(),
+                None,
+                "navigation clears the cursor; the landing is pending"
+            );
+            wait_complete(tab.session());
+        }
+        ws.apply_pending_session_rebinds();
+
+        // Dirs first, name-asc: alpha=0, beta=1, zebra.txt=2.
+        assert_eq!(
+            ws.column(PaneSide::Left).active().cursor_view_index(),
+            Some(1),
+            "the cursor must land on `beta`, the directory just exited"
+        );
+    }
+
+    /// Entering a directory starts at the top: the cursor lands on the first
+    /// row of the fresh listing once it settles.
+    #[test]
+    fn enter_lands_the_cursor_on_the_first_row() {
+        let vfs = FakeVfs::builder()
+            .dir("/a")
+            .dir("/a/sub")
+            .file("/a/sub/x.txt", 1)
+            .file("/a/sub/y.txt", 1)
+            .build();
+        let mut ws = workspace(vfs, "/a", "/a");
+        let sub_id = ws
+            .column(PaneSide::Left)
+            .active()
+            .session()
+            .id_at(0)
+            .expect("sub at index 0");
+        ws.column_mut(PaneSide::Left)
+            .active_mut()
+            .set_cursor(Some(sub_id));
+
+        ws.enter().expect("enter must succeed");
+        {
+            let tab = ws.column(PaneSide::Left).active();
+            assert_eq!(tab.path(), &vp("/a/sub"));
+            wait_complete(tab.session());
+        }
+        ws.apply_pending_session_rebinds();
+
+        assert_eq!(
+            ws.column(PaneSide::Left).active().cursor_view_index(),
+            Some(0),
+            "entering a directory must land the cursor on its first row"
+        );
+    }
+
+    /// A cursor the user placed while the fresh listing was still streaming
+    /// must not be yanked back to the top when the queued landing applies.
+    #[test]
+    fn enter_landing_does_not_override_a_cursor_the_user_already_placed() {
+        let vfs = FakeVfs::builder()
+            .dir("/a")
+            .dir("/a/sub")
+            .file("/a/sub/x.txt", 1)
+            .file("/a/sub/y.txt", 1)
+            .build();
+        let mut ws = workspace(vfs, "/a", "/a");
+        let sub_id = ws
+            .column(PaneSide::Left)
+            .active()
+            .session()
+            .id_at(0)
+            .expect("sub at index 0");
+        ws.column_mut(PaneSide::Left)
+            .active_mut()
+            .set_cursor(Some(sub_id));
+
+        ws.enter().expect("enter must succeed");
+        {
+            let tab = ws.column(PaneSide::Left).active();
+            wait_complete(tab.session());
+        }
+        // The user moves before the landing applies.
+        ws.cursor_down().expect("cursor.down");
+        assert_eq!(
+            ws.column(PaneSide::Left).active().cursor_view_index(),
+            Some(0),
+            "absent cursor + down lands on the first row"
+        );
+
+        ws.apply_pending_session_rebinds();
+
+        assert_eq!(
+            ws.column(PaneSide::Left).active().cursor_view_index(),
+            Some(0),
+            "the queued first-row landing must not move a live cursor"
+        );
+        // Discriminating: with the cursor on row 1 the landing must still
+        // not move it — Some(0) above could pass vacuously otherwise.
+        ws.cursor_down().expect("cursor.down to row 1");
+        ws.column_mut(PaneSide::Left)
+            .active_mut()
+            .set_pending_cursor(PendingCursor::FirstRow);
+        ws.apply_pending_session_rebinds();
+        assert_eq!(
+            ws.column(PaneSide::Left).active().cursor_view_index(),
+            Some(1),
+            "a live cursor on row 1 must survive the queued landing"
+        );
     }
 
     /// workspace-session spec scenario: parent at the mount root leaves the

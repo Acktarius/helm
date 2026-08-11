@@ -57,13 +57,26 @@ pub struct Tab {
     /// Cached [`ListingSession::enumeration_epoch`] as of the last time this
     /// tab reconciled against it — see [`Self::sync_enumeration_epoch`].
     enumeration_epoch: u64,
-    /// Cursor basename to rebind once the listing is complete (session
-    /// restore). Cleared after a successful [`Self::try_rebind_pending`].
-    pending_cursor_name: Option<String>,
+    /// Cursor landing queued until the listing is complete (session restore,
+    /// or navigation's own placement). Cleared after a successful
+    /// [`Self::try_rebind_pending`].
+    pending_cursor: Option<PendingCursor>,
     /// Selection basenames to rebind once the listing is complete. `None`
     /// means no pending restore; `Some` (even empty) means restore ran and
     /// should replace the selection when the listing settles.
     pending_selected_names: Option<Vec<String>>,
+}
+
+/// A cursor landing a tab owes itself once its listing settles.
+///
+/// `Name` is the session-restore / `nav.parent` form: rebind to the entry
+/// with this basename (the exited directory, for `nav.parent` — Total
+/// Commander's "returning to the parent highlights the child you came from").
+/// `FirstRow` is `nav.enter`'s: a position, not a name, so it resolves
+/// against view row 0 — entering a directory always starts at the top.
+pub(super) enum PendingCursor {
+    Name(String),
+    FirstRow,
 }
 
 impl Tab {
@@ -79,7 +92,7 @@ impl Tab {
             selection: HashSet::new(),
             history: History::new(),
             enumeration_epoch,
-            pending_cursor_name: None,
+            pending_cursor: None,
             pending_selected_names: None,
         }
     }
@@ -104,26 +117,65 @@ impl Tab {
         cursor_name: Option<String>,
         selected_names: Vec<String>,
     ) {
-        self.pending_cursor_name = cursor_name;
+        self.pending_cursor = cursor_name.map(PendingCursor::Name);
         self.pending_selected_names = Some(selected_names);
     }
 
-    /// If the listing is complete and a restore rebind is pending, resolve
-    /// basenames to [`EntryId`]s. Missing names yield an absent cursor /
-    /// dropped selection entries. First matching name wins on duplicates.
+    /// Queue a navigation cursor landing for after the listing settles —
+    /// `nav.parent`'s exited-directory landing and `nav.enter`'s first-row
+    /// landing. Unlike [`Self::set_pending_rebind`] this never touches the
+    /// selection rebind: navigation already cleared the selection outright.
+    pub(super) fn set_pending_cursor(&mut self, pending: PendingCursor) {
+        self.pending_cursor = Some(pending);
+    }
+
+    /// If the listing is complete and a cursor/selection landing is pending,
+    /// resolve it against the settled view. Missing cursor names yield an
+    /// absent cursor / dropped selection entries. First matching name wins
+    /// on duplicates.
     ///
     /// Resolves against whatever listing this tab holds, which is why nothing
     /// is pending on a tab that fell back to the safe local root — see
     /// [`Self::set_pending_rebind`].
-    pub(super) fn try_rebind_pending(&mut self) {
-        if self.pending_cursor_name.is_none() && self.pending_selected_names.is_none() {
+    ///
+    /// `pub(crate)` so `dispatch`'s `ListWindow` handler can apply a settled
+    /// landing on the query the panels actually poll — a cursor that only
+    /// appeared after the next command would read as "navigation forgot
+    /// where I was".
+    pub(crate) fn try_rebind_pending(&mut self) {
+        if self.pending_cursor.is_none() && self.pending_selected_names.is_none() {
             return;
         }
         if !self.session.is_complete() {
             return;
         }
-        let cursor_name = self.pending_cursor_name.take();
+        let cursor = self.pending_cursor.take();
         let selected_names = self.pending_selected_names.take();
+
+        // A position landing: resolve view row 0 under one lock hold,
+        // pairing id and epoch exactly as `land_cursor_at` does. Skipped when
+        // the user has already placed the cursor themselves while the listing
+        // streamed — a queued landing must never yank a live cursor back to
+        // the top.
+        if let Some(PendingCursor::FirstRow) = cursor {
+            if self.cursor.is_none() {
+                let (id, epoch) = self.session.resolve_id_at(0);
+                self.adopt_epoch_of(epoch);
+                self.cursor = id;
+            }
+            if let Some(selected) = selected_names {
+                let (ids, epoch) = self.session.resolve_basenames(&selected);
+                self.adopt_epoch_of(epoch);
+                self.selection = ids.into_iter().flatten().collect();
+            }
+            return;
+        }
+
+        let cursor_name = match cursor {
+            Some(PendingCursor::Name(name)) => Some(name),
+            None => None,
+            Some(PendingCursor::FirstRow) => None, // handled above
+        };
         // One resolution for both, so cursor and selection cannot be filed
         // under different enumerations, and so the epoch recorded is the one
         // the ids actually came from (see [`Self::adopt_epoch_of`]). The
@@ -386,7 +438,7 @@ impl Tab {
         self.session = new_session;
         self.cursor = None;
         self.selection.clear();
-        self.pending_cursor_name = None;
+        self.pending_cursor = None;
         self.pending_selected_names = None;
     }
 

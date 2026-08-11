@@ -138,6 +138,7 @@ import {
 } from "./multirename-autorun";
 import type {
   PaneSnapshot,
+  PaneSide,
   QueryResult,
   SettingsSnapshot,
   ViewResult,
@@ -266,6 +267,10 @@ function Pane(props: {
   quickViewRevision: number;
   /** Tabstrip ✕ — closes the named tab (by opaque id), active or not. */
   onCloseTab: (tab: number) => void;
+  /** Row single click: place the cursor (switching panes first if needed). */
+  onRowClick: (side: PaneSide, index: number) => void;
+  /** Row double-click: cursor there, then enter. */
+  onRowActivate: (side: PaneSide, index: number) => void;
 }) {
   const activeTab = () => props.pane.tabs.find((tab) => tab.tab === props.pane.active_tab);
 
@@ -336,6 +341,8 @@ function Pane(props: {
                 total={tab().total}
                 revision={props.revisionOf(tab().tab)}
                 side={props.pane.side}
+                onRowClick={(index) => props.onRowClick(props.pane.side, index)}
+                onRowActivate={(index) => props.onRowActivate(props.pane.side, index)}
               />
             }
           >
@@ -1994,6 +2001,44 @@ function App(props: AppProps) {
   }
 
   /**
+   * Mouse parity with the keyboard. A click is `cursor.to` — but `cursor.to`
+   * acts on core's ACTIVE pane, so a click into the inactive pane switches
+   * panes first (TC focuses what you click). The refresh path differs on
+   * purpose: a switch needs the full snapshot (both panes' chrome changes),
+   * while a same-pane cursor move takes the cheap revision bump — and asking
+   * for the cheap one after a switch would bump the pre-switch tab, since
+   * the workspace snapshot is still stale at that moment.
+   */
+  async function placeCursorFromMouse(side: PaneSide, index: number): Promise<boolean> {
+    setMessage(null);
+    const switching = side !== resolveActiveSide();
+    try {
+      if (switching) {
+        await execute("panel.switch");
+      }
+      await execute("cursor.to", { index });
+      handleExecutedCommand(switching ? "panel.switch" : "cursor.to");
+      return true;
+    } catch (err) {
+      setMessage(err instanceof Error ? err.message : String(err));
+      return false;
+    }
+  }
+
+  /** Double-click: cursor onto the row, then `nav.enter` (a no-op on files). */
+  async function activateRowFromMouse(side: PaneSide, index: number) {
+    if (!(await placeCursorFromMouse(side, index))) {
+      return;
+    }
+    try {
+      await execute("nav.enter");
+      handleExecutedCommand("nav.enter");
+    } catch (err) {
+      setMessage(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  /**
    * Sequencing lives in `keys/keyboardRoute.ts` — the mark placement and the
    * confirm-prompt's chord suppression are decisions a `.tsx` cannot have
    * tests for. What stays here is only the shell's own effects.
@@ -2242,6 +2287,8 @@ function App(props: AppProps) {
                       )}
                       quickViewRevision={quickView().revision}
                       onCloseTab={(tab) => void closeTab(tab)}
+                      onRowClick={(side, index) => void placeCursorFromMouse(side, index)}
+                      onRowActivate={(side, index) => void activateRowFromMouse(side, index)}
                     />
                   )}
                 </For>

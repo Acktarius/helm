@@ -16,7 +16,7 @@
  *   hazard ADR-0011 records for `EntryId`s.
  * - **sort or filter.** Both are commands; the panel only renders the result.
  */
-import { createEffect, createSignal, For, on, onCleanup, onMount, Show } from "solid-js";
+import { createEffect, createSignal, Index, on, onCleanup, onMount, Show } from "solid-js";
 
 import { query } from "../api";
 import { recordRoundtrip, registerPanel } from "../instrument";
@@ -145,6 +145,10 @@ export interface FilePanelProps {
   revision?: number;
   /** Owning pane side — drives the stable `data-testid` on the row scroller. */
   side: PaneSide;
+  /** Single click on a row: place the cursor there (`cursor.to`). */
+  onRowClick: (index: number) => void;
+  /** Double-click on a row: cursor there, then `nav.enter`. */
+  onRowActivate: (index: number) => void;
 }
 
 export function FilePanel(props: FilePanelProps) {
@@ -286,23 +290,30 @@ export function FilePanel(props: FilePanelProps) {
                 class="panel__rows"
                 style={{ transform: `translateY(${(held()?.offset ?? 0) * ROW_HEIGHT}px)` }}
               >
-                <For each={placed()}>
+                {/* `<Index>`, not `<For>`: row identity is positional here,
+                    so the DOM nodes survive a re-fetch and only their
+                    contents update. With `<For>` every window response
+                    re-created every row (new object identities), and the
+                    hover indicator visibly blinked on each cursor move. */}
+                <Index each={placed()}>
                   {(entry) => (
                     <div
-                      class={`row ${roleClass(entry.row)}`}
+                      class={`row ${roleClass(entry().row)}`}
                       classList={{
-                        "row--selected": entry.row.selected,
-                        "row--cursor": entry.isCursor,
-                        "row--hidden": entry.row.is_hidden,
+                        "row--selected": entry().row.selected,
+                        "row--cursor": entry().isCursor,
+                        "row--hidden": entry().row.is_hidden,
                       }}
                       style={{ height: `${ROW_HEIGHT}px` }}
+                      onClick={() => props.onRowClick(entry().index)}
+                      onDblClick={() => props.onRowActivate(entry().index)}
                     >
-                      <EntryIcon row={entry.row} />
-                      <span class="row__name">{entry.row.name}</span>
-                      <span class="row__size">{formatSize(entry.row)}</span>
+                      <EntryIcon row={entry().row} />
+                      <span class="row__name">{entry().row.name}</span>
+                      <span class="row__size">{formatSize(entry().row)}</span>
                     </div>
                   )}
-                </For>
+                </Index>
               </div>
             </div>
           }
