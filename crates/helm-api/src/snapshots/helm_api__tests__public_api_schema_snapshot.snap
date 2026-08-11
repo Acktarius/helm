@@ -935,14 +935,13 @@ expression: rendered
                   ]
                 },
                 "pane_split_percent": {
-                  "description": "Left pane's share of the dual-pane layout (25..=75).",
+                  "description": "Left pane's requested share of the dual-pane layout. This is a signed integer rather than `u8` so every out-of-range JSON integer reaches core and earns a typed range refusal. Persisted snapshots remain validated `u8` values in 25..=75.",
                   "default": null,
                   "type": [
                     "integer",
                     "null"
                   ],
-                  "format": "uint8",
-                  "minimum": 0.0
+                  "format": "int64"
                 },
                 "preset": {
                   "description": "`[keymap] preset` — `helm-default | vanilla-tc`. `String`, not [`KeymapPreset`], for the same reason as `theme`: an out-of-set value must survive deserialization and earn [`ApiErrorKind::SettingsInvalidChoice`] instead of failing at the transport with no typed error.",

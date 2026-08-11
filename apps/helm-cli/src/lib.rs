@@ -4064,7 +4064,7 @@ pub fn run_settings_set(
         "ui.theme" => theme = Some(value.to_owned()),
         "ui.first_run_seen" => first_run_seen = Some(parse_settings_bool(field, value)?),
         "ui.pane_split_percent" => {
-            pane_split_percent = Some(value.parse::<u8>().map_err(|_| {
+            pane_split_percent = Some(value.parse::<i64>().map_err(|_| {
                 CliError::Msg(format!(
                     "invalid value `{value}` for {field}: expected an integer"
                 ))

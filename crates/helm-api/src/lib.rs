@@ -298,9 +298,12 @@ pub enum Command {
         theme: Option<String>,
         #[serde(default)]
         first_run_seen: Option<bool>,
-        /// Left pane's share of the dual-pane layout (25..=75).
+        /// Left pane's requested share of the dual-pane layout. This is a
+        /// signed integer rather than `u8` so every out-of-range JSON integer
+        /// reaches core and earns a typed range refusal. Persisted snapshots
+        /// remain validated `u8` values in 25..=75.
         #[serde(default)]
-        pane_split_percent: Option<u8>,
+        pane_split_percent: Option<i64>,
         /// `[keymap] preset` — `helm-default | vanilla-tc`. `String`, not
         /// [`KeymapPreset`], for the same reason as `theme`: an out-of-set
         /// value must survive deserialization and earn
@@ -3084,12 +3087,41 @@ mod tests {
     }
 
     #[test]
+    fn pane_split_update_transport_preserves_valid_and_out_of_range_integers() {
+        for fixture_percent in [63_i64, -1, 256] {
+            let value = json!({
+                "UpdateSettings": { "pane_split_percent": fixture_percent }
+            });
+            let command: Command = serde_json::from_value(value)
+                .expect("signed and wide integers must reach domain validation");
+            let Command::UpdateSettings {
+                pane_split_percent, ..
+            } = &command
+            else {
+                unreachable!("just deserialized as UpdateSettings");
+            };
+            assert_eq!(
+                *pane_split_percent,
+                Some(fixture_percent),
+                "transport changed fixture {fixture_percent}"
+            );
+            assert_eq!(
+                serde_json::to_value(command)
+                    .expect("serialize update")
+                    .pointer("/UpdateSettings/pane_split_percent")
+                    .and_then(serde_json::Value::as_i64),
+                Some(fixture_percent)
+            );
+        }
+    }
+
+    #[test]
     fn pane_split_crosses_update_and_settings_snapshot_as_typed_data() {
         let fixture_percent = 25_u8 + 13;
         let command = Command::UpdateSettings {
             theme: None,
             first_run_seen: None,
-            pane_split_percent: Some(fixture_percent),
+            pane_split_percent: Some(i64::from(fixture_percent)),
             preset: None,
             editor: None,
             default_mode: None,

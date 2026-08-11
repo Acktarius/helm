@@ -100,11 +100,11 @@ pub enum SettingsError {
         /// The dotted TOML key that failed.
         key: String,
         /// The refused integer.
-        value: u64,
+        value: i64,
         /// Inclusive lower bound.
-        min: u64,
+        min: i64,
         /// Inclusive upper bound.
-        max: u64,
+        max: i64,
     },
     /// Reading or writing the settings file (or resolving its default path)
     /// failed for an I/O reason other than "file missing" on load.
@@ -453,7 +453,7 @@ impl SettingsStore {
     /// then rename it over. A crash mid-save leaves the old complete file
     /// or the new one, never a partial.
     pub fn save(&self, settings: &Settings) -> Result<(), SettingsError> {
-        validate_pane_split_percent(u64::from(settings.ui.pane_split_percent))?;
+        validate_pane_split_percent(i64::from(settings.ui.pane_split_percent))?;
 
         if let Some(parent) = self.path.parent() {
             if !parent.as_os_str().is_empty() {
@@ -546,7 +546,7 @@ struct RawUiSettings {
     #[serde(default)]
     first_run_seen: Option<bool>,
     #[serde(default)]
-    pane_split_percent: Option<u64>,
+    pane_split_percent: Option<i64>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -630,9 +630,9 @@ struct RawSafetySettingsOut {
     confirm_permanent_delete: bool,
 }
 
-fn validate_pane_split_percent(value: u64) -> Result<u8, SettingsError> {
-    let min = u64::from(PANE_SPLIT_MIN_PERCENT);
-    let max = u64::from(PANE_SPLIT_MAX_PERCENT);
+pub(crate) fn validate_pane_split_percent(value: i64) -> Result<u8, SettingsError> {
+    let min = i64::from(PANE_SPLIT_MIN_PERCENT);
+    let max = i64::from(PANE_SPLIT_MAX_PERCENT);
     let invalid = || SettingsError::InvalidRange {
         key: "ui.pane_split_percent".to_owned(),
         value,
@@ -1198,14 +1198,7 @@ mod tests {
 
     #[test]
     fn pane_split_out_of_bounds_loads_are_typed_refusals() {
-        let invalid_values = [
-            PANE_SPLIT_MIN_PERCENT
-                .checked_sub(1)
-                .expect("minimum is positive"),
-            PANE_SPLIT_MAX_PERCENT
-                .checked_add(1)
-                .expect("maximum fits u8"),
-        ];
+        let invalid_values = [-1_i64, i64::from(PANE_SPLIT_MAX_PERCENT) + 1];
         for invalid in invalid_values {
             let body =
                 format!("version = {SCHEMA_VERSION}\n[ui]\npane_split_percent = {invalid}\n");
@@ -1216,9 +1209,9 @@ mod tests {
                     &err,
                     SettingsError::InvalidRange { key, value, min, max }
                         if key == "ui.pane_split_percent"
-                            && *value == u64::from(invalid)
-                            && *min == u64::from(PANE_SPLIT_MIN_PERCENT)
-                            && *max == u64::from(PANE_SPLIT_MAX_PERCENT)
+                            && *value == invalid
+                            && *min == i64::from(PANE_SPLIT_MIN_PERCENT)
+                            && *max == i64::from(PANE_SPLIT_MAX_PERCENT)
                 ),
                 "expected typed range error for fixture {invalid}, got {err:?}"
             );

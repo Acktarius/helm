@@ -738,7 +738,7 @@ impl Workspace {
         &self,
         theme: Option<String>,
         first_run_seen: Option<bool>,
-        pane_split_percent: Option<u8>,
+        pane_split_percent: Option<i64>,
         preset: Option<String>,
         editor: Option<String>,
         default_mode: Option<String>,
@@ -749,6 +749,10 @@ impl Workspace {
     ) -> Result<()> {
         let store = crate::dispatch::settings_store(self)?;
         let mut settings = store.load().map_err(CoreError::from)?;
+        let pane_split_percent = pane_split_percent
+            .map(crate::settings::validate_pane_split_percent)
+            .transpose()
+            .map_err(CoreError::from)?;
         if let Some(theme) = theme {
             settings.ui.theme = crate::ThemeChoice::parse(&theme).map_err(CoreError::from)?;
         }

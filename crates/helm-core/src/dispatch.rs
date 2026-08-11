@@ -4281,7 +4281,7 @@ mod dispatch_tests {
             Command::UpdateSettings {
                 theme: None,
                 first_run_seen: None,
-                pane_split_percent: Some(fixture_percent),
+                pane_split_percent: Some(i64::from(fixture_percent)),
                 preset: None,
                 editor: None,
                 default_mode: None,
@@ -4307,40 +4307,33 @@ mod dispatch_tests {
         let stored_before_refusal =
             std::fs::read_to_string(&store_path).expect("settings file before refusal");
 
-        let invalid_percent = crate::settings::PANE_SPLIT_MIN_PERCENT - 1;
-        let err = handle_command(
-            &mut ws,
-            &registry,
-            Command::UpdateSettings {
-                theme: Some("light".into()),
-                first_run_seen: None,
-                pane_split_percent: Some(invalid_percent),
-                preset: None,
-                editor: None,
-                default_mode: None,
-                show_hidden: None,
-                sort_key: None,
-                sort_direction: None,
-                confirm_permanent_delete: None,
-            },
-        )
-        .expect_err("out-of-range pane split must refuse the whole update");
-        assert_eq!(err.kind, ApiErrorKind::SettingsInvalidChoice);
-        assert_eq!(err.target.as_deref(), Some("ui.pane_split_percent"));
+        for invalid_percent in [-1_i64, 256] {
+            let command: Command = serde_json::from_value(serde_json::json!({
+                "UpdateSettings": {
+                    "theme": "light",
+                    "pane_split_percent": invalid_percent
+                }
+            }))
+            .expect("out-of-range integers must cross the JSON transport");
+            let err = handle_command(&mut ws, &registry, command)
+                .expect_err("out-of-range pane split must refuse the whole update");
+            assert_eq!(err.kind, ApiErrorKind::SettingsInvalidChoice);
+            assert_eq!(err.target.as_deref(), Some("ui.pane_split_percent"));
 
-        let result = handle_query(Some(&mut ws), &registry, &keymap, Query::Settings)
-            .expect("Settings query must succeed after refusal");
-        let QueryResult::Settings(snapshot) = result else {
-            panic!("expected settings snapshot");
-        };
-        assert_eq!(snapshot.ui.pane_split_percent, fixture_percent);
-        assert_eq!(snapshot.ui.theme, helm_api::ThemeChoice::Dark);
-        let stored_after_refusal =
-            std::fs::read_to_string(store_path).expect("settings file after refusal");
-        assert_eq!(
-            stored_after_refusal, stored_before_refusal,
-            "a mixed update with an invalid pane split must write no sibling field"
-        );
+            let result = handle_query(Some(&mut ws), &registry, &keymap, Query::Settings)
+                .expect("Settings query must succeed after refusal");
+            let QueryResult::Settings(snapshot) = result else {
+                panic!("expected settings snapshot");
+            };
+            assert_eq!(snapshot.ui.pane_split_percent, fixture_percent);
+            assert_eq!(snapshot.ui.theme, helm_api::ThemeChoice::Dark);
+            let stored_after_refusal =
+                std::fs::read_to_string(&store_path).expect("settings file after refusal");
+            assert_eq!(
+                stored_after_refusal, stored_before_refusal,
+                "mixed update with invalid split {invalid_percent} must write no sibling field"
+            );
+        }
     }
 
     /// Task 1.3: every field task 1.1 added to the settings schema must
