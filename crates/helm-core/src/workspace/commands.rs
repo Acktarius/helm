@@ -532,6 +532,11 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
     registry.attach_handler::<NoArgs, _>(CommandId::new("ui.theme_cycle"), |ws, NoArgs| {
         ws.cycle_theme()
     })?;
+    // UI entry-point: frontend focuses the active pane's quick-filter editor after Ok.
+    registry.attach_handler::<NoArgs, _>(
+        CommandId::new("ui.quick_filter_open"),
+        |_ws, NoArgs| Ok(()),
+    )?;
     // UI entry-point: frontend opens the command palette after Ok.
     registry.attach_handler::<NoArgs, _>(CommandId::new("palette.open"), |_ws, NoArgs| Ok(()))?;
     // UI entry-point: frontend opens the locations overlay after Ok.
@@ -1216,6 +1221,32 @@ mod tests {
             .dispatch(&mut ws, "hotlist.go", json!({"name": "b"}))
             .expect("hotlist.go dispatch must succeed");
         assert_eq!(ws.column(PaneSide::Left).active().path(), &vp("/a/b"));
+    }
+
+    #[test]
+    fn dispatching_ui_quick_filter_open_preserves_committed_listing_state() {
+        let registry = build_registry().expect("registry must build");
+        let vfs = FakeVfs::builder()
+            .dir("/a")
+            .file("/a/keep.txt", 1)
+            .file("/a/skip.txt", 1)
+            .build();
+        let mut ws = workspace(vfs, "/a", "/a");
+        ws.quick_filter("keep").expect("commit filter");
+
+        let before = ws
+            .column(PaneSide::Left)
+            .active()
+            .session()
+            .query_window(0, 10);
+        registry
+            .dispatch(&mut ws, "ui.quick_filter_open", serde_json::Value::Null)
+            .expect("UI entry dispatch must succeed");
+        let tab = ws.column(PaneSide::Left).active();
+        let after = tab.session().query_window(0, 10);
+
+        assert_eq!(tab.session().filter().as_deref(), Some("keep"));
+        assert_eq!(after, before, "UI entry must preserve generation and rows");
     }
 
     #[test]

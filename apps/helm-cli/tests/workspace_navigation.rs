@@ -402,3 +402,22 @@ fn tab_activate_by_opaque_startup_id_preserves_sibling_and_tab_state() {
         "activation must preserve every target-pane tab's path, cursor, selection, and history"
     );
 }
+
+/// P2 quick-filter entry: the actual CLI dispatches the UI entry without
+/// changing the committed filter, while the explicit headless command still
+/// changes the listed rows.
+#[test]
+fn quick_filter_ui_entry_is_a_no_op_but_functional_command_changes_rows() {
+    let dir = sample_dir();
+    let rows = window_lines(
+        dir.path(),
+        "exec nav.quick_filter {\"pattern\":\"beta\"}\n\
+         query window left\n\
+         exec ui.quick_filter_open\n\
+         query window left\n\
+         exec nav.quick_filter {\"pattern\":\"alpha\"}\n\
+         query window left\n",
+    );
+
+    assert_eq!(rows, ["beta.txt", "beta.txt", "alpha.txt"]);
+}

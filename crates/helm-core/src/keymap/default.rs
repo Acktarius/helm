@@ -84,8 +84,11 @@ mod tests {
     fn documented_deviations_resolve_to_their_helm_meaning() {
         let keymap = default_keymap().expect("load");
         assert_eq!(
-            command_id(&resolve_one(&keymap, "Ctrl+F")),
-            "nav.quick_filter"
+            resolve_one(&keymap, "Ctrl+F"),
+            Resolution::Command {
+                id: "ui.quick_filter_open".into(),
+                args: serde_json::Value::Null,
+            }
         );
         assert_eq!(command_id(&resolve_one(&keymap, "Ctrl+P")), "palette.open");
     }

@@ -18,7 +18,7 @@
 //!
 //! # Bindings
 //! Default bindings follow `docs/ARCHITECTURE.md` §7: the Total Commander
-//! table (§7.1) and the two documented deviations (§7.2) — `nav.quick_filter`
+//! table (§7.1) and the two documented deviations (§7.2) — `ui.quick_filter_open`
 //! (`Ctrl+F`, was FTP connect) and `palette.open` (`Ctrl+P`, was copy path).
 //! Chord *parsing* is group 4's job; see [`super::meta::CommandMeta`]'s
 //! `default_binding` field doc.
@@ -131,8 +131,14 @@ pub fn phase2a_commands() -> Vec<CommandMeta> {
         ),
         CommandMeta::new::<PatternArgs>(
             CommandId::new("nav.quick_filter"),
-            "Quick Filter",
+            "Apply Quick Filter",
             Category::Navigation,
+            None,
+        ),
+        CommandMeta::new::<NoArgs>(
+            CommandId::new("ui.quick_filter_open"),
+            "Open Quick Filter",
+            Category::Ui,
             Some("Ctrl+F"),
         ),
         // `Ctrl+F3`-`Ctrl+F6` (audit fix, group 5 follow-up): TC's genuine
@@ -690,6 +696,7 @@ mod tests {
             "panel.toggle_hidden",
             "nav.open_in_other_pane",
             "nav.quick_filter",
+            "ui.quick_filter_open",
             "select.toggle",
             "select.toggle_size",
             "select.pattern",
@@ -1322,6 +1329,30 @@ mod tests {
             ranked.iter().any(|m| m.id.as_str() == "file.copy_path"),
             "fuzzy must find file.copy_path for a subsequence of its title"
         );
+    }
+
+    #[test]
+    fn quick_filter_entry_and_functional_command_have_distinct_contracts() {
+        let registry = build_registry();
+        let commands = registry.enumerate();
+        let entry = commands
+            .iter()
+            .find(|m| m.id.as_str() == "ui.quick_filter_open")
+            .expect("UI entry must be registered");
+        let functional = commands
+            .iter()
+            .find(|m| m.id.as_str() == "nav.quick_filter")
+            .expect("functional filter must remain registered");
+
+        let no_args_schema =
+            schemars::gen::SchemaGenerator::default().into_root_schema_for::<NoArgs>();
+        let pattern_schema =
+            schemars::gen::SchemaGenerator::default().into_root_schema_for::<PatternArgs>();
+        assert_eq!(entry.category, Category::Ui);
+        assert_eq!(entry.args_schema, no_args_schema);
+        assert_eq!(entry.default_binding, Some("Ctrl+F"));
+        assert_eq!(functional.args_schema, pattern_schema);
+        assert_eq!(functional.default_binding, None);
     }
 
     /// Phase 7 task 4.1: `ui.theme_cycle` catalog entry — NoArgs, `Ui`

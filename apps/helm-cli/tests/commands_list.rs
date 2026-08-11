@@ -99,6 +99,25 @@ fn modifier_commands_are_discoverable_from_the_live_registry() {
     }
 }
 
+#[test]
+fn quick_filter_entry_is_bound_while_functional_filter_is_unbound() {
+    let output = run(&["commands", "list"]);
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let lines = parse_lines(&stdout);
+
+    let entry = lines
+        .iter()
+        .find(|(id, _)| id == "ui.quick_filter_open")
+        .expect("UI entry must be listed");
+    let functional = lines
+        .iter()
+        .find(|(id, _)| id == "nav.quick_filter")
+        .expect("functional filter must remain listed");
+    assert_eq!(entry.1.as_slice(), ["Ctrl+F"]);
+    assert_eq!(functional.1.as_slice(), ["(unbound)"]);
+}
+
 /// A command with no default chord anywhere in the shipped keymap
 /// (`hotlist.add` — added from inside the `Ctrl+D` popup, not via its own
 /// chord, per `catalog.rs`) must report the `(unbound)` marker, not an
