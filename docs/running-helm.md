@@ -11,6 +11,9 @@
 > `F8` / `Delete` trash via the OS recycle bin; `Shift+Delete` deletes permanently.
 > `F4` opens the configured external editor (`file.edit`; `VISUAL` then `EDITOR`).
 > `Shift+F4` creates an empty file only (`file.create`; no editor launch).
+> Desktop rows support plain, modifier, and double-click navigation/selection;
+> native tab label activation is separate from close, and the accessible pane
+> splitter resizes within 25–75% and persists its completed value.
 > **Alt+F5** packs the selection (or cursor entry) into a new `.zip` / `.tar` /
 > `.tar.gz` / `.tgz` in the other pane (`file.pack`). Archives enter like directories
 > (`.zip` / `.tar` / `.tar.gz` / `.tgz` / `.7z`; `.rar` with `--features unrar`).
@@ -40,9 +43,11 @@ cd ../../..
 cargo run --release -p helm-desktop -- /some/directory
 ```
 
-You should get dual-pane browse of real dirs, F5–F8 / Delete (trash) / Shift+Delete
-(permanent) / Shift+F4 (new empty file), plus the progress strip, job panel, and conflict UI.
-Queue storage defaults to the platform data dir; override with `HELM_QUEUE_DIR` (see
+You should get dual-pane browse of real dirs, mouse and modifier selection, clickable tab
+labels with separate close controls, and a visible keyboard- and pointer-operable splitter,
+plus F5–F8 / Delete (trash) / Shift+Delete (permanent) / Shift+F4 (new empty file), the
+progress strip, job panel, and conflict UI. Queue storage defaults to the platform data dir;
+override with `HELM_QUEUE_DIR` (see
 `apps/helm-desktop/.env.example`).
 
 If the window says the frontend was not built, re-run the `npm` steps above. More detail:
@@ -321,15 +326,17 @@ whole megabytes, so `N` lands at the same point of the same item on every machin
 `helm-cli settings set <FIELD> <VALUE>` against `settings.toml` (`--store`, default
 `data_dir()/settings.toml`). Every field is optional and defaults as shown; a missing file or a
 missing field is not an error (ADR-0047). The enumerated fields are validated by core and refuse
-with a typed error naming the field on an out-of-set value; `tools.editor` is freeform; the rest
-are `true`/`false`.
+with a typed error naming the field on an out-of-set value. `tools.editor` is freeform,
+`ui.pane_split_percent` is a bounded integer, and the explicitly boolean fields use
+`true`/`false`.
 
 | Field | Values | Default | Consumer |
 | --- | --- | --- | --- |
 | `ui.theme` | `system` \| `dark` \| `light` \| `night-helm` | `system` | Desktop theme |
 | `ui.first_run_seen` | `true` \| `false` | `false` | First-run keymap intro |
+| `ui.pane_split_percent` | integer, inclusive `25`–`75` | `50` | Desktop pane geometry; persisted when a splitter interaction completes |
 | `keymap.preset` | `helm-default` \| `vanilla-tc` | `helm-default` | Keymap composition's preset layer |
-| `tools.editor` | any non-empty program path | unset | `resolve_editor_program()`, consulted before `VISUAL`/`EDITOR` (`file.edit`'s single call site) — **not** consulted by `helm-cli edit` (see the note in §2) |
+| `tools.editor` | freeform string; empty means use the environment | empty string (`""`) | `resolve_editor_program()`, which falls back to `VISUAL` then `EDITOR` when empty (`file.edit`'s single call site) — **not** consulted by `helm-cli edit` (see the note in §2) |
 | `viewer.default_mode` | `auto` \| `text` \| `hex` | `auto` | `view.open`'s mode, only when the command's own call omits one (an explicit mode always wins) — **not** consulted by `helm-cli view` (see the note in §2) |
 | `panel.show_hidden` | `true` \| `false` | `false` | Initial hidden-entry visibility for a newly **created** tab (`Ctrl+H` / `panel.toggle_hidden` toggles it live; a restored tab keeps its saved visibility instead) |
 | `panel.sort_key` | `name` \| `ext` \| `size` \| `mtime` | `name` | Initial sort key for a newly created tab |
@@ -337,14 +344,20 @@ are `true`/`false`.
 | `safety.confirm_permanent_delete` | `true` \| `false` | `true` | Whether `file.delete_permanent` (`Shift+Delete`) requires confirmation before it proceeds (§2's "`delete` requires `--yes`" note; §4's `file.delete_permanent` row) |
 
 ```bash
+helm-cli settings --store /tmp/demo-settings.toml set ui.pane_split_percent 63
 helm-cli settings --store /tmp/demo-settings.toml set panel.show_hidden true
 helm-cli settings --store /tmp/demo-settings.toml set panel.sort_key size
 helm-cli settings --store /tmp/demo-settings.toml set tools.editor /usr/bin/vim
 helm-cli settings --store /tmp/demo-settings.toml
-#   settings: ui.theme=system ui.first_run_seen=false keymap.preset=helm-default
+#   settings: ui.theme=system ui.first_run_seen=false ui.pane_split_percent=63 keymap.preset=helm-default
 #   tools.editor="/usr/bin/vim" viewer.default_mode=auto panel.show_hidden=true
 #   panel.sort_key=size panel.sort_direction=asc safety.confirm_permanent_delete=true
 ```
+
+The desktop reads `ui.pane_split_percent` through the typed settings query before rendering the
+pane grid. It writes one final value after a pointer drag completes or after each completed
+keyboard resize; a rejected write leaves the current geometry usable and reports the settings
+error instead of presenting the value as saved.
 
 `panel.show_hidden`/`sort_key`/`sort_direction` apply **when a tab is created** — the two panes a
 `helm-cli workspace` session opens at startup, and any `tab.new` afterward — not retroactively to a
@@ -1265,16 +1278,24 @@ loop: `openspec/changes/archive/2026-08-04-phase-2b-ii-session-restore/scripts/e
 
 ### What works
 
-- Two panes, each with its own tab strip (per-tab ✕ closes that tab; `Ctrl+Shift+W` closes the
-  others in the active pane), over real directories
+- Two panes, each with its own tab strip over real directories. Each native tab-label control
+  activates its opaque tab directly; its separately named ✕ closes without first activating it
+  (`Ctrl+Shift+W` closes the others in the active pane)
 - A virtualized file list: a 100k-entry directory costs the frontend the same as a 10-entry one
 - Directories first, in their own colour; cursor and selection rendered from core
 - The §7.1 navigation and selection keys — every chord is resolved by `helm-core`, not by the
   frontend. **Parent directory:** `Backspace` or `Ctrl+PgUp` (there is no clickable `..` row yet)
 - The list scrolls to keep the cursor visible when you move with the keys
 - The mouse works like TC: click places the cursor (clicking the inactive pane switches to it
-  first), double-click enters a directory. Entering a directory lands the cursor on its first
-  row; going back to the parent lands it on the directory you came from
+  first), Ctrl-click toggles a row, Shift-click selects the inclusive cursor-to-row range,
+  Ctrl+Shift-click adds that range, and double-click enters a directory. Entering a directory
+  lands the cursor on its first row; going back to the parent lands it on the directory you came
+  from. The frontend forwards indices and modifier intent; core remains the owner of cursor and
+  selection state
+- A visible, accessible pane separator supports pointer dragging and focused
+  Left/Right/Home/End/Enter resizing, clamps the split to 25–75%, and persists a final value on
+  completion. It restores the typed setting before the pane grid renders; a write failure stays
+  visible in the status area without collapsing or disabling the live panes
 - Live refresh: change a directory underneath and the panel updates without being asked
 - **File operations and the queue UI:** `F5`/`F6`/`Shift+F6`/`F7`/`Shift+F4`/`F8`/`Delete`/`Shift+Delete`
   submit through the attached engine; `F8`/`Delete` trash, `Shift+Delete` deletes permanently,

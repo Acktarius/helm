@@ -133,6 +133,27 @@ fn list_window(state: &ShellState, tab: TabId) -> WindowResult {
     }
 }
 
+/// Return a snapshot only after every active-pane tab has a coherent listing.
+///
+/// A newly cloned tab enumerates asynchronously. Polling both completion and
+/// total agreement keeps the snapshot and the later per-tab reads in the same
+/// settled state without assuming how long enumeration takes.
+fn settled_active_pane_snapshot(state: &ShellState) -> WorkspaceSnapshot {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while Instant::now() < deadline {
+        let ws = snapshot(state);
+        let settled = active_pane(&ws).tabs.iter().all(|tab| {
+            let window = list_window(state, tab.tab);
+            window.complete && window.total == tab.total
+        });
+        if settled {
+            return ws;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    panic!("the active pane's tabs never reached coherent listings within 30s");
+}
+
 fn active_pane(ws: &WorkspaceSnapshot) -> &helm_api::PaneSnapshot {
     match ws.active_side {
         PaneSide::Left => &ws.left,
@@ -435,31 +456,18 @@ fn tab_new_adds_to_the_active_pane_only() {
 fn each_tab_is_readable_by_its_own_id() {
     let (state, _dir) = shell();
     execute(&state, "tab.new");
-    let ws = snapshot(&state);
+    let ws = settled_active_pane_snapshot(&state);
 
     for tab in &active_pane(&ws).tabs {
-        let result = state.with_workspace(|w, reg, km| {
-            helm_core::handle_query(
-                Some(w),
-                reg,
-                km,
-                Query::ListWindow {
-                    tab: tab.tab,
-                    offset: 0,
-                    len: 10,
-                },
-            )
-            .expect("every open tab must be readable by id")
-        });
-        match result {
-            QueryResult::Window(window) => {
-                assert_eq!(
-                    window.total, tab.total,
-                    "the window's total must agree with the tab's own snapshot"
-                );
-            }
-            other => panic!("expected a window, got {other:?}"),
-        }
+        let window = list_window(&state, tab.tab);
+        assert!(
+            window.complete,
+            "every open tab must have finished enumerating"
+        );
+        assert_eq!(
+            window.total, tab.total,
+            "the window's total must agree with the tab's own snapshot"
+        );
     }
 }
 

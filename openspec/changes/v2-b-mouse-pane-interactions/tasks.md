@@ -30,7 +30,7 @@
 
 ## 6. Product-loop acceptance and documentation
 
-- [ ] 6.1 Add a real-webview Playwright fixture/spec that proves modifier selection and tab activation through fresh core state.
-- [ ] 6.2 Extend the spec to prove pointer/keyboard splitter behavior and restart persistence through the isolated settings file.
-- [ ] 6.3 Update running/user/config documentation and record downstream desktop, CLI, TUI, API snapshot, and OpenSpec consumer checks.
-- [ ] 6.4 Run the scoped Rust/frontend suites and the planned product loop via `forge e2e run`; record green evidence with no unresolved deferrals.
+- [x] 6.1 Add a real-webview Playwright fixture/spec that proves modifier selection and tab activation through fresh core state.
+- [x] 6.2 Extend the spec to prove pointer/keyboard splitter behavior and restart persistence through the isolated settings file.
+- [x] 6.3 Update running/user/config documentation and record downstream desktop, CLI, TUI, API snapshot, and OpenSpec consumer checks.
+- [x] 6.4 Run the scoped Rust/frontend suites and the planned product loop via `forge e2e run`; record green evidence with no unresolved deferrals.

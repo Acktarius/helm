@@ -29,16 +29,39 @@ the desktop app.
 
 ## Navigation
 
-Helm is dual-pane. **Tab** switches the active pane. **Enter** opens a file or
-enters a directory (or archive). **Backspace** / **Ctrl+PgUp** go to the parent;
-**Ctrl+\\** jumps to the pane root. **Ctrl+PgDn** enters the directory or archive
-under the cursor.
+Helm is dual-pane. **Tab** switches the active pane. **Enter** enters the
+directory or archive under the cursor; on a regular file, `nav.enter` is
+currently a no-op. **Backspace** / **Ctrl+PgUp** go to the parent; **Ctrl+\\**
+jumps to the pane root. **Ctrl+PgDn** uses the same directory/archive behavior.
 
 **Ctrl+T** / **Ctrl+W** open and close tabs. **Ctrl+U** swaps panes.
 **Ctrl+Left** / **Ctrl+Right** open the directory under the cursor in the other
 pane. **Alt+F1** / **Alt+F2** open the locations / drive menu for the left /
 right pane. **Ctrl+R** refreshes. **Ctrl+D** is the directory hotlist;
 **Alt+Down** is per-pane history. **Ctrl+H** toggles hidden files.
+
+On desktop, a plain row click places the cursor without changing selection;
+clicking in the inactive pane activates that pane first. **Ctrl+click** toggles
+that row, **Shift+click** replaces the selection with the inclusive range from
+the cursor anchor, and **Ctrl+Shift+click** adds that range. A double-click
+places the cursor, then enters a directory or archive; on a regular file,
+`nav.enter` is currently a no-op, so double-click does not open it. Tab labels
+are native controls: click a background label to activate its opaque tab, or use
+its separately named close button to close it without activating it first.
+
+### Pane layout (desktop)
+
+The visible separator between the panes can be dragged, but clamps the left pane
+to **25–75%** so neither pane collapses. With the separator focused, **Left** and
+**Right** resize it, **Home** and **End** choose the bounds, and **Enter** resets
+to 50%. Helm saves the final value when a pointer or keyboard resize completes
+and restores it on restart before drawing the pane grid. If saving fails, the
+live layout remains usable and the status area shows the actionable settings
+error rather than claiming success.
+
+These mouse, tab-control, and splitter interactions describe the desktop; the
+TUI reuses Helm's core selection, navigation, tab, and keymap behavior but does
+not provide pointer chrome or a graphical splitter.
 
 ## File operations
 

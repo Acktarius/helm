@@ -56,8 +56,21 @@ async function removeStaleSocket(): Promise<void> {
  * Launch helm-desktop on a fresh fixture, isolated from the developer's
  * queue/session/settings, and wait for the Playwright control socket.
  */
-export async function startDesktop(timeoutMs = 45_000): Promise<RunningDesktop> {
+export async function startDesktop(
+  timeoutMs = 45_000,
+): Promise<RunningDesktop> {
   const fixture = await createSmokeFixture();
+  return startDesktopWithFixture(fixture, timeoutMs);
+}
+
+/**
+ * Launch helm-desktop with an existing fixture. This is intentionally a start
+ * seam, not a restart helper: callers own the old process lifecycle explicitly.
+ */
+export async function startDesktopWithFixture(
+  fixture: SmokeFixture,
+  timeoutMs = 45_000,
+): Promise<RunningDesktop> {
   const binary = await resolveBinary();
   await removeStaleSocket();
 
@@ -72,7 +85,8 @@ export async function startDesktop(timeoutMs = 45_000): Promise<RunningDesktop> 
 
   const env = {
     ...process.env,
-    // Fresh store → both panes open on launch root (see state.rs tests).
+    // A new fixture opens both panes on its launch root; reusing the fixture
+    // intentionally restores this same isolated session store.
     HELM_SESSION_FILE: sessionFile,
     HELM_SETTINGS_FILE: settingsFile,
     HELM_KEYMAP_FILE: keymapFile,
@@ -91,7 +105,10 @@ export async function startDesktop(timeoutMs = 45_000): Promise<RunningDesktop> 
     stderrChunks.push(chunk);
   });
 
-  let exitedEarly: { code: number | null; signal: NodeJS.Signals | null } | null = null;
+  let exitedEarly: {
+    code: number | null;
+    signal: NodeJS.Signals | null;
+  } | null = null;
   child.once("exit", (code, signal) => {
     exitedEarly = { code, signal };
   });

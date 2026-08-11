@@ -3,6 +3,7 @@ version = 1
 [ui]
 theme = "system"
 first_run_seen = false
+# Inclusive 25–75; desktop persists the final value when pointer or keyboard resizing completes.
 pane_split_percent = 50
 
 [keymap]
