@@ -16,13 +16,16 @@
  *   hazard ADR-0011 records for `EntryId`s.
  * - **sort or filter.** Both are commands; the panel only renders the result.
  */
-import { createEffect, createSignal, Index, on, onCleanup, onMount, Show } from "solid-js";
+import { createEffect, createSignal, For, Index, on, onCleanup, onMount, Show } from "solid-js";
 
 import { query } from "../api";
+import type { CoreCommandGateway } from "../coreCommandGateway";
 import { recordRoundtrip, registerPanel } from "../instrument";
-import type { PaneSide, QueryResult, Row, WindowResult } from "../generated/api";
+import type { PaneChromeSnapshot, PaneSide, Row, WindowResult, WorkspaceSnapshot } from "../generated/api";
+import { createFilePanelSortOrchestrator } from "./filePanelSortOrchestrator";
 import { panelState } from "./panelState";
-import { paneRowsTestId } from "./paneTestIds";
+import { paneRowsTestId, paneSortTestId } from "./paneTestIds";
+import { paneSortHeaders } from "./sortHeaders";
 import type { PointerModifiers } from "./pointerRoute";
 import { registerPageRows } from "./viewports";
 import {
@@ -146,6 +149,10 @@ export interface FilePanelProps {
   revision?: number;
   /** Owning pane side — drives the stable `data-testid` on the row scroller. */
   side: PaneSide;
+  /** Workspace-wide exclusive product-command gateway. */
+  commandGateway: CoreCommandGateway;
+  /** Refresh and publish Workspace so addressed activation can be confirmed. */
+  refreshWorkspace: () => Promise<WorkspaceSnapshot>;
   /** Single click on a row: forward its position and native selection modifiers. */
   onRowClick: (index: number, modifiers: PointerModifiers) => void;
   /** Double-click on a row: cursor there, then `nav.enter`. */
@@ -154,17 +161,11 @@ export interface FilePanelProps {
 
 export function FilePanel(props: FilePanelProps) {
   const [window_, setWindow] = createSignal<WindowResult | null>(null);
+  const [chrome, setChrome] = createSignal<PaneChromeSnapshot | null>(null);
   const [held, setHeld] = createSignal<WindowRequest | null>(null);
   const [failure, setFailure] = createSignal<string | null>(null);
 
   let scroller: HTMLDivElement | undefined;
-  // Sequences in-flight window requests. Every cursor move force-fetches, so
-  // under key repeat several requests overlap; without this guard a slow
-  // older response lands after a newer one and overwrites it — the cursor
-  // visibly jumps backward, then forward again ("moves weird"). Only the
-  // newest request's response may touch state.
-  let fetchSeq = 0;
-
   // The acceptance run needs a scroller to drive and a row count to check.
   // Registration is a no-op unless the run turned instrumentation on.
   const publish = () => registerPanel(() => scroller, () => rows().length);
@@ -177,38 +178,26 @@ export function FilePanel(props: FilePanelProps) {
     };
   }
 
+  const sortOrchestrator = createFilePanelSortOrchestrator({
+    queryCore: query,
+    commandGateway: props.commandGateway,
+    pane: () => props.side,
+    tab: () => props.tab,
+    refreshWorkspace: props.refreshWorkspace,
+    publish: (projection, request) => {
+      setHeld(request);
+      setChrome(projection.chrome);
+      setWindow(projection.window);
+      setFailure(null);
+    },
+    fail: setFailure,
+    recordRoundtrip,
+  });
+
   async function fetchWindow(force = false) {
     const viewport = currentViewport();
-    if (!force && !needsRefetch(viewport, props.total, held())) {
-      return;
-    }
-    const request = windowFor(viewport, props.total);
-    const seq = ++fetchSeq;
-    try {
-      const started = performance.now();
-      const result: QueryResult = await query({
-        ListWindow: { tab: props.tab, offset: request.offset, len: request.len },
-      });
-      recordRoundtrip(performance.now() - started);
-      if (seq !== fetchSeq) {
-        // A newer request is in flight or has landed; applying this older
-        // response would resurrect a stale window (and a stale cursor).
-        return;
-      }
-      if (!("Window" in result)) {
-        throw new Error(`expected a Window result, got ${Object.keys(result)[0]}`);
-      }
-      setHeld(request);
-      setWindow(result.Window);
-      setFailure(null);
-    } catch (err) {
-      if (seq !== fetchSeq) {
-        return;
-      }
-      // Surfaced in the panel rather than swallowed: a listing that silently
-      // stops updating is indistinguishable from an empty directory.
-      setFailure(err instanceof Error ? err.message : String(err));
-    }
+    if (!force && !needsRefetch(viewport, props.total, held())) return;
+    await sortOrchestrator.fetch(windowFor(viewport, props.total));
   }
 
   // Re-read when the tab changes, when the owner signals an invalidation, or
@@ -265,9 +254,36 @@ export function FilePanel(props: FilePanelProps) {
     const kind = state().kind;
     return kind === "loading" || kind === "streaming";
   };
+  const paneLabel = () => `${props.side === "left" ? "Left" : "Right"} pane`;
+  const headers = () => {
+    const snapshot = chrome();
+    return snapshot == null ? [] : paneSortHeaders(snapshot);
+  };
+
+  async function sortByHeader(key: "Name" | "Size" | "Mtime") {
+    const request = held() ?? windowFor(currentViewport(), props.total);
+    await sortOrchestrator.activate(key, request);
+  }
 
   return (
     <div class="panel">
+      <div class="panel__sort" role="group" aria-label={`${paneLabel()} sort controls`}>
+        <For each={headers()}>
+          {(header) => (
+            <button
+              type="button"
+              class="panel__sort-button"
+              data-testid={paneSortTestId(props.side, header.key)}
+              aria-label={header.accessibleName}
+              aria-pressed={header.pressed}
+              onClick={() => void sortByHeader(header.key)}
+            >
+              <span>{header.visibleLabel}</span>
+              <span class="panel__sort-direction" aria-hidden="true">{header.visibleIndicator}</span>
+            </button>
+          )}
+        </For>
+      </div>
       <Show when={failureMessage()}>
         {(message) => <p class="panel__error">{message()}</p>}
       </Show>

@@ -11,7 +11,7 @@ import { createStore } from "solid-js/store";
 import { createResource, createSignal, ErrorBoundary, For, onMount, Show } from "solid-js";
 
 import { query, queueStatus, CoreError } from "./api";
-import { dispatch, execute } from "./coreCommandGateway";
+import { coreCommands, dispatch, execute } from "./coreCommandGateway";
 import { autorunRequested, runAcceptance } from "./acceptance";
 import { onJobUpdated, onListingInvalidated } from "./events";
 import {
@@ -276,6 +276,8 @@ function Pane(props: {
   /** Ctrl+Q: replace listing with quick-view in the inactive pane. */
   showQuickView: boolean;
   quickViewRevision: number;
+  /** Refresh Workspace after addressed activation so the gateway can confirm it. */
+  refreshWorkspace: () => Promise<WorkspaceSnapshot>;
   /** Tab label — activates the named tab by opaque id. */
   onActivateTab: (tab: number) => void;
   /** Tabstrip ✕ — closes the named tab (by opaque id), active or not. */
@@ -365,6 +367,8 @@ function Pane(props: {
                 total={tab().total}
                 revision={props.revisionOf(tab().tab)}
                 side={props.pane.side}
+                commandGateway={coreCommands}
+                refreshWorkspace={props.refreshWorkspace}
                 onRowClick={(index, modifiers) =>
                   props.onRowClick(props.pane.side, index, modifiers)
                 }
@@ -391,6 +395,11 @@ interface AppProps {
 
 function App(props: AppProps) {
   const [workspace, { refetch }] = createResource(loadWorkspace);
+  const refreshWorkspaceForChrome = async (): Promise<WorkspaceSnapshot> => {
+    const refreshed = await refetch();
+    if (refreshed == null) throw new Error("Workspace refresh returned no snapshot");
+    return refreshed;
+  };
   const [liveSplitPercent, setLiveSplitPercent] = createSignal(props.initialPaneSplitPercent);
   const [paneSplitError, setPaneSplitError] = createSignal<string | null>(null);
   const paneSplitPersistence = createPaneSplitPersistence({
@@ -2355,6 +2364,7 @@ function App(props: AppProps) {
                   pane={ws().left}
                   active={ws().left.side === ws().active_side}
                   revisionOf={(tab) => revisions[tab] ?? 0}
+                  refreshWorkspace={refreshWorkspaceForChrome}
                   showQuickView={paneShowsQuickView(
                     quickView().enabled,
                     ws().left.side,
@@ -2377,6 +2387,7 @@ function App(props: AppProps) {
                   pane={ws().right}
                   active={ws().right.side === ws().active_side}
                   revisionOf={(tab) => revisions[tab] ?? 0}
+                  refreshWorkspace={refreshWorkspaceForChrome}
                   showQuickView={paneShowsQuickView(
                     quickView().enabled,
                     ws().right.side,

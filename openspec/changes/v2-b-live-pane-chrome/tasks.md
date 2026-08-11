@@ -13,7 +13,7 @@
 
 ## 3. Exact accessible panel components and production wiring
 
-- [ ] 3.1 Test-drive and integrate pane-labelled native sort-button groups with `aria-pressed`, key/current-direction names and visible direction (never `aria-sort`), while preserving virtualized list/listbox semantics and core Extension-on-Name behavior.
+- [x] 3.1 Test-drive and integrate pane-labelled native sort-button groups with `aria-pressed`, key/current-direction names and visible direction (never `aria-sort`), while preserving virtualized list/listbox semantics and core Extension-on-Name behavior.
 - [ ] 3.2 Test-drive pane-labelled breadcrumb nav/`aria-current="location"`, typed navigation, location composer deduped by `location_id`, and separate availability versus mounted/connected action copy: disconnected and OS network Unknown, never offline, with open/connect selected independently.
 - [ ] 3.3 Test-drive pane-labelled search, ephemeral draft, atomically addressed live `SetFilter`, committed chrome filter, count solely from displayed `WindowResult`, one polite duplicate-suppressing match/status region per pane, alert failure, Escape clear, and row-scroller focus return.
 - [ ] 3.4 Integrate Failed-over-rows/Slow/Streaming/Complete pure state precedence, bounded scroller, and stable hooks; run scoped frontend/desktop tests, the gateway-only bridge-dispatch structural guard and call-site inventory, and obtain independent UI/accessibility and gateway-bypass reviews.

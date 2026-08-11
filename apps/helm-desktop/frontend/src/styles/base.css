@@ -242,6 +242,41 @@ body {
   min-height: 0;
 }
 
+.panel__sort {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--surface-raised);
+}
+
+.panel__sort-button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  min-width: 0;
+  padding: var(--space-1) var(--space-3);
+  border: 0;
+  color: var(--text-secondary);
+  background: transparent;
+  font: inherit;
+  text-align: left;
+}
+
+.panel__sort-button[aria-pressed="true"] {
+  color: var(--text-primary);
+}
+
+.panel__sort-button:hover,
+.panel__sort-button:focus-visible {
+  background: var(--row-hover);
+}
+
+.panel__sort-direction {
+  min-width: 1em;
+  text-align: center;
+}
+
 .panel__scroller {
   flex: 1;
   min-height: 0;

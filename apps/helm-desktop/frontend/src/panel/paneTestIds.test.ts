@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { paneRowsTestId, paneTestId } from "./paneTestIds";
+import { paneRowsTestId, paneSortTestId, paneTestId } from "./paneTestIds";
 import type { PaneSide } from "../generated/api";
 
 describe("pane presentation test ids", () => {
@@ -20,5 +20,10 @@ describe("pane presentation test ids", () => {
       expect(rows).toBe(`pane-${side}-rows`);
       expect(rows).not.toBe(paneTestId(side));
     }
+  });
+
+  it("names each pane and sort control for later WebKit assertions", () => {
+    expect(paneSortTestId("left", "Name")).toBe("pane-left-sort-name");
+    expect(paneSortTestId("right", "Mtime")).toBe("pane-right-sort-mtime");
   });
 });
