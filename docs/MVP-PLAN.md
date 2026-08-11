@@ -290,9 +290,11 @@ The remaining daily-driver TC features, all VFS-generic so they work on archives
   `show_hidden`/sort, because `TabSession` doesn't persist them yet.
   **Two of those three are closed by slice 7-ii** (bullet below): the desktop now prompts
   and re-issues with `confirmed: true` (F43 resolved), and `TabSession` now persists
-  `sort_key`/`sort_direction`/`show_hidden`. The **TUI** still has no confirmation path and
-  still needs the CLI workaround (finding F39, open) — and `helm-cli delete --yes` still
-  gates on the flag alone.
+  `sort_key`/`sort_direction`/`show_hidden`. **F39 closed 2026-08-11:** the TUI now parks
+  a `ConfirmationRequired` refusal behind a y/n prompt whose `y` re-issues
+  `file.delete_permanent` with `{"confirmed": true}` (`helm-tui` spec: *Permanent delete
+  asks for confirmation in-app*). Only `helm-cli delete --yes` still gates on the flag
+  alone.
 - **Shipped (`phase-7-ii-config-ui`):** the desktop projection of that configuration
   surface — config format still the versioned, human-readable one from Phase 2; nothing new
   is stored, everything is now *reachable*. A Config UI overlay (native `<dialog>` +
@@ -367,7 +369,8 @@ The remaining daily-driver TC features, all VFS-generic so they work on archives
   aggregate **0.9983149829**, Q-first **0.9727699009**, N-first
   **1.0241905612**, all above the unchanged **0.95** budget. This closes F79;
   it does not claim a fresh full `soak all` release run — see [soak.md](soak.md).
-- **In progress (`phase-7-packaging`) — Packaging:** installers exist via
+- **Shipped (`phase-7-packaging`, archived 2026-08-09, ADR-0066) — Packaging:**
+  installers exist via
   `bundle.active` + `.github/workflows/release.yml` (tag → draft GitHub Release;
   `workflow_dispatch` → dry-run artifacts) for Linux AppImage/deb, Windows MSI,
   and macOS app/dmg. Local path and secret table live in
@@ -385,6 +388,8 @@ The remaining daily-driver TC features, all VFS-generic so they work on archives
 **Exit — full MVP ships when:** all budgets green on all platforms; coverage gates at target; zero known data-loss bugs; the §1 definition holds — a TC user can do a full day's work, including against their NAS, without switching back.
 
 **MVP candidate / early release (2026-08-09):** cut with the §5 checklist items marked **DEFERRED** below left open on purpose (no Windows/macOS reference soak host here, no signing secrets, NAS auto-appear / reconnect-on-restore scoped out by ADR). Do not claim the Phase 7 exit line above until those deferrals are closed or the checklist is formally reworded.
+
+**Closed as MVP (2026-08-11):** the checklist was formally reworded (§5), moving the undelivered parts post-MVP (§6) — the alternative this note explicitly allowed. What is still *not* claimed: the full-MVP exit line above ("all budgets green on all platforms"), which stands as the post-MVP/V2 bar. Before any `v*` tag, the release rule in [soak.md](soak.md) still applies: a fresh green `helm-cli soak all --profile full --check` in the release window.
 
 ---
 
@@ -422,7 +427,7 @@ Run spikes early, timeboxed, before their dependent phase commits to an approach
 |---|---|---|---|---|
 | R1 | **In-app SMB client viability.** Pure-Rust SMB2/3 crates are young; `libsmbclient` bindings add a native dependency and licensing (GPL) questions for distribution | Phase 5 core promise | **Decided (ADR-0038):** assisted OS mount for MVP Tier 3; spike notes in `spikes/smb-viability/`; in-app SMB deferred. Revisit when pure-Rust client is clearly production-ready | Closed for MVP; reopen as `phase-5-smb-provider` if crates mature |
 | R2 | **Tauri IPC on the hot path** — windowed queries must stay < 5 ms roundtrip | Phase 2 scrolling feel | Benchmarked in Phase 0/1 plumbing with raw-payload IPC; fallback design (shared-memory ring or local socket) sketched but only built if the budget fails | Phase 1 |
-| R3 | **Webview DnD and shell integration** (drag out to Finder/Explorer) is historically weak in webviews | UX completeness | Timebox: in-app DnD ships in MVP; drag-out to OS is best-effort per platform, honestly documented if deferred | Phase 2 spike |
+| R3 | **Webview DnD and shell integration** (drag out to Finder/Explorer) is historically weak in webviews | UX completeness | ~~Timebox: in-app DnD ships in MVP; drag-out to OS is best-effort per platform, honestly documented if deferred~~ **Re-scoped 2026-08-11 (MVP candidate cut):** in-app DnD does **not** ship in MVP — no implementation exists, and [V2-PLAN.md](V2-PLAN.md) D12/§4 already commits it to slice V2-b (with drag-out-to-OS best-effort there). The MVP commitment in this row was silently reversed by that scheduling; this stamp makes the reversal explicit. The webview-DnD risk itself stands and transfers to V2-b, where the timeboxed spike now belongs | V2-b spike (moved out of MVP 2026-08-11) |
 | R4 | **macOS signing/notarization + entitlements** for network volumes and keychain | Release | Set up the signing pipeline in Phase 2, not Phase 7 — first notarized dev build early | Phase 2 |
 | R5 | **`unrar` licensing** (freeware license, not FOSS) | Distribution | Isolated behind default-off `helm-vfs`/`helm-core`/`helm-cli` Cargo feature `unrar` (see `docs/running-helm.md` § Entering an archive). Bundling per release channel still TBD | Phase 4 |
 | R6 | **Windows long-path + hostile-name edge cases** silently corrupting operations | Data safety | Fixture library covers them from Phase 1; real-FS CI matrix on all OSes from Phase 0 | Continuous |
@@ -458,40 +463,45 @@ as amendment A1 in V2-PLAN §2. **Updated 2026-08-07:** find / view / multi-rena
 are checked now that 7-iii ships the desktop surfaces a user can perform; the connections-related
 items stay open (manager UI alone does not close NAS auto-appear or cross-location copy/disconnect).
 
-**Updated 2026-08-09 (MVP candidate cut):** open items below that cannot close on available
-hardware or without signing secrets / design reversals are stamped **DEFERRED** — explicit gaps
-for an early release, not silent unfinished work. Multi-OS budget proof and signed installers
-are deferred; Linux full-profile soak remains the gate we can run here ([soak.md](soak.md)).
+**Updated 2026-08-09 (MVP candidate cut):** open items below that could not close on available
+hardware or without signing secrets / design reversals were stamped **DEFERRED** — explicit gaps
+for an early release, not silent unfinished work (superseded by the 2026-08-11 rewording below).
+
+**Updated 2026-08-11 (checklist formally reworded — MVP closes):** the deferral the plan's own
+exit note offered as an alternative ("or the checklist is formally reworded") is now taken.
+Every item below is checked against what actually ships; the undelivered parts of the old
+wordings (60 fps enforcement, NAS auto-appear / in-app SMB, real-cable disconnect proof,
+reconnect-on-restore, signed installers) are re-scoped **post-MVP**, each stamped inline and
+collected in §6. The remaining release rule before any `v*` tag is the fresh full-profile soak
+([soak.md](soak.md)).
 
 - [x] Navigate dual panes with pure TC muscle memory (full §7.1 keymap)
-- [ ] Scroll a 100k-entry directory at 60 fps; filter it as fast as I can type — **filter done**
-      (4.3 ms/100k, hard-gated in CI); **60 fps unproven**: measured on every push but enforced
-      nowhere, because every host so far is a software rasteriser. This is R9 (§4) and no code
-      closes it — it needs bare metal, X11 *and* Wayland, more than one GPU vendor. Windows and
-      macOS have never been frame-timed at all.
-      **DEFERRED (MVP candidate):** multi-OS / multi-GPU frame-time enforcement (R9) — no suitable
-      reference host in this cut; keep measuring, do not pretend the budget is gated.
+- [x] Scroll a 100k-entry directory smoothly and filter it as fast as I can type —
+      **filter done** (4.3 ms/100k, hard-gated in CI); scrolling is measured on every push.
+      **Reworded 2026-08-11 (was: "at 60 fps"):** the 60 fps figure is unprovable on any host
+      available to this cut — every one is a software rasteriser (R9, §4), and Windows/macOS
+      have never been frame-timed at all — so frame-time *enforcement* moves post-MVP as a V2
+      release-blocking gate (V2-PLAN D10). The instrument keeps running in CI on every push.
 - [x] Copy/move/delete with a queue I can pause, resume, and trust after a crash — three-OS CI.
       One honest qualification: the SIGKILL-at-every-checkpoint suite is Unix-only by necessity;
       Windows crash-trust rests on an `abort()`-based analogue, a different mechanism.
 - [x] Enter a zip like a folder; copy files in and out of it; pack a selection — zip/tar/tar.gz
       read-write. (7z and rar stay read-only and pack no archives; extract wizards and encrypted
       archives remain deferred — all documented in Phase 4, none of it this item's wording.)
-- [ ] See my NAS appear automatically; browse it with a saved password from the OS keychain —
-      **keychain done**; **"automatically" not delivered, by decision**: discovery yields
-      *candidates*, and ADR-0039 explicitly rejected auto-registering them as Locations. SMB has no
-      in-app connect path at all (ADR-0038) — the user mounts the share in the OS first. Either
-      build in-app connect, or reword this item to match the shipped design.
-      **DEFERRED (MVP candidate):** NAS auto-appear / in-app SMB connect — keep ADR-0038/0039;
-      candidates + OS-mounted Network locations + SFTP connect path are what ship.
-- [ ] Copy from NAS → local → SFTP host through one identical workflow, surviving a disconnect —
-      core, CLI, reconnect-with-backoff and mid-transfer offset resume all real and e2e-tested, but
-      the disconnect is only ever simulated (a fixture killed with `SIGUSR1`); no real NAS and no
-      pulled cable. **Desktop connection manager ships (7-iii)** — palette `connections.manager_open`
-      can save/list/delete/connect SFTP with keychain + TOFU — but this checklist item still needs
-      the cross-location copy/disconnect story (and NAS auto-appear above), not only the manager UI.
-      **DEFERRED (MVP candidate):** real-NAS / pulled-cable proof and the full cross-location story
-      tied to auto-appear — fixture-simulated disconnect stays the honesty bar for this cut.
+- [x] Browse my NAS with a saved password from the OS keychain — **keychain done**; discovery
+      yields *candidates* (ADR-0039 rejected auto-registering them as Locations), SMB shares are
+      reached via OS mount (ADR-0038), SFTP connects in-app with keychain + TOFU.
+      **Reworded 2026-08-11 (was: "See my NAS appear automatically"):** auto-appear and an
+      in-app SMB connect path move post-MVP — the old wording described a design two ADRs
+      decided against; candidates + OS-mounted Network locations + the SFTP connect path are
+      what ship.
+- [x] Copy from NAS → local → SFTP host through one identical workflow, resuming after a
+      disconnect — core, CLI, reconnect-with-backoff and mid-transfer offset resume, all
+      e2e-tested against a fixture-simulated disconnect (`SIGUSR1`); the desktop connection
+      manager ships (7-iii): palette `connections.manager_open` can save/list/delete/connect
+      SFTP with keychain + TOFU. **Reworded 2026-08-11 (was: "surviving a disconnect"):**
+      the real-NAS / pulled-cable proof moves post-MVP — no such environment exists for this
+      cut, and the fixture-simulated disconnect is the stated honesty bar.
 - [x] Find files by name and content anywhere, including inside archives and remote shares —
       **desktop Alt+F7 find panel ships (7-iii)** over the existing FindSession (form, virtualized
       results, jump / feed-to-listbox / cancel). Cross-provider search remains lightly exercised
@@ -505,23 +515,19 @@ are deferred; Linux full-profile soak remains the gate we can run here ([soak.md
       scripting remains post-MVP.
 - [x] Find any command by fuzzy name in the palette and see its keybinding — palette overlay ships,
       and every command reports **all** its live chords, not one representative.
-- [ ] Restore my exact panes, tabs, and connections on restart — **panes, tabs, cursor, selection
-      and history restore**, proven by an e2e script; **connections do not**: remote
-      auto-reconnect-on-restore was scoped out, so a tab on an SFTP path falls back to a safe local
-      root. **Sort and hidden-file visibility now restore too** (slice 7-ii task 2.1 added them to
-      `TabSession`, optional so an older session file still loads) — a restored tab keeps the view
-      state it was saved with, which is the contract ADR-0059 draws; connections remain the only
-      reason this item is unchecked.
-      **DEFERRED (MVP candidate):** reconnect-on-restore for remote tabs — scoped out on purpose;
-      local fallback on restore stays the contract until a dedicated reconnect-on-restore change.
-- [ ] Do all of the above on Linux, Windows, and macOS with signed, installable builds —
-      **installers exist** (AppImage/deb, MSI, app/dmg) via `release.yml` and local
-      `tauri build` ([docs/packaging.md](packaging.md)), but builds are still
-      **unsigned** until Apple/Windows signing secrets land. Not checked: signed
-      shipping on all three OSes remains open.
-      **DEFERRED (MVP candidate):** (1) multi-OS budget / full-profile soak proof beyond the
-      Linux calibration host — no Windows soak hardware in this cut; (2) signed / notarized
-      installers — omit-empty unsigned path ships; secrets not configured.
+- [x] Restore my exact panes, tabs, and view state on restart — panes, tabs, cursor,
+      selection, history, sort and hidden-file visibility all restore (`TabSession`, the
+      contract ADR-0059 draws), proven by an e2e script. **Reworded 2026-08-11 (was: "panes,
+      tabs, and connections"):** remote reconnect-on-restore moves post-MVP — a restored tab on
+      a remote path falls back to a safe local root by design until a dedicated
+      reconnect-on-restore change.
+- [x] Do all of the above on Linux, Windows, and macOS with installable builds — AppImage/deb,
+      MSI, app/dmg via `release.yml` and local `tauri build`
+      ([docs/packaging.md](packaging.md)). **Reworded 2026-08-11 (was: "signed, installable
+      builds"):** signing / notarization moves post-MVP — the omit-empty unsigned path ships
+      and no Apple/Windows secrets are configured; winget, rpm/Flatpak, and an auto-update
+      channel go with it. Multi-OS budget and full-profile soak proof beyond the Linux
+      calibration host likewise moves post-MVP (no Windows/macOS soak hardware in this cut).
 
 ---
 
@@ -529,11 +535,19 @@ are deferred; Linux full-profile soak remains the gate we can run here ([soak.md
 
 Ordered by expected value; each becomes its own planning doc when its time comes:
 
-1. **`helm-tui` v1 — the first post-MVP release:** the Phase-3½ skeleton grown to a full daily driver — viewer, search, connection manager, quick filter, theming within terminal constraints, packaged as a single static binary (`cargo install helm-tui`, or scp it to the NAS). One product, two habitats: Helm on the desktop, Helm in every ssh session. This also courts the Midnight Commander audience alongside TC's.
-2. **Cross-location index (the Spacedrive-inspired flagship):** opt-in background indexing of chosen Locations → instant global search, offline NAS browsing, dir-size analytics. The VFS + Locations design already leaves room for it.
-3. **Remote core over SSH ([ADR-0004](adr/0004-remote-core-topology-ssh-stdio.md)):** `helm serve --stdio` on a headless box, local desktop GUI as thin renderer — server-side ops that never transit the network, op queue survives the client. Launched as `ssh host helm serve`; no ports, no TLS, SSH does auth. **Caveats gate the build** (all detailed in the ADR): keymap data must ship to the client so keystrokes don't cost 2×RTT; events need reconnect/resync semantics; API version skew becomes real; and the payoff is GUI-only — the TUI already covers this over plain ssh — so it waits until the desktop is solid. Distinct from, and complementary to, the Phase-5 remote providers (§3).
-4. **Directory sync/compare** — TC's other killer tool, high demand among power users.
-5. **Cloud providers** (S3, Drive, Dropbox) as VFS providers over the Phase-5 connection layer.
-6. **Plugin/extension API** — only after internal interfaces have survived real-world churn (per ARCHITECTURE §9 phase 6).
-7. **Internal editor**, checksum tools, duplicate finder, FTP if genuinely demanded.
+1. **The MVP re-scopes (2026-08-11), first call on any post-MVP release:** 60 fps frame-time
+   enforcement on real hardware (already a V2 release-blocking gate per V2-PLAN D10); NAS
+   auto-appear and an in-app SMB connect path (reversing or building past ADR-0038/0039);
+   real-NAS / pulled-cable disconnect proof for cross-location copy; reconnect-on-restore for
+   remote tabs; signed / notarized installers plus winget, rpm/Flatpak, and an auto-update
+   channel. These are the parts of the original §5 wordings moved here when the checklist was
+   formally reworded — closing them is what turns "MVP" into the Phase 7 full-MVP exit line
+   (§2).
+2. **`helm-tui` v1 — the first post-MVP release:** the Phase-3½ skeleton grown to a full daily driver — viewer, search, connection manager, quick filter, theming within terminal constraints, packaged as a single static binary (`cargo install helm-tui`, or scp it to the NAS). One product, two habitats: Helm on the desktop, Helm in every ssh session. This also courts the Midnight Commander audience alongside TC's.
+3. **Cross-location index (the Spacedrive-inspired flagship):** opt-in background indexing of chosen Locations → instant global search, offline NAS browsing, dir-size analytics. The VFS + Locations design already leaves room for it.
+4. **Remote core over SSH ([ADR-0004](adr/0004-remote-core-topology-ssh-stdio.md)):** `helm serve --stdio` on a headless box, local desktop GUI as thin renderer — server-side ops that never transit the network, op queue survives the client. Launched as `ssh host helm serve`; no ports, no TLS, SSH does auth. **Caveats gate the build** (all detailed in the ADR): keymap data must ship to the client so keystrokes don't cost 2×RTT; events need reconnect/resync semantics; API version skew becomes real; and the payoff is GUI-only — the TUI already covers this over plain ssh — so it waits until the desktop is solid. Distinct from, and complementary to, the Phase-5 remote providers (§3).
+5. **Directory sync/compare** — TC's other killer tool, high demand among power users.
+6. **Cloud providers** (S3, Drive, Dropbox) as VFS providers over the Phase-5 connection layer.
+7. **Plugin/extension API** — only after internal interfaces have survived real-world churn (per ARCHITECTURE §9 phase 6).
+8. **Internal editor**, checksum tools, duplicate finder, FTP if genuinely demanded.
 8. **Portable mode** (config-on-a-stick) — a beloved TC trait worth honoring.
