@@ -6,9 +6,9 @@
 
 ## 2. Atomic modifier selection
 
-- [ ] 2.1 Test-drive `select.toggle_at` from epoch-safe view resolution through args/catalog/handler, cursor movement, non-destructive invalid-index errors, and registry snapshots.
-- [ ] 2.2 Test-drive `select.range_to` for replace/additive ranges, missing anchors, filtered selections, invalid indices, and a racing rescan.
-- [ ] 2.3 Test-drive the API/CLI command paths through fresh queries that prove selected basenames and cursor, then update downstream registry consumers.
+- [x] 2.1 Test-drive `select.toggle_at` from epoch-safe view resolution through args/catalog/handler, cursor movement, non-destructive invalid-index errors, and registry snapshots.
+- [x] 2.2 Test-drive `select.range_to` for replace/additive ranges, missing anchors, filtered selections, invalid indices, and a racing rescan.
+- [x] 2.3 Test-drive the API/CLI command paths through fresh queries that prove selected basenames and cursor, then update downstream registry consumers.
 
 ## 3. Opaque tab activation
 

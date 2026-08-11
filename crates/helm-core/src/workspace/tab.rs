@@ -327,6 +327,13 @@ impl Tab {
         self.cursor
     }
 
+    /// Cursor plus the enumeration it was filed under. Range resolution
+    /// passes this pair into the listing's one-lock context resolver so an id
+    /// numerically reused by a racing rescan cannot become an anchor.
+    pub(super) fn cursor_with_epoch(&self) -> (Option<EntryId>, u64) {
+        (self.cursor, self.enumeration_epoch)
+    }
+
     /// Set (or clear, with `None`) the cursor. No validation against the
     /// current view — an id naming an entry that's since been filtered out
     /// or removed is a legal, "reported absent" cursor (Task 5.7), not a

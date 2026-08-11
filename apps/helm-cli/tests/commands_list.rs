@@ -66,6 +66,39 @@ fn registry_lists_commands_with_their_exact_current_bindings() {
     assert!(ids.contains(&"select.pattern"));
 }
 
+/// Pointer-modifier selection ids are consumed from the live registry and
+/// have no keyboard chord. The public list output does not render argument
+/// schemas, so this consumer pins the ids and their exact unbound marker;
+/// the API acceptance test pins their typed schemas.
+#[test]
+fn modifier_commands_are_discoverable_from_the_live_registry() {
+    let output = run(&["commands", "list"]);
+    assert!(
+        output.status.success(),
+        "stderr:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let lines = parse_lines(&stdout);
+
+    for id in ["select.toggle_at", "select.range_to"] {
+        let matches: Vec<&Vec<String>> = lines
+            .iter()
+            .filter_map(|(candidate, tokens)| (candidate == id).then_some(tokens))
+            .collect();
+        assert_eq!(
+            matches.len(),
+            1,
+            "{id} must appear exactly once in the live registry listing"
+        );
+        assert_eq!(
+            matches[0].as_slice(),
+            ["(unbound)"],
+            "pointer-only command {id} must be explicitly listed as unbound"
+        );
+    }
+}
+
 /// A command with no default chord anywhere in the shipped keymap
 /// (`hotlist.add` — added from inside the `Ctrl+D` popup, not via its own
 /// chord, per `catalog.rs`) must report the `(unbound)` marker, not an

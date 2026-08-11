@@ -104,8 +104,8 @@ use crate::command::{
     ConnectionsSaveArgs, CursorToArgs, DeletePermanentArgs, FileEditArgs, FindJumpArgs,
     FindStartArgs, HotlistTargetArgs, JobIdArgs, LocationsConnectArgs, LocationsDisconnectArgs,
     LocationsDiscoverArgs, LocationsListArgs, LocationsOpenArgs, MultiRenameArgs, NameArgs, NoArgs,
-    PageArgs, PaneArgs, PatternArgs, Registry, SortArgs, TabCloseArgs, ViewGotoArgs, ViewModeArg,
-    ViewOpenArgs, ViewSetModeArgs,
+    PageArgs, PaneArgs, PatternArgs, Registry, SelectRangeToArgs, SelectToggleAtArgs, SortArgs,
+    TabCloseArgs, ViewGotoArgs, ViewModeArg, ViewOpenArgs, ViewSetModeArgs,
 };
 use crate::connections::{ConnectionKind, SavedConnection};
 use crate::error::{CoreError, Result};
@@ -354,6 +354,14 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
     registry.attach_handler::<NoArgs, _>(CommandId::new("select.toggle"), |ws, NoArgs| {
         ws.toggle_selection()
     })?;
+    registry.attach_handler::<SelectToggleAtArgs, _>(
+        CommandId::new("select.toggle_at"),
+        |ws, args: SelectToggleAtArgs| ws.toggle_selection_at(args.index),
+    )?;
+    registry.attach_handler::<SelectRangeToArgs, _>(
+        CommandId::new("select.range_to"),
+        |ws, args: SelectRangeToArgs| ws.select_range_to(args.index, args.additive),
+    )?;
     registry.attach_handler::<NoArgs, _>(CommandId::new("select.toggle_size"), |ws, NoArgs| {
         ws.toggle_selection_and_size()
     })?;
@@ -1653,6 +1661,137 @@ mod tests {
             Some("bbb.txt".to_owned()),
             "the cursor must have advanced to the next row"
         );
+    }
+
+    #[test]
+    fn dispatching_select_range_to_through_registry_applies_replace_and_additive_outcomes() {
+        let registry = build_registry().expect("registry must build");
+        let names = [
+            "alpha.txt",
+            "bravo.txt",
+            "charlie.txt",
+            "delta.txt",
+            "echo.txt",
+        ];
+        let mut ws = workspace(
+            FakeVfs::builder()
+                .dir("/a")
+                .file("/a/alpha.txt", 1)
+                .file("/a/bravo.txt", 1)
+                .file("/a/charlie.txt", 1)
+                .file("/a/delta.txt", 1)
+                .file("/a/echo.txt", 1)
+                .build(),
+            "/a",
+            "/a",
+        );
+        let window = ws.active_tab().session().query_window(0, u32::MAX);
+        let index_of = |name: &str| {
+            window
+                .rows
+                .iter()
+                .position(|row| row.name == name)
+                .unwrap_or_else(|| panic!("fixture row {name:?} must be visible"))
+                as u64
+        };
+        registry
+            .dispatch(&mut ws, "cursor.to", json!({"index": index_of(names[1])}))
+            .expect("seed replace anchor");
+
+        registry
+            .dispatch(
+                &mut ws,
+                "select.range_to",
+                json!({"index": index_of(names[3])}),
+            )
+            .expect("omitted additive must dispatch replace range");
+
+        let selected_names = |ws: &Workspace| -> std::collections::BTreeSet<String> {
+            let tab = ws.active_tab();
+            tab.selection()
+                .iter()
+                .filter_map(|&id| tab.session().entry(id).map(|row| row.name))
+                .collect()
+        };
+        assert_eq!(
+            selected_names(&ws),
+            names[1..=3].iter().map(|name| (*name).to_owned()).collect(),
+            "registry handler must perform the domain range mutation"
+        );
+
+        registry
+            .dispatch(&mut ws, "cursor.to", json!({"index": index_of(names[0])}))
+            .expect("move additive anchor");
+        registry
+            .dispatch(
+                &mut ws,
+                "select.range_to",
+                json!({"index": index_of(names[0]), "additive": true}),
+            )
+            .expect("explicit additive range");
+        assert_eq!(
+            selected_names(&ws),
+            names[..=3].iter().map(|name| (*name).to_owned()).collect(),
+            "additive handler must preserve the replaced range and add its target"
+        );
+        assert_eq!(cursor_row_name(&ws), Some(names[0].to_owned()));
+    }
+
+    #[test]
+    fn dispatching_select_toggle_at_through_registry_mutates_outcome_and_refuses_invalid_index() {
+        let registry = build_registry().expect("registry must build");
+        let vfs = FakeVfs::builder()
+            .dir("/a")
+            .file("/a/alpha.txt", 1)
+            .file("/a/bravo.txt", 1)
+            .file("/a/charlie.txt", 1)
+            .build();
+        let mut ws = workspace(vfs, "/a", "/a");
+        registry
+            .dispatch(&mut ws, "cursor.to", json!({"index": 0}))
+            .expect("seed cursor");
+        registry
+            .dispatch(&mut ws, "select.toggle", serde_json::Value::Null)
+            .expect("seed selection");
+        let window = ws.active_tab().session().query_window(0, u32::MAX);
+        let target = window
+            .rows
+            .iter()
+            .position(|row| row.name == "charlie.txt")
+            .expect("fixture target is visible") as u64;
+
+        registry
+            .dispatch(&mut ws, "select.toggle_at", json!({"index": target}))
+            .expect("select.toggle_at dispatch must succeed");
+
+        let tab = ws.active_tab();
+        let selected_names: std::collections::BTreeSet<_> = tab
+            .selection()
+            .iter()
+            .filter_map(|&id| tab.session().entry(id).map(|row| row.name))
+            .collect();
+        assert_eq!(
+            selected_names,
+            ["alpha.txt", "charlie.txt"].map(str::to_owned).into(),
+            "the handler must preserve the existing member and toggle the target"
+        );
+        assert_eq!(cursor_row_name(&ws), Some("charlie.txt".to_owned()));
+
+        let before_cursor = ws.active_tab().cursor();
+        let before_selection = ws.active_tab().selection().clone();
+        let invalid = window.total;
+        let error = registry
+            .dispatch(&mut ws, "select.toggle_at", json!({"index": invalid}))
+            .expect_err("the first index outside the fixture view must be refused");
+        assert_eq!(
+            error,
+            CoreError::CursorIndexOutOfRange {
+                index: invalid,
+                total: window.total,
+            }
+        );
+        assert_eq!(ws.active_tab().cursor(), before_cursor);
+        assert_eq!(ws.active_tab().selection(), &before_selection);
     }
 
     /// `select.pattern` through the registry must select matching entries

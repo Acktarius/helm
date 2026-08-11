@@ -147,6 +147,24 @@ pub struct CursorToArgs {
     pub index: u64,
 }
 
+/// `select.range_to`'s pointer-modifier arguments. `additive` defaults to
+/// false so a frontend may send only the target index for ordinary Shift
+/// replace behavior.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SelectRangeToArgs {
+    pub index: u64,
+    #[serde(default)]
+    pub additive: bool,
+}
+
+/// `select.toggle_at`'s argument: a position in the active tab's current
+/// sorted-and-filtered view. Invalid positions are refused without changing
+/// cursor or selection state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SelectToggleAtArgs {
+    pub index: u64,
+}
+
 /// `tab.close`'s optional argument: which tab to close, named by the opaque
 /// [`helm_api::TabId`] the frontend already holds (it is how `PaneSnapshot`
 /// lists tabs and how `Query::ListWindow` addresses them).
@@ -422,6 +440,50 @@ mod tests {
         let round_tripped: CursorToArgs =
             serde_json::from_value(value).expect("CursorToArgs should deserialize");
         assert_eq!(round_tripped, args);
+    }
+
+    #[test]
+    fn select_range_to_args_default_to_replace_and_expose_typed_schema() {
+        let fixture_index = "target-row".len() as u64;
+        let omitted: SelectRangeToArgs = serde_json::from_value(serde_json::json!({
+            "index": fixture_index
+        }))
+        .expect("additive may be omitted");
+        assert_eq!(omitted.index, fixture_index);
+        assert!(
+            !omitted.additive,
+            "omitted additive must mean ordinary replace"
+        );
+
+        let additive: SelectRangeToArgs = serde_json::from_value(serde_json::json!({
+            "index": fixture_index,
+            "additive": true
+        }))
+        .expect("explicit additive args");
+        assert!(additive.additive);
+
+        let schema = schemars::schema_for!(SelectRangeToArgs);
+        let schema = serde_json::to_value(schema).expect("schema serializes");
+        assert_eq!(schema["required"], serde_json::json!(["index"]));
+        assert_eq!(schema["properties"]["index"]["type"], "integer");
+        assert_eq!(schema["properties"]["additive"]["type"], "boolean");
+    }
+
+    #[test]
+    fn select_toggle_at_args_round_trip_and_require_index_in_schema() {
+        let fixture_index = "row".len() as u64;
+        let args = SelectToggleAtArgs {
+            index: fixture_index,
+        };
+        let value = serde_json::to_value(args).expect("SelectToggleAtArgs should serialize");
+        let round_tripped: SelectToggleAtArgs =
+            serde_json::from_value(value).expect("SelectToggleAtArgs should deserialize");
+        assert_eq!(round_tripped, args);
+
+        let schema = schemars::schema_for!(SelectToggleAtArgs);
+        let schema = serde_json::to_value(schema).expect("schema serializes");
+        assert_eq!(schema["required"], serde_json::json!(["index"]));
+        assert_eq!(schema["properties"]["index"]["type"], "integer");
     }
 
     /// A keymap chord dispatches with `args: null`, and `Ctrl+W` is bound in

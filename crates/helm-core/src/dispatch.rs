@@ -1767,6 +1767,163 @@ mod dispatch_tests {
         );
     }
 
+    /// The pointer-modifier selection commands must cross the wire-level
+    /// `Command::Execute` boundary, mutate the active tab, and remain
+    /// discoverable through `Query::Commands` with their typed arguments.
+    #[test]
+    fn modifier_selection_execute_updates_fresh_queries_and_is_discoverable() {
+        let fixture_names = [
+            "alpha.txt",
+            "bravo.txt",
+            "charlie.txt",
+            "delta.txt",
+            "echo.txt",
+        ];
+        let vfs = FakeVfs::builder()
+            .dir("/a")
+            .file("/a/alpha.txt", 1)
+            .file("/a/bravo.txt", 2)
+            .file("/a/charlie.txt", 3)
+            .file("/a/delta.txt", 4)
+            .file("/a/echo.txt", 5)
+            .build();
+        let mut ws = workspace(vfs, "/a", "/a");
+        let registry = build_registry().expect("registry must build");
+        let keymap = test_keymap();
+        let tab_id = ws.column(PaneSide::Left).active().id();
+
+        let initial = expect_window(
+            handle_query(
+                Some(&mut ws),
+                &registry,
+                &keymap,
+                list_window(tab_id, 0, u32::MAX),
+            )
+            .expect("initial window query"),
+        );
+        let visible_names: Vec<&str> = initial.rows.iter().map(|row| row.name.as_str()).collect();
+        assert_eq!(
+            visible_names, fixture_names,
+            "fixture order must be established by the fresh listing query"
+        );
+        let index_of = |name: &str| {
+            initial
+                .rows
+                .iter()
+                .position(|row| row.name == name)
+                .unwrap_or_else(|| panic!("fixture row {name:?} must be visible"))
+        };
+        let toggle_target = fixture_names[fixture_names.len() - 1];
+        let toggle_index = index_of(toggle_target);
+
+        handle_command(
+            &mut ws,
+            &registry,
+            Command::Execute {
+                id: "select.toggle_at".into(),
+                args: serde_json::json!({ "index": toggle_index }),
+            },
+        )
+        .expect("select.toggle_at Execute dispatch");
+
+        let toggled = expect_window(
+            handle_query(
+                Some(&mut ws),
+                &registry,
+                &keymap,
+                list_window(tab_id, 0, u32::MAX),
+            )
+            .expect("fresh window after toggle"),
+        );
+        let toggled_names: Vec<&str> = toggled
+            .rows
+            .iter()
+            .filter(|row| row.selected)
+            .map(|row| row.name.as_str())
+            .collect();
+        assert_eq!(toggled_names, vec![toggle_target]);
+        let toggled_cursor = toggled
+            .cursor_index
+            .and_then(|index| toggled.rows.get(index as usize))
+            .map(|row| row.name.as_str());
+        assert_eq!(toggled_cursor, Some(toggle_target));
+
+        let range_anchor = fixture_names[1];
+        let range_target = fixture_names[3];
+        let anchor_index = index_of(range_anchor);
+        let target_index = index_of(range_target);
+        handle_command(
+            &mut ws,
+            &registry,
+            Command::Execute {
+                id: "cursor.to".into(),
+                args: serde_json::json!({ "index": anchor_index }),
+            },
+        )
+        .expect("seed range anchor through Execute");
+        handle_command(
+            &mut ws,
+            &registry,
+            Command::Execute {
+                id: "select.range_to".into(),
+                args: serde_json::json!({ "index": target_index, "additive": false }),
+            },
+        )
+        .expect("select.range_to Execute dispatch");
+
+        let ranged = expect_window(
+            handle_query(
+                Some(&mut ws),
+                &registry,
+                &keymap,
+                list_window(tab_id, 0, u32::MAX),
+            )
+            .expect("fresh window after range"),
+        );
+        let ranged_names: Vec<&str> = ranged
+            .rows
+            .iter()
+            .filter(|row| row.selected)
+            .map(|row| row.name.as_str())
+            .collect();
+        let expected_range = &fixture_names[anchor_index..=target_index];
+        assert_eq!(ranged_names, expected_range);
+        let ranged_cursor = ranged
+            .cursor_index
+            .and_then(|index| ranged.rows.get(index as usize))
+            .map(|row| row.name.as_str());
+        assert_eq!(ranged_cursor, Some(range_target));
+
+        let commands = match handle_query(None, &registry, &keymap, Query::Commands { query: None })
+            .expect("fresh registry query")
+        {
+            QueryResult::Commands(commands) => commands,
+            other => panic!("expected QueryResult::Commands, got {other:?}"),
+        };
+        let toggle = commands
+            .iter()
+            .find(|command| command.id == "select.toggle_at")
+            .expect("select.toggle_at must be discoverable");
+        assert_eq!(toggle.args_schema["required"], serde_json::json!(["index"]));
+        assert_eq!(
+            toggle.args_schema["properties"]["index"]["type"],
+            serde_json::json!("integer")
+        );
+        let range = commands
+            .iter()
+            .find(|command| command.id == "select.range_to")
+            .expect("select.range_to must be discoverable");
+        assert_eq!(range.args_schema["required"], serde_json::json!(["index"]));
+        assert_eq!(
+            range.args_schema["properties"]["index"]["type"],
+            serde_json::json!("integer")
+        );
+        assert_eq!(
+            range.args_schema["properties"]["additive"]["type"],
+            serde_json::json!("boolean")
+        );
+    }
+
     /// Blocker (independent review): `handle_command` — the wire-facing
     /// entry point, not a hand-constructed `CoreError` — is what a real
     /// dispatch failure must surface as an actionable `ApiError`. Checks

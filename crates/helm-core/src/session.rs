@@ -576,6 +576,14 @@ fn new_shared() -> Arc<Shared> {
     })
 }
 
+/// One atomic active-view observation for an inclusive range selection.
+pub(crate) struct RangeContext {
+    pub(crate) view_ids: Vec<EntryId>,
+    pub(crate) anchor: usize,
+    pub(crate) target: usize,
+    pub(crate) epoch: u64,
+}
+
 impl ListingSession {
     /// Start enumerating `path` via `provider`.
     ///
@@ -1067,10 +1075,57 @@ impl ListingSession {
     /// `Tab::adopt_epoch_of` is what turns it into "and therefore nothing from
     /// an older enumeration survives".
     pub fn resolve_id_at(&self, index: u64) -> (Option<EntryId>, u64) {
+        let (id, _, epoch) = self.resolve_id_at_with_total(index);
+        (id, epoch)
+    }
+
+    /// Resolve everything `select.range_to` needs from one active-view
+    /// observation: visible ids, target, cursor anchor, bound, and epoch.
+    /// The cached cursor is eligible only when it belongs to this exact
+    /// enumeration and remains visible; otherwise the target anchors itself.
+    pub(crate) fn resolve_range_context(
+        &self,
+        index: u64,
+        cursor: Option<EntryId>,
+        cursor_epoch: u64,
+    ) -> std::result::Result<RangeContext, u64> {
         self.run_view_resolve_interleave();
         let table = lock_or_recover(&self.shared.table);
         let epoch = self.shared.enumeration_epoch.load(Ordering::SeqCst);
-        (table.id_at(index as usize), epoch)
+        let view_ids = table.view_ids();
+        let total = view_ids.len() as u64;
+        if index >= total {
+            return Err(total);
+        }
+        let target = index as usize;
+        let anchor = if cursor_epoch == epoch {
+            cursor
+                .and_then(|id| view_ids.iter().position(|&visible| visible == id))
+                .unwrap_or(target)
+        } else {
+            target
+        };
+        Ok(RangeContext {
+            view_ids,
+            anchor,
+            target,
+            epoch,
+        })
+    }
+
+    /// The id at `index`, the active-view total, and their enumeration epoch,
+    /// all observed under one table-lock hold. Index-addressed commands that
+    /// must report the observed bound without mutating on refusal use this
+    /// rather than issuing a separate total query.
+    pub(crate) fn resolve_id_at_with_total(&self, index: u64) -> (Option<EntryId>, u64, u64) {
+        self.run_view_resolve_interleave();
+        let table = lock_or_recover(&self.shared.table);
+        let epoch = self.shared.enumeration_epoch.load(Ordering::SeqCst);
+        let total = table.query_window(0, 0).total;
+        let id = (index < total)
+            .then(|| table.id_at(index as usize))
+            .flatten();
+        (id, total, epoch)
     }
 
     /// Monotonically increasing counter, bumped once per landed batch and

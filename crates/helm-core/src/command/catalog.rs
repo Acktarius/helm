@@ -51,7 +51,8 @@ use super::args::{
     DeletePermanentArgs, FileEditArgs, FindJumpArgs, FindStartArgs, HotlistTargetArgs, JobIdArgs,
     LocationsConnectArgs, LocationsDisconnectArgs, LocationsDiscoverArgs, LocationsListArgs,
     LocationsOpenArgs, MultiRenameArgs, NameArgs, NoArgs, PageArgs, PaneArgs, PatternArgs,
-    SortArgs, TabCloseArgs, ViewGotoArgs, ViewOpenArgs, ViewSetModeArgs,
+    SelectRangeToArgs, SelectToggleAtArgs, SortArgs, TabCloseArgs, ViewGotoArgs, ViewOpenArgs,
+    ViewSetModeArgs,
 };
 use super::meta::{Category, CommandId, CommandMeta};
 
@@ -288,6 +289,20 @@ pub fn phase2a_commands() -> Vec<CommandMeta> {
             "Toggle Selection and Advance",
             Category::Selection,
             Some("Insert"),
+        ),
+        // Pointer modifier command: a rendered row supplies its current view
+        // index, so no keyboard chord is assigned.
+        CommandMeta::new::<SelectToggleAtArgs>(
+            CommandId::new("select.toggle_at"),
+            "Toggle Selection at Row",
+            Category::Selection,
+            None,
+        ),
+        CommandMeta::new::<SelectRangeToArgs>(
+            CommandId::new("select.range_to"),
+            "Select Range to Row",
+            Category::Selection,
+            None,
         ),
         CommandMeta::new::<NoArgs>(
             CommandId::new("select.toggle_size"),
@@ -611,6 +626,39 @@ mod tests {
     fn catalog_registers_without_duplicate_ids() {
         let registry = build_registry();
         assert_eq!(registry.enumerate().len(), phase2a_commands().len());
+    }
+
+    #[test]
+    fn select_range_to_is_discoverable_with_typed_args_and_no_default_chord() {
+        let registry = build_registry();
+        let meta = registry
+            .enumerate()
+            .into_iter()
+            .find(|meta| meta.id.as_str() == "select.range_to")
+            .expect("select.range_to must be catalogued");
+        assert_eq!(meta.title, "Select Range to Row");
+        assert_eq!(meta.category, Category::Selection);
+        assert_eq!(meta.default_binding, None);
+        let schema = serde_json::to_value(&meta.args_schema).expect("schema serializes");
+        assert_eq!(schema["required"], serde_json::json!(["index"]));
+        assert_eq!(schema["properties"]["index"]["type"], "integer");
+        assert_eq!(schema["properties"]["additive"]["type"], "boolean");
+    }
+
+    #[test]
+    fn select_toggle_at_is_discoverable_with_index_args_and_no_default_chord() {
+        let registry = build_registry();
+        let meta = registry
+            .enumerate()
+            .into_iter()
+            .find(|meta| meta.id.as_str() == "select.toggle_at")
+            .expect("select.toggle_at must be catalogued");
+        assert_eq!(meta.title, "Toggle Selection at Row");
+        assert_eq!(meta.category, Category::Selection);
+        assert_eq!(meta.default_binding, None);
+        let schema = serde_json::to_value(&meta.args_schema).expect("schema serializes");
+        assert_eq!(schema["required"], serde_json::json!(["index"]));
+        assert_eq!(schema["properties"]["index"]["type"], "integer");
     }
 
     /// command-registry spec, "Phase-2A command coverage" scenario: exact

@@ -206,6 +206,68 @@ fn toggle_selects_the_cursor_entry_and_advances_the_cursor() {
     );
 }
 
+/// Pointer-modifier commands cross the real `helm-cli workspace` script
+/// entrypoint. Expected indices come from the fixture's documented visible
+/// order rather than being copied from the feature brief.
+#[test]
+fn modifier_commands_report_exact_selected_basenames_and_cursor() {
+    let dir = sample_dir();
+    let fixture_order = ["sub", "alpha.txt", "beta.txt", "gamma.log"];
+    let index_of = |name: &str| {
+        fixture_order
+            .iter()
+            .position(|candidate| *candidate == name)
+            .unwrap_or_else(|| panic!("fixture row {name:?} must exist"))
+    };
+    let toggle_target = "beta.txt";
+    let range_anchor = "alpha.txt";
+    let range_target = "gamma.log";
+    let anchor_index = index_of(range_anchor);
+    let target_index = index_of(range_target);
+    let script = format!(
+        "exec select.toggle_at {{\"index\":{}}}\n\
+         query selection left\n\
+         query cursor left\n\
+         exec cursor.to {{\"index\":{}}}\n\
+         exec select.range_to {{\"index\":{},\"additive\":false}}\n\
+         query selection left\n\
+         query cursor left\n",
+        index_of(toggle_target),
+        anchor_index,
+        target_index,
+    );
+
+    let output = run_workspace_script(dir.path(), &script);
+    assert!(
+        output.status.success(),
+        "stderr:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let actual: Vec<String> = String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter(|line| line.starts_with("selection: ") || line.starts_with("cursor: "))
+        .map(str::to_owned)
+        .collect();
+    let expected_range: BTreeSet<&str> = fixture_order[anchor_index..=target_index]
+        .iter()
+        .copied()
+        .collect();
+    let expected_selection = format!(
+        "selection: {}",
+        expected_range.into_iter().collect::<Vec<_>>().join(" ")
+    );
+    assert_eq!(
+        actual,
+        vec![
+            format!("selection: {toggle_target}"),
+            format!("cursor: {toggle_target}"),
+            expected_selection,
+            format!("cursor: {range_target}"),
+        ],
+        "the CLI must expose both commands' exact domain outcomes"
+    );
+}
+
 /// `select.invert` flips every entry in the active view — an entry that WAS
 /// selected becomes unselected and vice versa.
 #[test]

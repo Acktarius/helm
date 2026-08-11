@@ -1164,6 +1164,30 @@ expression: rendered
     ]
   },
   {
+    "id": "select.range_to",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "`select.range_to`'s pointer-modifier arguments. `additive` defaults to false so a frontend may send only the target index for ordinary Shift replace behavior.",
+      "properties": {
+        "additive": {
+          "default": false,
+          "type": "boolean"
+        },
+        "index": {
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "index"
+      ],
+      "title": "SelectRangeToArgs",
+      "type": "object"
+    },
+    "bindings": []
+  },
+  {
     "id": "select.toggle",
     "args_schema": {
       "$schema": "http://json-schema.org/draft-07/schema#",
@@ -1174,6 +1198,26 @@ expression: rendered
     "bindings": [
       "Insert"
     ]
+  },
+  {
+    "id": "select.toggle_at",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "`select.toggle_at`'s argument: a position in the active tab's current sorted-and-filtered view. Invalid positions are refused without changing cursor or selection state.",
+      "properties": {
+        "index": {
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "index"
+      ],
+      "title": "SelectToggleAtArgs",
+      "type": "object"
+    },
+    "bindings": []
   },
   {
     "id": "select.toggle_size",

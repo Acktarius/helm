@@ -42,7 +42,8 @@ pub use args::{
     DeletePermanentArgs, FileEditArgs, FindJumpArgs, FindStartArgs, HotlistTargetArgs, JobIdArgs,
     LocationsConnectArgs, LocationsDisconnectArgs, LocationsDiscoverArgs, LocationsListArgs,
     LocationsOpenArgs, MultiRenameArgs, NameArgs, NoArgs, PageArgs, PaneArgs, PaneSide,
-    PatternArgs, SortArgs, TabCloseArgs, ViewGotoArgs, ViewModeArg, ViewOpenArgs, ViewSetModeArgs,
+    PatternArgs, SelectRangeToArgs, SelectToggleAtArgs, SortArgs, TabCloseArgs, ViewGotoArgs,
+    ViewModeArg, ViewOpenArgs, ViewSetModeArgs,
 };
 pub use catalog::phase2a_commands;
 pub use meta::{Category, CommandId, CommandMeta};

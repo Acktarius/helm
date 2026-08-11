@@ -75,7 +75,7 @@ use std::thread;
 
 use helm_vfs::VfsName;
 
-use crate::error::Result;
+use crate::error::{CoreError, Result};
 use crate::selection as sel;
 
 use super::Workspace;
@@ -115,6 +115,64 @@ impl Workspace {
         sel::toggle(tab.selection_mut(), id);
         self.mark_session_dirty();
         self.cursor_down()
+    }
+
+    /// `select.toggle_at`: atomically resolve a rendered row's id, view bound,
+    /// and enumeration epoch, then toggle only that id and land the cursor on
+    /// it. Unlike [`Self::toggle_selection`], this does not advance.
+    ///
+    /// An out-of-range index is refused before any tab state is borrowed
+    /// mutably, so cursor, selection, and cached epoch remain unchanged.
+    pub fn toggle_selection_at(&mut self, index: u64) -> Result<()> {
+        let (id, total, epoch) = self.active_tab().session().resolve_id_at_with_total(index);
+        let Some(id) = id else {
+            return Err(CoreError::CursorIndexOutOfRange { index, total });
+        };
+
+        let side = self.active_side();
+        let tab = self.column_mut(side).active_mut();
+        tab.adopt_epoch_of(epoch);
+        sel::toggle(tab.selection_mut(), id);
+        tab.set_cursor(Some(id));
+
+        self.sync_quick_view();
+        self.mark_session_dirty();
+        Ok(())
+    }
+
+    /// `select.range_to`: select the inclusive visible range between the
+    /// current visible cursor and `index`, or just the target when no cursor
+    /// from the observed enumeration is visible. Additive mode preserves all
+    /// members; replace mode removes only visible outsiders, retaining
+    /// selections hidden by the active filter.
+    pub fn select_range_to(&mut self, index: u64, additive: bool) -> Result<()> {
+        let (cursor, cursor_epoch) = self.active_tab().cursor_with_epoch();
+        let context = self
+            .active_tab()
+            .session()
+            .resolve_range_context(index, cursor, cursor_epoch)
+            .map_err(|total| CoreError::CursorIndexOutOfRange { index, total })?;
+
+        let target_id = context.view_ids[context.target];
+        let start = context.anchor.min(context.target);
+        let end = context.anchor.max(context.target);
+        let range: std::collections::HashSet<_> =
+            context.view_ids[start..=end].iter().copied().collect();
+
+        let side = self.active_side();
+        let tab = self.column_mut(side).active_mut();
+        tab.adopt_epoch_of(context.epoch);
+        if !additive {
+            let visible: std::collections::HashSet<_> = context.view_ids.iter().copied().collect();
+            tab.selection_mut()
+                .retain(|id| !visible.contains(id) || range.contains(id));
+        }
+        tab.selection_mut().extend(range);
+        tab.set_cursor(Some(target_id));
+
+        self.sync_quick_view();
+        self.mark_session_dirty();
+        Ok(())
     }
 
     /// `select.pattern` (`Num +`): select every entry in the active view
@@ -370,6 +428,422 @@ mod tests {
             cursor_name.as_deref(),
             Some("bbb.txt"),
             "the cursor must stay on the final row, not overrun"
+        );
+    }
+
+    #[test]
+    fn toggle_at_preserves_other_members_and_moves_cursor_to_target() {
+        let vfs = FakeVfs::builder()
+            .dir("/a")
+            .file("/a/alpha.txt", 1)
+            .file("/a/bravo.txt", 1)
+            .file("/a/charlie.txt", 1)
+            .build();
+        let mut ws = workspace(vfs, "/a", "/a");
+        for name in ["alpha.txt", "charlie.txt"] {
+            cursor_to_name(&mut ws, name);
+            ws.toggle_selection().expect("seed selection");
+        }
+        let target = ws
+            .active_tab()
+            .session()
+            .query_window(0, u32::MAX)
+            .rows
+            .iter()
+            .position(|row| row.name == "bravo.txt")
+            .expect("bravo.txt is visible") as u64;
+
+        ws.toggle_selection_at(target).expect("toggle at target");
+
+        assert_eq!(
+            selected_names(&ws),
+            ["alpha.txt", "bravo.txt", "charlie.txt"]
+                .map(str::to_owned)
+                .into()
+        );
+        assert_eq!(
+            ws.active_tab()
+                .cursor()
+                .and_then(|id| ws.active_tab().session().entry(id))
+                .map(|row| row.name),
+            Some("bravo.txt".to_owned()),
+            "toggle_at must land the cursor on the target, not advance it"
+        );
+
+        ws.toggle_selection_at(target).expect("toggle target off");
+        assert_eq!(
+            selected_names(&ws),
+            ["alpha.txt", "charlie.txt"].map(str::to_owned).into(),
+            "toggling the target off must preserve every other member"
+        );
+    }
+
+    #[test]
+    fn toggle_at_invalid_index_is_non_destructive() {
+        let vfs = FakeVfs::builder()
+            .dir("/a")
+            .file("/a/alpha.txt", 1)
+            .file("/a/bravo.txt", 1)
+            .build();
+        let mut ws = workspace(vfs, "/a", "/a");
+        cursor_to_name(&mut ws, "alpha.txt");
+        ws.toggle_selection().expect("seed selection");
+        let before_cursor = ws.active_tab().cursor();
+        let before_selection = ws.active_tab().selection().clone();
+        let total = ws.active_tab().session().query_window(0, 0).total;
+
+        let error = ws
+            .toggle_selection_at(total)
+            .expect_err("the first index after the fixture view must be refused");
+
+        assert_eq!(
+            error,
+            crate::CoreError::CursorIndexOutOfRange {
+                index: total,
+                total,
+            }
+        );
+        assert_eq!(ws.active_tab().cursor(), before_cursor);
+        assert_eq!(ws.active_tab().selection(), &before_selection);
+        assert!(
+            ws.active_tab()
+                .rows_within_epoch(&before_selection.iter().copied().collect::<Vec<_>>())
+                .is_some(),
+            "a rejected target must not change the tab's cached enumeration epoch"
+        );
+    }
+
+    #[test]
+    fn toggle_at_survives_a_rescan_committing_inside_target_resolution() {
+        let vfs = Arc::new(
+            FakeVfs::builder()
+                .dir("/")
+                .dir("/a")
+                .file("/a/alpha.txt", 1)
+                .file("/a/bravo.txt", 1)
+                .build(),
+        );
+        let script = vfs.watch_script(&vp("/a"));
+        let clock = LocalTestClock::new();
+        let vfs_for_hook = Arc::clone(&vfs);
+        let mut ws = workspace_on_shared_vfs(vfs, "/a", "/", clock.clone());
+        let target = 0;
+
+        let fired = Arc::new(AtomicBool::new(false));
+        let fired_in_hook = Arc::clone(&fired);
+        crate::session::arm_view_resolve_interleave(move |session| {
+            fired_in_hook.store(true, Ordering::SeqCst);
+            vfs_for_hook.mkdir(&vp("/a/newdir")).expect("mkdir");
+            script.emit(helm_vfs::WatchEvent {
+                path: vp("/a"),
+                kind: helm_vfs::WatchEventKind::Rescan,
+            });
+            settle_then_advance_past_debounce(&clock);
+            assert!(
+                wait_for(|| session.enumeration_epoch() > 0, Duration::from_secs(30)),
+                "the rescan must commit before target resolution takes the table lock"
+            );
+        });
+
+        ws.toggle_selection_at(target)
+            .expect("toggle-at must resolve against the landed rescan");
+
+        assert!(
+            fired.load(Ordering::SeqCst),
+            "the interleave hook never ran"
+        );
+        assert_eq!(
+            ws.chosen_paths()
+                .expect("the selected target must be actionable in its recorded epoch"),
+            vec![vp("/a/newdir")],
+            "row zero after the rescan is the newly sorted-first directory"
+        );
+        assert_eq!(
+            ws.cursor_path()
+                .expect("the cursor target must be actionable in its recorded epoch"),
+            vp("/a/newdir")
+        );
+    }
+
+    // --- select.range_to (pointer Shift/Ctrl+Shift) -------------------
+
+    fn view_index_of(ws: &Workspace, name: &str) -> u64 {
+        ws.active_tab()
+            .session()
+            .query_window(0, u32::MAX)
+            .rows
+            .iter()
+            .position(|row| row.name == name)
+            .unwrap_or_else(|| panic!("no visible entry named {name:?}")) as u64
+    }
+
+    #[test]
+    fn range_to_replaces_visible_members_with_the_inclusive_anchor_target_range() {
+        let names = [
+            "alpha.txt",
+            "bravo.txt",
+            "charlie.txt",
+            "delta.txt",
+            "echo.txt",
+        ];
+        let mut ws = workspace(
+            FakeVfs::builder()
+                .dir("/a")
+                .file("/a/alpha.txt", 1)
+                .file("/a/bravo.txt", 1)
+                .file("/a/charlie.txt", 1)
+                .file("/a/delta.txt", 1)
+                .file("/a/echo.txt", 1)
+                .build(),
+            "/a",
+            "/a",
+        );
+        for name in [names[0], names[4]] {
+            let index = view_index_of(&ws, name);
+            ws.toggle_selection_at(index)
+                .expect("seed visible selection");
+        }
+        cursor_to_name(&mut ws, names[1]);
+        let target = view_index_of(&ws, names[3]);
+
+        ws.select_range_to(target, false).expect("replace range");
+
+        assert_eq!(
+            selected_names(&ws),
+            names[1..=3].iter().map(|name| (*name).to_owned()).collect(),
+            "replace must select the inclusive range and remove visible outsiders"
+        );
+        assert_eq!(
+            ws.cursor_path()
+                .expect("range target cursor must be actionable"),
+            vp(&format!("/a/{}", names[3]))
+        );
+    }
+
+    #[test]
+    fn range_to_adds_an_inclusive_range_without_clearing_existing_members() {
+        let names = [
+            "alpha.txt",
+            "bravo.txt",
+            "charlie.txt",
+            "delta.txt",
+            "echo.txt",
+        ];
+        let mut ws = workspace(
+            FakeVfs::builder()
+                .dir("/a")
+                .file("/a/alpha.txt", 1)
+                .file("/a/bravo.txt", 1)
+                .file("/a/charlie.txt", 1)
+                .file("/a/delta.txt", 1)
+                .file("/a/echo.txt", 1)
+                .build(),
+            "/a",
+            "/a",
+        );
+        let disjoint = view_index_of(&ws, names[0]);
+        ws.toggle_selection_at(disjoint)
+            .expect("seed disjoint member");
+        cursor_to_name(&mut ws, names[2]);
+        let target = view_index_of(&ws, names[4]);
+
+        ws.select_range_to(target, true).expect("add range");
+
+        let expected: std::collections::BTreeSet<_> = names
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| *index == 0 || *index >= 2)
+            .map(|(_, name)| (*name).to_owned())
+            .collect();
+        assert_eq!(selected_names(&ws), expected);
+    }
+
+    #[test]
+    fn range_to_uses_the_target_as_anchor_when_cursor_is_missing() {
+        let names = ["alpha.txt", "bravo.txt", "charlie.txt"];
+        let mut ws = workspace(
+            FakeVfs::builder()
+                .dir("/a")
+                .file("/a/alpha.txt", 1)
+                .file("/a/bravo.txt", 1)
+                .file("/a/charlie.txt", 1)
+                .build(),
+            "/a",
+            "/a",
+        );
+        assert!(
+            ws.active_tab().cursor().is_none(),
+            "fixture starts without a cursor"
+        );
+        let target = view_index_of(&ws, names[1]);
+
+        ws.select_range_to(target, false)
+            .expect("single-target range");
+
+        assert_eq!(selected_names(&ws), [names[1].to_owned()].into());
+        assert_eq!(
+            ws.cursor_path().expect("target cursor must be actionable"),
+            vp(&format!("/a/{}", names[1]))
+        );
+    }
+
+    #[test]
+    fn range_to_preserves_hidden_selection_and_ignores_a_filtered_cursor_anchor() {
+        let hidden = "hidden.log";
+        let visible = [
+            "visible-alpha.txt",
+            "visible-bravo.txt",
+            "visible-charlie.txt",
+        ];
+        let mut ws = workspace(
+            FakeVfs::builder()
+                .dir("/a")
+                .file("/a/hidden.log", 1)
+                .file("/a/visible-alpha.txt", 1)
+                .file("/a/visible-bravo.txt", 1)
+                .file("/a/visible-charlie.txt", 1)
+                .build(),
+            "/a",
+            "/a",
+        );
+        ws.toggle_selection_at(view_index_of(&ws, hidden))
+            .expect("seed hidden selection");
+        let hidden_id = ws.active_tab().cursor().expect("hidden cursor seeded");
+        ws.quick_filter("visible")
+            .expect("hide cursor and hidden selection");
+        let visible_outsider = view_index_of(&ws, visible[0]);
+        ws.toggle_selection_at(visible_outsider)
+            .expect("seed visible outsider");
+        // Restore the filtered-out cursor after toggle-at moved it.
+        ws.active_tab_mut().set_cursor(Some(hidden_id));
+        let target = view_index_of(&ws, visible[1]);
+
+        ws.select_range_to(target, false)
+            .expect("replace filtered range");
+
+        assert_eq!(
+            selected_names(&ws),
+            [hidden.to_owned(), visible[1].to_owned()].into(),
+            "the hidden selection survives, while a hidden cursor cannot anchor a visible range"
+        );
+    }
+
+    #[test]
+    fn range_to_invalid_index_is_non_destructive() {
+        let names = ["alpha.txt", "bravo.txt"];
+        let mut ws = workspace(
+            FakeVfs::builder()
+                .dir("/a")
+                .file("/a/alpha.txt", 1)
+                .file("/a/bravo.txt", 1)
+                .build(),
+            "/a",
+            "/a",
+        );
+        let seed = view_index_of(&ws, names[0]);
+        ws.toggle_selection_at(seed)
+            .expect("seed selection and cursor");
+        ws.toggle_quick_view().expect("enable quick view");
+        let before_quick_view = ws
+            .quick_view_session()
+            .map(|session| session.path().clone());
+        ws.session_dirty = false;
+        let before_cursor = ws.active_tab().cursor();
+        let before_selection = ws.active_tab().selection().clone();
+        let total = ws.active_tab().session().query_window(0, 0).total;
+
+        let error = ws
+            .select_range_to(total, false)
+            .expect_err("first index outside fixture view must be refused");
+
+        assert_eq!(
+            error,
+            crate::CoreError::CursorIndexOutOfRange {
+                index: total,
+                total
+            }
+        );
+        assert_eq!(ws.active_tab().cursor(), before_cursor);
+        assert_eq!(ws.active_tab().selection(), &before_selection);
+        assert_eq!(
+            ws.quick_view_session().map(|session| session.path()),
+            before_quick_view.as_ref(),
+            "refusal must not resync quick view"
+        );
+        assert!(
+            !ws.session_dirty,
+            "refusal must not dirty session persistence"
+        );
+        assert!(
+            ws.active_tab()
+                .rows_within_epoch(&before_selection.iter().copied().collect::<Vec<_>>())
+                .is_some(),
+            "refusal must not change the cached enumeration epoch"
+        );
+    }
+
+    #[test]
+    fn range_to_rejects_an_aliased_stale_cursor_when_rescan_commits_inside_resolution() {
+        let old_names = ["f1.txt", "f2.txt", "f3.txt"];
+        let added = "newdir";
+        let vfs = Arc::new(
+            FakeVfs::builder()
+                .dir("/")
+                .dir("/a")
+                .file("/a/f1.txt", 1)
+                .file("/a/f2.txt", 1)
+                .file("/a/f3.txt", 1)
+                .build(),
+        );
+        let script = vfs.watch_script(&vp("/a"));
+        let clock = LocalTestClock::new();
+        let vfs_for_hook = Arc::clone(&vfs);
+        let mut ws = workspace_on_shared_vfs(vfs, "/a", "/", clock.clone());
+        cursor_to_name(&mut ws, old_names[2]);
+        let stale_cursor = ws.active_tab().cursor().expect("cursor seeded");
+        let post_rescan_order = [added, old_names[0], old_names[1], old_names[2]];
+        let target = post_rescan_order
+            .iter()
+            .position(|name| *name == added)
+            .expect("added directory is in expected fixture order") as u64;
+
+        let fired = Arc::new(AtomicBool::new(false));
+        let fired_in_hook = Arc::clone(&fired);
+        crate::session::arm_view_resolve_interleave(move |session| {
+            fired_in_hook.store(true, Ordering::SeqCst);
+            vfs_for_hook
+                .mkdir(&vp(&format!("/a/{added}")))
+                .expect("mkdir");
+            script.emit(helm_vfs::WatchEvent {
+                path: vp("/a"),
+                kind: helm_vfs::WatchEventKind::Rescan,
+            });
+            settle_then_advance_past_debounce(&clock);
+            assert!(
+                wait_for(|| session.enumeration_epoch() > 0, Duration::from_secs(30)),
+                "rescan must commit before range context takes the table lock"
+            );
+            assert_eq!(
+                session.entry(stale_cursor).map(|row| row.name),
+                Some(old_names[1].to_owned()),
+                "fixture must discriminate: the stale cursor id aliases a different post-rescan row"
+            );
+        });
+
+        ws.select_range_to(target, false)
+            .expect("range must resolve against committed rescan");
+
+        assert!(fired.load(Ordering::SeqCst), "interleave hook never ran");
+        assert_eq!(
+            ws.chosen_paths()
+                .expect("selection must be actionable in recorded epoch"),
+            vec![vp(&format!("/a/{added}"))],
+            "stale aliased cursor must not expand the target-only range"
+        );
+        assert_eq!(
+            ws.cursor_path()
+                .expect("cursor must be actionable in recorded epoch"),
+            vp(&format!("/a/{added}"))
         );
     }
 
