@@ -28,3 +28,5 @@ V2-b begins by completing the desktop's basic pointer affordances: row click and
 ## Impact
 
 Touches `helm-core` selection/tab commands and settings, `helm-api` settings shapes and schema snapshot, CLI settings consumers, the desktop generated API/bridge consumer, SolidJS pane/tab rendering and CSS, Playwright/autorun acceptance, examples, documentation, and the listed OpenSpec capabilities. No dependency is added and no filesystem operation semantics change.
+
+No ADR — non-architectural change

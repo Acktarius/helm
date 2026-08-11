@@ -11,7 +11,7 @@ file SHALL carry a top-level integer `version` (currently `1`) and the
 following sections. The schema SHALL live next to the loader in `helm-core`.
 
 - `[ui]` — `theme` (`"system" | "dark" | "light" | "night-helm"`) and
-  `first_run_seen` (boolean).
+  `first_run_seen` (boolean), and `pane_split_percent` (integer 25–75, default `50`).
 - `[keymap]` — `preset` (`"helm-default" | "vanilla-tc"`).
 - `[tools]` — `editor` (string; empty means "use the environment").
 - `[viewer]` — `default_mode` (`"auto" | "text" | "hex"`). The set is
@@ -37,6 +37,11 @@ config-UI prerequisite failure.
 - **WHEN** `ui.theme` is set to `night-helm` and `ui.first_run_seen` to
   `true`, saved, and loaded again
 - **THEN** both values come back exactly
+
+#### Scenario: Pane split round trips and validates
+
+- **WHEN** `ui.pane_split_percent` is saved as `63` and loaded again
+- **THEN** it returns as `63`; values below `25` or above `75` are rejected without writing
 
 #### Scenario: New sections round trip
 

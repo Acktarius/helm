@@ -25,6 +25,8 @@ The frontend MUST forward the index and modifier intent but MUST NOT hold a rang
 - **WHEN** the user double-clicks a directory row
 - **THEN** the pane navigates into it and the cursor lands on its first row
 
+## ADDED Requirements
+
 ### Requirement: Tab labels activate opaque tabs
 Each rendered tab label SHALL be an actionable native control that dispatches direct activation with the tab's opaque id. Its close action SHALL remain separately named and MUST NOT activate the tab before closing it.
 
