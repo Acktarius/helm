@@ -283,6 +283,7 @@ fn handle_command_core(
         Command::UpdateSettings {
             theme,
             first_run_seen,
+            pane_split_percent,
             preset,
             editor,
             default_mode,
@@ -294,6 +295,7 @@ fn handle_command_core(
             workspace.update_settings(
                 theme,
                 first_run_seen,
+                pane_split_percent,
                 preset,
                 editor,
                 default_mode,
@@ -966,6 +968,7 @@ fn to_api_settings_snapshot(settings: &crate::Settings) -> helm_api::SettingsSna
         ui: helm_api::UiSettingsSnapshot {
             theme: to_api_theme(settings.ui.theme),
             first_run_seen: settings.ui.first_run_seen,
+            pane_split_percent: settings.ui.pane_split_percent,
         },
         keymap: helm_api::KeymapSettingsSnapshot {
             preset: to_api_keymap_preset(settings.keymap.preset),
@@ -3830,6 +3833,7 @@ mod dispatch_tests {
         Command::UpdateSettings {
             theme: theme.map(str::to_owned),
             first_run_seen,
+            pane_split_percent: None,
             preset: None,
             editor: None,
             default_mode: None,
@@ -3889,6 +3893,7 @@ mod dispatch_tests {
             ui: helm_api::UiSettingsSnapshot {
                 theme,
                 first_run_seen,
+                pane_split_percent: crate::settings::PANE_SPLIT_DEFAULT_PERCENT,
             },
             keymap: helm_api::KeymapSettingsSnapshot { preset },
             tools: helm_api::ToolsSettingsSnapshot {
@@ -4018,6 +4023,87 @@ mod dispatch_tests {
         );
     }
 
+    #[test]
+    fn update_settings_pane_split_round_trips_and_invalid_value_is_atomic() {
+        let vfs = FakeVfs::builder().dir("/a").build();
+        let mut ws = workspace(vfs, "/a", "/a");
+        let registry = build_registry().expect("registry must build");
+        let keymap = test_keymap();
+        let starting_percent = crate::settings::PANE_SPLIT_MIN_PERCENT;
+        let fixture_percent = starting_percent + 13;
+        let (_dir, store) = temp_settings_store(&format!(
+            "version = 1\n[ui]\ntheme = \"dark\"\nfirst_run_seen = true\npane_split_percent = {starting_percent}\n"
+        ));
+        ws.set_settings_store(store);
+
+        handle_command(
+            &mut ws,
+            &registry,
+            Command::UpdateSettings {
+                theme: None,
+                first_run_seen: None,
+                pane_split_percent: Some(fixture_percent),
+                preset: None,
+                editor: None,
+                default_mode: None,
+                show_hidden: None,
+                sort_key: None,
+                sort_direction: None,
+                confirm_permanent_delete: None,
+            },
+        )
+        .expect("valid pane split must update");
+
+        let result = handle_query(Some(&mut ws), &registry, &keymap, Query::Settings)
+            .expect("Settings query must succeed");
+        let QueryResult::Settings(snapshot) = result else {
+            panic!("expected settings snapshot");
+        };
+        assert_eq!(snapshot.ui.pane_split_percent, fixture_percent);
+        let store_path = ws
+            .settings_store()
+            .expect("settings store must remain attached")
+            .path()
+            .to_owned();
+        let stored_before_refusal =
+            std::fs::read_to_string(&store_path).expect("settings file before refusal");
+
+        let invalid_percent = crate::settings::PANE_SPLIT_MIN_PERCENT - 1;
+        let err = handle_command(
+            &mut ws,
+            &registry,
+            Command::UpdateSettings {
+                theme: Some("light".into()),
+                first_run_seen: None,
+                pane_split_percent: Some(invalid_percent),
+                preset: None,
+                editor: None,
+                default_mode: None,
+                show_hidden: None,
+                sort_key: None,
+                sort_direction: None,
+                confirm_permanent_delete: None,
+            },
+        )
+        .expect_err("out-of-range pane split must refuse the whole update");
+        assert_eq!(err.kind, ApiErrorKind::SettingsInvalidChoice);
+        assert_eq!(err.target.as_deref(), Some("ui.pane_split_percent"));
+
+        let result = handle_query(Some(&mut ws), &registry, &keymap, Query::Settings)
+            .expect("Settings query must succeed after refusal");
+        let QueryResult::Settings(snapshot) = result else {
+            panic!("expected settings snapshot");
+        };
+        assert_eq!(snapshot.ui.pane_split_percent, fixture_percent);
+        assert_eq!(snapshot.ui.theme, helm_api::ThemeChoice::Dark);
+        let stored_after_refusal =
+            std::fs::read_to_string(store_path).expect("settings file after refusal");
+        assert_eq!(
+            stored_after_refusal, stored_before_refusal,
+            "a mixed update with an invalid pane split must write no sibling field"
+        );
+    }
+
     /// Task 1.3: every field task 1.1 added to the settings schema must
     /// genuinely reach the store through `Command::UpdateSettings` and come
     /// back through `Query::Settings` — not parse and get dropped. Every
@@ -4048,6 +4134,7 @@ mod dispatch_tests {
             Command::UpdateSettings {
                 theme: None,
                 first_run_seen: None,
+                pane_split_percent: None,
                 preset: Some("vanilla-tc".into()),
                 editor: Some("nvim".into()),
                 default_mode: Some("hex".into()),
@@ -4120,6 +4207,7 @@ mod dispatch_tests {
             Command::UpdateSettings {
                 theme: None,
                 first_run_seen: None,
+                pane_split_percent: None,
                 preset: None,
                 editor: Some("nvim".into()),
                 default_mode: None,
@@ -4157,6 +4245,7 @@ mod dispatch_tests {
                 Command::UpdateSettings {
                     theme: None,
                     first_run_seen: None,
+                    pane_split_percent: None,
                     preset: Some("emacs".into()),
                     editor: None,
                     default_mode: None,
@@ -4171,6 +4260,7 @@ mod dispatch_tests {
                 Command::UpdateSettings {
                     theme: None,
                     first_run_seen: None,
+                    pane_split_percent: None,
                     preset: None,
                     editor: None,
                     default_mode: Some("image".into()),
@@ -4185,6 +4275,7 @@ mod dispatch_tests {
                 Command::UpdateSettings {
                     theme: None,
                     first_run_seen: None,
+                    pane_split_percent: None,
                     preset: None,
                     editor: None,
                     default_mode: None,
@@ -4199,6 +4290,7 @@ mod dispatch_tests {
                 Command::UpdateSettings {
                     theme: None,
                     first_run_seen: None,
+                    pane_split_percent: None,
                     preset: None,
                     editor: None,
                     default_mode: None,

@@ -15,6 +15,7 @@
 //! [ui]
 //! theme = "system"            # system | dark | light | night-helm
 //! first_run_seen = false
+//! pane_split_percent = 50       # integer 25..=75
 //! [keymap]
 //! preset = "helm-default"     # helm-default | vanilla-tc
 //! [tools]
@@ -41,6 +42,14 @@ use thiserror::Error;
 
 /// Schema version this build reads and writes.
 pub const SCHEMA_VERSION: u32 = 1;
+
+/// Smallest persisted left-pane share that keeps both panes usable.
+pub const PANE_SPLIT_MIN_PERCENT: u8 = 25;
+/// Largest persisted left-pane share that keeps both panes usable.
+pub const PANE_SPLIT_MAX_PERCENT: u8 = 75;
+/// Equal-width pane split used when the setting is absent.
+pub const PANE_SPLIT_DEFAULT_PERCENT: u8 =
+    PANE_SPLIT_MIN_PERCENT + (PANE_SPLIT_MAX_PERCENT - PANE_SPLIT_MIN_PERCENT) / 2;
 
 /// Errors from the settings store — fallible paths never panic.
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
@@ -84,6 +93,18 @@ pub enum SettingsError {
         value: String,
         /// Human-readable description of the accepted set.
         expected: String,
+    },
+    /// An integer setting falls outside its inclusive range.
+    #[error("invalid value `{value}` for key `{key}` (expected {min}..={max})")]
+    InvalidRange {
+        /// The dotted TOML key that failed.
+        key: String,
+        /// The refused integer.
+        value: u64,
+        /// Inclusive lower bound.
+        min: u64,
+        /// Inclusive upper bound.
+        max: u64,
     },
     /// Reading or writing the settings file (or resolving its default path)
     /// failed for an I/O reason other than "file missing" on load.
@@ -152,6 +173,8 @@ pub struct UiSettings {
     pub theme: ThemeChoice,
     /// Set once the first-run keymap intro has been dismissed.
     pub first_run_seen: bool,
+    /// Left pane's share of the dual-pane layout, bounded to keep both panes usable.
+    pub pane_split_percent: u8,
 }
 
 impl Default for UiSettings {
@@ -159,6 +182,7 @@ impl Default for UiSettings {
         Self {
             theme: ThemeChoice::System,
             first_run_seen: false,
+            pane_split_percent: PANE_SPLIT_DEFAULT_PERCENT,
         }
     }
 }
@@ -429,6 +453,8 @@ impl SettingsStore {
     /// then rename it over. A crash mid-save leaves the old complete file
     /// or the new one, never a partial.
     pub fn save(&self, settings: &Settings) -> Result<(), SettingsError> {
+        validate_pane_split_percent(u64::from(settings.ui.pane_split_percent))?;
+
         if let Some(parent) = self.path.parent() {
             if !parent.as_os_str().is_empty() {
                 std::fs::create_dir_all(parent).map_err(|e| SettingsError::Io {
@@ -443,6 +469,7 @@ impl SettingsStore {
             ui: RawUiSettingsOut {
                 theme: settings.ui.theme.as_str(),
                 first_run_seen: settings.ui.first_run_seen,
+                pane_split_percent: settings.ui.pane_split_percent,
             },
             keymap: RawKeymapSettingsOut {
                 preset: settings.keymap.preset.as_str(),
@@ -518,6 +545,8 @@ struct RawUiSettings {
     theme: Option<String>,
     #[serde(default)]
     first_run_seen: Option<bool>,
+    #[serde(default)]
+    pane_split_percent: Option<u64>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -571,6 +600,7 @@ struct RawSettingsDocOut<'a> {
 struct RawUiSettingsOut<'a> {
     theme: &'a str,
     first_run_seen: bool,
+    pane_split_percent: u8,
 }
 
 #[derive(Debug, Serialize)]
@@ -598,6 +628,21 @@ struct RawPanelSettingsOut<'a> {
 #[derive(Debug, Serialize)]
 struct RawSafetySettingsOut {
     confirm_permanent_delete: bool,
+}
+
+fn validate_pane_split_percent(value: u64) -> Result<u8, SettingsError> {
+    let min = u64::from(PANE_SPLIT_MIN_PERCENT);
+    let max = u64::from(PANE_SPLIT_MAX_PERCENT);
+    let invalid = || SettingsError::InvalidRange {
+        key: "ui.pane_split_percent".to_owned(),
+        value,
+        min,
+        max,
+    };
+    if !(min..=max).contains(&value) {
+        return Err(invalid());
+    }
+    u8::try_from(value).map_err(|_| invalid())
 }
 
 fn parse_settings_toml(path: &Path, source: &str) -> Result<Settings, SettingsError> {
@@ -638,10 +683,16 @@ fn parse_settings_toml(path: &Path, source: &str) -> Result<Settings, SettingsEr
         None => PanelSettings::default().sort_direction,
     };
 
+    let pane_split_percent = match doc.ui.pane_split_percent {
+        Some(raw) => validate_pane_split_percent(raw)?,
+        None => PANE_SPLIT_DEFAULT_PERCENT,
+    };
+
     Ok(Settings {
         ui: UiSettings {
             theme,
             first_run_seen: doc.ui.first_run_seen.unwrap_or(false),
+            pane_split_percent,
         },
         keymap: KeymapSettings { preset },
         tools: ToolsSettings {
@@ -770,6 +821,7 @@ mod tests {
             ui: UiSettings {
                 theme: ThemeChoice::NightHelm,
                 first_run_seen: true,
+                ..UiSettings::default()
             },
             ..Settings::default()
         };
@@ -839,6 +891,7 @@ mod tests {
                 ui: UiSettings {
                     theme: ThemeChoice::Dark,
                     first_run_seen: false,
+                    ..UiSettings::default()
                 },
                 ..Settings::default()
             })
@@ -1101,5 +1154,183 @@ mod tests {
         };
         assert_eq!(PanelSettings::default().sort_key, panel_key);
         assert_eq!(PanelSettings::default().sort_direction, panel_direction);
+    }
+
+    // ---------------------------------------------------------- v2-b 1.1 ---
+
+    #[test]
+    fn pane_split_defaults_and_round_trips_in_v1() {
+        let default = Settings::default();
+        assert_eq!(default.ui.pane_split_percent, PANE_SPLIT_DEFAULT_PERCENT);
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = SettingsStore::at(dir.path().join("settings.toml"));
+        let fixture_percent =
+            PANE_SPLIT_MIN_PERCENT + (PANE_SPLIT_MAX_PERCENT - PANE_SPLIT_MIN_PERCENT) / 3;
+        let settings = Settings {
+            ui: UiSettings {
+                pane_split_percent: fixture_percent,
+                ..UiSettings::default()
+            },
+            ..Settings::default()
+        };
+        store.save(&settings).expect("valid split saves");
+
+        let on_disk = std::fs::read_to_string(store.path()).expect("read saved settings");
+        let parsed: toml::Value = toml::from_str(&on_disk).expect("saved settings are TOML");
+        assert_eq!(
+            parsed["version"].as_integer(),
+            Some(i64::from(SCHEMA_VERSION))
+        );
+        assert_eq!(
+            parsed["ui"]["pane_split_percent"].as_integer(),
+            Some(i64::from(fixture_percent))
+        );
+        assert_eq!(
+            store
+                .load()
+                .expect("load valid split")
+                .ui
+                .pane_split_percent,
+            fixture_percent
+        );
+    }
+
+    #[test]
+    fn pane_split_out_of_bounds_loads_are_typed_refusals() {
+        let invalid_values = [
+            PANE_SPLIT_MIN_PERCENT
+                .checked_sub(1)
+                .expect("minimum is positive"),
+            PANE_SPLIT_MAX_PERCENT
+                .checked_add(1)
+                .expect("maximum fits u8"),
+        ];
+        for invalid in invalid_values {
+            let body =
+                format!("version = {SCHEMA_VERSION}\n[ui]\npane_split_percent = {invalid}\n");
+            let (_dir, store) = store_with(&body);
+            let err = store.load().expect_err("out-of-bounds split must fail");
+            assert!(
+                matches!(
+                    &err,
+                    SettingsError::InvalidRange { key, value, min, max }
+                        if key == "ui.pane_split_percent"
+                            && *value == u64::from(invalid)
+                            && *min == u64::from(PANE_SPLIT_MIN_PERCENT)
+                            && *max == u64::from(PANE_SPLIT_MAX_PERCENT)
+                ),
+                "expected typed range error for fixture {invalid}, got {err:?}"
+            );
+            assert!(err.to_string().contains("ui.pane_split_percent"));
+        }
+    }
+
+    #[test]
+    fn invalid_pane_split_save_leaves_existing_file_unchanged() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = SettingsStore::at(dir.path().join("settings.toml"));
+        let initial = Settings {
+            ui: UiSettings {
+                theme: ThemeChoice::Dark,
+                ..UiSettings::default()
+            },
+            ..Settings::default()
+        };
+        store.save(&initial).expect("write initial fixture");
+        let before = std::fs::read(store.path()).expect("read initial fixture");
+
+        for invalid in [
+            PANE_SPLIT_MIN_PERCENT
+                .checked_sub(1)
+                .expect("minimum is positive"),
+            PANE_SPLIT_MAX_PERCENT
+                .checked_add(1)
+                .expect("maximum fits u8"),
+        ] {
+            let candidate = Settings {
+                ui: UiSettings {
+                    pane_split_percent: invalid,
+                    first_run_seen: !initial.ui.first_run_seen,
+                    ..initial.ui.clone()
+                },
+                ..initial.clone()
+            };
+            let err = store
+                .save(&candidate)
+                .expect_err("invalid split must reject the whole save");
+            assert!(err.to_string().contains("ui.pane_split_percent"));
+            assert_eq!(
+                std::fs::read(store.path()).expect("read after refusal"),
+                before,
+                "invalid split {invalid} must not write any candidate field"
+            );
+        }
+    }
+
+    #[test]
+    fn legacy_ui_only_v1_defaults_the_pane_split() {
+        let legacy_theme = ThemeChoice::Dark;
+        let body = format!(
+            "version = {SCHEMA_VERSION}\n[ui]\ntheme = \"{}\"\nfirst_run_seen = true\n",
+            legacy_theme.as_str()
+        );
+        let (_dir, store) = store_with(&body);
+        let loaded = store.load().expect("legacy v1 settings keep loading");
+        assert_eq!(loaded.ui.theme, legacy_theme);
+        assert_eq!(loaded.ui.pane_split_percent, PANE_SPLIT_DEFAULT_PERCENT);
+    }
+
+    #[test]
+    fn older_v1_reader_ignores_the_new_pane_split_key() {
+        #[derive(Deserialize)]
+        struct LegacyDoc {
+            version: u32,
+            ui: LegacyUi,
+        }
+        #[derive(Deserialize)]
+        struct LegacyUi {
+            theme: String,
+            first_run_seen: bool,
+        }
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = SettingsStore::at(dir.path().join("settings.toml"));
+        let fixture = Settings {
+            ui: UiSettings {
+                theme: ThemeChoice::Light,
+                first_run_seen: true,
+                pane_split_percent: PANE_SPLIT_MAX_PERCENT,
+            },
+            ..Settings::default()
+        };
+        store.save(&fixture).expect("new binary saves v1 settings");
+        let on_disk = std::fs::read_to_string(store.path()).expect("read new v1 file");
+        let legacy: LegacyDoc = toml::from_str(&on_disk)
+            .expect("old serde reader without deny_unknown_fields ignores new key");
+        assert_eq!(legacy.version, SCHEMA_VERSION);
+        assert_eq!(legacy.ui.theme, fixture.ui.theme.as_str());
+        assert_eq!(legacy.ui.first_run_seen, fixture.ui.first_run_seen);
+    }
+
+    #[test]
+    fn committed_settings_example_matches_complete_defaults() {
+        let example = include_str!("../settings.toml.example");
+        let example_doc: toml::Value = toml::from_str(example).expect("example is valid TOML");
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = SettingsStore::at(dir.path().join("settings.toml"));
+        std::fs::write(store.path(), example).expect("write example fixture");
+        assert_eq!(store.load().expect("load example"), Settings::default());
+
+        store
+            .save(&Settings::default())
+            .expect("serialize defaults");
+        let generated = std::fs::read_to_string(store.path()).expect("read defaults");
+        let generated_doc: toml::Value = toml::from_str(&generated).expect("defaults are TOML");
+        assert_eq!(
+            example_doc, generated_doc,
+            "example must list every default field"
+        );
     }
 }

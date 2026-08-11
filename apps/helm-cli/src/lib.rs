@@ -1232,9 +1232,9 @@ pub enum SettingsAction {
     /// Set one settings field.
     Set {
         /// Field name — one of `ui.theme`, `ui.first_run_seen`,
-        /// `keymap.preset`, `tools.editor`, `viewer.default_mode`,
-        /// `panel.show_hidden`, `panel.sort_key`, `panel.sort_direction`,
-        /// `safety.confirm_permanent_delete`.
+        /// `ui.pane_split_percent`, `keymap.preset`, `tools.editor`,
+        /// `viewer.default_mode`, `panel.show_hidden`, `panel.sort_key`,
+        /// `panel.sort_direction`, `safety.confirm_permanent_delete`.
         field: String,
         /// New value: for the enumerated fields (`ui.theme`,
         /// `keymap.preset`, `viewer.default_mode`, `panel.sort_key`,
@@ -1242,9 +1242,10 @@ pub enum SettingsAction {
         /// checked by core's typed refusal (`system | dark | light |
         /// night-helm`, `helm-default | vanilla-tc`, `auto | text | hex`,
         /// `name | ext | size | mtime`, `asc | desc` respectively);
-        /// `tools.editor` is freeform; the booleans (`ui.first_run_seen`,
-        /// `panel.show_hidden`, `safety.confirm_permanent_delete`) are
-        /// exactly `true`/`false`.
+        /// `tools.editor` is freeform; `ui.pane_split_percent` is an integer
+        /// from 25 through 75; the booleans (`ui.first_run_seen`,
+        /// `panel.show_hidden`, `safety.confirm_permanent_delete`) are exactly
+        /// `true`/`false`.
         value: String,
     },
 }
@@ -3991,11 +3992,13 @@ pub fn run_settings_show(store: Option<PathBuf>) -> Result<String, CliError> {
         }
     };
     Ok(format!(
-        "settings: ui.theme={} ui.first_run_seen={} keymap.preset={} tools.editor={:?} \
+        "settings: ui.theme={} ui.first_run_seen={} ui.pane_split_percent={} \
+         keymap.preset={} tools.editor={:?} \
          viewer.default_mode={} panel.show_hidden={} panel.sort_key={} \
          panel.sort_direction={} safety.confirm_permanent_delete={}\n",
         theme_choice_str(snapshot.ui.theme),
         snapshot.ui.first_run_seen,
+        snapshot.ui.pane_split_percent,
         keymap_preset_str(snapshot.keymap.preset),
         snapshot.tools.editor,
         viewer_default_mode_str(snapshot.viewer.default_mode),
@@ -4008,7 +4011,8 @@ pub fn run_settings_show(store: Option<PathBuf>) -> Result<String, CliError> {
 
 /// Valid `settings set` field names, in the order `run_settings_show` prints
 /// them — shared by the unknown-field refusal so the two never drift apart.
-const SETTINGS_FIELD_NAMES: &str = "ui.theme, ui.first_run_seen, keymap.preset, tools.editor, \
+const SETTINGS_FIELD_NAMES: &str =
+    "ui.theme, ui.first_run_seen, ui.pane_split_percent, keymap.preset, tools.editor, \
      viewer.default_mode, panel.show_hidden, panel.sort_key, panel.sort_direction, \
      safety.confirm_permanent_delete";
 
@@ -4047,6 +4051,7 @@ pub fn run_settings_set(
 ) -> Result<String, CliError> {
     let mut theme = None;
     let mut first_run_seen = None;
+    let mut pane_split_percent = None;
     let mut preset = None;
     let mut editor = None;
     let mut default_mode = None;
@@ -4058,6 +4063,13 @@ pub fn run_settings_set(
     match field {
         "ui.theme" => theme = Some(value.to_owned()),
         "ui.first_run_seen" => first_run_seen = Some(parse_settings_bool(field, value)?),
+        "ui.pane_split_percent" => {
+            pane_split_percent = Some(value.parse::<u8>().map_err(|_| {
+                CliError::Msg(format!(
+                    "invalid value `{value}` for {field}: expected an integer"
+                ))
+            })?)
+        }
         "keymap.preset" => preset = Some(value.to_owned()),
         "tools.editor" => editor = Some(value.to_owned()),
         "viewer.default_mode" => default_mode = Some(value.to_owned()),
@@ -4081,6 +4093,7 @@ pub fn run_settings_set(
         Command::UpdateSettings {
             theme,
             first_run_seen,
+            pane_split_percent,
             preset,
             editor,
             default_mode,
@@ -6789,6 +6802,7 @@ mod tests {
             Command::UpdateSettings {
                 theme: Some("dark".to_owned()),
                 first_run_seen: Some(true),
+                pane_split_percent: None,
                 preset: None,
                 editor: None,
                 default_mode: None,
@@ -7175,6 +7189,11 @@ mod tests {
             out.contains("ui.first_run_seen=false"),
             "show must print the default flag, got: {out}"
         );
+        let default_split = helm_core::Settings::default().ui.pane_split_percent;
+        assert!(
+            out.contains(&format!("ui.pane_split_percent={default_split}")),
+            "show must print the configured pane split default, got: {out}"
+        );
         // phase-7 task 1.4: every task-1.3 field must show too, at its
         // schema default (`crates/helm-core/src/settings.rs` defaults),
         // computed here rather than quoted from the brief.
@@ -7228,6 +7247,33 @@ mod tests {
         assert!(
             shown.contains("ui.first_run_seen=false"),
             "the untouched field stays at its default, got: {shown}"
+        );
+    }
+
+    /// `settings set ui.pane_split_percent` crosses the CLI transport and
+    /// persists the numeric value rather than merely advertising the field.
+    #[test]
+    fn settings_set_pane_split_percent_then_show_round_trip() {
+        let store_dir = tempfile::tempdir().expect("store dir");
+        let settings_path = store_dir.path().join("settings.toml");
+        let fixture_percent = helm_core::Settings::default().ui.pane_split_percent + 13;
+
+        run_settings_set(
+            "ui.pane_split_percent",
+            &fixture_percent.to_string(),
+            Some(settings_path.clone()),
+        )
+        .expect("set ui.pane_split_percent");
+
+        let body = std::fs::read_to_string(&settings_path).expect("settings file written");
+        assert!(
+            body.contains(&format!("pane_split_percent = {fixture_percent}")),
+            "settings.toml must carry the updated pane split, got: {body}"
+        );
+        let shown = run_settings_show(Some(settings_path)).expect("show after set");
+        assert!(
+            shown.contains(&format!("ui.pane_split_percent={fixture_percent}")),
+            "show after set must read the pane split back, got: {shown}"
         );
     }
 

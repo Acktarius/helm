@@ -1,0 +1,23 @@
+version = 1
+
+[ui]
+theme = "system"
+first_run_seen = false
+pane_split_percent = 50
+
+[keymap]
+preset = "helm-default"
+
+[tools]
+editor = ""
+
+[viewer]
+default_mode = "auto"
+
+[panel]
+show_hidden = false
+sort_key = "name"
+sort_direction = "asc"
+
+[safety]
+confirm_permanent_delete = true

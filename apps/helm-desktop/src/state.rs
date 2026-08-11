@@ -695,6 +695,7 @@ mod tests {
             helm_api::Command::UpdateSettings {
                 theme: Some("dark".to_owned()),
                 first_run_seen: None,
+                pane_split_percent: None,
                 preset: None,
                 editor: None,
                 default_mode: None,

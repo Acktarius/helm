@@ -401,6 +401,16 @@ impl From<crate::SettingsError> for CoreError {
                 value,
                 expected,
             },
+            crate::SettingsError::InvalidRange {
+                key,
+                value,
+                min,
+                max,
+            } => CoreError::SettingsInvalidChoice {
+                key,
+                value: value.to_string(),
+                expected: format!("{min}..={max}"),
+            },
             crate::SettingsError::Io { path, reason } => {
                 CoreError::SettingsIo(format!("`{path}`: {reason}"))
             }

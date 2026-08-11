@@ -725,6 +725,7 @@ impl Workspace {
         &self,
         theme: Option<String>,
         first_run_seen: Option<bool>,
+        pane_split_percent: Option<u8>,
         preset: Option<String>,
         editor: Option<String>,
         default_mode: Option<String>,
@@ -740,6 +741,9 @@ impl Workspace {
         }
         if let Some(first_run_seen) = first_run_seen {
             settings.ui.first_run_seen = first_run_seen;
+        }
+        if let Some(pane_split_percent) = pane_split_percent {
+            settings.ui.pane_split_percent = pane_split_percent;
         }
         if let Some(preset) = preset {
             settings.keymap.preset =
@@ -782,6 +786,7 @@ impl Workspace {
             .theme;
         self.update_settings(
             Some(current.next().as_str().to_owned()),
+            None,
             None,
             None,
             None,

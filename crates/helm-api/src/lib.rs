@@ -298,6 +298,9 @@ pub enum Command {
         theme: Option<String>,
         #[serde(default)]
         first_run_seen: Option<bool>,
+        /// Left pane's share of the dual-pane layout (25..=75).
+        #[serde(default)]
+        pane_split_percent: Option<u8>,
         /// `[keymap] preset` — `helm-default | vanilla-tc`. `String`, not
         /// [`KeymapPreset`], for the same reason as `theme`: an out-of-set
         /// value must survive deserialization and earn
@@ -1370,6 +1373,16 @@ pub struct UiSettingsSnapshot {
     pub theme: ThemeChoice,
     /// Set once the first-run keymap intro has been dismissed.
     pub first_run_seen: bool,
+    /// Left pane's share of the dual-pane layout (25..=75).
+    ///
+    /// Defaulting this additive field keeps older serialized snapshots valid
+    /// input while every newly produced snapshot still carries the value.
+    #[serde(default = "default_pane_split_percent")]
+    pub pane_split_percent: u8,
+}
+
+fn default_pane_split_percent() -> u8 {
+    50
 }
 
 /// Keymap preset selection carried by [`KeymapSettingsSnapshot`].
@@ -2427,6 +2440,7 @@ mod tests {
                 ui: UiSettingsSnapshot {
                     theme: ThemeChoice::NightHelm,
                     first_run_seen: true,
+                    pane_split_percent: 25 + 25,
                 },
                 keymap: KeymapSettingsSnapshot {
                     preset: KeymapPreset::VanillaTc,
@@ -2939,6 +2953,7 @@ mod tests {
             Command::UpdateSettings {
                 theme: None,
                 first_run_seen: None,
+                pane_split_percent: None,
                 preset: None,
                 editor: None,
                 default_mode: None,
@@ -2952,6 +2967,7 @@ mod tests {
         let partial = Command::UpdateSettings {
             theme: None,
             first_run_seen: Some(true),
+            pane_split_percent: None,
             preset: None,
             editor: None,
             default_mode: None,
@@ -3010,6 +3026,7 @@ mod tests {
         let full = Command::UpdateSettings {
             theme: None,
             first_run_seen: None,
+            pane_split_percent: None,
             preset: Some("vanilla-tc".into()),
             editor: Some("nvim".into()),
             default_mode: Some("hex".into()),
@@ -3067,6 +3084,47 @@ mod tests {
     }
 
     #[test]
+    fn pane_split_crosses_update_and_settings_snapshot_as_typed_data() {
+        let fixture_percent = 25_u8 + 13;
+        let command = Command::UpdateSettings {
+            theme: None,
+            first_run_seen: None,
+            pane_split_percent: Some(fixture_percent),
+            preset: None,
+            editor: None,
+            default_mode: None,
+            show_hidden: None,
+            sort_key: None,
+            sort_direction: None,
+            confirm_permanent_delete: None,
+        };
+        let value = serde_json::to_value(&command).expect("serialize update");
+        assert_eq!(
+            value.pointer("/UpdateSettings/pane_split_percent"),
+            Some(&json!(fixture_percent))
+        );
+        assert_eq!(
+            serde_json::from_value::<Command>(value).expect("deserialize update"),
+            command
+        );
+
+        let ui = UiSettingsSnapshot {
+            theme: ThemeChoice::System,
+            first_run_seen: false,
+            pane_split_percent: fixture_percent,
+        };
+        let value = serde_json::to_value(&ui).expect("serialize snapshot");
+        assert_eq!(
+            value.get("pane_split_percent"),
+            Some(&json!(fixture_percent))
+        );
+        assert_eq!(
+            serde_json::from_value::<UiSettingsSnapshot>(value).expect("deserialize snapshot"),
+            ui
+        );
+    }
+
+    #[test]
     fn query_settings_serializes_as_unit_variant() {
         assert_eq!(
             serde_json::to_value(Query::Settings).expect("serialize"),
@@ -3083,6 +3141,7 @@ mod tests {
             ui: UiSettingsSnapshot {
                 theme: ThemeChoice::NightHelm,
                 first_run_seen: true,
+                pane_split_percent: 25 + 25,
             },
             keymap: KeymapSettingsSnapshot {
                 preset: KeymapPreset::HelmDefault,
@@ -3128,6 +3187,7 @@ mod tests {
             ui: UiSettingsSnapshot {
                 theme: ThemeChoice::Dark,
                 first_run_seen: false,
+                pane_split_percent: 25 + 25,
             },
             keymap: KeymapSettingsSnapshot {
                 preset: KeymapPreset::VanillaTc,
