@@ -389,7 +389,7 @@ The remaining daily-driver TC features, all VFS-generic so they work on archives
 
 **MVP candidate / early release (2026-08-09):** cut with the §5 checklist items marked **DEFERRED** below left open on purpose (no Windows/macOS reference soak host here, no signing secrets, NAS auto-appear / reconnect-on-restore scoped out by ADR). Do not claim the Phase 7 exit line above until those deferrals are closed or the checklist is formally reworded.
 
-**Closed as MVP (2026-08-11):** the checklist was formally reworded (§5), moving the undelivered parts post-MVP (§6) — the alternative this note explicitly allowed. What is still *not* claimed: the full-MVP exit line above ("all budgets green on all platforms"), which stands as the post-MVP/V2 bar. Before any `v*` tag, the release rule in [soak.md](soak.md) still applies: a fresh green `helm-cli soak all --profile full --check` in the release window.
+**Closed as MVP (2026-08-11):** the checklist was formally reworded (§5), moving the undelivered parts post-MVP (§6) — the alternative this note explicitly allowed. What is still *not* claimed: the full-MVP exit line above ("all budgets green on all platforms"), which stands as the post-MVP/V2 bar. Before any `v*` tag, the release rule in [soak.md](soak.md) still applies: a fresh green `helm-cli soak all --profile full --check` in the release window. The 2026-08-11 close-out run passed watch-storm, nav-leak and remote-transfer at full profile but SKIPPED copy-tree (disk guard) — recorded with the operator waiver in [soak.md](soak.md) § Calibration, so the tag gate remains knowingly unsatisfied until a rerun in a real release window.
 
 ---
 

@@ -484,6 +484,27 @@ git `e6e81c5`; release build with `dev-fixtures`; multiplier 1.0; native tool
 **not** a claim that a fresh `soak all --profile full --check` ran, and it does
 not replace the broader [release rule](#release-rule).
 
+#### 2026-08-11 — MVP close-out run (`soak all --profile full --check`, SKIPPED present)
+
+| Scenario | Outcome | Key numbers |
+|---|---|---|
+| copy-tree | **SKIPPED** (disk guard) | needs 90.0 GB free (2× the 45.0 GB projection); host had 82.0 GB at preflight — the release build made for this very run consumed ~17 GB after the free-space check. Full-profile copy-tree throughput therefore stays proven only by the dedicated 2026-08-10 F79 run above, not inside a `soak all`. |
+| watch-storm | **PASS** | RSS growth **1.19 MB** vs 128 MiB budget; listing-size growth 200; recovery 320.6 ms vs 10 s. Achieved 7,079 events/s (target 10k); 2,124,600 churn ops; tmpfs true; bounded 200-file set. |
+| nav-leak | **PASS** | projected growth **2.58 MB** vs 10 MiB budget over 10,000 navigations; fitted slope 258.3 B/nav; absolute RSS p50 29.5 MB, max 30.4 MB. |
+| remote-transfer | **PASS** | 2 h duration (7,408.8 s elapsed); **104.4 GB** transferred in 389 cycles of 4×64 MiB slots; 40 forced disconnects, 35 reconnects observed, 0 transient-classified errors, 0 terminal errors, 0 stalled jobs, 0 hash mismatches. |
+
+Evidence JSONL: `.forge/reports/soak-full-2026-08-11.jsonl` (git `d1cbdf2`,
+rustc 1.91.1, TestPC, release build, multiplier 1.0).
+
+**Operator waiver (2026-08-11):** with one scenario SKIPPED this is **not** the
+green `soak all` the [release rule](#release-rule) requires, and no `v*` tag may
+be cut on this evidence. The operator waived a fresh all-green rerun for the
+MVP close-out on the grounds that no tag is being cut now and substantial code
+churn is expected before one is — the full-profile proof will be redone in the
+release window when a tag is actually on the table. What this run *does*
+establish: F77's watch-storm fix and the nav-leak budget hold at full scale on
+the post-MVP-close tree, and remote-transfer passes a second clean 2 h run.
+
 ### Smoke-scale calibration (task 7b — not the reference-hardware baseline above)
 
 Two calibration fixes landed against real, measured smoke-profile data (this
