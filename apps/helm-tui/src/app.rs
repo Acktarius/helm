@@ -14,8 +14,8 @@ use ratatui::Frame;
 use std::collections::HashSet;
 
 use crate::mode::{
-    confirmed_name_args, conflict_key_hints, format_conflict_body, name_prompt_label,
-    requires_name_prompt, UiMode,
+    confirm_delete_prompt, confirmed_name_args, conflict_key_hints, format_conflict_body,
+    name_prompt_label, requires_name_prompt, UiMode,
 };
 use crate::state::ShellState;
 use crate::window::{scroll_to_show_cursor, window_for, Viewport, WindowRequest};
@@ -26,13 +26,32 @@ pub enum FeedOutcome {
     Ignored,
     Pending,
     Unbound,
-    Executed { id: String },
-    NeedsName { id: String },
+    Executed {
+        id: String,
+    },
+    NeedsName {
+        id: String,
+    },
     NameCancelled,
-    ConflictResolved { job: JobId },
-    ConflictDismissed { job: JobId },
+    /// `file.delete_permanent` was refused with `ConfirmationRequired`; the
+    /// confirm-delete prompt now owns input (finding F39).
+    NeedsConfirmation {
+        id: String,
+    },
+    /// The confirm-delete prompt was cancelled; nothing was deleted.
+    ConfirmationCancelled {
+        id: String,
+    },
+    ConflictResolved {
+        job: JobId,
+    },
+    ConflictDismissed {
+        job: JobId,
+    },
     Quit,
-    Failed { message: String },
+    Failed {
+        message: String,
+    },
 }
 
 /// Per-pane scroll + last window request (for overscan reuse later).
@@ -120,7 +139,7 @@ impl App {
     /// Feed one core chord through the keymap resolver.
     pub fn handle_chord(&mut self, chord: Chord) -> FeedOutcome {
         match &self.mode {
-            UiMode::NamePrompt { .. } | UiMode::Conflict { .. } => {
+            UiMode::NamePrompt { .. } | UiMode::Conflict { .. } | UiMode::ConfirmDelete { .. } => {
                 return FeedOutcome::Ignored;
             }
             UiMode::Normal => {}
@@ -160,13 +179,31 @@ impl App {
                     };
                     return self.record_outcome(FeedOutcome::NeedsName { id });
                 }
-                match self.dispatch_execute(&id, self.with_page_rows(&id, args)) {
-                    Ok(()) => self.record_outcome(FeedOutcome::Executed { id }),
-                    Err(err) => self.record_outcome(FeedOutcome::Failed {
-                        message: format_api_error(&err),
-                    }),
-                }
+                let args = self.with_page_rows(&id, args);
+                self.execute_or_confirm(&id, args)
             }
+        }
+    }
+
+    /// Dispatch an execute; on core's typed `ConfirmationRequired` refusal of
+    /// `file.delete_permanent`, park the command behind the confirm-delete
+    /// prompt instead of surfacing a failure — the prompt's `y` re-issues the
+    /// same id with `{"confirmed": true}` (finding F39: this used to be a dead
+    /// end, no in-app way to confirm at the shipped default).
+    fn execute_or_confirm(&mut self, id: &str, args: serde_json::Value) -> FeedOutcome {
+        match self.dispatch_execute(id, args) {
+            Ok(()) => self.record_outcome(FeedOutcome::Executed { id: id.to_string() }),
+            Err(err)
+                if err.kind == helm_api::ApiErrorKind::ConfirmationRequired
+                    && id == "file.delete_permanent" =>
+            {
+                let target = err.target.clone().unwrap_or_else(|| err.reason.clone());
+                self.mode = UiMode::ConfirmDelete { target };
+                self.record_outcome(FeedOutcome::NeedsConfirmation { id: id.to_string() })
+            }
+            Err(err) => self.record_outcome(FeedOutcome::Failed {
+                message: format_api_error(&err),
+            }),
         }
     }
 
@@ -202,6 +239,7 @@ impl App {
         match &self.mode {
             UiMode::NamePrompt { .. } => return self.handle_name_prompt_key(event),
             UiMode::Conflict { .. } => return self.handle_conflict_key(event),
+            UiMode::ConfirmDelete { .. } => return self.handle_confirm_delete_key(event),
             UiMode::Normal => {}
         }
 
@@ -277,6 +315,34 @@ impl App {
             }
             KeyCode::Char('f') | KeyCode::Char('4') => {
                 self.resolve_conflict(job, ConflictDecision::Fail)
+            }
+            _ => FeedOutcome::Ignored,
+        }
+    }
+
+    /// `y` confirms the parked permanent delete (re-issued with
+    /// `{"confirmed": true}`); `n`/`Esc` cancels. Any other key is ignored so
+    /// an accidental keypress cannot delete.
+    fn handle_confirm_delete_key(&mut self, event: crossterm::event::KeyEvent) -> FeedOutcome {
+        use crossterm::event::KeyCode;
+
+        if !matches!(self.mode, UiMode::ConfirmDelete { .. }) {
+            return FeedOutcome::Ignored;
+        }
+
+        match event.code {
+            KeyCode::Char('y') | KeyCode::Char('Y') => {
+                self.mode = UiMode::Normal;
+                self.execute_or_confirm(
+                    "file.delete_permanent",
+                    serde_json::json!({ "confirmed": true }),
+                )
+            }
+            KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => {
+                self.mode = UiMode::Normal;
+                FeedOutcome::ConfirmationCancelled {
+                    id: "file.delete_permanent".to_string(),
+                }
             }
             _ => FeedOutcome::Ignored,
         }
@@ -504,6 +570,7 @@ impl App {
                 format!("Conflict #{job} — {body} — {}", conflict_key_hints())
             }
             UiMode::Normal => self.normal_status_text(),
+            UiMode::ConfirmDelete { target } => confirm_delete_prompt(target),
         };
         if text.is_empty() {
             return;
@@ -516,7 +583,10 @@ impl App {
     }
 
     fn sync_conflict_mode(&mut self) {
-        if matches!(self.mode, UiMode::NamePrompt { .. }) {
+        if matches!(
+            self.mode,
+            UiMode::NamePrompt { .. } | UiMode::ConfirmDelete { .. }
+        ) {
             return;
         }
 
@@ -1524,6 +1594,111 @@ mod tests {
             std::fs::read(dst.join("conflict.txt")).expect("read"),
             b"mine"
         );
+    }
+
+    /// F39 regression: at the shipped default (`confirm_permanent_delete =
+    /// true`) Shift+Delete used to be a dead end in the TUI — a typed
+    /// `ConfirmationRequired` refusal with no in-app way to re-issue
+    /// `{"confirmed": true}`. Now it parks behind a y/n prompt whose `y`
+    /// re-issues the same command id confirmed.
+    #[test]
+    fn shift_delete_prompts_and_y_deletes_permanently() {
+        use std::time::{Duration, Instant};
+
+        use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers};
+
+        fn key(code: KeyCode) -> KeyEvent {
+            KeyEvent {
+                code,
+                modifiers: KeyModifiers::NONE,
+                kind: KeyEventKind::Press,
+                state: KeyEventState::NONE,
+            }
+        }
+
+        fn wait_gone(path: &Path) {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while Instant::now() < deadline {
+                if !path.exists() {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            panic!("{} still exists after confirmed delete", path.display());
+        }
+
+        let fixture = fixture();
+        let target = fixture.path().join("alpha.txt");
+        let mut app = open_app(fixture.path());
+        app.execute_command("cursor.to", serde_json::json!({ "index": 0 }))
+            .expect("cursor to alpha.txt");
+
+        let outcome = app.handle_chord(Chord::from_str("Shift+Delete").expect("Shift+Delete"));
+        assert_eq!(
+            outcome,
+            FeedOutcome::NeedsConfirmation {
+                id: "file.delete_permanent".to_string()
+            }
+        );
+        assert!(
+            matches!(app.mode(), UiMode::ConfirmDelete { .. }),
+            "the refusal must park behind the confirm prompt, got {:?}",
+            app.mode()
+        );
+        assert!(
+            target.exists(),
+            "nothing may be deleted before confirmation"
+        );
+
+        // Chords are ignored while the prompt owns input.
+        assert_eq!(
+            app.handle_chord(Chord::from_str("Tab").expect("Tab")),
+            FeedOutcome::Ignored
+        );
+
+        // The status line renders the prompt.
+        let text = buffer_text(&render_buffer(&mut app, 120, 24));
+        assert!(
+            text.contains("Permanently delete"),
+            "status line must ask for confirmation, got: {text}"
+        );
+
+        let confirmed = app.handle_key(key(KeyCode::Char('y')));
+        assert_eq!(
+            confirmed,
+            FeedOutcome::Executed {
+                id: "file.delete_permanent".to_string()
+            }
+        );
+        assert!(matches!(app.mode(), UiMode::Normal));
+        wait_gone(&target);
+    }
+
+    #[test]
+    fn shift_delete_n_cancels_and_keeps_the_file() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers};
+
+        let fixture = fixture();
+        let target = fixture.path().join("alpha.txt");
+        let mut app = open_app(fixture.path());
+        app.execute_command("cursor.to", serde_json::json!({ "index": 0 }))
+            .expect("cursor to alpha.txt");
+
+        app.handle_chord(Chord::from_str("Shift+Delete").expect("Shift+Delete"));
+        let outcome = app.handle_key(KeyEvent {
+            code: KeyCode::Char('n'),
+            modifiers: KeyModifiers::NONE,
+            kind: KeyEventKind::Press,
+            state: KeyEventState::NONE,
+        });
+        assert_eq!(
+            outcome,
+            FeedOutcome::ConfirmationCancelled {
+                id: "file.delete_permanent".to_string()
+            }
+        );
+        assert!(matches!(app.mode(), UiMode::Normal));
+        assert!(target.exists(), "a cancelled delete must keep the file");
     }
 
     fn active_cursor(

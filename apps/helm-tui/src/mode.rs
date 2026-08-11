@@ -1,4 +1,4 @@
-//! UI modes — exclusive input focus (Normal, NamePrompt, Conflict).
+//! UI modes — exclusive input focus (Normal, NamePrompt, Conflict, ConfirmDelete).
 
 use helm_api::{JobConflict, JobId};
 
@@ -12,6 +12,9 @@ pub enum UiMode {
     NamePrompt { command_id: String },
     /// Resolve a parked Ask conflict (task 2.4).
     Conflict { job: JobId },
+    /// `file.delete_permanent` was refused with `ConfirmationRequired`;
+    /// `y` re-issues it with `{"confirmed": true}` (finding F39).
+    ConfirmDelete { target: String },
 }
 
 /// Commands whose chord bindings omit `{ name }` — prompt first, never fake success.
@@ -68,6 +71,11 @@ pub fn format_conflict_body(collision: Option<&JobConflict>) -> String {
 /// Conflict banner key hints (local keys, not keymap).
 pub fn conflict_key_hints() -> &'static str {
     "[o/1] Overwrite  [s/2] Skip  [r/3] Rename  [f/4] Fail  [Esc] Dismiss"
+}
+
+/// Bottom-line prompt for a `ConfirmationRequired` permanent delete.
+pub fn confirm_delete_prompt(target: &str) -> String {
+    format!("Permanently delete {target}? This cannot be undone.  [y] Delete  [n/Esc] Cancel")
 }
 
 #[cfg(test)]

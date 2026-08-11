@@ -1,3 +1,13 @@
+## Purpose
+
+`helm-tui` is the second shipping frontend: a ratatui terminal UI that drives the
+same in-process core (`Workspace`, command registry, operation engine) as the
+desktop shell, proving the headless architecture on a surface with no GUI
+toolkit. These requirements cover how it opens a workspace, renders core-owned
+windows, dispatches keys through the layered keymap, and surfaces the interactive
+prompts (names, conflicts, permanent-delete confirmation) that core refuses to
+bypass.
+
 ## Requirements
 
 ### Requirement: helm-tui opens a dual-pane workspace in-process
@@ -35,3 +45,14 @@ Commands that require a name SHALL open a bottom input line before dispatch. Job
 #### Scenario: Parked conflict can be resolved from the banner
 - **WHEN** a job is `AwaitingDecision`
 - **THEN** the TUI offers resolve actions that call the ordinary conflict-resolution command path
+
+### Requirement: Permanent delete asks for confirmation in-app
+An unconfirmed `file.delete_permanent` refused by core with `ConfirmationRequired` SHALL park behind a y/n prompt naming the target. `y` SHALL re-issue the same command id with `{"confirmed": true}`; `n`/`Esc` SHALL cancel with nothing deleted. No chord SHALL ever carry `{"confirmed": true}`.
+
+#### Scenario: Shift+Delete prompts, y deletes
+- **WHEN** Shift+Delete is pressed at the shipped default (`confirm_permanent_delete = true`) and the user answers `y`
+- **THEN** the cursor target is permanently deleted via a confirmed re-dispatch of `file.delete_permanent`
+
+#### Scenario: Shift+Delete prompts, n cancels
+- **WHEN** Shift+Delete is pressed and the user answers `n` or `Esc`
+- **THEN** the prompt closes and the target file still exists

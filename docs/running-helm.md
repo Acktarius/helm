@@ -164,11 +164,12 @@ the same command with `confirmed: true` (the shell renders the prompt; core stil
 the frontend never reads the setting to decide whether to ask). The desktop also has a `[safety]`
 toggle now, in the Config UI's General section.
 
-In **`helm-tui`**, "honoured" still means "refuses you": it has no confirmation dialog and no way to
-send `confirmed: true`, so at the shipped default `Shift+Delete` does nothing there, with no in-app
-escape (ADR-0058, finding F39). The workaround remains the CLI: `helm-cli settings set
-safety.confirm_permanent_delete false` writes to the same settings file all three read, which turns
-the refusal off everywhere at once — a `helm-tui` user just has to know to reach for it.
+In **`helm-tui`** the same conversation exists since F39 closed (2026-08-11): `Shift+Delete`
+at the shipped default parks behind a bottom-line prompt naming the target — `y` re-issues
+`file.delete_permanent` with `confirmed: true`, `n`/`Esc` cancels with nothing deleted. As on
+the desktop, core owns the policy; the TUI never reads the setting to decide whether to ask.
+Setting `helm-cli settings set safety.confirm_permanent_delete false` still turns the refusal
+off everywhere at once, for users who prefer not to be asked.
 
 **Five of these seven now go through the operation queue.** `mkdir`, `new-file`, `delete`,
 `trash` and `rename` are submitted as jobs — same conflict policy, same journal, same recovery
