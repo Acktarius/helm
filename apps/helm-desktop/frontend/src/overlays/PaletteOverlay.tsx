@@ -128,6 +128,7 @@ export function PaletteOverlay(props: PaletteOverlayProps) {
                         classList={{ "shell-overlay__row--active": index() === highlight() }}
                         role="option"
                         aria-selected={index() === highlight()}
+                        data-command-category={command.category}
                         onClick={() => {
                           setSelected(index());
                           confirmAt(index());
@@ -136,6 +137,9 @@ export function PaletteOverlay(props: PaletteOverlayProps) {
                         <span class="shell-overlay__row-main">
                           <span class="shell-overlay__row-title">{command.title}</span>
                           <span class="shell-overlay__row-id">{command.id}</span>
+                          <span class="shell-overlay__row-id shell-overlay__row-category">
+                            {command.category}
+                          </span>
                         </span>
                         <span class="shell-overlay__row-meta">
                           {formatPaletteBindings(command.bindings)}

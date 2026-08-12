@@ -12,9 +12,9 @@
 
 ## 3. Exact-WebKit Help acceptance
 
-- [ ] 3.1 Add a packaged-WebKit Help fixture/helper and prove F1 opens the real dialog with search focus, complete registry id coverage, live titles/categories/all bindings, `Unbound`, and binding/category search.
-- [ ] 3.2 Prove a real Config UI rebind appears after Help is reopened, the displaced chord is gone, fn-bar Menu and palette route to the same Help surface, and no workspace chord leaks while Help is open.
-- [ ] 3.3 Prove Escape and Close restore the exact originating pane list, run command-boundary/contrast/row-motion guards, and keep the exact release-binary Help loop green.
+- [x] 3.1 Add a packaged-WebKit Help fixture/helper and prove F1 opens the real dialog with search focus, complete registry id coverage, live titles/categories/all bindings, `Unbound`, and binding/category search.
+- [x] 3.2 Prove a real Config UI rebind appears after Help is reopened, the displaced chord is gone, fn-bar Menu and palette route to the same Help surface, and no workspace chord leaks while Help is open.
+- [x] 3.3 Prove Escape and Close restore the exact originating pane list, run command-boundary/contrast/row-motion guards, and keep the exact release-binary Help loop green.
 
 ## 4. Final V2-b acceptance and closure
 
