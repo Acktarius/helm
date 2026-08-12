@@ -10,9 +10,9 @@
 
 ## 2. File-panel interaction and shell wiring
 
-- [ ] 2.1 Make virtual file rows native in-app drag sources and expose pane-level drag target callbacks, backed by a focused source/wiring regression test.
-- [ ] 2.2 Wire shell-owned drag state through both panes into the atomic gateway unit, including explicit copy and move routes, normal post-command refresh, error reporting, and cleanup in every terminal path.
-- [ ] 2.3 Add token-based destination/effect feedback with stable test hooks, no layout movement, reduced-motion-safe behavior, and frontend tests for valid, refused, cancelled, and failed states.
+- [x] 2.1 Make virtual file rows native in-app drag sources and expose pane-level drag target callbacks, backed by a focused source/wiring regression test.
+- [x] 2.2 Wire shell-owned drag state through both panes into the atomic gateway unit, including explicit copy and move routes, normal post-command refresh, error reporting, and cleanup in every terminal path.
+- [x] 2.3 Add token-based destination/effect feedback with stable test hooks, no layout movement, reduced-motion-safe behavior, and frontend tests for valid, refused, cancelled, and failed states.
 
 ## 3. Real-WebKit acceptance contract
 

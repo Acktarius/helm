@@ -1,0 +1,98 @@
+import type { TransferIntent, TransferOutcome } from "../coreCommandGateway";
+import {
+  beginDrag,
+  clearDrag,
+  decideDrop,
+  type DragDropState,
+  type DragSource,
+  type DropRequest,
+} from "./dragDrop";
+
+export interface DragFeedback {
+  pane: DropRequest["pane"];
+  effect: "copy" | "move";
+}
+
+export interface DragDropOrchestratorOptions {
+  state: () => DragDropState;
+  setState: (state: DragDropState) => void;
+  transfer: (intent: TransferIntent) => Promise<TransferOutcome>;
+  refreshWorkspace: TransferIntent["refreshWorkspace"];
+  publishFeedback: (feedback: DragFeedback | null) => void;
+  onExecuted: (id: "file.copy" | "file.move") => void;
+  onError: (message: string) => void;
+}
+
+export type DropOutcome = "executed" | "refused" | "failed";
+
+/** Shell-owned native drag lifecycle; file meaning remains in core. */
+export function createDragDropOrchestrator(options: DragDropOrchestratorOptions) {
+  let feedback: DragFeedback | null = null;
+
+  const publish = (next: DragFeedback | null) => {
+    feedback = next;
+    options.publishFeedback(next);
+  };
+
+  const clear = (terminal: "drop" | "end" | "cancel" | "refuse" | "failure") => {
+    options.setState(clearDrag(options.state(), terminal));
+    publish(null);
+  };
+
+  return {
+    start(source: DragSource) {
+      options.setState(beginDrag(options.state(), source));
+      publish(null);
+    },
+
+    over(request: DropRequest): DragFeedback | null {
+      const operation = decideDrop(options.state(), request);
+      if (operation == null) {
+        publish(null);
+        return null;
+      }
+      const next = { pane: operation.destinationPane, effect: operation.effect };
+      publish(next);
+      return next;
+    },
+
+    leave(pane: DropRequest["pane"]) {
+      if (feedback?.pane === pane) publish(null);
+    },
+
+    end() {
+      clear("end");
+    },
+
+    cancel() {
+      clear("cancel");
+    },
+
+    async drop(request: DropRequest): Promise<DropOutcome> {
+      const operation = decideDrop(options.state(), request);
+      if (operation == null) {
+        clear("refuse");
+        return "refused";
+      }
+
+      // The native lifecycle is terminal as soon as this accepted drop is
+      // captured. Do not let this transfer's later settlement clear a newer
+      // drag that may start while the gateway unit is still pending.
+      clear("drop");
+      try {
+        const outcome = await options.transfer({
+          ...operation,
+          refreshWorkspace: options.refreshWorkspace,
+        });
+        if (outcome === "stale") {
+          return "refused";
+        }
+        options.onExecuted(operation.effect === "copy" ? "file.copy" : "file.move");
+        return "executed";
+      } catch (error) {
+        options.onError(error instanceof Error ? error.message : String(error));
+        return "failed";
+      }
+    },
+  };
+}

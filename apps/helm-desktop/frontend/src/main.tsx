@@ -92,6 +92,11 @@ import {
 } from "./connections-autorun";
 import { dismissViewer, focusPaneRows, VIEW_WINDOW_LEN } from "./overlays/viewer";
 import { FilePanel } from "./panel/FilePanel";
+import { emptyDragState, type DragSource, type DropRequest } from "./panel/dragDrop";
+import {
+  createDragDropOrchestrator,
+  type DragFeedback,
+} from "./panel/dragDropOrchestrator";
 import { PaneSplitter } from "./panel/PaneSplitter";
 import { paneTestId } from "./panel/paneTestIds";
 import {
@@ -308,16 +313,66 @@ function Pane(props: {
   onRowActivate: (side: PaneSide, index: number) => void;
   /** Row/listbox menu intent: shell owns cursor placement and popup state. */
   onContextMenu: (intent: ContextMenuIntent) => void;
+  dragFeedback: DragFeedback | null;
+  onDragStart: (source: DragSource) => void;
+  onDragEnd: () => void;
+  onDragOver: (request: DropRequest) => DragFeedback | null;
+  onDragLeave: (pane: PaneSide) => void;
+  onDrop: (request: DropRequest) => void;
 }) {
   const activeTab = () => props.pane.tabs.find((tab) => tab.tab === props.pane.active_tab);
+  const isDragTarget = () => props.dragFeedback?.pane === props.pane.side;
+
+  const dragRequest = (event: DragEvent): DropRequest | null => {
+    const tab = activeTab();
+    if (tab == null) return null;
+    return {
+      pane: props.pane.side,
+      tab: tab.tab,
+      types: Array.from(event.dataTransfer?.types ?? []),
+      ctrlKey: event.ctrlKey,
+      shiftKey: event.shiftKey,
+    };
+  };
+
+  const acceptDrag = (event: DragEvent) => {
+    const request = dragRequest(event);
+    if (request == null) return null;
+    const feedback = props.onDragOver(request);
+    if (feedback == null || event.dataTransfer == null) return null;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = feedback.effect;
+    return request;
+  };
 
   return (
     <section
       class="pane"
       data-active={String(props.active)}
       data-side={props.pane.side}
+      data-drag-target={String(isDragTarget())}
+      data-drag-effect={isDragTarget() ? props.dragFeedback?.effect : undefined}
       data-testid={paneTestId(props.pane.side)}
+      onDragEnter={acceptDrag}
+      onDragOver={acceptDrag}
+      onDragLeave={(event) => {
+        if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) return;
+        props.onDragLeave(props.pane.side);
+      }}
+      onDrop={(event) => {
+        const request = acceptDrag(event);
+        if (request != null) props.onDrop(request);
+      }}
     >
+      <Show when={isDragTarget()}>
+        <span
+          class="pane__drop-feedback"
+          data-testid={`pane-${props.pane.side}-drop-feedback`}
+          aria-hidden="true"
+        >
+          {props.dragFeedback?.effect === "move" ? "Move" : "Copy"}
+        </span>
+      </Show>
       {/* The strip renders even for a single tab: a pane that grows a second
           tab should not change shape under the user. */}
       <nav class="tabstrip" aria-label={`${props.pane.side} pane tabs`}>
@@ -394,6 +449,8 @@ function Pane(props: {
                 }
                 onRowActivate={(index) => props.onRowActivate(props.pane.side, index)}
                 onContextMenu={props.onContextMenu}
+                onDragStart={props.onDragStart}
+                onDragEnd={props.onDragEnd}
               />
             }
           >
@@ -455,6 +512,19 @@ function App(props: AppProps) {
   };
   const [pending, setPending] = createSignal<readonly string[]>([]);
   const [message, setMessage] = createSignal<string | null>(null);
+  const [dragState, setDragState] = createSignal(emptyDragState());
+  const [dragFeedback, setDragFeedback] = createSignal<DragFeedback | null>(null);
+  const dragDrop = createDragDropOrchestrator({
+    state: dragState,
+    setState: setDragState,
+    transfer: (intent) => coreCommands.transfer(intent),
+    refreshWorkspace: refreshWorkspaceForChrome,
+    publishFeedback: setDragFeedback,
+    onExecuted: handleExecutedCommand,
+    onError: setMessage,
+  });
+  const dragOver = (request: DropRequest) => dragDrop.over(request);
+  const dropOnPane = (request: DropRequest) => void dragDrop.drop(request);
   // Shell queue attach status — surface prepare/attach failures in the statusbar.
   const [queueError, setQueueError] = createSignal<string | null>(null);
   const [writesAvailable, setWritesAvailable] = createSignal(true);
@@ -2567,6 +2637,12 @@ function App(props: AppProps) {
                   }
                   onRowActivate={(side, index) => void activateRowFromMouse(side, index)}
                   onContextMenu={(intent) => void openContextMenu(intent)}
+                  dragFeedback={dragFeedback()}
+                  onDragStart={(source) => dragDrop.start(source)}
+                  onDragEnd={() => dragDrop.end()}
+                  onDragOver={dragOver}
+                  onDragLeave={(pane) => dragDrop.leave(pane)}
+                  onDrop={dropOnPane}
                 />
                 <PaneSplitter
                   value={liveSplitPercent()}
@@ -2592,6 +2668,12 @@ function App(props: AppProps) {
                   }
                   onRowActivate={(side, index) => void activateRowFromMouse(side, index)}
                   onContextMenu={(intent) => void openContextMenu(intent)}
+                  dragFeedback={dragFeedback()}
+                  onDragStart={(source) => dragDrop.start(source)}
+                  onDragEnd={() => dragDrop.end()}
+                  onDragOver={dragOver}
+                  onDragLeave={(pane) => dragDrop.leave(pane)}
+                  onDrop={dropOnPane}
                 />
               </div>
             )}
