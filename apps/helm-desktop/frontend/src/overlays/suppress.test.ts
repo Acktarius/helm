@@ -7,6 +7,7 @@ function closed(): OverlayChordState {
     introOpen: false,
     namePromptOpen: false,
     paletteOpen: false,
+    helpOpen: false,
     hotlistOpen: false,
     historyOpen: false,
     locationsOpen: false,

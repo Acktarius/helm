@@ -6,9 +6,9 @@
 
 ## 2. Searchable live-keymap Help surface
 
-- [ ] 2.1 Add the pure Help projector/loader with tests for fresh full-registry queries, stable grouping, all-token search across title/id/category/all chords, every alternate binding, and explicit `Unbound` rows.
-- [ ] 2.2 Add Help to shared shell routing, overlay chord suppression, focus restoration, and the fn-bar's live-registry menu projection; test F1/palette/menu equivalence and absence of a new raw dispatch path.
-- [ ] 2.3 Render the accessible native Help dialog and existing-token styles with labelled autofocus search, result announcement, semantic grouped rows, loading/error/empty states, reachable Close, native Escape, and no command execution or row motion.
+- [x] 2.1 Add the pure Help projector/loader with tests for fresh full-registry queries, stable grouping, all-token search across title/id/category/all chords, every alternate binding, and explicit `Unbound` rows.
+- [x] 2.2 Add Help to shared shell routing, overlay chord suppression, focus restoration, and the fn-bar's live-registry menu projection; test F1/palette/menu equivalence and absence of a new raw dispatch path.
+- [x] 2.3 Render the accessible native Help dialog and existing-token styles with labelled autofocus search, result announcement, semantic grouped rows, loading/error/empty states, reachable Close, native Escape, and no command execution or row motion.
 
 ## 3. Exact-WebKit Help acceptance
 

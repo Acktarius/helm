@@ -53,6 +53,7 @@ function closedOverlays(): Omit<OverlayChordState, "confirmDeleteOpen"> {
     introOpen: false,
     namePromptOpen: false,
     paletteOpen: false,
+    helpOpen: false,
     hotlistOpen: false,
     historyOpen: false,
     locationsOpen: false,
@@ -120,6 +121,20 @@ const CONFIRMATION: FeedOutcome = {
 };
 
 describe("chord suppression while modal chrome owns focus", () => {
+  it("does not feed or execute a bound workspace key while only Help is open", async () => {
+    const h = harness(() => Promise.resolve({ kind: "executed", id: "file.copy" }));
+    h.overlays.helpOpen = true;
+
+    await routeKeyDown({ ...event(h, "F5"), shiftKey: false }, h.deps);
+
+    expect(h.fed).toEqual([]);
+    expect(h.executed).toEqual([]);
+    expect(h.prevented).toBe(0);
+    expect(
+      Object.entries(h.overlays).filter(([, open]) => open).map(([name]) => name),
+    ).toEqual(["helpOpen"]);
+  });
+
   it("does not feed the resolver while an overlay is open", async () => {
     const h = harness(() => Promise.resolve({ kind: "executed", id: "nav.parent" }));
     h.overlays.settingsOpen = true;
@@ -299,6 +314,24 @@ describe("the remaining outcomes", () => {
 
 
 describe("native editable target routing", () => {
+  it("leaves normal Help search typing editable without feeding or preventing it", async () => {
+    const h = harness(() => Promise.resolve({ kind: "executed", id: "nav.parent" }));
+    h.overlays.helpOpen = true;
+
+    await routeKeyDown(
+      {
+        ...event(h, "c"),
+        shiftKey: false,
+        target: { tagName: "INPUT", id: "help-search" },
+      },
+      h.deps,
+    );
+
+    expect(h.fed).toEqual([]);
+    expect(h.executed).toEqual([]);
+    expect(h.prevented).toBe(0);
+  });
+
   it.each(["INPUT", "TEXTAREA", "SELECT"])("ignores global chords from %s", async (tagName) => {
     const h = harness(() => Promise.resolve({ kind: "executed", id: "ui.quick_filter_open" }));
     await routeKeyDown({ ...event(h, "f"), ctrlKey: true, target: { tagName } }, h.deps);

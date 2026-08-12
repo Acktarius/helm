@@ -55,6 +55,11 @@ import { LocationsOverlay } from "./overlays/LocationsOverlay";
 import { loadHotlist } from "./overlays/hotlist";
 import { executePaletteCommand, loadPaletteCommands } from "./overlays/palette";
 import { PaletteOverlay } from "./overlays/PaletteOverlay";
+import { HelpOverlay } from "./overlays/HelpOverlay";
+import {
+  createHelpFocusRestorer,
+  createHelpOverlayLifecycle,
+} from "./overlays/helpFocus";
 import { FunctionKeyBar } from "./fnbar/FunctionKeyBar";
 import { fnBarHiddenFromSettings } from "./fnbar/fnBar";
 import {
@@ -62,8 +67,8 @@ import {
   statusbarConfigProblems,
   type ConfigProblem,
 } from "./overlays/diagnostics";
-import { shellOverlayForCommand } from "./overlays/routing";
-import { routeShellCommand } from "./shellCommandRoute";
+import { routeExecutedShellOverlay } from "./overlays/routing";
+import { createShellCommandActivator } from "./shellCommandRoute";
 import { SettingsOverlay } from "./overlays/SettingsOverlay";
 import { loadSettingsSnapshot, updateSettings } from "./overlays/setting-controls";
 import { FindOverlay } from "./overlays/FindOverlay";
@@ -98,7 +103,7 @@ import {
   type DragFeedback,
 } from "./panel/dragDropOrchestrator";
 import { PaneSplitter } from "./panel/PaneSplitter";
-import { paneTestId } from "./panel/paneTestIds";
+import { paneRowsTestId, paneTestId } from "./panel/paneTestIds";
 import {
   completePaneSplit as completePaneSplitPersistence,
   createPaneSplitPersistence,
@@ -545,6 +550,7 @@ function App(props: AppProps) {
   // exclusive with each other and with the name prompt / intro for chord
   // feeding (`shouldSuppressChords`).
   const [paletteOpen, setPaletteOpen] = createSignal(false);
+  const [helpOpen, setHelpOpen] = createSignal(false);
   const [hotlistOpen, setHotlistOpen] = createSignal(false);
   const [historyOpen, setHistoryOpen] = createSignal(false);
   const [locationsOpen, setLocationsOpen] = createSignal(false);
@@ -2015,19 +2021,34 @@ function App(props: AppProps) {
     handleExecutedCommand("panel.drive_menu", pane);
   }
 
-  /** Open palette / history / hotlist / locations / settings / viewer for UI entry-point ids. */
-  function openShellOverlayFor(id: string, pane?: ExecutedPane) {    const target = shellOverlayForCommand(id);
-    if (target === "palette") setPaletteOpen(true);
-    else if (target === "history") setHistoryOpen(true);
-    else if (target === "hotlist") setHotlistOpen(true);
-    else if (target === "locations") {
-      setLocationsPane(resolveLocationsPane(pane));
-      setLocationsOpen(true);
-    } else if (target === "settings") setSettingsOpen(true);
-    else if (target === "viewer") setViewerOpen(true);
-    else if (target === "find") setFindOpen(true);
-    else if (target === "multi-rename") setMultiRenameOpen(true);
-    else if (target === "connections") setConnectionsOpen(true);
+  /** Open routed shell chrome after a UI entry-point command succeeds. */
+  const helpFocus = createHelpFocusRestorer({
+    findPaneRows: (side) =>
+      document.querySelector<HTMLElement>(`[data-testid="${paneRowsTestId(side)}"]`),
+    fallback: (side) => focusPaneRows(side),
+  });
+  const helpLifecycle = createHelpOverlayLifecycle({
+    getOpen: helpOpen,
+    setOpen: setHelpOpen,
+    capture: () => helpFocus.capture(resolveActiveSide()),
+    restore: () => helpFocus.restore(resolveActiveSide()),
+  });
+
+  function openShellOverlayFor(id: string, pane?: ExecutedPane) {
+    routeExecutedShellOverlay(id, (target) => {
+      if (target === "palette") setPaletteOpen(true);
+      else if (target === "history") setHistoryOpen(true);
+      else if (target === "hotlist") setHotlistOpen(true);
+      else if (target === "locations") {
+        setLocationsPane(resolveLocationsPane(pane));
+        setLocationsOpen(true);
+      } else if (target === "settings") setSettingsOpen(true);
+      else if (target === "help") helpLifecycle.open();
+      else if (target === "viewer") setViewerOpen(true);
+      else if (target === "find") setFindOpen(true);
+      else if (target === "multi-rename") setMultiRenameOpen(true);
+      else if (target === "connections") setConnectionsOpen(true);
+    });
   }
 
   /** Active pane side for focus restore after modal dismiss. */
@@ -2076,6 +2097,10 @@ function App(props: AppProps) {
       clearOpen: () => setConnectionsOpen(false),
       focusPane: () => focusPaneRows(resolveActiveSide()),
     });
+  }
+
+  function closeHelpOverlay() {
+    helpLifecycle.close();
   }
 
   /**
@@ -2154,17 +2179,19 @@ function App(props: AppProps) {
    * overlay-opening commands (`view.open`, `find.start`, `palette.open`,
    * `ui.settings_open`) behave identically to invoking them from the palette.
    */
+  const routeShellActivation = createShellCommandActivator({
+    execute,
+    activeTab: activeTabId,
+    confirmDelete: confirmDeleteGate,
+    onExecuted: handleExecutedCommand,
+    onNeedsName: setNamePromptId,
+    onNeedsHotlist: () => openShellOverlayFor("hotlist.go"),
+    onFailed: setMessage,
+  });
+
   async function activateShellCommand(id: string) {
     setMessage(null);
-    await routeShellCommand(id, {
-      execute,
-      activeTab: activeTabId,
-      confirmDelete: confirmDeleteGate,
-      onExecuted: handleExecutedCommand,
-      onNeedsName: setNamePromptId,
-      onNeedsHotlist: () => openShellOverlayFor("hotlist.go"),
-      onFailed: setMessage,
-    });
+    await routeShellActivation(id);
   }
 
   /**
@@ -2382,6 +2409,7 @@ function App(props: AppProps) {
         introOpen: introOpen(),
         namePromptOpen: namePromptId() != null,
         paletteOpen: paletteOpen(),
+        helpOpen: helpOpen(),
         hotlistOpen: hotlistOpen(),
         historyOpen: historyOpen(),
         locationsOpen: locationsOpen(),
@@ -2735,6 +2763,9 @@ function App(props: AppProps) {
           }}
           onCancel={() => setPaletteOpen(false)}
         />
+      </Show>
+      <Show when={helpOpen()}>
+        <HelpOverlay onDismissed={() => closeHelpOverlay()} />
       </Show>
       <Show when={hotlistOpen()}>
         <HotlistOverlay

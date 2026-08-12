@@ -1565,6 +1565,114 @@ body {
   border-top: 1px solid var(--border-subtle);
 }
 
+/* ---- Keyboard Help: dense, read-only live registry ---- */
+.shell-overlay.help-overlay {
+  width: min(48rem, 92vw);
+  animation: none;
+}
+
+.help-overlay__search-label,
+.help-overlay__result-count,
+.help-overlay__category-context {
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+}
+
+.help-overlay__result-count {
+  margin: 0;
+}
+
+.help-overlay__body {
+  padding-block: var(--space-3);
+}
+
+.help-overlay__groups {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.help-overlay__group,
+.help-overlay__category {
+  margin: 0;
+}
+
+.help-overlay__category {
+  padding-bottom: var(--space-1);
+  border-bottom: 1px solid var(--border-subtle);
+  color: var(--text-primary);
+  font-size: var(--text-sm);
+}
+
+.help-overlay__commands {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.help-overlay__command {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(10rem, auto);
+  gap: var(--space-3);
+  align-items: center;
+  padding: var(--space-2) 0;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.help-overlay__command-main {
+  display: grid;
+  grid-template-columns: minmax(8rem, 1fr) minmax(10rem, 1fr) auto;
+  gap: var(--space-2);
+  align-items: baseline;
+  min-width: 0;
+}
+
+.help-overlay__command-title {
+  color: var(--text-primary);
+  font-size: var(--text-sm);
+}
+
+.help-overlay__command-id,
+.help-overlay__binding-cap {
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+}
+
+.help-overlay__command-id {
+  overflow-wrap: anywhere;
+}
+
+.help-overlay__bindings {
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+}
+
+.help-overlay__binding-cap {
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--surface-sunken);
+  white-space: nowrap;
+}
+
+.help-overlay__binding-cap--unbound {
+  font-style: italic;
+}
+
+@media (max-width: 40rem) {
+  .help-overlay__command,
+  .help-overlay__command-main {
+    grid-template-columns: 1fr;
+  }
+
+  .help-overlay__bindings {
+    justify-content: flex-start;
+  }
+}
+
 /* ---- Locations drive-menu dropdown ----
    Non-modal and pane-anchored (top/left are set from the invoking pane's
    drive button at open): a menu for one pane, not a workspace-blocking

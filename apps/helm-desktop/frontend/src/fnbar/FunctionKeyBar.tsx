@@ -13,9 +13,9 @@ import { createSignal, For, Show } from "solid-js";
 
 import type { CommandInfo } from "../generated/api";
 import {
-  FN_BAR_MENU_ITEMS,
   FN_BAR_MENU_TEST_ID,
   fnBarButtons,
+  fnBarMenuItems,
   fnBarMenuItemTestId,
 } from "./fnBar";
 
@@ -29,6 +29,7 @@ export interface FunctionKeyBarProps {
 export function FunctionKeyBar(props: FunctionKeyBarProps) {
   const [menuOpen, setMenuOpen] = createSignal(false);
   const buttons = () => fnBarButtons(props.commands);
+  const menuItems = () => fnBarMenuItems(props.commands);
 
   function activate(id: string) {
     setMenuOpen(false);
@@ -83,7 +84,7 @@ export function FunctionKeyBar(props: FunctionKeyBarProps) {
         </button>
         <Show when={menuOpen()}>
           <ul class="fnbar__menu-list" role="menu" aria-label="Menu">
-            <For each={FN_BAR_MENU_ITEMS}>
+            <For each={menuItems()}>
               {(item) => (
                 <li role="none">
                   <button

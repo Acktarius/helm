@@ -24,17 +24,27 @@ export const FN_BAR_COMMAND_IDS = [
 
 /**
  * Right-end menu items. Each id is a real registered command routed through the
- * shared palette routing helper. Help joins once the F1 help-overlay slice lands
- * (no help command exists yet — a dead item would be a stub).
+ * shared palette routing helper. Labels are projected below from the same
+ * live registry as the bar buttons.
  */
-export const FN_BAR_MENU_ITEMS: readonly FnBarMenuItem[] = [
-  { label: "Settings", id: "ui.settings_open" },
-  { label: "Themes", id: "ui.theme_cycle" },
-];
+export const FN_BAR_MENU_COMMAND_IDS = [
+  "ui.settings_open",
+  "ui.help_open",
+  "ui.theme_cycle",
+] as const;
 
 export interface FnBarMenuItem {
   label: string;
   id: string;
+}
+
+/** Project ordered shell-menu ids through the same live registry as the bar. */
+export function fnBarMenuItems(commands: readonly CommandInfo[]): FnBarMenuItem[] {
+  const byId = new Map(commands.map((command) => [command.id, command]));
+  return FN_BAR_MENU_COMMAND_IDS.map((id) => ({
+    id,
+    label: byId.get(id)?.title ?? id,
+  }));
 }
 
 export interface FnBarButton {

@@ -29,6 +29,13 @@ export type ShellCommandRouteOutcome =
   | { kind: "needsConfirmation" }
   | { kind: "failed" };
 
+/** Bind shell dependencies once; palette and discoverability chrome share this caller. */
+export function createShellCommandActivator(
+  dependencies: ShellCommandRouteDependencies,
+): (id: string) => Promise<ShellCommandRouteOutcome> {
+  return (id) => routeShellCommand(id, dependencies);
+}
+
 /** Route a command id chosen by shell chrome through one tested entry point. */
 export async function routeShellCommand(
   id: string,

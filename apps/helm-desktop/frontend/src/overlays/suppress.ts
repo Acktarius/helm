@@ -11,6 +11,8 @@ export interface OverlayChordState {
   introOpen: boolean;
   namePromptOpen: boolean;
   paletteOpen: boolean;
+  /** Read-only Keyboard Help dialog; its search field owns editable input. */
+  helpOpen: boolean;
   hotlistOpen: boolean;
   historyOpen: boolean;
   locationsOpen: boolean;
@@ -46,6 +48,7 @@ export function shouldSuppressChords(state: OverlayChordState): boolean {
     state.introOpen ||
     state.namePromptOpen ||
     state.paletteOpen ||
+    state.helpOpen ||
     state.hotlistOpen ||
     state.historyOpen ||
     state.locationsOpen ||

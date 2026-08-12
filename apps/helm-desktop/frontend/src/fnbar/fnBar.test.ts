@@ -3,10 +3,11 @@ import type { CommandInfo, SettingsSnapshot } from "../generated/api";
 import { shellOverlayForCommand, shouldExecuteFromPalette } from "../overlays/routing";
 import {
   FN_BAR_COMMAND_IDS,
-  FN_BAR_MENU_ITEMS,
+  FN_BAR_MENU_COMMAND_IDS,
   fnBarButtons,
   fnBarButtonTestId,
   fnBarHiddenFromSettings,
+  fnBarMenuItems,
   fnBarMenuItemTestId,
 } from "./fnBar";
 
@@ -77,11 +78,12 @@ describe("fn-bar dispatch classification", () => {
   it("routes every menu item through the routing helper to a real target", () => {
     // Settings opens the settings overlay; Themes is a valid execute-only action.
     expect(shellOverlayForCommand("ui.settings_open")).toBe("settings");
-    expect(FN_BAR_MENU_ITEMS.map((item) => item.id)).toEqual([
+    expect(FN_BAR_MENU_COMMAND_IDS).toEqual([
       "ui.settings_open",
+      "ui.help_open",
       "ui.theme_cycle",
     ]);
-    for (const item of FN_BAR_MENU_ITEMS) {
+    for (const item of fnBarMenuItems(DEFAULT_REGISTRY)) {
       expect(shouldExecuteFromPalette(item.id)).toBe(true);
     }
   });
