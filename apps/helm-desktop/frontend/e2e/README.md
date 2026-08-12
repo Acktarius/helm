@@ -53,6 +53,12 @@ The smoke creates a temp fixture directory (≥3 files), isolates
 for `/tmp/helm-playwright.sock`, attaches in tauri mode, asserts dual panes +
 rows, presses Tab, and kills the process in `afterAll`.
 
+The V2-b release checks use the same exact binary with stronger isolated
+fixtures. `v2-b-workflows.spec.ts` runs the complete pointer-driven and
+keyboard-only daily workflows; `live-keymap-help.spec.ts` proves the full live
+Palette/Help registry, real Settings rebind, routed entry points, suppression,
+and focus restoration.
+
 ## Failure modes (no false green)
 
 | Condition | Outcome |

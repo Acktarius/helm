@@ -18,7 +18,7 @@
       "writes": "rendered grouped command rows, live chord caps, result count, and honest states",
       "reads": "fresh Query::Commands full registry result and search input",
       "uiConsumer": "F1/palette/fn-bar opened Keyboard Help dialog",
-      "evidence": "tasks 2.1-2.3 contracts and e2e/help-overlay.spec.ts"
+      "evidence": "tasks 2.1-2.3 contracts and e2e/live-keymap-help.spec.ts"
     },
     {
       "capability": "desktop-shell — one routed and suppressed Help lifecycle",
@@ -36,7 +36,7 @@
       "writes": "copied/renamed fixture bytes, viewer/find visible state, and accepted V2-b status",
       "reads": "isolated source/destination fixture, live listings, queue, registry, and overlay state",
       "uiConsumer": "pointer-driven and keyboard-only real-WebKit workflows plus user/V2 docs",
-      "evidence": "tasks 4.1-4.3 and e2e/v2-b-dual-input.spec.ts through forge e2e run"
+      "evidence": "tasks 4.1-4.3 and e2e/v2-b-workflows.spec.ts through forge e2e run"
     }
   ]
 }

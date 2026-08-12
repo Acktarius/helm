@@ -18,6 +18,6 @@
 
 ## 4. Final V2-b acceptance and closure
 
-- [ ] 4.1 Add an isolated discriminating fixture and pointer-driven exact-WebKit workflow for navigate → filter → select → copy → rename → view → find, using visible pointer controls for every action and asserting durable bytes/listings plus viewer/find outcomes.
-- [ ] 4.2 Add the isolated keyboard-only exact-WebKit workflow for the same chain with no pointer actions, and prove every registered command is discoverable through both palette and Help while common actions retain their mouse surfaces.
-- [ ] 4.3 Update user/running/V2 documentation, run the full frontend and affected Rust verification matrix plus production/release builds, run the complete Forge product loop, and archive V2-b as complete only when both input workflows are green.
+- [x] 4.1 Add an isolated discriminating fixture and pointer-driven exact-WebKit workflow for navigate → filter → select → copy → rename → view → find, using visible pointer controls for every action and asserting durable bytes/listings plus viewer/find outcomes.
+- [x] 4.2 Add the isolated keyboard-only exact-WebKit workflow for the same chain with no pointer actions, and prove every registered command is discoverable through both palette and Help while common actions retain their mouse surfaces.
+- [x] 4.3 Update user/running/V2 documentation, run the full frontend and affected Rust verification matrix plus production/release builds, run the complete Forge product loop, and archive V2-b as complete only when both input workflows are green.

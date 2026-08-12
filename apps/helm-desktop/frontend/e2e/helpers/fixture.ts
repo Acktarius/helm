@@ -37,6 +37,18 @@ export interface DragDropFixture extends SmokeFixture {
   sourceFiles: Array<{ name: string; contents: Buffer }>;
 }
 
+export interface V2bAcceptanceFixture extends SmokeFixture {
+  sourceDir: string;
+  sourceName: string;
+  destinationDir: string;
+  destinationName: string;
+  payloadName: string;
+  payloadText: string;
+  payloadBytes: Buffer;
+  renamedName: string;
+  filterNeedle: string;
+}
+
 /**
  * Create a listing with at least two real files so each pane has rows after open.
  */
@@ -158,6 +170,50 @@ export async function createDragDropFixture(): Promise<DragDropFixture> {
     destinationDir,
     destinationName,
     sourceFiles,
+  };
+}
+
+/** Isolated source/destination data for the complete V2-b input workflows. */
+export async function createV2bAcceptanceFixture(): Promise<V2bAcceptanceFixture> {
+  const isolation = await mkdtemp(join(tmpdir(), "helm-pw-v2b-"));
+  const token = randomUUID().slice(0, 8);
+  const root = join(isolation, "listing");
+  const sourceName = `a-source-${token}`;
+  const destinationName = `b-destination-${token}`;
+  const sourceDir = join(root, sourceName);
+  const destinationDir = join(root, destinationName);
+  await mkdir(sourceDir, { recursive: true });
+  await mkdir(destinationDir);
+
+  const filterNeedle = `chosen-${token}`;
+  const payloadName = `${filterNeedle}.txt`;
+  const renamedName = `renamed-${token}.txt`;
+  const payloadText = `Helm V2-b payload ${token}`;
+  const payloadBytes = Buffer.from(`${payloadText}\n`, "utf8");
+  await writeFile(join(sourceDir, payloadName), payloadBytes);
+  await writeFile(join(sourceDir, `distractor-${token}.txt`), `not ${payloadText}\n`, "utf8");
+
+  const settingsFile = join(isolation, "settings.toml");
+  await writeFile(
+    settingsFile,
+    'version = 1\n[ui]\ntheme = "dark"\nfirst_run_seen = true\n',
+    "utf8",
+  );
+
+  return {
+    root,
+    entryNames: [sourceName, destinationName],
+    isolation,
+    settingsFile,
+    sourceDir,
+    sourceName,
+    destinationDir,
+    destinationName,
+    payloadName,
+    payloadText,
+    payloadBytes,
+    renamedName,
+    filterNeedle,
   };
 }
 

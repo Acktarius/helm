@@ -150,6 +150,11 @@ offers Connect.
 live chords). From the palette, open **Settings** for theme, keymap rebinding,
 editor/viewer defaults, panel defaults, and delete confirmation.
 
+**F1 opens Keyboard Help**, a searchable reference projected from the active
+command registry and keymap. It includes every command, all alternate bindings and
+unbound commands. A binding changed in Settings appears when you close and
+reopen Help; there is no separate shortcut list that can drift.
+
 The **live keymap reference** is generated from whatever map is in effect:
 
 ```bash

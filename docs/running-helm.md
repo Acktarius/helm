@@ -1078,6 +1078,26 @@ Build that exact binary first with
 root. The test uses an isolated fixture and production DOM events; it does not
 call the bridge or core directly.
 
+### Desktop Keyboard Help and V2-b workflows
+
+**F1 opens Keyboard Help** after `ui.help_open` resolves and executes through
+the normal command gateway. The dialog makes a fresh query of the active command
+registry and keymap on each open, then searches titles, stable ids, categories,
+and chords locally. It shows all alternate bindings and unbound commands. Change
+a chord in Settings, close that dialog, and reopen Help to see the new mapping.
+
+The final packaged-WebKit acceptance uses an isolated, runtime-random fixture.
+Its pointer-driven and keyboard-only paths each complete navigate → filter →
+select → copy → rename → view → find and check the resulting bytes, listings,
+viewer text, and find result. Run both against the exact release binary:
+
+```bash
+cargo build -p helm-desktop --release --features e2e-testing
+cd apps/helm-desktop/frontend
+HELM_DESKTOP_BIN=../../../target/release/helm-desktop \
+  npm run test:e2e -- e2e/v2-b-workflows.spec.ts e2e/live-keymap-help.spec.ts
+```
+
 ### Entering an archive
 
 `nav.enter` / `Ctrl+PgDn` also opens allowlisted archives (`.zip`, `.tar`, `.tar.gz`,

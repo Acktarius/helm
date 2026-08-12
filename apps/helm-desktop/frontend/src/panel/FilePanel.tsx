@@ -331,6 +331,34 @@ export function FilePanel(props: FilePanelProps) {
     if (intent != null) props.onContextMenu(intent);
   }
 
+  let rightPointerMenuIndex: number | null = null;
+
+  function publishRowContextMenu(event: MouseEvent, index: number) {
+    if (scroller == null) return;
+    props.onContextMenu({
+      side: props.side,
+      tab: props.tab,
+      index,
+      anchor: { x: event.clientX, y: event.clientY },
+      origin: scroller,
+    });
+  }
+
+  function openRightPointerContextMenu(event: MouseEvent, index: number) {
+    if (event.button !== 2) return;
+    rightPointerMenuIndex = index;
+    publishRowContextMenu(event, index);
+  }
+
+  function openNativeContextMenu(event: MouseEvent, index: number) {
+    event.preventDefault();
+    if (rightPointerMenuIndex === index) {
+      rightPointerMenuIndex = null;
+      return;
+    }
+    publishRowContextMenu(event, index);
+  }
+
   return (
     <div class="panel">
       <Show when={chrome()}>
@@ -485,24 +513,19 @@ export function FilePanel(props: FilePanelProps) {
                         });
                       }}
                       onDragEnd={() => props.onDragEnd()}
-                      onClick={(event) =>
+                      onMouseDown={(event) => openRightPointerContextMenu(event, entry().index)}
+                      onMouseUp={(event) => {
+                        if (event.button === 2) rightPointerMenuIndex = null;
+                      }}
+                      onClick={(event) => {
+                        if (event.button !== 0) return;
                         props.onRowClick(entry().index, {
                           ctrl: event.ctrlKey,
                           shift: event.shiftKey,
-                        })
-                      }
-                      onDblClick={() => props.onRowActivate(entry().index)}
-                      onContextMenu={(event) => {
-                        event.preventDefault();
-                        if (scroller == null) return;
-                        props.onContextMenu({
-                          side: props.side,
-                          tab: props.tab,
-                          index: entry().index,
-                          anchor: { x: event.clientX, y: event.clientY },
-                          origin: scroller,
                         });
                       }}
+                      onDblClick={() => props.onRowActivate(entry().index)}
+                      onContextMenu={(event) => openNativeContextMenu(event, entry().index)}
                     >
                       <span class="row__name-cell">
                         <EntryIcon row={entry().row} />

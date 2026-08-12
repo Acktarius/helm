@@ -28,13 +28,13 @@
     },
     {
       "name": "prove live-keymap Help in packaged WebKit",
-      "cmd": "cd apps/helm-desktop/frontend && HELM_DESKTOP_BIN=../../../target/release/helm-desktop npm run test:e2e -- e2e/help-overlay.spec.ts",
+      "cmd": "cd apps/helm-desktop/frontend && HELM_DESKTOP_BIN=../../../target/release/helm-desktop npm run test:e2e -- e2e/live-keymap-help.spec.ts",
       "expect": "[1-9][0-9]* passed",
       "timeoutMs": 300000
     },
     {
       "name": "prove final pointer and keyboard V2-b workflows",
-      "cmd": "cd apps/helm-desktop/frontend && HELM_DESKTOP_BIN=../../../target/release/helm-desktop npm run test:e2e -- e2e/v2-b-dual-input.spec.ts",
+      "cmd": "cd apps/helm-desktop/frontend && HELM_DESKTOP_BIN=../../../target/release/helm-desktop npm run test:e2e -- e2e/v2-b-workflows.spec.ts",
       "expect": "[1-9][0-9]* passed",
       "timeoutMs": 420000
     }

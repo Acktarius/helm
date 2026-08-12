@@ -28,13 +28,11 @@ describe("in-app drag-and-drop documentation", () => {
     }
   });
 
-  it("marks drag and drop complete with the exact remaining V2-b scope", () => {
+  it("keeps drag and drop accepted when the final V2-b scope closes", () => {
     const plan = readRepoDoc("V2-PLAN.md");
 
     expect(plan).toContain("**In-app drag and drop: implemented and accepted.**");
-    expect(plan).toMatch(
-      /\*\*Still open:\*\* F1 live-keymap help and final mouse-only and\s+keyboard-only V2-b acceptance\./,
-    );
+    expect(plan).toContain("**V2-b: complete.**");
     expect(plan).not.toContain("**Still open:** in-app drag & drop");
   });
 });

@@ -125,9 +125,12 @@ Escape dismissal, and focus restoration.
 proves durable copy and move effects, chosen-set behavior, refused drops, and
 feedback cleanup against the exact release binary.
 
-**Still open:** F1 live-keymap help and final mouse-only and
-keyboard-only V2-b acceptance. These remain required before the slice exit below
-can be marked complete.
+**V2-b: complete.** F1 Keyboard Help projects the full active registry and
+keymap, including alternate bindings, unbound commands, and a real Settings
+rebind after reopen. The pointer-driven and keyboard-only daily workflows both pass
+against the exact packaged WebKit release binary with durable file, viewer, and
+find assertions. Palette and Help expose every registered command; the fn-bar,
+context menu, pane chrome, and row controls retain the common mouse surfaces.
 
 **Exit:** a full TC-day workflow (navigate → filter → select → copy → rename → view →
 find) completable **mouse-only and keyboard-only** in the Playwright suite; every
