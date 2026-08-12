@@ -1346,6 +1346,12 @@ loop: `openspec/changes/archive/2026-08-04-phase-2b-ii-session-restore/scripts/e
   `Shift+F4` creates an empty file (`file.create`, Fail on collide). Progress strip, expandable
   job panel (pause / resume / cancel / ResumeRecovered), and a focused conflict card for parked
   jobs
+- **In-app drag and drop:** drag a rendered file or directory row to the opposite pane's current
+  directory. Normal and Ctrl-modified drops copy; Shift-modified drops move, and Ctrl wins when
+  both are held. An existing selection wins over the dragged row. When the selection is empty,
+  the dragged row is used. F5/F6 remain the keyboard-equivalent paths; dropping on a child row
+  does not target that child directory. The same-pane, external, stale-tab, and stale-listing
+  drops do no work. OS drag-out and drag-in are not supported by this slice
 - **A confirmation prompt for `Shift+Delete`**, naming the target in full; dismissing deletes
   nothing
 - **The Config UI** (§2): theme, keymap editing, tools/viewer and panel/safety settings — all

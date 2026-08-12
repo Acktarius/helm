@@ -96,6 +96,16 @@ toggles (and on a directory, starts a size calculation); **Num+/−/\*** and
 | **F4** | Open in your external editor (`VISUAL` / `EDITOR` / Settings → Tools) |
 | **Alt+F5** | Pack selection into a zip/tar/tar.gz in the other pane |
 
+On desktop, drag a rendered file or directory row to the opposite pane's current
+directory. Normal and Ctrl-modified drops copy; Shift-modified drops move, and
+Ctrl wins when both are held. An existing selection wins over the dragged row.
+When the selection is empty, the dragged row is used. F5/F6 remain the
+keyboard-equivalent paths.
+
+The whole opposite pane is the target: dropping on a child row does not target
+that child directory; same-pane, external, stale-tab, and stale-listing drops do
+no work. OS drag-out and drag-in are not supported by this in-app slice.
+
 Jobs run in a background **queue**: watch the progress strip, open the job panel
 for pause/resume/cancel, and resolve conflicts when Helm asks (overwrite / skip /
 rename / apply to all). After a crash, recovered jobs can be resumed — the queue

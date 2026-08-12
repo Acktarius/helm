@@ -121,7 +121,11 @@ non-cursor targeting, View and prompt-backed Rename effects, live binding
 updates, accessible menu structure, viewport containment, keyboard traversal,
 Escape dismissal, and focus restoration.
 
-**Still open:** in-app drag & drop, F1 live-keymap help, and final mouse-only and
+**In-app drag and drop: implemented and accepted.** The packaged WebKit loop
+proves durable copy and move effects, chosen-set behavior, refused drops, and
+feedback cleanup against the exact release binary.
+
+**Still open:** F1 live-keymap help and final mouse-only and
 keyboard-only V2-b acceptance. These remain required before the slice exit below
 can be marked complete.
 

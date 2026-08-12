@@ -22,6 +22,6 @@
 
 ## 4. Product proof and documentation
 
-- [ ] 4.1 Update the user guide, desktop-running notes, command-boundary documentation, and V2 plan to describe in-app destinations, modifiers, selection precedence, keyboard equivalents, and the OS drag-out non-goal; add a docs contract test.
-- [ ] 4.2 Run focused frontend tests, typecheck, contrast, row-motion, desktop Rust tests, command-boundary audit, formatting, lint, and production asset/release builds; fix only regressions from this change.
-- [ ] 4.3 Run the Forge product loop against the exact packaged Tauri/WebKit binary and record green evidence for durable copy, move, chosen-set, refused-drop, and feedback-cleanup outcomes.
+- [x] 4.1 Update the user guide, desktop-running notes, command-boundary documentation, and V2 plan to describe in-app destinations, modifiers, selection precedence, keyboard equivalents, and the OS drag-out non-goal; add a docs contract test.
+- [x] 4.2 Run focused frontend tests, typecheck, contrast, row-motion, desktop Rust tests, command-boundary audit, formatting, lint, and production asset/release builds; fix only regressions from this change.
+- [x] 4.3 Run the Forge product loop against the exact packaged Tauri/WebKit binary and record green evidence for durable copy, move, chosen-set, refused-drop, and feedback-cleanup outcomes.
