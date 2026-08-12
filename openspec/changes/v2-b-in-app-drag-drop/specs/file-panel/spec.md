@@ -31,4 +31,3 @@ During an accepted in-app drag, the destination pane SHALL visibly identify itse
 #### Scenario: Feedback clears on every terminal path
 - **WHEN** a drag ends by success, cancellation, refusal, or error
 - **THEN** neither pane remains marked as a drag destination
-
