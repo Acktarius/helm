@@ -63,6 +63,13 @@ These mouse, tab-control, and splitter interactions describe the desktop; the
 TUI reuses Helm's core selection, navigation, tab, and keymap behavior but does
 not provide pointer chrome or a graphical splitter.
 
+Each desktop pane also has Name, Size, and Modified sort buttons, typed
+provider/breadcrumb controls, a Location strip, and a live quick-filter field.
+Press **Ctrl+F** to focus the active pane's field, type to filter the displayed
+window, and press **Escape** to clear it and return focus to the file rows. The
+shown match/lifecycle count is exact for the currently displayed bounded
+window, including a filtered empty result.
+
 ## File operations
 
 Selection works like Total Commander: **Insert** toggles and advances; **Space**
@@ -114,6 +121,10 @@ and queue as local disks.
 candidates on the LAN). It does not auto-mount SMB inside the app for MVP — mount
 in the OS first, then open the location from **Alt+F1/F2**. See also discovery
 via `helm-cli discover` in [running-helm.md](running-helm.md).
+
+Location reachability and action are separate: “availability unknown” is not
+the same as offline. A mounted Location opens; a saved disconnected connection
+offers Connect.
 
 ## Settings and keymap
 

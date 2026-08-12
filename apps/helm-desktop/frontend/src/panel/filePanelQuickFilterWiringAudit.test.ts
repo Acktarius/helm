@@ -8,7 +8,7 @@ const main = readFileSync(new URL("../main.tsx", import.meta.url), "utf8");
 describe("live quick-filter structural wiring", () => {
   it("pins the production input, Escape, status, publication, and Ctrl+F routes", () => expect(auditFilePanelQuickFilterWiring(panel, orchestrator, main)).toEqual([]));
   it.each([
-    ["constant draft", (s: string) => s.replace("setDraft(event.currentTarget.value)", "setDraft(\"constant\")")],
+    ["constant draft", (s: string) => s.replace("projectionState.editDraft(event.currentTarget.value)", "projectionState.editDraft(\"constant\")")],
     ["no filter call", (s: string) => s.replace("void applyFilter(event.currentTarget.value)", "void Promise.resolve()")],
     ["escape no stop", (s: string) => s.replace("event.stopPropagation();", "")],
     ["escape unconditional focus", (s: string) => s.replace('if (outcome === "published") scroller?.focus();', "scroller?.focus();")],

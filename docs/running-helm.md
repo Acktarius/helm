@@ -446,7 +446,7 @@ one-shot command cannot express.
 | `navigate <JSON-encoded VPathRepr string>` | Dispatch typed `Command::Navigate`; pass a parsed breadcrumb `target` back with JSON string encoding |
 | `wait` | Wait for all open-tab listings to complete |
 | `query window <pane>` | Print legacy `name\tsize` rows plus one `window: <json>` summary with exact `total`, `offset`, `row_count`, and `complete` fields from the same fresh result |
-| `query pane-chrome <pane>` | Print one `pane-chrome: <json>` object with side/path/provider/sort/filter and a typed breadcrumb array (no rows or total) |
+| `query pane-chrome <left|right>` | Print one `pane-chrome: <json>` object with side/path/provider/sort/filter and a typed breadcrumb array (no rows or total) |
 | `query selection <pane>` | Print `selection: <name> <name> …` sorted, or `selection: (none)` |
 | `query cursor <pane>` | Print `cursor: <name>`, or `cursor: (none)` |
 | `query path <pane>` | Print `path: <vpath>` for the pane's active tab |
@@ -505,6 +505,11 @@ Desktop Alt+F1/F2 runs `panel.drive_menu` (UI entry-point no-op), opens the loca
 overlay from `Query::Locations`, and navigates with `locations.open`. Headless
 `exec panel.drive_menu` succeeds with no UI; product path for navigation remains
 `query locations` + `locations.open`.
+
+Location availability is cached reachability, separate from what the control
+can do. `Unknown` means Helm has no current reachability fact; it does not mean
+offline. Mounted Locations open directly, while a saved disconnected connection
+offers Connect instead.
 
 Operator verify without a workspace session:
 
@@ -1153,7 +1158,8 @@ Total Commander keymap and are snapshot-guarded in CI (ADR-0009).
 | `nav.root` | `Ctrl+\` | Mount root |
 | `nav.refresh` | `Ctrl+R` | Re-read the directory |
 | `nav.open_in_other_pane` | `Ctrl+Left` `Ctrl+Right` | Takes `{"pane":"left"\|"right"}` |
-| `nav.quick_filter` | `Ctrl+F` | Takes `{"pattern":"…"}` |
+| `ui.quick_filter_open` | `Ctrl+F` | Desktop focuses the active pane's live filter input without changing its committed filter |
+| `nav.quick_filter` | — | Headless/programmatic filter command; takes `{"pattern":"…"}` |
 | `nav.history_back` / `_forward` | `Alt+Left` / `Alt+Right` | Per-tab history |
 | `nav.history_list` | `Alt+Down` | UI entry-point no-op; desktop opens the tab-history overlay (`Query::TabHistory` / `query tab-history`) |
 | `view.sort` | `Ctrl+F3`–`Ctrl+F6` | `{"key":"Name\|Ext\|Size\|Mtime","direction":"Asc\|Desc"}` |
@@ -1291,6 +1297,11 @@ loop: `openspec/changes/archive/2026-08-04-phase-2b-ii-session-restore/scripts/e
   activates its opaque tab directly; its separately named ✕ closes without first activating it
   (`Ctrl+Shift+W` closes the others in the active pane)
 - A virtualized file list: a 100k-entry directory costs the frontend the same as a 10-entry one
+- Each pane has live Name/Size/Modified sort buttons, typed provider/breadcrumb
+  chrome, an honest Location strip, and a live quick-filter input. `Ctrl+F`
+  focuses that input; `Escape` commits an empty filter, refreshes, and returns
+  focus to the pane's row scroller. Lifecycle and match counts come from the
+  exact displayed bounded `WindowResult`; pane chrome carries no total
 - Directories first, in their own colour; cursor and selection rendered from core
 - The §7.1 navigation and selection keys — every chord is resolved by `helm-core`, not by the
   frontend. **Parent directory:** `Backspace` or `Ctrl+PgUp` (there is no clickable `..` row yet)

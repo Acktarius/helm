@@ -59,7 +59,7 @@ export function audit(root) {
         if (ts.isNamespaceImport(clause.namedBindings)) errors.push(`${file}: namespace gateway imports are forbidden`);
         else for (const element of clause.namedBindings.elements) {
           const imported = element.propertyName?.text ?? element.name.text;
-          if (imported === "dispatch" || imported === "execute") {
+          if (imported === "dispatch" || imported === "execute" || imported === "coreCommands") {
             gatewayBindings.set(element.name.text, imported);
             inventory.gatewayImports.push({ file, imported, local: element.name.text, ...location(source, element.name) });
           }
@@ -101,6 +101,9 @@ export function audit(root) {
         }
         if (ts.isIdentifier(node.expression) && gatewayBindings.has(node.expression.text)) {
           inventory.gatewayCalls.push({ file, imported: gatewayBindings.get(node.expression.text), local: node.expression.text, ...location(source, node) });
+        }
+        if (ts.isPropertyAccessExpression(node.expression) && node.expression.name.text === "addressed") {
+          inventory.gatewayCalls.push({ file, imported: "addressed", local: node.expression.getText(source), ...location(source, node) });
         }
       }
       if (ts.isNewExpression(node) && ts.isIdentifier(node.expression) && gatewayConstructorBindings.has(node.expression.text)) {

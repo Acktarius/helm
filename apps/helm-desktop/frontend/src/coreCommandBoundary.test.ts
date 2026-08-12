@@ -39,6 +39,32 @@ describe("mandatory TypeScript-AST CoreCommandGateway boundary", () => {
     expect(result.status, `${result.stdout}${result.stderr}`).toBe(0);
   });
 
+  it("inventories the shared gateway object and every production addressed call", () => {
+    const inventory = JSON.parse(readFileSync(expected, "utf8")) as {
+      gatewayImports: Array<{ file: string; imported: string; local: string }>;
+      gatewayCalls: Array<{ file: string; imported: string; local: string }>;
+      gatewayReferences: Array<{ file: string; imported: string; local: string }>;
+    };
+    expect(inventory.gatewayImports).toContainEqual(expect.objectContaining({ file: "main.tsx", imported: "coreCommands", local: "coreCommands" }));
+    expect(inventory.gatewayReferences).toContainEqual(expect.objectContaining({ file: "main.tsx", imported: "coreCommands", local: "coreCommands" }));
+    expect(inventory.gatewayCalls.filter(({ imported }) => imported === "addressed")).toEqual([
+      expect.objectContaining({ file: "panel/filePanelSortOrchestrator.ts", local: "options.commandGateway.addressed" }),
+      expect.objectContaining({ file: "panel/paneChromeController.ts", local: "gateway.addressed" }),
+      expect.objectContaining({ file: "panel/paneChromeController.ts", local: "gateway.addressed" }),
+      expect.objectContaining({ file: "panel/paneChromeController.ts", local: "gateway.addressed" }),
+    ]);
+  });
+
+  it("rejects one additional production addressed call as an exact inventory change", () => {
+    const root = mutatedRoot();
+    const path = join(root, "panel/paneChromeController.ts");
+    const before = readFileSync(path, "utf8");
+    const needle = "const outcome = await gateway.addressed({";
+    expect(before).toContain(needle);
+    writeFileSync(path, before.replace(needle, "void gateway.addressed({} as never);\n  const outcome = await gateway.addressed({"));
+    expectRejected(root, basename(expected));
+  });
+
   it("rejects a single-quoted direct raw dispatch", () => {
     const root = mutatedRoot();
     add(root, "bypass.ts", "import { invoke } from '@tauri-apps/api/core';\nvoid invoke('dispatch_command', { command: 'Refresh' });\n");

@@ -21,7 +21,7 @@ import { createEffect, createSignal, For, Index, on, onCleanup, onMount, Show } 
 import { query } from "../api";
 import type { CoreCommandGateway } from "../coreCommandGateway";
 import { recordRoundtrip, registerPanel } from "../instrument";
-import type { PaneChromeSnapshot, PaneSide, Row, WindowResult, WorkspaceSnapshot } from "../generated/api";
+import type { PaneSide, Row, WorkspaceSnapshot } from "../generated/api";
 import { createFilePanelSortOrchestrator } from "./filePanelSortOrchestrator";
 import { createStatusController, filterMatchStatus } from "./quickFilter";
 import { registerQuickFilter } from "./quickFilterFocus";
@@ -30,6 +30,7 @@ import { paneBreadcrumbTestId, paneLocationRetryTestId, paneLocationTestId, pane
 import type { LocationStripItem } from "./paneLocations";
 import { providerGlyph, providerPresentation } from "./paneLocations";
 import { paneSortHeaders } from "./sortHeaders";
+import { createTabBoundPanelProjection } from "./tabBoundPanelProjection";
 import type { PointerModifiers } from "./pointerRoute";
 import { registerPageRows } from "./viewports";
 import { activeRowOptionId, virtualOptionMetadata } from "./virtualListAccessibility";
@@ -39,7 +40,6 @@ import {
   placeRows,
   scrollTopToRevealCursor,
   windowFor,
-  type WindowRequest,
 } from "./window";
 
 /** Row height in CSS pixels — must match the `--row-height` token. */
@@ -178,13 +178,14 @@ export interface FilePanelProps {
 }
 
 export function FilePanel(props: FilePanelProps) {
-  const [window_, setWindow] = createSignal<WindowResult | null>(null);
-  const [chrome, setChrome] = createSignal<PaneChromeSnapshot | null>(null);
+  const projectionState = createTabBoundPanelProjection(() => props.tab);
+  const window_ = projectionState.window;
+  const chrome = projectionState.chrome;
   const [locations, setLocations] = createSignal<LocationStripItem[]>([]);
-  const [held, setHeld] = createSignal<WindowRequest | null>(null);
+  const held = projectionState.held;
   const [failure, setFailure] = createSignal<string | null>(null);
   const [registryFailure, setRegistryFailure] = createSignal<string | null>(null);
-  const [draft, setDraft] = createSignal("");
+  const draft = projectionState.draft;
   const [statusMessage, setStatusMessage] = createSignal("");
   const [announcementCount, setAnnouncementCount] = createSignal(0);
 
@@ -215,11 +216,8 @@ export function FilePanel(props: FilePanelProps) {
     publishLocations: (next) => { setLocations(next); setRegistryFailure(null); },
     locationMutated: props.onLocationMutation,
     publish: (projection, request, chromeFresh) => {
-      setHeld(request);
-      setChrome(projection.chrome);
-      setWindow(projection.window);
+      projectionState.publish(projection.tab, projection.chrome, projection.window, request, chromeFresh);
       setLocations(projection.locations);
-      if (chromeFresh) setDraft(projection.chrome.filter ?? "");
       setFailure(null);
     },
     fail: setFailure,
@@ -306,6 +304,7 @@ export function FilePanel(props: FilePanelProps) {
     if (event.key !== "Escape") return;
     event.preventDefault();
     event.stopPropagation();
+    projectionState.editDraft("");
     const outcome = await applyFilter("");
     if (outcome === "published") scroller?.focus();
   }
@@ -371,7 +370,7 @@ export function FilePanel(props: FilePanelProps) {
           value={draft()}
           aria-label={`${paneLabel()} quick filter`}
           onInput={(event) => {
-            setDraft(event.currentTarget.value);
+            projectionState.editDraft(event.currentTarget.value);
             void applyFilter(event.currentTarget.value);
           }}
           onKeyDown={(event) => void clearFilter(event)}

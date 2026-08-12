@@ -207,6 +207,13 @@
     },
     {
       "file": "main.tsx",
+      "imported": "coreCommands",
+      "local": "coreCommands",
+      "line": 14,
+      "column": 10
+    },
+    {
+      "file": "main.tsx",
       "imported": "dispatch",
       "local": "dispatch",
       "line": 14,
@@ -556,9 +563,44 @@
       "local": "dispatch",
       "line": 70,
       "column": 9
+    },
+    {
+      "file": "panel/filePanelSortOrchestrator.ts",
+      "imported": "addressed",
+      "local": "options.commandGateway.addressed",
+      "line": 133,
+      "column": 22
+    },
+    {
+      "file": "panel/paneChromeController.ts",
+      "imported": "addressed",
+      "local": "gateway.addressed",
+      "line": 109,
+      "column": 10
+    },
+    {
+      "file": "panel/paneChromeController.ts",
+      "imported": "addressed",
+      "local": "gateway.addressed",
+      "line": 17,
+      "column": 25
+    },
+    {
+      "file": "panel/paneChromeController.ts",
+      "imported": "addressed",
+      "local": "gateway.addressed",
+      "line": 93,
+      "column": 10
     }
   ],
   "gatewayReferences": [
+    {
+      "file": "main.tsx",
+      "imported": "coreCommands",
+      "local": "coreCommands",
+      "line": 375,
+      "column": 33
+    },
     {
       "file": "main.tsx",
       "imported": "dispatch",
