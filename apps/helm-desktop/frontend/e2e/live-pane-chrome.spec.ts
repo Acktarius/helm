@@ -157,8 +157,9 @@ test.describe("live pane chrome in the real WebKit product", () => {
       expect(actualFiles).toEqual([...fixture!.filesByAscendingSize].reverse());
     }).toPass({ timeout: ASSERT_TIMEOUT_MS });
 
+    const currentCrumb = pane.getByTestId(`pane-${side}-breadcrumbs`).locator('button[aria-current="location"]');
     await rows.filter({ hasText: "nested-place" }).dblclick();
-    await expect(pane.locator(".pane__path")).toHaveText(fixture.nestedDir, { timeout: ASSERT_TIMEOUT_MS });
+    await expect(currentCrumb).toHaveAttribute("data-target", fixture.nestedDir, { timeout: ASSERT_TIMEOUT_MS });
     await expect(async () => expect(await rowNames()).toEqual(fixture!.nestedEntryNames)).toPass({ timeout: ASSERT_TIMEOUT_MS });
     const crumbs = pane.getByTestId(`pane-${side}-breadcrumbs`).locator("button");
     let rootCrumbIndex = -1;
@@ -167,7 +168,7 @@ test.describe("live pane chrome in the real WebKit product", () => {
     }
     expect(rootCrumbIndex, "fixture-root breadcrumb missing").toBeGreaterThanOrEqual(0);
     await crumbs.nth(rootCrumbIndex).click();
-    await expect(pane.locator(".pane__path")).toHaveText(fixture.root, { timeout: ASSERT_TIMEOUT_MS });
+    await expect(currentCrumb).toHaveAttribute("data-target", fixture.root, { timeout: ASSERT_TIMEOUT_MS });
     await expect(async () => expect(await rowNames()).toEqual(fixture!.namesByAscendingName)).toPass({ timeout: ASSERT_TIMEOUT_MS });
 
     await page.keyboard.press("Control+f");
@@ -198,7 +199,7 @@ test.describe("live pane chrome in the real WebKit product", () => {
     expect(locationRoot, "typed Local Location root hook missing").not.toBeNull();
     await localLocation.click();
     await expect(async () => {
-      const path = (await pane.locator(".pane__path").textContent()) ?? "";
+      const path = (await currentCrumb.getAttribute("data-target")) ?? "";
       const alerts = await page.allTextContents(`[data-testid="pane-${side}"] [role="alert"]`);
       expect(path, `Local Location did not open: ${locationLabel} (${locationTestId}); alerts=${alerts.join(" | ")}`).toBe(locationRoot);
     }).toPass({ timeout: ASSERT_TIMEOUT_MS });

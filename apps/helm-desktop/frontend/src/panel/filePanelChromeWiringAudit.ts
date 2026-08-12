@@ -108,11 +108,9 @@ export function auditFilePanelChromeWiring(panelSource: string, orchestratorSour
   const breadcrumbCallback = breadcrumbFor == null ? undefined : soleArrowChild(breadcrumbFor);
   const breadcrumbReturn = breadcrumbCallback == null ? undefined : arrowReturnedExpression(breadcrumbCallback);
   const breadcrumbBody = breadcrumbReturn == null ? undefined : unwrapHarmlessExpression(breadcrumbReturn);
-  const breadcrumb = breadcrumbBody != null && ts.isJsxElement(breadcrumbBody)
-    && breadcrumbBody.openingElement.tagName.getText(panel) === "button"
-    && attr(panel, breadcrumbBody.openingElement, "data-testid")?.includes("paneBreadcrumbTestId")
-    ? breadcrumbBody.openingElement
-    : undefined;
+  const breadcrumb = breadcrumbBody == null ? undefined : openingElements(panel, breadcrumbBody).find((element) =>
+    element.tagName.getText(panel) === "button"
+      && attr(panel, element, "data-testid")?.includes("paneBreadcrumbTestId"));
   if (breadcrumb == null || compact(attr(panel, breadcrumb, "data-target") ?? "") !== "{crumb.target}"
     || compact(attr(panel, breadcrumb, "onClick") ?? "") !== "{()=>voidnavigateBreadcrumb(crumb.target)}") {
     issues.push("live breadcrumb For button must echo the typed crumb target to navigate");

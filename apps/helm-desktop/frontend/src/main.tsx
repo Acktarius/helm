@@ -348,9 +348,6 @@ function Pane(props: {
           )}
         </For>
       </nav>
-      <header class="pane__path" title={activeTab()?.path ?? ""}>
-        {activeTab()?.path ?? "—"}
-      </header>
       <Show
         when={activeTab()}
         fallback={

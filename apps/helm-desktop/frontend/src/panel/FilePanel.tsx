@@ -333,9 +333,16 @@ export function FilePanel(props: FilePanelProps) {
             </div>
             <nav class="panel__breadcrumbs" aria-label={`${paneLabel()} location`} data-testid={`pane-${props.side}-breadcrumbs`}>
               <For each={snapshot().breadcrumbs}>{(crumb, index) =>
-                <button type="button" data-testid={paneBreadcrumbTestId(props.side, index())} data-target={crumb.target}
-                  aria-current={index() === snapshot().breadcrumbs.length - 1 ? "location" : undefined}
-                  onClick={() => void navigateBreadcrumb(crumb.target)}>{crumb.label}</button>
+                <>
+                  {/* No separator right after the root crumb: "/home" reads as
+                      one path segment, "/ /home" does not. */}
+                  <Show when={index() > 1}>
+                    <span class="panel__breadcrumb-separator" aria-hidden="true">/</span>
+                  </Show>
+                  <button type="button" data-testid={paneBreadcrumbTestId(props.side, index())} data-target={crumb.target}
+                    aria-current={index() === snapshot().breadcrumbs.length - 1 ? "location" : undefined}
+                    onClick={() => void navigateBreadcrumb(crumb.target)}>{crumb.label}</button>
+                </>
               }</For>
             </nav>
           </div>;

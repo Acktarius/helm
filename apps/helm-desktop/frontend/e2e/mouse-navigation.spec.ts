@@ -84,7 +84,7 @@ test.describe("mouse navigation in the file panel", () => {
     // Double-click enters the directory; the cursor lands on its first row.
     await row("subdir").dblclick();
     await expect(
-      page.locator(`.pane[data-side="${side}"] .pane__path`),
+      page.locator(`.pane[data-side="${side}"] [data-testid="pane-${side}-breadcrumbs"]`),
       "double-click must navigate into the directory",
     ).toContainText("subdir", { timeout: 10_000 });
     await expect(
