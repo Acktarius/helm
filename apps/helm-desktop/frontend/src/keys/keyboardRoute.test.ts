@@ -61,6 +61,7 @@ function closedOverlays(): Omit<OverlayChordState, "confirmDeleteOpen"> {
     findOpen: false,
     multiRenameOpen: false,
     connectionsOpen: false,
+    contextMenuOpen: false,
   };
 }
 
@@ -126,6 +127,17 @@ describe("chord suppression while modal chrome owns focus", () => {
     await routeKeyDown(event(h), h.deps);
 
     expect(h.fed).toEqual([]);
+    expect(h.prevented).toBe(0);
+  });
+
+  it("does not feed a bound Tab chord while the context menu is open", async () => {
+    const h = harness(() => Promise.resolve({ kind: "executed", id: "panel.switch" }));
+    h.overlays.contextMenuOpen = true;
+
+    await routeKeyDown({ ...event(h, "Tab"), shiftKey: false }, h.deps);
+
+    expect(h.fed).toEqual([]);
+    expect(h.executed).toEqual([]);
     expect(h.prevented).toBe(0);
   });
 

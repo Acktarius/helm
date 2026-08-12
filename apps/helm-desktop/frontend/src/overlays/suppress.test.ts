@@ -16,6 +16,7 @@ function closed(): OverlayChordState {
     findOpen: false,
     multiRenameOpen: false,
     connectionsOpen: false,
+    contextMenuOpen: false,
   };
 }
 
@@ -37,6 +38,7 @@ describe("shouldSuppressChords", () => {
     ["find", { findOpen: true }],
     ["multi-rename", { multiRenameOpen: true }],
     ["connections", { connectionsOpen: true }],
+    ["context menu", { contextMenuOpen: true }],
   ] as const)("suppresses chords while the %s owns focus", (_label, patch) => {
     expect(shouldSuppressChords({ ...closed(), ...patch })).toBe(true);
   });

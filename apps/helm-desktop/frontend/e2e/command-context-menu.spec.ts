@@ -210,14 +210,26 @@ test.describe("command context menu in the real WebKit product", () => {
     await expect(origin).toBeFocused();
     await page.keyboard.press("Shift+F10");
     await expect(menu).toBeVisible({ timeout: ASSERT_TIMEOUT_MS });
+    const focusedItemTestId = () =>
+      page.evaluate(`document.activeElement?.getAttribute('data-testid') ?? null`);
+    await expect
+      .poll(focusedItemTestId, { timeout: ASSERT_TIMEOUT_MS })
+      .toMatch(/^context-menu-/);
+    const activePaneBeforeTab = await page.getAttribute('.pane[data-active="true"]', "data-side");
+    const focusedBeforeTab = await focusedItemTestId();
+    await page.keyboard.press("Tab");
+    await expect(menu).toBeVisible({ timeout: ASSERT_TIMEOUT_MS });
+    expect(await page.getAttribute('.pane[data-active="true"]', "data-side")).toBe(
+      activePaneBeforeTab,
+    );
+    expect(await focusedItemTestId()).toBe(focusedBeforeTab);
+
     const itemTestIds = await page.evaluate(`Array.from(
       document.querySelectorAll('[data-testid="context-menu"] [role="menuitem"]')
     ).map((item) => item.getAttribute('data-testid'))`);
     expect(itemTestIds.length).toBeGreaterThan(1);
     expect(itemTestIds.every((id) => id != null)).toBe(true);
 
-    const focusedItemTestId = () =>
-      page.evaluate(`document.activeElement?.getAttribute('data-testid') ?? null`);
     await page.keyboard.press("End");
     expect(await focusedItemTestId()).toBe(itemTestIds.at(-1));
     await page.keyboard.press("ArrowDown");

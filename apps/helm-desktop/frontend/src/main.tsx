@@ -2320,6 +2320,7 @@ function App(props: AppProps) {
         findOpen: findOpen(),
         multiRenameOpen: multiRenameOpen(),
         connectionsOpen: connectionsOpen(),
+        contextMenuOpen: contextMenuIntent() != null,
       }),
       activeTab: activeTabId,
       gate: confirmDeleteGate,
