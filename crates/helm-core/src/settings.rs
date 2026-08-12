@@ -16,6 +16,7 @@
 //! theme = "system"            # system | dark | light | night-helm
 //! first_run_seen = false
 //! pane_split_percent = 50       # integer 25..=75
+//! fn_bar_hidden = false         # hide the bottom function-key bar
 //! [keymap]
 //! preset = "helm-default"     # helm-default | vanilla-tc
 //! [tools]
@@ -175,6 +176,8 @@ pub struct UiSettings {
     pub first_run_seen: bool,
     /// Left pane's share of the dual-pane layout, bounded to keep both panes usable.
     pub pane_split_percent: u8,
+    /// Hide the bottom function-key bar; default `false` (bar visible).
+    pub fn_bar_hidden: bool,
 }
 
 impl Default for UiSettings {
@@ -183,6 +186,7 @@ impl Default for UiSettings {
             theme: ThemeChoice::System,
             first_run_seen: false,
             pane_split_percent: PANE_SPLIT_DEFAULT_PERCENT,
+            fn_bar_hidden: false,
         }
     }
 }
@@ -470,6 +474,7 @@ impl SettingsStore {
                 theme: settings.ui.theme.as_str(),
                 first_run_seen: settings.ui.first_run_seen,
                 pane_split_percent: settings.ui.pane_split_percent,
+                fn_bar_hidden: settings.ui.fn_bar_hidden,
             },
             keymap: RawKeymapSettingsOut {
                 preset: settings.keymap.preset.as_str(),
@@ -547,6 +552,8 @@ struct RawUiSettings {
     first_run_seen: Option<bool>,
     #[serde(default)]
     pane_split_percent: Option<i64>,
+    #[serde(default)]
+    fn_bar_hidden: Option<bool>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -601,6 +608,7 @@ struct RawUiSettingsOut<'a> {
     theme: &'a str,
     first_run_seen: bool,
     pane_split_percent: u8,
+    fn_bar_hidden: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -693,6 +701,7 @@ fn parse_settings_toml(path: &Path, source: &str) -> Result<Settings, SettingsEr
             theme,
             first_run_seen: doc.ui.first_run_seen.unwrap_or(false),
             pane_split_percent,
+            fn_bar_hidden: doc.ui.fn_bar_hidden.unwrap_or(false),
         },
         keymap: KeymapSettings { preset },
         tools: ToolsSettings {
@@ -811,6 +820,35 @@ mod tests {
         let (_dir, store) = store_with("version = 1\n");
         let settings = store.load().expect("absent [ui] section takes defaults");
         assert_eq!(settings, Settings::default());
+    }
+
+    #[test]
+    fn fn_bar_hidden_defaults_absent_and_round_trips() {
+        // A legacy v1 file without the key loads with the bar visible.
+        let (_dir, store) = store_with("version = 1\n[ui]\ntheme = \"dark\"\n");
+        let settings = store.load().expect("absent fn_bar_hidden is not an error");
+        assert!(
+            !settings.ui.fn_bar_hidden,
+            "absent fn_bar_hidden takes its default (bar visible)"
+        );
+
+        // Setting it true and saving round-trips through reload.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = SettingsStore::at(dir.path().join("settings.toml"));
+        let hidden = Settings {
+            ui: UiSettings {
+                fn_bar_hidden: true,
+                ..UiSettings::default()
+            },
+            ..Settings::default()
+        };
+        store.save(&hidden).expect("save");
+        let on_disk = std::fs::read_to_string(store.path()).expect("read saved file");
+        assert!(
+            on_disk.contains("fn_bar_hidden = true"),
+            "saved file must carry the flag, got:\n{on_disk}"
+        );
+        assert_eq!(store.load().expect("reload"), hidden);
     }
 
     #[test]
@@ -1294,6 +1332,7 @@ mod tests {
                 theme: ThemeChoice::Light,
                 first_run_seen: true,
                 pane_split_percent: PANE_SPLIT_MAX_PERCENT,
+                fn_bar_hidden: false,
             },
             ..Settings::default()
         };

@@ -191,8 +191,8 @@ describe("desktop splitter production wiring", () => {
   });
 
   it("binds persistence only to completion through the shared settings helper", () => {
-    expect(main).toContain(
-      'import { updateSettings } from "./overlays/setting-controls"',
+    expect(main).toMatch(
+      /import \{[^}]*\bupdateSettings\b[^}]*\} from "\.\/overlays\/setting-controls"/,
     );
     expect(main).toMatch(
       /write:\s*\(percent\)\s*=>\s*persistPaneSplitSetting\(updateSettings, percent\)/,

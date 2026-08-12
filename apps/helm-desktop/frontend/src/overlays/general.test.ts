@@ -21,6 +21,7 @@ const {
   sortDirectionWire,
   sortKeyWire,
   writeConfirmPermanentDelete,
+  writeFnBarHidden,
   writeShowHidden,
   writeSortDirection,
   writeSortKey,
@@ -81,6 +82,7 @@ describe("loadGeneralSettings", () => {
     // Discriminating: every value differs from its schema default
     // (false / Name / Asc / true).
     const fixture = settingsFixture({
+      ui: { first_run_seen: true, theme: "system", fn_bar_hidden: true },
       panel: { show_hidden: true, sort_key: "Size", sort_direction: "Desc" },
       safety: { confirm_permanent_delete: false },
     });
@@ -94,6 +96,7 @@ describe("loadGeneralSettings", () => {
       sortKey: "Size",
       sortDirection: "Desc",
       confirmPermanentDelete: false,
+      fnBarHidden: true,
     });
   });
 });
@@ -111,6 +114,22 @@ describe("writeShowHidden", () => {
 
     expect(dispatchMock).toHaveBeenCalledWith({ UpdateSettings: { show_hidden: true } });
     expect(stored).toBe(false);
+  });
+});
+
+describe("writeFnBarHidden", () => {
+  it("sends only `fn_bar_hidden` and answers what the store holds", async () => {
+    // Store accepts the flip and reports it back.
+    queryMock.mockResolvedValueOnce({
+      Settings: settingsFixture({
+        ui: { first_run_seen: true, theme: "system", fn_bar_hidden: true },
+      }),
+    });
+
+    const stored = await writeFnBarHidden(true);
+
+    expect(dispatchMock).toHaveBeenCalledWith({ UpdateSettings: { fn_bar_hidden: true } });
+    expect(stored).toBe(true);
   });
 });
 

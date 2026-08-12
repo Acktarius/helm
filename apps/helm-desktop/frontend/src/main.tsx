@@ -39,16 +39,18 @@ import { HistoryOverlay } from "./overlays/HistoryOverlay";
 import { HotlistOverlay } from "./overlays/HotlistOverlay";
 import { LocationsOverlay } from "./overlays/LocationsOverlay";
 import { loadHotlist, requiresHotlistPicker } from "./overlays/hotlist";
-import { executePaletteCommand } from "./overlays/palette";
+import { executePaletteCommand, loadPaletteCommands } from "./overlays/palette";
 import { PaletteOverlay } from "./overlays/PaletteOverlay";
+import { FunctionKeyBar } from "./fnbar/FunctionKeyBar";
+import { fnBarHiddenFromSettings } from "./fnbar/fnBar";
 import {
   loadConfigDiagnostics,
   statusbarConfigProblems,
   type ConfigProblem,
 } from "./overlays/diagnostics";
-import { shellOverlayForCommand } from "./overlays/routing";
+import { shellOverlayForCommand, shouldExecuteFromPalette } from "./overlays/routing";
 import { SettingsOverlay } from "./overlays/SettingsOverlay";
-import { updateSettings } from "./overlays/setting-controls";
+import { loadSettingsSnapshot, updateSettings } from "./overlays/setting-controls";
 import { FindOverlay } from "./overlays/FindOverlay";
 import { MultiRenameOverlay } from "./overlays/MultiRenameOverlay";
 import { ViewerOverlay } from "./overlays/ViewerOverlay";
@@ -392,6 +394,8 @@ interface AppProps {
   initialShowIntro: boolean;
   /** Persisted pane geometry from that same pre-render settings snapshot. */
   initialPaneSplitPercent: number;
+  /** Whether that snapshot says the function-key bar starts hidden. */
+  initialFnBarHidden: boolean;
 }
 
 function App(props: AppProps) {
@@ -415,6 +419,19 @@ function App(props: AppProps) {
       () => setPaneSplitError(null),
       percent,
     );
+  // Function-key bar: visibility is read once before first render and kept live
+  // when the Settings toggle writes it; its buttons are a projection of the
+  // command registry, loaded once.
+  const [fnBarHidden, setFnBarHidden] = createSignal(props.initialFnBarHidden);
+  const [fnBarCommands] = createResource(() => loadPaletteCommands(""));
+  const refreshFnBarHidden = async () => {
+    try {
+      setFnBarHidden(fnBarHiddenFromSettings(await loadSettingsSnapshot()));
+    } catch {
+      // A settings read failure leaves the last-known visibility in place —
+      // the statusbar config-diagnostics line already reports the store fault.
+    }
+  };
   const [pending, setPending] = createSignal<readonly string[]>([]);
   const [message, setMessage] = createSignal<string | null>(null);
   // Shell queue attach status — surface prepare/attach failures in the statusbar.
@@ -2041,6 +2058,26 @@ function App(props: AppProps) {
   }
 
   /**
+   * A function-key-bar button was clicked. Same path the palette confirm uses:
+   * execute the command through the gateway (unless it is a picker-only id, of
+   * which the fixed roster has none), then run the post-execute shell routing so
+   * overlay-opening commands (`view.open`, `find.start`, `palette.open`,
+   * `ui.settings_open`) behave identically to invoking them from the palette.
+   */
+  async function activateFnBarCommand(id: string) {
+    setMessage(null);
+    try {
+      if (shouldExecuteFromPalette(id)) {
+        await executePaletteCommand(id);
+      }
+      handleExecutedCommand(id);
+    } catch (err) {
+      console.error("fn-bar command failed", err);
+      setMessage(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  /**
    * The tab a file command would resolve in — core's active tab as the shell
    * last saw it, or `null` when the snapshot cannot say (still loading, or in
    * a terminal error state). Only ever a *refinement* of the delete prompt's
@@ -2517,7 +2554,13 @@ function App(props: AppProps) {
         />
       </Show>
       <Show when={settingsOpen()}>
-        <SettingsOverlay onDismissed={() => setSettingsOpen(false)} />
+        <SettingsOverlay
+          onDismissed={() => {
+            setSettingsOpen(false);
+            // The General section may have toggled fn_bar_hidden — reflect it live.
+            void refreshFnBarHidden();
+          }}
+        />
       </Show>
       <Show when={viewerOpen()}>
         <ViewerOverlay onClose={() => closeViewerOverlay()} />
@@ -2566,6 +2609,12 @@ function App(props: AppProps) {
           else queue.openPanel();
         }}
       />
+      <Show when={!fnBarHidden()}>
+        <FunctionKeyBar
+          commands={fnBarCommands() ?? []}
+          onActivate={(id) => void activateFnBarCommand(id)}
+        />
+      </Show>
       <footer class="statusbar">
         <span>Helm</span>
         <Show when={paneSplitError()}>
@@ -2651,6 +2700,7 @@ void loadAndApplyTheme().then((settings) => {
         <App
           initialShowIntro={settings != null && shouldShowIntro(settings)}
           initialPaneSplitPercent={paneSplitFromSettings(settings)}
+          initialFnBarHidden={fnBarHiddenFromSettings(settings)}
         />
       </ErrorBoundary>
     ),

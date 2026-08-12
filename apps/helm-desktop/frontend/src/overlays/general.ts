@@ -77,12 +77,13 @@ export function sortDirectionWire(direction: SortDirection): string {
   return SORT_DIRECTIONS[direction].wire;
 }
 
-/** The General section's four settings, as the store holds them. */
+/** The General section's settings, as the store holds them. */
 export interface GeneralSettings {
   showHidden: boolean;
   sortKey: SortKey;
   sortDirection: SortDirection;
   confirmPermanentDelete: boolean;
+  fnBarHidden: boolean;
 }
 
 /** Project the General fields out of a settings snapshot. */
@@ -92,6 +93,7 @@ export function generalSettingsFrom(snapshot: SettingsSnapshot): GeneralSettings
     sortKey: snapshot.panel.sort_key,
     sortDirection: snapshot.panel.sort_direction,
     confirmPermanentDelete: snapshot.safety.confirm_permanent_delete,
+    fnBarHidden: snapshot.ui.fn_bar_hidden ?? false,
   };
 }
 
@@ -129,11 +131,23 @@ export async function writeConfirmPermanentDelete(confirm: boolean): Promise<boo
   return snapshot.safety.confirm_permanent_delete;
 }
 
+/** Persist `ui.fn_bar_hidden`; answers what the store holds afterwards. */
+export async function writeFnBarHidden(hidden: boolean): Promise<boolean> {
+  const snapshot = await updateSettings({ fn_bar_hidden: hidden });
+  return snapshot.ui.fn_bar_hidden ?? false;
+}
+
 /** `GeneralSection.tsx`'s runtime callers — one controller per control. */
 export function createShowHiddenController(
   callbacks: SettingToggleCallbacks,
 ): SettingToggleController {
   return new SettingToggleController(writeShowHidden, callbacks);
+}
+
+export function createFnBarHiddenController(
+  callbacks: SettingToggleCallbacks,
+): SettingToggleController {
+  return new SettingToggleController(writeFnBarHidden, callbacks);
 }
 
 export function createSortKeyController(

@@ -696,6 +696,7 @@ mod tests {
                 theme: Some("dark".to_owned()),
                 first_run_seen: None,
                 pane_split_percent: None,
+                fn_bar_hidden: None,
                 preset: None,
                 editor: None,
                 default_mode: None,

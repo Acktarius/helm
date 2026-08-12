@@ -1,0 +1,134 @@
+import { readFile } from "node:fs/promises";
+import { resolve } from "node:path";
+
+import { startDesktopWithFixture, stopDesktop, type RunningDesktop } from "./helpers/app.ts";
+import { createLivePaneChromeFixture, type LivePaneChromeFixture } from "./helpers/fixture.ts";
+import { expect, test } from "./fixtures.ts";
+
+const PLACEHOLDER_MARKER = "helm-frontend-not-built";
+const ASSERT_TIMEOUT_MS = 20_000;
+const WINDOW_TIMEOUT_MS = 60_000;
+
+let desktop: RunningDesktop | undefined;
+let fixture: LivePaneChromeFixture | undefined;
+
+test.beforeAll(async () => {
+  const selectedBinary = process.env.HELM_DESKTOP_BIN;
+  if (!selectedBinary) throw new Error("HELM_DESKTOP_BIN must select the exact release binary");
+  fixture = await createLivePaneChromeFixture();
+  desktop = await startDesktopWithFixture(fixture);
+  expect(resolve(desktop.binary)).toBe(resolve(selectedBinary));
+});
+
+test.afterAll(async () => {
+  if (desktop) await stopDesktop(desktop.process);
+  desktop = undefined;
+});
+
+test.describe("function-key bar in the real WebKit product", () => {
+  test.describe.configure({ mode: "serial" });
+  test.use({ mode: "tauri" });
+
+  test("renders live key-caps and dispatches commands through the shell", async ({ tauriPage }) => {
+    test.setTimeout(180_000);
+    if (!desktop || !fixture) throw new Error("helm-desktop fixture did not start");
+
+    const page = await tauriPage.waitForWindow(
+      (window) => window.label === "main" || window.visible,
+      { timeout: WINDOW_TIMEOUT_MS },
+    );
+    expect((await page.content()).includes(PLACEHOLDER_MARKER)).toBe(false);
+    await page.waitForSelector('[data-testid="pane-left"]', 30_000);
+
+    const bar = page.getByTestId("function-key-bar");
+    await expect(bar).toBeVisible({ timeout: ASSERT_TIMEOUT_MS });
+
+    // Caps come from the live keymap (Query::Commands), not hardcoded strings.
+    await expect(bar.locator('[data-testid="fnbar-view-open"] .fnbar__cap')).toHaveText("F3");
+    await expect(bar.locator('[data-testid="fnbar-file-copy"] .fnbar__cap')).toHaveText("F5");
+    await expect(bar.locator('[data-testid="fnbar-find-start"] .fnbar__cap')).toHaveText("Alt+F7");
+    await expect(bar.locator('[data-testid="fnbar-palette-open"] .fnbar__cap')).toHaveText("Ctrl+P");
+
+    // Clicking a file-command button fires the mapped core command. Put the
+    // cursor on a real file first (view.open resolves against the cursor), then
+    // F3 must open the viewer — the observed core effect, not a style change.
+    await page
+      .locator('[data-testid="pane-left-rows"] .row', { hasText: "amber-small.txt" })
+      .click();
+    await bar.getByTestId("fnbar-view-open").click();
+    await expect(page.locator('[data-testid="viewer-overlay"]')).toBeVisible({
+      timeout: ASSERT_TIMEOUT_MS,
+    });
+    await page.keyboard.press("Escape");
+    await expect(page.locator('[data-testid="viewer-overlay"]')).toHaveCount(0, {
+      timeout: ASSERT_TIMEOUT_MS,
+    });
+
+    // The right-end menu opens the same routed Settings overlay the palette would.
+    await bar.getByTestId("fnbar-menu").click();
+    await page.getByTestId("fnbar-menu-ui-settings-open").click();
+    await expect(page.locator('[data-testid="settings-overlay"]')).toBeVisible({
+      timeout: ASSERT_TIMEOUT_MS,
+    });
+    await page.click(
+      'dialog[data-testid="settings-overlay"] > .shell-overlay__actions > .shell-overlay__btn',
+    );
+    await expect(page.locator('[data-testid="settings-overlay"]')).toHaveCount(0, {
+      timeout: ASSERT_TIMEOUT_MS,
+    });
+  });
+
+  test("hiding the bar persists across a restart", async ({ tauriPage }) => {
+    test.setTimeout(180_000);
+    if (!desktop || !fixture) throw new Error("the serial setup did not complete");
+
+    let page = await tauriPage.waitForWindow(
+      (window) => window.label === "main" || window.visible,
+      { timeout: WINDOW_TIMEOUT_MS },
+    );
+    await page.waitForSelector('[data-testid="pane-left"]', 30_000);
+    await expect(page.getByTestId("function-key-bar")).toBeVisible({ timeout: ASSERT_TIMEOUT_MS });
+
+    // Hide it from the Settings › General toggle, the sanctioned home (D12).
+    await page.getByTestId("fnbar-menu").click();
+    await page.getByTestId("fnbar-menu-ui-settings-open").click();
+    await expect(page.locator('[data-testid="settings-overlay"]')).toBeVisible({
+      timeout: ASSERT_TIMEOUT_MS,
+    });
+    await page.getByTestId("settings-section-tab-general").click();
+    await page.getByTestId("general-fn-bar-hidden").check();
+    await page.click(
+      'dialog[data-testid="settings-overlay"] > .shell-overlay__actions > .shell-overlay__btn',
+    );
+
+    // The bar disappears live once Settings closes, and the flag is persisted.
+    await expect(page.getByTestId("function-key-bar")).toHaveCount(0, {
+      timeout: ASSERT_TIMEOUT_MS,
+    });
+    await expect
+      .poll(
+        async () =>
+          (await readFile(fixture!.settingsFile, "utf8")).split(/\r?\n/).includes(
+            "fn_bar_hidden = true",
+          ),
+        { timeout: ASSERT_TIMEOUT_MS },
+      )
+      .toBe(true);
+
+    // Restart with the same isolated store — the bar stays hidden from frame one.
+    const keptFixture = desktop.fixture;
+    await stopDesktop(desktop.process);
+    desktop = undefined;
+    desktop = await startDesktopWithFixture(keptFixture);
+
+    page = await tauriPage.waitForWindow(
+      (window) => window.label === "main" || window.visible,
+      { timeout: WINDOW_TIMEOUT_MS },
+    );
+    expect((await page.content()).includes(PLACEHOLDER_MARKER)).toBe(false);
+    await page.waitForSelector('[data-testid="pane-left"]', 30_000);
+    await expect(page.getByTestId("function-key-bar")).toHaveCount(0, {
+      timeout: ASSERT_TIMEOUT_MS,
+    });
+  });
+});

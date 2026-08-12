@@ -4117,12 +4117,14 @@ pub fn run_settings_show(store: Option<PathBuf>) -> Result<String, CliError> {
     };
     Ok(format!(
         "settings: ui.theme={} ui.first_run_seen={} ui.pane_split_percent={} \
+         ui.fn_bar_hidden={} \
          keymap.preset={} tools.editor={:?} \
          viewer.default_mode={} panel.show_hidden={} panel.sort_key={} \
          panel.sort_direction={} safety.confirm_permanent_delete={}\n",
         theme_choice_str(snapshot.ui.theme),
         snapshot.ui.first_run_seen,
         snapshot.ui.pane_split_percent,
+        snapshot.ui.fn_bar_hidden,
         keymap_preset_str(snapshot.keymap.preset),
         snapshot.tools.editor,
         viewer_default_mode_str(snapshot.viewer.default_mode),
@@ -4136,9 +4138,9 @@ pub fn run_settings_show(store: Option<PathBuf>) -> Result<String, CliError> {
 /// Valid `settings set` field names, in the order `run_settings_show` prints
 /// them — shared by the unknown-field refusal so the two never drift apart.
 const SETTINGS_FIELD_NAMES: &str =
-    "ui.theme, ui.first_run_seen, ui.pane_split_percent, keymap.preset, tools.editor, \
-     viewer.default_mode, panel.show_hidden, panel.sort_key, panel.sort_direction, \
-     safety.confirm_permanent_delete";
+    "ui.theme, ui.first_run_seen, ui.pane_split_percent, ui.fn_bar_hidden, keymap.preset, \
+     tools.editor, viewer.default_mode, panel.show_hidden, panel.sort_key, \
+     panel.sort_direction, safety.confirm_permanent_delete";
 
 /// Parse a settings boolean value strictly (`true`/`false`), naming `field`
 /// on refusal. Shared by every boolean settings field
@@ -4176,6 +4178,7 @@ pub fn run_settings_set(
     let mut theme = None;
     let mut first_run_seen = None;
     let mut pane_split_percent = None;
+    let mut fn_bar_hidden = None;
     let mut preset = None;
     let mut editor = None;
     let mut default_mode = None;
@@ -4194,6 +4197,7 @@ pub fn run_settings_set(
                 ))
             })?)
         }
+        "ui.fn_bar_hidden" => fn_bar_hidden = Some(parse_settings_bool(field, value)?),
         "keymap.preset" => preset = Some(value.to_owned()),
         "tools.editor" => editor = Some(value.to_owned()),
         "viewer.default_mode" => default_mode = Some(value.to_owned()),
@@ -4218,6 +4222,7 @@ pub fn run_settings_set(
             theme,
             first_run_seen,
             pane_split_percent,
+            fn_bar_hidden,
             preset,
             editor,
             default_mode,
@@ -6927,6 +6932,7 @@ mod tests {
                 theme: Some("dark".to_owned()),
                 first_run_seen: Some(true),
                 pane_split_percent: None,
+                fn_bar_hidden: None,
                 preset: None,
                 editor: None,
                 default_mode: None,
@@ -7454,6 +7460,7 @@ mod tests {
         for needle in [
             "ui.theme",
             "ui.first_run_seen",
+            "ui.fn_bar_hidden",
             "keymap.preset",
             "tools.editor",
             "viewer.default_mode",

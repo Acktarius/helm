@@ -304,6 +304,10 @@ pub enum Command {
         /// remain validated `u8` values in 25..=75.
         #[serde(default)]
         pane_split_percent: Option<i64>,
+        /// `[ui] fn_bar_hidden` — hide the bottom function-key bar. A boolean
+        /// has no invalid values to refuse.
+        #[serde(default)]
+        fn_bar_hidden: Option<bool>,
         /// `[keymap] preset` — `helm-default | vanilla-tc`. `String`, not
         /// [`KeymapPreset`], for the same reason as `theme`: an out-of-set
         /// value must survive deserialization and earn
@@ -1450,6 +1454,12 @@ pub struct UiSettingsSnapshot {
     /// input while every newly produced snapshot still carries the value.
     #[serde(default = "default_pane_split_percent")]
     pub pane_split_percent: u8,
+    /// Hide the bottom function-key bar; default `false` (bar visible).
+    ///
+    /// Defaulting this additive field keeps older serialized snapshots valid
+    /// input while every newly produced snapshot still carries the value.
+    #[serde(default)]
+    pub fn_bar_hidden: bool,
 }
 
 fn default_pane_split_percent() -> u8 {
@@ -2529,6 +2539,7 @@ mod tests {
                     theme: ThemeChoice::NightHelm,
                     first_run_seen: true,
                     pane_split_percent: 25 + 25,
+                    fn_bar_hidden: true,
                 },
                 keymap: KeymapSettingsSnapshot {
                     preset: KeymapPreset::VanillaTc,
@@ -3045,6 +3056,7 @@ mod tests {
                 theme: None,
                 first_run_seen: None,
                 pane_split_percent: None,
+                fn_bar_hidden: None,
                 preset: None,
                 editor: None,
                 default_mode: None,
@@ -3059,6 +3071,7 @@ mod tests {
             theme: None,
             first_run_seen: Some(true),
             pane_split_percent: None,
+            fn_bar_hidden: None,
             preset: None,
             editor: None,
             default_mode: None,
@@ -3118,6 +3131,7 @@ mod tests {
             theme: None,
             first_run_seen: None,
             pane_split_percent: None,
+            fn_bar_hidden: Some(true),
             preset: Some("vanilla-tc".into()),
             editor: Some("nvim".into()),
             default_mode: Some("hex".into()),
@@ -3154,6 +3168,10 @@ mod tests {
         assert_eq!(
             value.pointer("/UpdateSettings/confirm_permanent_delete"),
             Some(&json!(false))
+        );
+        assert_eq!(
+            value.pointer("/UpdateSettings/fn_bar_hidden"),
+            Some(&json!(true))
         );
         let round_tripped: Command = serde_json::from_value(value).expect("deserialize");
         assert_eq!(round_tripped, full);
@@ -3210,6 +3228,7 @@ mod tests {
             theme: None,
             first_run_seen: None,
             pane_split_percent: Some(i64::from(fixture_percent)),
+            fn_bar_hidden: None,
             preset: None,
             editor: None,
             default_mode: None,
@@ -3232,6 +3251,7 @@ mod tests {
             theme: ThemeChoice::System,
             first_run_seen: false,
             pane_split_percent: fixture_percent,
+            fn_bar_hidden: false,
         };
         let value = serde_json::to_value(&ui).expect("serialize snapshot");
         assert_eq!(
@@ -3262,6 +3282,7 @@ mod tests {
                 theme: ThemeChoice::NightHelm,
                 first_run_seen: true,
                 pane_split_percent: 25 + 25,
+                fn_bar_hidden: true,
             },
             keymap: KeymapSettingsSnapshot {
                 preset: KeymapPreset::HelmDefault,
@@ -3308,6 +3329,7 @@ mod tests {
                 theme: ThemeChoice::Dark,
                 first_run_seen: false,
                 pane_split_percent: 25 + 25,
+                fn_bar_hidden: true,
             },
             keymap: KeymapSettingsSnapshot {
                 preset: KeymapPreset::VanillaTc,

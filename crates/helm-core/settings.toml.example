@@ -5,6 +5,8 @@ theme = "system"
 first_run_seen = false
 # Inclusive 25–75; desktop persists the final value when pointer or keyboard resizing completes.
 pane_split_percent = 50
+# Hide the bottom function-key bar (desktop); default false keeps it visible.
+fn_bar_hidden = false
 
 [keymap]
 preset = "helm-default"
