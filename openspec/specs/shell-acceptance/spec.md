@@ -227,3 +227,10 @@ The V2-b mouse-interaction product loop SHALL execute through the shipping deskt
 - **WHEN** the acceptance run completes a resize and restarts with the same settings file
 - **THEN** the restarted separator reports the stored split rather than the default
 
+### Requirement: Live-chrome acceptance observes domain effects
+Shell acceptance SHALL prove sort order from fixture rows, typed breadcrumb navigation, committed filter, exact displayed `WindowResult` count/rows, clear state, WebKit focus return, and local Location navigation. It SHALL assert the specified real-WebKit accessible structure. Placeholder rows, direct bridge/core inspection, a pane-chrome total, or presentation-only arrows/badges MUST NOT satisfy the gate.
+
+#### Scenario: Chrome acceptance fails on a stub
+- **WHEN** shell returns placeholders or controls do not mutate core-owned state
+- **THEN** dedicated acceptance fails because expected fixture rows, ordering, paths, window counts, accessibility attributes, focus, or navigation effects are absent
+

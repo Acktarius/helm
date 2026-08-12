@@ -36,3 +36,7 @@ None.
 ## Impact
 
 Touches `helm-vfs` provider implementations and mount resolution; `helm-core` workspace, locations/connections, registry, keymap, and dispatch; `helm-api` schema/snapshots; every exhaustive `Query`/`QueryResult` consumer (`helm-cli`, `helm-tui`, desktop bridge, generated TypeScript); desktop panel components, workspace-wide orchestration, styling, and real-WebKit fixtures. It adds no dependency, network probe, timer, status event, unbounded query/count scan, path-byte redesign, or new mutation command.
+
+## Decision record
+
+This change is recorded as ADR-0068 (docs/adr/0068-one-desktop-gateway-owns-core-command-dispatch.md).
