@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { CoreCommandGateway, type AddressedRefresh } from "./coreCommandGateway";
+import { CoreCommandGateway, type AddressedRefresh, type TransferIntent } from "./coreCommandGateway";
 import type { Command, PaneSide, WorkspaceSnapshot } from "./generated/api";
 
 function deferred<T>() {
@@ -288,5 +288,195 @@ describe("CoreCommandGateway redirecting domain exclusion", () => {
       : ['tab.activate:{"tab":11}', "SetSort:Size", 'tab.activate:{"tab":22}']);
     expect(core.tabs.get(11)?.sort).toBe(failure === "mutation" ? "Name" : "Size");
     expect(core.state()).toMatchObject({ activeSide: "right", active: { left: 11, right: 22 } });
+  });
+});
+
+function transfer(core: RedirectingWorkspace, gateway: CoreCommandGateway, overrides: Partial<TransferIntent> = {}) {
+  core.active.left = 11;
+  return gateway.transfer({
+    sourcePane: "left",
+    sourceTab: 11,
+    sourceIndex: 7,
+    sourceGeneration: 313,
+    destinationPane: "right",
+    destinationTab: 21,
+    effect: "copy",
+    refreshWorkspace: async () => core.workspace(),
+    ...overrides,
+  });
+}
+
+describe("CoreCommandGateway drag transfer", () => {
+  it("activates and confirms both captured tabs before placing the cursor and copying", async () => {
+    const core = new RedirectingWorkspace();
+    const gateway = new CoreCommandGateway(core.send);
+    let refreshes = 0;
+
+    await expect(transfer(core, gateway, {
+      refreshWorkspace: async () => {
+        refreshes += 1;
+        return core.workspace();
+      },
+    })).resolves.toBe("executed");
+    expect(refreshes).toBe(2);
+    expect(core.trace).toEqual([
+      'tab.activate:{"tab":11}',
+      'cursor.to:{"index":7,"generation":313}',
+      "file.copy:null",
+    ]);
+    expect(core.workspace()).toMatchObject({
+      active_side: "left",
+      left: { active_tab: 11 },
+      right: { active_tab: 21 },
+    });
+  });
+
+  it("uses the file.move entry point for a move drop", async () => {
+    const core = new RedirectingWorkspace();
+    const gateway = new CoreCommandGateway(core.send);
+
+    await expect(transfer(core, gateway, { effect: "move" })).resolves.toBe("executed");
+    expect(core.trace).toEqual([
+      'tab.activate:{"tab":11}',
+      'cursor.to:{"index":7,"generation":313}',
+      "file.move:null",
+    ]);
+  });
+
+  it.each(["source", "destination"] as const)("refuses a stale %s tab identity", async (stalePane) => {
+    const core = new RedirectingWorkspace();
+    const gateway = new CoreCommandGateway(core.send);
+    const refreshWorkspace = async () => {
+      const value = core.workspace();
+      return stalePane === "source"
+        ? { ...value, left: { ...value.left, active_tab: 12 } }
+        : { ...value, right: { ...value.right, active_tab: 22 } };
+    };
+
+    await expect(transfer(core, gateway, { refreshWorkspace })).resolves.toBe("stale");
+    expect(core.trace).toEqual([]);
+
+    await expect(gateway.execute("panel.switch")).resolves.toBeNull();
+    expect(core.trace).toEqual(["panel.switch:null"]);
+  });
+
+  it("does not resurrect a source tab changed by an earlier queued command", async () => {
+    const core = new RedirectingWorkspace();
+    core.active.left = 11;
+    const gateway = new CoreCommandGateway(core.send);
+    let refreshes = 0;
+
+    const tabChange = gateway.execute("tab.activate", { tab: 12 });
+    const stale = transfer(core, gateway, {
+      refreshWorkspace: async () => {
+        refreshes += 1;
+        return core.workspace();
+      },
+    });
+
+    await expect(tabChange).resolves.toBeNull();
+    await expect(stale).resolves.toBe("stale");
+    expect(refreshes).toBe(1);
+    expect(core.trace).toEqual(['tab.activate:{"tab":12}']);
+    expect(core.active.left).toBe(12);
+  });
+
+  it.each(["active side", "source", "destination"] as const)(
+    "refuses a changed %s after source activation",
+    async (changed) => {
+      const core = new RedirectingWorkspace();
+      const gateway = new CoreCommandGateway(core.send);
+      let refreshes = 0;
+      const refreshWorkspace = async () => {
+        const value = core.workspace();
+        refreshes += 1;
+        if (refreshes === 1) return value;
+        if (changed === "active side") return { ...value, active_side: "right" as const };
+        if (changed === "source") return { ...value, left: { ...value.left, active_tab: 12 } };
+        return { ...value, right: { ...value.right, active_tab: 22 } };
+      };
+
+      await expect(transfer(core, gateway, { refreshWorkspace })).resolves.toBe("stale");
+      expect(refreshes).toBe(2);
+      expect(core.trace).toEqual(['tab.activate:{"tab":11}']);
+
+      await expect(gateway.execute("panel.switch")).resolves.toBeNull();
+      expect(core.trace).toEqual(['tab.activate:{"tab":11}', "panel.switch:null"]);
+    },
+  );
+
+  it("does not let a standalone command interleave with the transfer unit", async () => {
+    const core = new RedirectingWorkspace();
+    const cursorLanded = deferred<void>();
+    const releaseCursor = deferred<void>();
+    const gateway = new CoreCommandGateway(async (command) => {
+      const result = await core.send(command);
+      if (commandName(command) === 'cursor.to:{"index":7,"generation":313}') {
+        cursorLanded.resolve();
+        await releaseCursor.promise;
+      }
+      return result;
+    });
+
+    const moving = transfer(core, gateway, { effect: "move" });
+    await cursorLanded.promise;
+    const standaloneCommand = gateway.execute("panel.switch");
+    await Promise.resolve();
+    expect(core.trace).toEqual(['tab.activate:{"tab":11}', 'cursor.to:{"index":7,"generation":313}']);
+
+    releaseCursor.resolve();
+    await expect(Promise.all([moving, standaloneCommand])).resolves.toEqual(["executed", null]);
+    expect(core.trace).toEqual([
+      'tab.activate:{"tab":11}',
+      'cursor.to:{"index":7,"generation":313}',
+      "file.move:null",
+      "panel.switch:null",
+    ]);
+  });
+
+  it.each(["cursor", "job"] as const)("recovers after a %s command failure", async (failure) => {
+    const core = new RedirectingWorkspace();
+    const gateway = new CoreCommandGateway(async (command) => {
+      const name = commandName(command);
+      core.trace.push(name);
+      if (failure === "cursor" && name.startsWith("cursor.to:")) throw new Error("cursor failed");
+      if (failure === "job" && name === "file.copy:null") throw new Error("job failed");
+      if (name === "panel.switch:null") core.activeSide = "right";
+      if (name.startsWith("tab.activate:")) core.activate(11);
+      return null;
+    });
+
+    const failed = transfer(core, gateway);
+    const next = gateway.execute("panel.switch");
+    await expect(failed).rejects.toThrow(`${failure} failed`);
+    await expect(next).resolves.toBeNull();
+    expect(core.trace.at(-1)).toBe("panel.switch:null");
+    if (failure === "cursor") expect(core.trace).not.toContain("file.copy:null");
+  });
+
+  it("submits no job when core refuses a stale rendered generation", async () => {
+    const core = new RedirectingWorkspace();
+    const currentGeneration = 314;
+    const gateway = new CoreCommandGateway(async (command) => {
+      const name = commandName(command);
+      core.trace.push(name);
+      if (name.startsWith("tab.activate:")) core.activate(11);
+      if (typeof command !== "string" && "Execute" in command && command.Execute.id === "cursor.to") {
+        if (command.Execute.args?.generation !== currentGeneration) {
+          throw new Error("listing generation changed");
+        }
+      }
+      return null;
+    });
+
+    const stale = transfer(core, gateway);
+    const next = gateway.execute("panel.switch");
+    await expect(stale).rejects.toThrow("listing generation changed");
+    await expect(next).resolves.toBeNull();
+    expect(core.trace).toEqual([
+      'tab.activate:{"tab":11}',
+      'cursor.to:{"index":7,"generation":313}',
+      "panel.switch:null",
+    ]);
   });
 });

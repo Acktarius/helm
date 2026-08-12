@@ -136,16 +136,8 @@ fn default_page_rows() -> u32 {
     1
 }
 
-/// `cursor.to`'s argument: a position in the active tab's ACTIVE view
-/// (post sort and filter), not a stable `EntryId` — this is what a
-/// frontend actually has after rendering a `WindowResult` (a mouse click
-/// on row N), so that's what it sends back. An out-of-range `index` is
-/// rejected with [`crate::CoreError::CursorIndexOutOfRange`] rather than
-/// silently clamped — see that variant's doc comment.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct CursorToArgs {
-    pub index: u64,
-}
+/// `cursor.to`'s public plain-data argument contract.
+pub use helm_api::CursorToArgs;
 
 /// `select.range_to`'s pointer-modifier arguments. `additive` defaults to
 /// false so a frontend may send only the target index for ordinary Shift
@@ -445,11 +437,18 @@ mod tests {
 
     #[test]
     fn cursor_to_args_round_trips_through_json() {
-        let args = CursorToArgs { index: 42 };
+        let args = CursorToArgs {
+            index: 42,
+            generation: Some(7),
+        };
         let value = serde_json::to_value(args).expect("CursorToArgs should serialize");
         let round_tripped: CursorToArgs =
             serde_json::from_value(value).expect("CursorToArgs should deserialize");
         assert_eq!(round_tripped, args);
+
+        let omitted: CursorToArgs = serde_json::from_value(serde_json::json!({ "index": 42 }))
+            .expect("generation may be omitted");
+        assert_eq!(omitted.generation, None);
     }
 
     #[test]

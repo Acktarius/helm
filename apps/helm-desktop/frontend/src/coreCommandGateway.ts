@@ -3,6 +3,7 @@ import { sendCoreCommand } from "./coreCommandBridge";
 
 export type CommandSender = (command: Command) => Promise<QueryResult | null>;
 export type AddressedOutcome = "published" | "superseded" | "stale";
+export type TransferOutcome = "executed" | "stale";
 
 export interface AddressedRefresh<C, W> {
   tab: number;
@@ -17,6 +18,17 @@ export interface AddressedCommand<C, W> {
   refreshWorkspace: () => Promise<WorkspaceSnapshot>;
   refetch: () => Promise<AddressedRefresh<C, W>>;
   publish: (result: AddressedRefresh<C, W>) => void;
+}
+
+export interface TransferIntent {
+  sourcePane: PaneSide;
+  sourceTab: number;
+  sourceIndex: number;
+  sourceGeneration: number;
+  destinationPane: PaneSide;
+  destinationTab: number;
+  effect: "copy" | "move";
+  refreshWorkspace: () => Promise<WorkspaceSnapshot>;
 }
 
 /**
@@ -57,6 +69,39 @@ export class CoreCommandGateway {
       if (result.tab !== intent.tab) return "stale";
       intent.publish(result);
       return "published";
+    });
+  }
+
+  transfer(intent: TransferIntent): Promise<TransferOutcome> {
+    return this.#enqueue(async (raw) => {
+      if (intent.sourcePane === intent.destinationPane) return "stale";
+
+      const beforeActivation = await intent.refreshWorkspace();
+      if (
+        activeTab(beforeActivation, intent.sourcePane) !== intent.sourceTab
+        || activeTab(beforeActivation, intent.destinationPane) !== intent.destinationTab
+      ) {
+        return "stale";
+      }
+
+      await raw({ Execute: { id: "tab.activate", args: { tab: intent.sourceTab } } });
+      const afterActivation = await intent.refreshWorkspace();
+      if (
+        afterActivation.active_side !== intent.sourcePane
+        || activeTab(afterActivation, intent.sourcePane) !== intent.sourceTab
+        || activeTab(afterActivation, intent.destinationPane) !== intent.destinationTab
+      ) {
+        return "stale";
+      }
+
+      await raw({
+        Execute: {
+          id: "cursor.to",
+          args: { index: intent.sourceIndex, generation: intent.sourceGeneration },
+        },
+      });
+      await raw({ Execute: { id: intent.effect === "copy" ? "file.copy" : "file.move" } });
+      return "executed";
     });
   }
 

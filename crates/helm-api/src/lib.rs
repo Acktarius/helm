@@ -1604,6 +1604,18 @@ pub struct SessionSnapshot {
     pub right: SessionPaneSnapshot,
 }
 
+/// Arguments for placing the cursor at a rendered active-view index.
+///
+/// `generation` is optional so existing index-only callers keep working. A
+/// caller that rendered a [`WindowResult`] can echo its generation to make
+/// core refuse the command if that index may now name another row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CursorToArgs {
+    pub index: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generation: Option<u64>,
+}
+
 /// Machine-readable classification of an [`ApiError`].
 ///
 /// Maps 1:1 onto `helm_core::CoreError`'s variants (see that crate's
@@ -1663,6 +1675,13 @@ pub enum ApiErrorKind {
     CredentialMissing,
     /// `cursor.to` named a row index outside the active view.
     CursorIndexOutOfRange,
+    /// `cursor.to` carried a listing generation that is no longer active.
+    CursorGenerationMismatch {
+        /// Generation rendered by the caller.
+        expected: u64,
+        /// Generation active when core checked the command.
+        actual: u64,
+    },
     /// A workspace-scoped query (`Query::ListWindow`/`Workspace`/`Hotlist`/
     /// `Locations`/`TabHistory`) was dispatched with no live workspace —
     /// `Query::Commands`/`ResolveChord` need none, but the rest do.
@@ -1811,6 +1830,7 @@ pub struct PublicApiSurface {
     pub path: VPathRepr,
     pub provider_kind: ProviderKind,
     pub error: ApiError,
+    pub cursor_to_args: CursorToArgs,
 }
 
 #[cfg(test)]
@@ -2399,6 +2419,10 @@ mod tests {
             command: Command::Execute {
                 id: "select.pattern".into(),
                 args: json!({"pattern": "*.rs"}),
+            },
+            cursor_to_args: CursorToArgs {
+                index: 17,
+                generation: Some(23),
             },
             query: Query::ListWindow {
                 tab: TabId::new(7),

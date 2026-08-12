@@ -21,6 +21,9 @@ mod settings;
 mod viewer;
 mod workspace;
 
+#[cfg(test)]
+mod generation_coherence_tests;
+
 pub use availability::{connection_availability, location_availability};
 pub use clock::{Clock, SystemClock};
 pub use command::{

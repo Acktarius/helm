@@ -309,7 +309,7 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
     )?;
     registry.attach_handler::<CursorToArgs, _>(
         CommandId::new("cursor.to"),
-        |ws, args: CursorToArgs| ws.cursor_to(args.index),
+        |ws, args: CursorToArgs| ws.cursor_to_with_generation(args.index, args.generation),
     )?;
 
     registry.attach_handler::<NoArgs, _>(CommandId::new("tab.new"), |ws, NoArgs| {

@@ -1,0 +1,33 @@
+{
+  "change": "v2-b-in-app-drag-drop",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "cross-pane drag source, target, and effect feedback",
+      "library": "apps/helm-desktop/frontend/src/panel drag model and FilePanel wiring",
+      "runtimeOwner": "the two production FilePanel instances and shell-owned drag controller in main.tsx",
+      "writes": "ephemeral internal drag intent and destination/effect presentation state",
+      "reads": "rendered row view index, opaque source/destination tab ids, pane sides, and drop modifiers",
+      "uiConsumer": "desktop pane rows and pane-level drop indicator",
+      "evidence": "focused frontend tests plus e2e/in-app-drag-drop.spec.ts through forge e2e run"
+    },
+    {
+      "capability": "identity-checked drag commit into existing copy and move jobs",
+      "library": "apps/helm-desktop/frontend/src/coreCommandGateway.ts, generation-checked helm-core cursor.to, and existing file.copy/file.move handlers",
+      "runtimeOwner": "main.tsx drop route through the sole production CoreCommandGateway",
+      "writes": "existing durable operation queue and source/destination filesystem state",
+      "reads": "fresh Workspace identity, core listing enumeration, selection-or-cursor chosen set, and other-pane path",
+      "uiConsumer": "desktop refreshed file panels, job strip, conflict card, and error surface",
+      "evidence": "gateway adversarial tests, existing core/CLI file-operation tests, and packaged-WebKit durable-effects acceptance"
+    },
+    {
+      "capability": "generation-safe index cursor placement",
+      "library": "helm-api CursorToArgs/error schema and helm-core cursor.to handler",
+      "runtimeOwner": "desktop CoreCommandGateway transfer unit dispatching cursor.to with the rendered generation",
+      "writes": "core cursor state only when active listing generation and index still match",
+      "reads": "rendered WindowResult generation and the active ListingSession generation",
+      "uiConsumer": "desktop in-app drag commit before existing copy/move commands",
+      "evidence": "helm-core generation mismatch regression, helm-api schema snapshot, compatibility suites, and stale real-WebKit drop acceptance"
+    }
+  ]
+}

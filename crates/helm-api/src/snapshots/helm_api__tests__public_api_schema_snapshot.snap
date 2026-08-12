@@ -9,6 +9,7 @@ expression: rendered
   "type": "object",
   "required": [
     "command",
+    "cursor_to_args",
     "error",
     "event",
     "event_job",
@@ -42,6 +43,9 @@ expression: rendered
   "properties": {
     "command": {
       "$ref": "#/definitions/Command"
+    },
+    "cursor_to_args": {
+      "$ref": "#/definitions/CursorToArgs"
     },
     "error": {
       "$ref": "#/definitions/ApiError"
@@ -342,6 +346,37 @@ expression: rendered
           "enum": [
             "CursorIndexOutOfRange"
           ]
+        },
+        {
+          "description": "`cursor.to` carried a listing generation that is no longer active.",
+          "type": "object",
+          "required": [
+            "CursorGenerationMismatch"
+          ],
+          "properties": {
+            "CursorGenerationMismatch": {
+              "type": "object",
+              "required": [
+                "actual",
+                "expected"
+              ],
+              "properties": {
+                "actual": {
+                  "description": "Generation active when core checked the command.",
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                },
+                "expected": {
+                  "description": "Generation rendered by the caller.",
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
         },
         {
           "description": "A workspace-scoped query (`Query::ListWindow`/`Workspace`/`Hotlist`/ `Locations`/`TabHistory`) was dispatched with no live workspace — `Query::Commands`/`ResolveChord` need none, but the rest do.",
@@ -1253,6 +1288,28 @@ expression: rendered
           ]
         }
       ]
+    },
+    "CursorToArgs": {
+      "description": "Arguments for placing the cursor at a rendered active-view index.\n\n`generation` is optional so existing index-only callers keep working. A caller that rendered a [`WindowResult`] can echo its generation to make core refuse the command if that index may now name another row.",
+      "type": "object",
+      "required": [
+        "index"
+      ],
+      "properties": {
+        "generation": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "index": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        }
+      }
     },
     "DetectedEncoding": {
       "description": "Encoding reported for text viewer windows.",

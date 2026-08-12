@@ -136,6 +136,16 @@ pub enum CoreError {
         /// How many rows the active view actually has right now.
         total: u64,
     },
+    /// `cursor.to` carried the generation of a previously rendered listing,
+    /// but the active tab has changed since then. Refused before resolving
+    /// the numeric index so it cannot silently name another entry.
+    #[error("cursor listing generation mismatch: expected {expected}, actual {actual}")]
+    CursorGenerationMismatch {
+        /// Generation rendered by the caller.
+        expected: u64,
+        /// Generation active when core checked the command.
+        actual: u64,
+    },
     /// `crate::dispatch::handle_query` was given a workspace-scoped query
     /// (`Query::ListWindow`/`Query::Workspace`/`Query::Hotlist`/
     /// `Query::Locations`/`Query::TabHistory`) with no live `Workspace` —
@@ -520,6 +530,14 @@ fn classify(err: &CoreError) -> (helm_api::ApiErrorKind, Option<String>, Option<
             Kind::TabIndexOutOfRange,
             Some(index.to_string()),
             Some("re-query Query::Workspace for valid tab indices"),
+        ),
+        CoreError::CursorGenerationMismatch { expected, actual } => (
+            Kind::CursorGenerationMismatch {
+                expected: *expected,
+                actual: *actual,
+            },
+            None,
+            Some("re-query the active listing and retry with its generation"),
         ),
         CoreError::UnknownHotlistEntry(name) => (
             Kind::UnknownHotlistEntry,
@@ -931,6 +949,10 @@ mod tests {
             CoreError::UnknownHotlistEntry("x".into()),
             CoreError::UnknownLocation("x".into()),
             CoreError::CursorIndexOutOfRange { index: 1, total: 1 },
+            CoreError::CursorGenerationMismatch {
+                expected: 1,
+                actual: 2,
+            },
             CoreError::NoWorkspace,
             CoreError::ListingTimeout,
             CoreError::SettingsSyntax("bad".into()),

@@ -1,0 +1,36 @@
+{
+  "change": "v2-b-in-app-drag-drop",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "run drag-and-drop frontend contracts",
+      "cmd": "cd apps/helm-desktop/frontend && npm test && npm run typecheck",
+      "expect": "Test Files.*passed",
+      "timeoutMs": 300000
+    },
+    {
+      "name": "run scoped desktop and existing operation acceptance",
+      "cmd": "cargo test -p helm-desktop -p helm-core -p helm-cli",
+      "expect": "test result: ok",
+      "timeoutMs": 900000
+    },
+    {
+      "name": "build drag-and-drop frontend assets",
+      "cmd": "cd apps/helm-desktop/frontend && npm run build",
+      "expect": "built in",
+      "timeoutMs": 240000
+    },
+    {
+      "name": "build exact e2e-featured release desktop",
+      "cmd": "cargo build -p helm-desktop --release --features e2e-testing",
+      "expect": "Finished `release` profile",
+      "timeoutMs": 900000
+    },
+    {
+      "name": "run dedicated real-WebKit in-app drag-and-drop loop",
+      "cmd": "cd apps/helm-desktop/frontend && HELM_DESKTOP_BIN=../../../target/release/helm-desktop npm run test:e2e -- e2e/in-app-drag-drop.spec.ts",
+      "expect": "[1-9][0-9]* passed",
+      "timeoutMs": 300000
+    }
+  ]
+}
