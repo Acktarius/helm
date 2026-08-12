@@ -30,3 +30,7 @@ None.
 ## Impact
 
 The command catalog, default keymap data, snapshots, and CLI registry coverage gain one additive no-argument command. The desktop gains a small pure Help model, native dialog component, shell routing/state, existing-token styles, fn-bar menu projection changes, and real-WebKit coverage. The frontend API shape, operation engine, listing model, settings schema, dependencies, and direct command boundary do not change.
+
+## Decision record
+
+No ADR — non-architectural change
