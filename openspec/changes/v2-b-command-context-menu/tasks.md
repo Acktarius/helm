@@ -12,9 +12,9 @@
 
 ## 3. Shell command path
 
-- [ ] 3.1 Route menu activation through the same shell command-id entry used by the palette and function-key bar, including overlay routing, name prompts, refresh classification, quick-view invalidation, and errors.
-- [ ] 3.2 Update the command-boundary inventory and add orchestration tests proving cursor placement completes before menu publication/action dispatch and a stale pane/tab cannot receive the action.
-- [ ] 3.3 Add a bounded desktop acceptance mode that targets a non-cursor fixture row and proves the core cursor plus one context action effect/order through production shell orchestration.
+- [x] 3.1 Route menu activation through the same shell command-id entry used by the palette and function-key bar, including overlay routing, name prompts, refresh classification, quick-view invalidation, and errors.
+- [x] 3.2 Update the command-boundary inventory and add orchestration tests proving cursor placement completes before menu publication/action dispatch and a stale pane/tab cannot receive the action.
+- [x] 3.3 Add a bounded desktop acceptance mode that targets a non-cursor fixture row and proves the core cursor plus one context action effect/order through production shell orchestration.
 
 ## 4. Product proof and handoff
 

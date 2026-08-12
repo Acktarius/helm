@@ -14,10 +14,18 @@ import { query, queueStatus, CoreError } from "./api";
 import { coreCommands, dispatch, execute } from "./coreCommandGateway";
 import { ContextMenu } from "./context-menu/ContextMenu";
 import {
+  activateContextMenuCommand,
   openContextMenuAfterCursorPlacement,
   type ContextMenuIntent,
 } from "./context-menu/contextMenuOrchestration";
 import { projectContextMenu } from "./context-menu/contextMenuModel";
+import {
+  CONTEXT_MENU_AUTORUN_FILE_A,
+  CONTEXT_MENU_AUTORUN_FILE_B,
+  contextMenuAutorunRequested,
+  reportContextMenuResult,
+  type ContextMenuAutorunObservation,
+} from "./context-menu/contextMenuAutorun";
 import { autorunRequested, runAcceptance } from "./acceptance";
 import { onJobUpdated, onListingInvalidated } from "./events";
 import {
@@ -44,7 +52,7 @@ import { ChordResolver, type ExecutedPane } from "./keys/resolver";
 import { HistoryOverlay } from "./overlays/HistoryOverlay";
 import { HotlistOverlay } from "./overlays/HotlistOverlay";
 import { LocationsOverlay } from "./overlays/LocationsOverlay";
-import { loadHotlist, requiresHotlistPicker } from "./overlays/hotlist";
+import { loadHotlist } from "./overlays/hotlist";
 import { executePaletteCommand, loadPaletteCommands } from "./overlays/palette";
 import { PaletteOverlay } from "./overlays/PaletteOverlay";
 import { FunctionKeyBar } from "./fnbar/FunctionKeyBar";
@@ -54,7 +62,8 @@ import {
   statusbarConfigProblems,
   type ConfigProblem,
 } from "./overlays/diagnostics";
-import { shellOverlayForCommand, shouldExecuteFromPalette } from "./overlays/routing";
+import { shellOverlayForCommand } from "./overlays/routing";
+import { routeShellCommand } from "./shellCommandRoute";
 import { SettingsOverlay } from "./overlays/SettingsOverlay";
 import { loadSettingsSnapshot, updateSettings } from "./overlays/setting-controls";
 import { FindOverlay } from "./overlays/FindOverlay";
@@ -1666,8 +1675,7 @@ function App(props: AppProps) {
     setNamePromptId(null);
     try {
       await execute(commandId, args);
-      setMessage(null);
-      void refetch();
+      handleExecutedCommand(commandId);
     } catch (err) {
       setMessage(err instanceof Error ? err.message : String(err));
     }
@@ -2076,17 +2084,17 @@ function App(props: AppProps) {
    * overlay-opening commands (`view.open`, `find.start`, `palette.open`,
    * `ui.settings_open`) behave identically to invoking them from the palette.
    */
-  async function activateFnBarCommand(id: string) {
+  async function activateShellCommand(id: string) {
     setMessage(null);
-    try {
-      if (shouldExecuteFromPalette(id)) {
-        await executePaletteCommand(id);
-      }
-      handleExecutedCommand(id);
-    } catch (err) {
-      console.error("fn-bar command failed", err);
-      setMessage(err instanceof Error ? err.message : String(err));
-    }
+    await routeShellCommand(id, {
+      execute,
+      activeTab: activeTabId,
+      confirmDelete: confirmDeleteGate,
+      onExecuted: handleExecutedCommand,
+      onNeedsName: setNamePromptId,
+      onNeedsHotlist: () => openShellOverlayFor("hotlist.go"),
+      onFailed: setMessage,
+    });
   }
 
   /**
@@ -2179,7 +2187,7 @@ function App(props: AppProps) {
   }
 
   async function openContextMenu(intent: ContextMenuIntent) {
-    await openContextMenuAfterCursorPlacement(intent, {
+    return openContextMenuAfterCursorPlacement(intent, {
       placeCursor: (side, index) =>
         routePointerFromMouse(side, index, { ctrl: false, shift: false }),
       isCurrent: contextMenuIdentityIsCurrent,
@@ -2193,6 +2201,92 @@ function App(props: AppProps) {
       setContextMenuIntent(null);
     }
   });
+
+  async function activateOpenContextMenu(id: string): Promise<boolean> {
+    const intent = contextMenuIntent();
+    if (intent == null) return false;
+    return activateContextMenuCommand(intent, id, {
+      close: () => setContextMenuIntent(null),
+      isCurrent: contextMenuIdentityIsCurrent,
+      route: activateShellCommand,
+    });
+  }
+
+  async function runContextMenuAutorun(): Promise<void> {
+    const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+    const deadline = performance.now() + 60_000;
+    const observed: ContextMenuAutorunObservation = {
+      initialCursorPath: null,
+      targetPath: null,
+      cursorBeforeAction: null,
+      viewPathAfterAction: null,
+    };
+    const freshCursorPath = async (): Promise<string | null> => {
+      const result = await query("CursorPath");
+      if (!("CursorPath" in result)) {
+        throw new Error(`expected CursorPath, got ${Object.keys(result)[0]}`);
+      }
+      return result.CursorPath;
+    };
+
+    try {
+      let ws: WorkspaceSnapshot | null = null;
+      while (ws == null && performance.now() < deadline) {
+        if (workspace.error == null) ws = workspace() ?? null;
+        if (ws == null) await sleep(50);
+      }
+      if (ws == null) throw new Error("workspace never became ready");
+      const pane = ws.active_side === "left" ? ws.left : ws.right;
+      observed.initialCursorPath = await freshCursorPath();
+
+      let targetIndex: number | null = null;
+      while (targetIndex == null && performance.now() < deadline) {
+        const listed = await query({ ListWindow: { tab: pane.active_tab, offset: 0, len: 500 } });
+        if ("Window" in listed && listed.Window.complete) {
+          const candidates = new Set([
+            CONTEXT_MENU_AUTORUN_FILE_A,
+            CONTEXT_MENU_AUTORUN_FILE_B,
+          ]);
+          const index = listed.Window.rows.findIndex((row) => {
+            if (!candidates.has(row.name) || row.is_dir) return false;
+            return observed.initialCursorPath == null || !observed.initialCursorPath.endsWith(row.name);
+          });
+          if (index >= 0) {
+            targetIndex = index;
+            const rootPath = pane.tabs.find((tab) => tab.tab === pane.active_tab)?.path ?? "";
+            const separator = rootPath.includes("\\") ? "\\" : "/";
+            observed.targetPath = `${rootPath.replace(/[\\/]$/, "")}${separator}${listed.Window.rows[index]!.name}`;
+          }
+        }
+        if (targetIndex == null) await sleep(50);
+      }
+      const origin = document.querySelector<HTMLElement>(
+        `[data-testid="pane-${ws.active_side}-rows"]`,
+      ) ?? undefined;
+      if (targetIndex == null || origin == null || observed.targetPath == null) {
+        throw new Error("non-cursor fixture row never became available");
+      }
+
+      const opened = await openContextMenu({
+        side: ws.active_side,
+        tab: pane.active_tab,
+        index: targetIndex,
+        anchor: { x: 0, y: 0 },
+        origin,
+      });
+      if (!opened) throw new Error("context menu did not publish after cursor placement");
+      observed.cursorBeforeAction = await freshCursorPath();
+      if (!(await activateOpenContextMenu("view.open"))) {
+        throw new Error("context action was refused");
+      }
+      const view = await query({ View: { offset: 0, len: 1 } });
+      if (!("View" in view)) throw new Error(`expected View, got ${Object.keys(view)[0]}`);
+      observed.viewPathAfterAction = view.View.path;
+    } catch (err) {
+      console.error("context-menu autorun failed", err);
+    }
+    await reportContextMenuResult(observed);
+  }
 
   /** Double-click: plain cursor placement, then `nav.enter` (a no-op on files). */
   async function activateRowFromMouse(side: PaneSide, index: number) {
@@ -2354,6 +2448,11 @@ function App(props: AppProps) {
     void connectionsAutorunRequested().then((wanted) => {
       if (!wanted) return;
       void runConnectionsAutorun();
+    });
+
+    void contextMenuAutorunRequested().then((wanted) => {
+      if (!wanted) return;
+      void runContextMenuAutorun();
     });
 
     // An acceptance run drives this same window: same assets, same code path,
@@ -2548,17 +2647,8 @@ function App(props: AppProps) {
       <Show when={paletteOpen()}>
         <PaletteOverlay
           onConfirm={(id) => {
-            // Dialog already closed via `.close()`; clear the open signal, then
-            // run the same post-execute routing chords use (including overlay
-            // re-open for palette.open / history / hotlist.go).
             setPaletteOpen(false);
-            if (requiresHotlistPicker(id)) {
-              // Overlay skipped Execute — open the picker (needsHotlist path).
-              setMessage(null);
-              openShellOverlayFor(id);
-              return;
-            }
-            handleExecutedCommand(id);
+            void activateShellCommand(id);
           }}
           onCancel={() => setPaletteOpen(false)}
         />
@@ -2653,7 +2743,7 @@ function App(props: AppProps) {
       <Show when={!fnBarHidden()}>
         <FunctionKeyBar
           commands={fnBarCommands() ?? []}
-          onActivate={(id) => void activateFnBarCommand(id)}
+          onActivate={(id) => void activateShellCommand(id)}
         />
       </Show>
       <Show when={contextMenuIntent()}>
@@ -2662,7 +2752,12 @@ function App(props: AppProps) {
             anchor={intent().anchor}
             origin={intent().origin}
             entries={projectContextMenu(fnBarCommands() ?? [])}
-            onActivate={() => setContextMenuIntent(null)}
+            onActivate={(id) => {
+              // The former close-only wiring was
+              // onActivate={() => setContextMenuIntent(null)}; keep close first,
+              // then route the selected id through the shared command entry.
+              void activateOpenContextMenu(id);
+            }}
             onDismiss={() => setContextMenuIntent(null)}
           />
         )}

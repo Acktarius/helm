@@ -1,0 +1,87 @@
+import { describe, expect, it, vi } from "vitest";
+
+import { routeShellCommand } from "./shellCommandRoute";
+
+function dependencies() {
+  return {
+    execute: vi.fn(async () => undefined),
+    activeTab: vi.fn(() => 17),
+    confirmDelete: {
+      mark: vi.fn(() => ({ tab: 17, executions: 2, invalidations: 1 })),
+      request: vi.fn(() => true),
+    },
+    onExecuted: vi.fn(),
+    onNeedsName: vi.fn(),
+    onNeedsHotlist: vi.fn(),
+    onFailed: vi.fn(),
+  };
+}
+
+describe("shared shell command route", () => {
+  it("executes an ordinary id then runs post-execute handling exactly once", async () => {
+    const deps = dependencies();
+
+    await expect(routeShellCommand("view.open", deps)).resolves.toEqual({ kind: "executed" });
+
+    expect(deps.execute).toHaveBeenCalledOnce();
+    expect(deps.execute).toHaveBeenCalledWith("view.open");
+    expect(deps.onExecuted).toHaveBeenCalledOnce();
+    expect(deps.onExecuted).toHaveBeenCalledWith("view.open");
+  });
+
+  it.each(["file.mkdir", "file.rename", "file.create"])(
+    "opens the existing name prompt without dispatching %s",
+    async (id) => {
+      const deps = dependencies();
+      await expect(routeShellCommand(id, deps)).resolves.toEqual({ kind: "needsName" });
+      expect(deps.execute).not.toHaveBeenCalled();
+      expect(deps.onNeedsName).toHaveBeenCalledWith(id);
+    },
+  );
+
+  it("keeps hotlist.go picker-only", async () => {
+    const deps = dependencies();
+    await expect(routeShellCommand("hotlist.go", deps)).resolves.toEqual({ kind: "needsHotlist" });
+    expect(deps.execute).not.toHaveBeenCalled();
+    expect(deps.onNeedsHotlist).toHaveBeenCalledOnce();
+  });
+
+  it("takes the chosen-set mark before delete dispatch and routes a typed refusal to the gate", async () => {
+    const order: string[] = [];
+    const refusal = {
+      api: { kind: "ConfirmationRequired", target: "/fixture/target.txt" },
+    };
+    const deps = dependencies();
+    deps.confirmDelete.mark.mockImplementation(() => {
+      order.push("mark");
+      return { tab: 17, executions: 2, invalidations: 1 };
+    });
+    deps.execute.mockImplementation(async () => {
+      order.push("execute");
+      throw refusal;
+    });
+    deps.confirmDelete.request.mockImplementation(() => {
+      order.push("request");
+      return true;
+    });
+
+    await expect(routeShellCommand("file.delete_permanent", deps)).resolves.toEqual({
+      kind: "needsConfirmation",
+    });
+    expect(order).toEqual(["mark", "execute", "request"]);
+    expect(deps.confirmDelete.request).toHaveBeenCalledWith(
+      { commandId: "file.delete_permanent", target: "/fixture/target.txt" },
+      { tab: 17, executions: 2, invalidations: 1 },
+    );
+    expect(deps.onFailed).not.toHaveBeenCalled();
+  });
+
+  it("reports ordinary failures without post-execute handling", async () => {
+    const deps = dependencies();
+    deps.execute.mockRejectedValue(new Error("core unavailable"));
+
+    await expect(routeShellCommand("file.copy", deps)).resolves.toEqual({ kind: "failed" });
+    expect(deps.onFailed).toHaveBeenCalledWith("core unavailable");
+    expect(deps.onExecuted).not.toHaveBeenCalled();
+  });
+});

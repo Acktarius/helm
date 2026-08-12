@@ -91,6 +91,7 @@ pub fn run(root: Option<PathBuf>) -> Result<(), ShellError> {
         acceptance::AutorunMode::QuickView => acceptance::seed_quickview_fixture(&root),
         acceptance::AutorunMode::Find => acceptance::seed_find_fixture(&root),
         acceptance::AutorunMode::MultiRename => acceptance::seed_multi_rename_fixture(&root),
+        acceptance::AutorunMode::ContextMenu => acceptance::seed_context_menu_fixture(&root),
         _ => {}
     }
     let state = ShellState::open(&root)?;
@@ -163,6 +164,9 @@ pub fn run(root: Option<PathBuf>) -> Result<(), ShellError> {
                     // `report_*_result` command.
                     acceptance::spawn_watchdog();
                 }
+                acceptance::AutorunMode::ContextMenu => {
+                    acceptance::spawn_watchdog();
+                }
                 acceptance::AutorunMode::Off => {}
             }
             Ok(())
@@ -192,6 +196,8 @@ pub fn run(root: Option<PathBuf>) -> Result<(), ShellError> {
             acceptance::report_find_result,
             acceptance::multi_rename_autorun_requested,
             acceptance::report_multi_rename_result,
+            acceptance::context_menu_autorun_requested,
+            acceptance::report_context_menu_result,
             connections_autorun::connections_autorun_requested,
             connections_autorun::connections_autorun_fixture,
             connections_autorun::report_connections_result

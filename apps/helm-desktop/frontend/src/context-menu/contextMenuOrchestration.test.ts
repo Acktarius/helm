@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import {
+  activateContextMenuCommand,
   deriveKeyboardContextMenuIntent,
   openContextMenuAfterCursorPlacement,
   type ContextMenuIntent,
@@ -79,5 +80,34 @@ describe("context menu orchestration", () => {
         rowForIndex: () => null,
       }),
     ).toBeNull();
+  });
+
+  it("closes before dispatch and refuses a stale pane or tab", async () => {
+    const order: string[] = [];
+    const route = vi.fn(async () => {
+      order.push("route");
+    });
+
+    await expect(
+      activateContextMenuCommand(intent, "view.open", {
+        close: () => order.push("close"),
+        isCurrent: () => true,
+        route,
+      }),
+    ).resolves.toBe(true);
+    expect(order).toEqual(["close", "route"]);
+    expect(route).toHaveBeenCalledWith("view.open");
+
+    order.length = 0;
+    route.mockClear();
+    await expect(
+      activateContextMenuCommand(intent, "view.open", {
+        close: () => order.push("close"),
+        isCurrent: ({ side, tab }) => side === "right" && tab === 99,
+        route,
+      }),
+    ).resolves.toBe(false);
+    expect(order).toEqual(["close"]);
+    expect(route).not.toHaveBeenCalled();
   });
 });

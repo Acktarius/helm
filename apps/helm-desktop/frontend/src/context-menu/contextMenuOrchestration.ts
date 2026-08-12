@@ -15,6 +15,24 @@ interface ContextMenuOpenDependencies {
   publishOpen: (intent: ContextMenuIntent) => void;
 }
 
+interface ContextMenuActivationDependencies {
+  close: () => void;
+  isCurrent: (identity: Pick<ContextMenuIntent, "side" | "tab">) => boolean;
+  route: (id: string) => Promise<unknown>;
+}
+
+/** Close first, then dispatch only while the menu's pane/tab identity is live. */
+export async function activateContextMenuCommand(
+  intent: ContextMenuIntent,
+  id: string,
+  dependencies: ContextMenuActivationDependencies,
+): Promise<boolean> {
+  dependencies.close();
+  if (!dependencies.isCurrent(intent)) return false;
+  await dependencies.route(id);
+  return true;
+}
+
 /** Keep core cursor placement ahead of the shell-owned popup signal. */
 export async function openContextMenuAfterCursorPlacement(
   intent: ContextMenuIntent,
