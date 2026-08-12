@@ -52,3 +52,7 @@ styles, and tests (unit, wiring audit, Playwright). No core, API, or keymap
 changes — `panel.drive_menu`, `locations.open`, `connections.connect`, and the
 Locations/Connections queries already exist and keep their contracts. The
 e2e `live-pane-chrome` spec drives the menu instead of the strip.
+
+## Decision record
+
+No ADR — non-architectural change

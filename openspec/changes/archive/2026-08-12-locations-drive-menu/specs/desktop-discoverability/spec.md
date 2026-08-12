@@ -1,4 +1,9 @@
-## MODIFIED Requirements
+## REMOVED Requirements
+
+### Requirement: Location strip is availability-honest
+**Reason**: The always-on strip is replaced by an on-demand, pane-anchored locations menu; the availability-honesty contract moves with it.
+
+## ADDED Requirements
 
 ### Requirement: Location menu is availability-honest
 Desktop SHALL offer locations through an on-demand, pane-anchored menu opened by a visible per-pane drive-menu button or the `panel.drive_menu` chord, not through an always-on strip. The menu SHALL deduplicate Locations/connections by `location_id`, prefer a mounted Location, and choose action/copy from mounted and `connected` facts rather than availability. Mounted items open; a disconnected unmounted saved SFTP item offers connect. Unknown MUST NOT be labelled offline; deterministic connected/disconnected action state SHALL be labelled separately.
