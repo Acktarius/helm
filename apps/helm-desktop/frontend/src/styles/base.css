@@ -242,6 +242,66 @@ body {
   min-height: 0;
 }
 
+.panel__chrome {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  padding: var(--space-1) var(--space-2);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.panel__provider,
+.panel__breadcrumbs,
+.panel__locations,
+.panel__locations button {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.panel__provider-icon,
+.panel__location-icon {
+  width: var(--row-icon);
+  height: var(--row-icon);
+  flex: 0 0 auto;
+  fill: none;
+  stroke: currentColor;
+}
+
+.panel__breadcrumbs {
+  overflow-x: auto;
+}
+
+.panel__breadcrumbs button,
+.panel__locations button {
+  border: 0;
+  color: var(--text-secondary);
+  background: transparent;
+  font: inherit;
+}
+
+.panel__breadcrumbs button[aria-current="location"] {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.panel__locations {
+  padding: var(--space-1) var(--space-2);
+  overflow-x: auto;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.panel__locations button:focus-visible,
+.panel__breadcrumbs button:focus-visible {
+  background: var(--row-hover);
+}
+
+.panel__locations button:disabled {
+  color: var(--text-secondary);
+}
+
 .panel__sort {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto auto;

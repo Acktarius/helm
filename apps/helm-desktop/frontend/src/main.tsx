@@ -273,6 +273,8 @@ function Pane(props: {
   pane: PaneSnapshot;
   active: boolean;
   revisionOf: (tab: number) => number;
+  locationRevision: number;
+  onLocationMutation: (commandId: string) => void;
   /** Ctrl+Q: replace listing with quick-view in the inactive pane. */
   showQuickView: boolean;
   quickViewRevision: number;
@@ -366,7 +368,9 @@ function Pane(props: {
                 tab={tab().tab}
                 total={tab().total}
                 revision={props.revisionOf(tab().tab)}
+                locationRevision={props.locationRevision}
                 side={props.pane.side}
+                onLocationMutation={props.onLocationMutation}
                 commandGateway={coreCommands}
                 refreshWorkspace={props.refreshWorkspace}
                 onRowClick={(index, modifiers) =>
@@ -479,6 +483,8 @@ function App(props: AppProps) {
   // not make the right pane re-read a directory nothing touched — which on a
   // slow network share would be a real cost, not a theoretical one.
   const [revisions, setRevisions] = createStore<Record<number, number>>({});
+  // Low-frequency registry invalidation shared by both panes.
+  const [locationRevision, setLocationRevision] = createSignal(0);
   const resolver = new ChordResolver({
     // The active pane's visible row count is the page PgUp/PgDn move by;
     // the panel owning that pane measures it (`panel/viewports.ts`).
@@ -1979,6 +1985,18 @@ function App(props: AppProps) {
     // pickers, the autoruns. Counting a chord execution on both paths is
     // harmless: the gate compares marks for *change*, never for magnitude.
     confirmDeleteGate.noteExecution();
+    if (
+      [
+        "connections.save",
+        "connections.delete",
+        "connections.connect",
+        "locations.connect",
+        "locations.disconnect",
+        "locations.open",
+      ].includes(id)
+    ) {
+      setLocationRevision((n) => n + 1);
+    }
     // Ctrl+Q: flip local enablement / bump revision while enabled (inactive
     // pane swap). Not an overlay — routing returns null for view.quick_toggle.
     // Core listing/cursor/selection are unchanged — a full Workspace refetch
@@ -2364,6 +2382,8 @@ function App(props: AppProps) {
                   pane={ws().left}
                   active={ws().left.side === ws().active_side}
                   revisionOf={(tab) => revisions[tab] ?? 0}
+                  locationRevision={locationRevision()}
+                  onLocationMutation={() => setLocationRevision((n) => n + 1)}
                   refreshWorkspace={refreshWorkspaceForChrome}
                   showQuickView={paneShowsQuickView(
                     quickView().enabled,
@@ -2387,6 +2407,8 @@ function App(props: AppProps) {
                   pane={ws().right}
                   active={ws().right.side === ws().active_side}
                   revisionOf={(tab) => revisions[tab] ?? 0}
+                  locationRevision={locationRevision()}
+                  onLocationMutation={() => setLocationRevision((n) => n + 1)}
                   refreshWorkspace={refreshWorkspaceForChrome}
                   showQuickView={paneShowsQuickView(
                     quickView().enabled,
@@ -2496,8 +2518,7 @@ function App(props: AppProps) {
           pane={locationsPane()}
           onConfirm={() => {
             setLocationsOpen(false);
-            setMessage(null);
-            void refetch();
+            handleExecutedCommand("locations.open");
           }}
           onCancel={() => setLocationsOpen(false)}
         />
@@ -2529,6 +2550,9 @@ function App(props: AppProps) {
       <Show when={connectionsOpen()}>
         <ConnectionsOverlay
           resumeOnMount
+          onMutation={(id) =>
+            handleExecutedCommand(id, undefined, { refresh: false })
+          }
           onClose={() => closeConnectionsOverlay()}
         />
       </Show>

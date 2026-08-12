@@ -21,3 +21,18 @@ export function paneRowsTestId(side: PaneSide): string {
 export function paneSortTestId(side: PaneSide, key: string): string {
   return `pane-${side}-sort-${key.toLowerCase()}`;
 }
+
+/** Breadcrumb target button, indexed in core order. */
+export function paneBreadcrumbTestId(side: PaneSide, index: number): string {
+  return `pane-${side}-breadcrumb-${index}`;
+}
+
+/** Location strip action keyed by typed location identity. */
+export function paneLocationTestId(side: PaneSide, locationId: string): string {
+  return `pane-${side}-location-${encodeURIComponent(locationId)}`;
+}
+
+/** Registry failure retry for one pane. */
+export function paneLocationRetryTestId(side: PaneSide): string {
+  return `pane-${side}-locations-retry`;
+}

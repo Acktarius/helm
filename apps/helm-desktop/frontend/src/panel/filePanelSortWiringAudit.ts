@@ -65,10 +65,17 @@ export function auditFilePanelSortWiring(panelSource: string, unitSource: string
     && factoryImport.importClause.namedBindings.elements.some((item) => item.name.text === "createFilePanelSortOrchestrator");
   if (!importsFactory) issues.push("FilePanel must import the production sort orchestrator");
 
-  const onClicks = descendants(panel).filter((node): node is ts.JsxAttribute =>
-    ts.isJsxAttribute(node) && node.name.getText(panel) === "onClick"
-      && node.parent.parent && ts.isJsxOpeningElement(node.parent.parent)
-      && node.parent.parent.tagName.getText(panel) === "button");
+  const onClicks = descendants(panel).filter((node): node is ts.JsxAttribute => {
+    if (!ts.isJsxAttribute(node) || node.name.getText(panel) !== "onClick"
+      || !node.parent.parent || !ts.isJsxOpeningElement(node.parent.parent)
+      || node.parent.parent.tagName.getText(panel) !== "button") return false;
+    return node.parent.parent.attributes.properties.some((attribute) =>
+      ts.isJsxAttribute(attribute) && attribute.name.getText(panel) === "data-testid"
+      && attribute.initializer && ts.isJsxExpression(attribute.initializer)
+      && attribute.initializer.expression && ts.isCallExpression(attribute.initializer.expression)
+      && ts.isIdentifier(attribute.initializer.expression.expression)
+      && attribute.initializer.expression.expression.text === "paneSortTestId");
+  });
   if (onClicks.length !== 1) {
     issues.push("expected exactly one native button onClick wiring");
   } else {

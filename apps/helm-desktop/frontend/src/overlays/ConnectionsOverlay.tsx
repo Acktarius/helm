@@ -25,6 +25,12 @@ import {
 
 export interface ConnectionsOverlayProps {
   onClose: () => void;
+  onMutation?: (commandId:
+    | "connections.save"
+    | "connections.connect"
+    | "connections.delete"
+    | "locations.connect"
+    | "locations.disconnect") => void;
   /** Injected controller (tests / parent). When omitted, builds via factory. */
   controller?: ConnectionsController;
   /** When true, mount refreshes the list from Query::Connections. */
@@ -60,10 +66,14 @@ export function ConnectionsOverlay(props: ConnectionsOverlayProps) {
     controller.setOpen(false);
   });
 
-  async function run(op: () => Promise<void>) {
+  async function run(
+    op: () => Promise<void>,
+    mutation?: "connections.save" | "connections.connect" | "connections.delete" | "locations.connect" | "locations.disconnect",
+  ) {
     setBusy(true);
     try {
       await op();
+      if (mutation) props.onMutation?.(mutation);
     } finally {
       setTick((n) => n + 1);
       setBusy(false);
@@ -83,7 +93,7 @@ export function ConnectionsOverlay(props: ConnectionsOverlayProps) {
   }
 
   function onSave() {
-    void run(() => controller.save());
+    void run(() => controller.save(), "connections.save");
   }
 
   function onConnect(nickname: string) {
@@ -91,6 +101,8 @@ export function ConnectionsOverlay(props: ConnectionsOverlayProps) {
       await controller.connect(nickname);
       if (controller.snapshot().passwordPrompt) {
         queueMicrotask(() => passwordInputRef?.focus());
+      } else if (controller.snapshot().hostKeyPrompt == null) {
+        props.onMutation?.("connections.connect");
       }
     });
   }
@@ -98,21 +110,29 @@ export function ConnectionsOverlay(props: ConnectionsOverlayProps) {
   function onSubmitPassword() {
     const password = passwordDraft();
     setPasswordDraft("");
-    void run(() => controller.submitPassword(password));
+    void run(async () => {
+      await controller.submitPassword(password);
+      if (controller.snapshot().hostKeyPrompt == null) {
+        props.onMutation?.("locations.connect");
+      }
+    });
   }
 
   function onAcceptHostKey() {
-    void run(() => controller.acceptHostKey());
+    const commandId = controller.snapshot().passwordPrompt
+      ? "locations.connect" as const
+      : "connections.connect" as const;
+    void run(() => controller.acceptHostKey(), commandId);
   }
 
   function onDisconnect(nickname: string) {
-    void run(() => controller.disconnect(nickname));
+    void run(() => controller.disconnect(nickname), "locations.disconnect");
   }
 
   function onConfirmDelete() {
     const nick = snap().deleteConfirmNickname;
     if (nick == null) return;
-    void run(() => controller.delete(nick));
+    void run(() => controller.delete(nick), "connections.delete");
   }
 
   function list() {

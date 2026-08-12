@@ -24,7 +24,9 @@ import { recordRoundtrip, registerPanel } from "../instrument";
 import type { PaneChromeSnapshot, PaneSide, Row, WindowResult, WorkspaceSnapshot } from "../generated/api";
 import { createFilePanelSortOrchestrator } from "./filePanelSortOrchestrator";
 import { panelState } from "./panelState";
-import { paneRowsTestId, paneSortTestId } from "./paneTestIds";
+import { paneBreadcrumbTestId, paneLocationRetryTestId, paneLocationTestId, paneRowsTestId, paneSortTestId } from "./paneTestIds";
+import type { LocationStripItem } from "./paneLocations";
+import { providerGlyph, providerPresentation } from "./paneLocations";
 import { paneSortHeaders } from "./sortHeaders";
 import type { PointerModifiers } from "./pointerRoute";
 import { registerPageRows } from "./viewports";
@@ -145,10 +147,14 @@ export interface FilePanelProps {
   tab: number;
   /** Entry count for this tab, so the scroller can be sized before any fetch. */
   total: number;
-  /** Bumped by the owner to force a re-read after an invalidation event. */
+  /** Bumped by the owner to force a bounded window re-read after listing invalidation. */
   revision?: number;
+  /** Bumped only after a location/connection registry mutation. */
+  locationRevision?: number;
   /** Owning pane side — drives the stable `data-testid` on the row scroller. */
   side: PaneSide;
+  /** Notify the shell after a successful inline open/connect registry action. */
+  onLocationMutation?: (commandId: "locations.open" | "connections.connect") => void;
   /** Workspace-wide exclusive product-command gateway. */
   commandGateway: CoreCommandGateway;
   /** Refresh and publish Workspace so addressed activation can be confirmed. */
@@ -162,8 +168,10 @@ export interface FilePanelProps {
 export function FilePanel(props: FilePanelProps) {
   const [window_, setWindow] = createSignal<WindowResult | null>(null);
   const [chrome, setChrome] = createSignal<PaneChromeSnapshot | null>(null);
+  const [locations, setLocations] = createSignal<LocationStripItem[]>([]);
   const [held, setHeld] = createSignal<WindowRequest | null>(null);
   const [failure, setFailure] = createSignal<string | null>(null);
+  const [registryFailure, setRegistryFailure] = createSignal<string | null>(null);
 
   let scroller: HTMLDivElement | undefined;
   // The acceptance run needs a scroller to drive and a row count to check.
@@ -184,30 +192,35 @@ export function FilePanel(props: FilePanelProps) {
     pane: () => props.side,
     tab: () => props.tab,
     refreshWorkspace: props.refreshWorkspace,
+    locations,
+    chrome,
+    window: window_,
+    publishLocations: (next) => { setLocations(next); setRegistryFailure(null); },
+    locationMutated: props.onLocationMutation,
     publish: (projection, request) => {
       setHeld(request);
       setChrome(projection.chrome);
       setWindow(projection.window);
+      setLocations(projection.locations);
       setFailure(null);
     },
     fail: setFailure,
+    failLocations: setRegistryFailure,
     recordRoundtrip,
   });
 
   async function fetchWindow(force = false) {
     const viewport = currentViewport();
     if (!force && !needsRefetch(viewport, props.total, held())) return;
-    await sortOrchestrator.fetch(windowFor(viewport, props.total));
+    await sortOrchestrator.fetchWindow(windowFor(viewport, props.total));
   }
 
-  // Re-read when the tab changes, when the owner signals an invalidation, or
-  // when the entry count moves under us (a still-streaming enumeration).
-  createEffect(
-    on(
-      () => [props.tab, props.revision, props.total],
-      () => void fetchWindow(true),
-    ),
-  );
+  // A tab load owns the one low-frequency registry projection. Listing
+  // invalidations and streaming totals use only the bounded window hot path.
+  createEffect(on(() => props.tab, () =>
+    void sortOrchestrator.initial(windowFor(currentViewport(), props.total))));
+  createEffect(on(() => [props.revision, props.total], () => void fetchWindow(true), { defer: true }));
+  createEffect(on(() => props.locationRevision, () => void sortOrchestrator.refreshLocations(), { defer: true }));
 
   // Keep the core-reported cursor on screen. Adjust scrollTop only when the
   // cursor leaves the viewport; then fetch if the held window no longer covers.
@@ -265,8 +278,55 @@ export function FilePanel(props: FilePanelProps) {
     await sortOrchestrator.activate(key, request);
   }
 
+  async function navigateBreadcrumb(target: string) {
+    const request = held() ?? windowFor(currentViewport(), props.total);
+    await sortOrchestrator.navigate(target, request);
+  }
+
+  async function activateLocation(item: LocationStripItem) {
+    const request = held() ?? windowFor(currentViewport(), props.total);
+    await sortOrchestrator.activateLocation(item, request);
+  }
+
   return (
     <div class="panel">
+      <Show when={chrome()}>
+        {(snapshot) => {
+          const provider = () => providerPresentation(snapshot().provider_kind, snapshot().provider_label);
+          return <div class="panel__chrome">
+            <div class="panel__provider" data-testid={`pane-${props.side}-provider`}>
+              <svg class="panel__provider-icon" data-icon={provider().icon} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <For each={providerGlyph(snapshot().provider_kind).paths}>{(path) => <path d={path} />}</For>
+              </svg>
+              <span>{provider().label}</span>
+            </div>
+            <nav class="panel__breadcrumbs" aria-label={`${paneLabel()} location`} data-testid={`pane-${props.side}-breadcrumbs`}>
+              <For each={snapshot().breadcrumbs}>{(crumb, index) =>
+                <button type="button" data-testid={paneBreadcrumbTestId(props.side, index())} data-target={crumb.target}
+                  aria-current={index() === snapshot().breadcrumbs.length - 1 ? "location" : undefined}
+                  onClick={() => void navigateBreadcrumb(crumb.target)}>{crumb.label}</button>
+              }</For>
+            </nav>
+          </div>;
+        }}
+      </Show>
+      <div class="panel__locations" role="group" aria-label={`${paneLabel()} locations`} data-testid={`pane-${props.side}-locations`}>
+        <For each={locations()}>{(item) =>
+          <button type="button" data-testid={paneLocationTestId(props.side, item.locationId)}
+            disabled={item.action === "none"} aria-label={`${item.label}: ${item.availabilityCopy}; ${item.actionCopy}`}
+            onClick={() => void activateLocation(item)}>
+            <svg class="panel__location-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 4h5l1 2h6v7H2z" /></svg>
+            <span>{item.label}</span><span>{item.availabilityCopy}</span><span>{item.actionCopy}</span>
+          </button>
+        }</For>
+      </div>
+      <Show when={registryFailure()}>
+        {(message) => <p class="panel__error panel__locations-error" role="alert" data-testid={`pane-${props.side}-locations-error`}>
+          Unable to refresh {paneLabel()} locations: {message()}. Listing remains available.
+          <button type="button" data-testid={paneLocationRetryTestId(props.side)} aria-label={`Retry ${paneLabel()} locations`}
+            onClick={() => void sortOrchestrator.refreshLocations()}>Retry</button>
+        </p>}
+      </Show>
       <div class="panel__sort" role="group" aria-label={`${paneLabel()} sort controls`}>
         <For each={headers()}>
           {(header) => (
