@@ -1,0 +1,36 @@
+{
+  "change": "v2-b-command-context-menu",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "run context-menu frontend contracts",
+      "cmd": "cd apps/helm-desktop/frontend && npm test -- --run && npm run test:contrast && npm run test:row-motion && npm run typecheck",
+      "expect": "Test Files.*passed",
+      "timeoutMs": 300000
+    },
+    {
+      "name": "run scoped desktop acceptance",
+      "cmd": "cargo test -p helm-desktop",
+      "expect": "test result: ok",
+      "timeoutMs": 900000
+    },
+    {
+      "name": "build context-menu frontend assets",
+      "cmd": "cd apps/helm-desktop/frontend && npm run build",
+      "expect": "built in",
+      "timeoutMs": 240000
+    },
+    {
+      "name": "build exact e2e-featured release desktop",
+      "cmd": "cargo build -p helm-desktop --release --features e2e-testing",
+      "expect": "Finished `release` profile",
+      "timeoutMs": 900000
+    },
+    {
+      "name": "run dedicated real-WebKit command-context-menu loop",
+      "cmd": "cd apps/helm-desktop/frontend && HELM_DESKTOP_BIN=../../../target/release/helm-desktop npm run test:e2e -- e2e/command-context-menu.spec.ts",
+      "expect": "[1-9][0-9]* passed",
+      "timeoutMs": 300000
+    }
+  ]
+}

@@ -1,0 +1,62 @@
+<!-- forge-brief-specs-hash:467727d2d9d145cf -->
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Helm V2-b — Command context menu</title>
+  <style>
+    :root { color-scheme: dark; font-family: Inter, ui-sans-serif, system-ui, sans-serif; background: #10141a; color: #edf2f7; }
+    body { margin: 0; }
+    main { max-width: 72ch; margin: 0 auto; padding: 48px 24px 72px; }
+    h1 { font-size: 2rem; letter-spacing: -0.025em; margin: 0 0 12px; }
+    h2 { font-size: 1.15rem; margin: 32px 0 10px; }
+    p, li { line-height: 1.58; color: #c7d0dc; }
+    strong, code { color: #f7fafc; }
+    code { background: #1b2330; border-radius: 5px; padding: 2px 5px; }
+    .flow { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 20px 0; }
+    .node { border: 1px solid #39475a; border-radius: 8px; padding: 10px 12px; background: #171e28; }
+    .arrow { color: #7dd3fc; }
+    .decision { border: 1px solid #315a70; border-radius: 10px; padding: 14px 16px; background: #122532; }
+  </style>
+</head>
+<body>
+<main>
+  <h1>V2-b command context menu</h1>
+  <p>Right-clicking a file will expose the common actions Helm already knows. The
+  menu will not keep its own cursor, command names, shortcuts, or dispatch rules.</p>
+
+  <h2>What the user gets</h2>
+  <ul>
+    <li>Right-click actions for Open, View, Edit, Copy, Move, Rename, Trash, Copy path, and directory size.</li>
+    <li>Current labels and shortcuts from the live command registry.</li>
+    <li>Shift+F10, arrow-key navigation, Escape dismissal, and correct focus return.</li>
+    <li>A popup that remains visible near every viewport edge.</li>
+  </ul>
+
+  <h2>How an action flows</h2>
+  <div class="flow" aria-label="Context action flow">
+    <span class="node">Right-click row</span><span class="arrow">→</span>
+    <span class="node">Core cursor moves</span><span class="arrow">→</span>
+    <span class="node">Menu opens</span><span class="arrow">→</span>
+    <span class="node">Shared shell route</span><span class="arrow">→</span>
+    <span class="node">Core effect + refresh</span>
+  </div>
+
+  <div class="decision"><strong>Main decision:</strong> the desktop owns only a
+  small ordered list of command ids. Titles and bindings come from
+  <code>Query::Commands</code>, and activation reuses the same route as the palette
+  and function-key bar.</div>
+
+  <h2>Proof before archive</h2>
+  <p>Pure tests cover projection, geometry, and keyboard rules. Desktop acceptance
+  proves cursor-before-action ordering. A real WebKit test right-clicks a non-cursor
+  row, opens View, performs a prompt-backed rename, and checks accessibility and focus.
+  Forge then runs the frontend gates, desktop tests, release build, and that product loop.</p>
+
+  <h2>Not in this change</h2>
+  <p>Drag and drop and the F1 help overlay remain the next two V2-b changes. This work
+  adds no core command, API shape, dependency, or command enablement guess.</p>
+</main>
+</body>
+</html>
