@@ -102,8 +102,15 @@ export function audit(root) {
         if (ts.isIdentifier(node.expression) && gatewayBindings.has(node.expression.text)) {
           inventory.gatewayCalls.push({ file, imported: gatewayBindings.get(node.expression.text), local: node.expression.text, ...location(source, node) });
         }
-        if (ts.isPropertyAccessExpression(node.expression) && node.expression.name.text === "addressed") {
-          inventory.gatewayCalls.push({ file, imported: "addressed", local: node.expression.getText(source), ...location(source, node) });
+        const directGatewayTransfer = ts.isPropertyAccessExpression(node.expression)
+          && node.expression.name.text === "transfer"
+          && ts.isIdentifier(node.expression.expression)
+          && gatewayBindings.get(node.expression.expression.text) === "coreCommands";
+        if (
+          ts.isPropertyAccessExpression(node.expression)
+          && (node.expression.name.text === "addressed" || directGatewayTransfer)
+        ) {
+          inventory.gatewayCalls.push({ file, imported: node.expression.name.text, local: node.expression.getText(source), ...location(source, node) });
         }
       }
       if (ts.isNewExpression(node) && ts.isIdentifier(node.expression) && gatewayConstructorBindings.has(node.expression.text)) {

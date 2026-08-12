@@ -18,6 +18,7 @@ collaborator. Queries remain in `api.ts`.
 | Queue/jobs | `queue/store.ts`, `main.tsx` | one-off |
 | Shipped browser autoruns | `main.tsx` autorun paths | one-off |
 | Pane chrome sort/filter/breadcrumb/Escape | `panel/paneChromeController.ts` and later component wiring | addressed atomic |
+| In-app drag and drop | `main.tsx` → gateway-owned copy/move route | `CoreCommandGateway.transfer` atomic |
 
 Context-changing overlap classes are: standalone `tab.activate`; active `tab.close`
 replacement; `panel.switch`; Navigate/location/overlay; keyboard/palette. Each has an

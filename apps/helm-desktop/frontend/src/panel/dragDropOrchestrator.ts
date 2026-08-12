@@ -28,6 +28,7 @@ export type DropOutcome = "executed" | "refused" | "failed";
 /** Shell-owned native drag lifecycle; file meaning remains in core. */
 export function createDragDropOrchestrator(options: DragDropOrchestratorOptions) {
   let feedback: DragFeedback | null = null;
+  let destination: Pick<DropRequest, "pane" | "tab"> | null = null;
 
   const publish = (next: DragFeedback | null) => {
     feedback = next;
@@ -36,11 +37,13 @@ export function createDragDropOrchestrator(options: DragDropOrchestratorOptions)
 
   const clear = (terminal: "drop" | "end" | "cancel" | "refuse" | "failure") => {
     options.setState(clearDrag(options.state(), terminal));
+    destination = null;
     publish(null);
   };
 
   return {
     start(source: DragSource) {
+      destination = null;
       options.setState(beginDrag(options.state(), source));
       publish(null);
     },
@@ -48,6 +51,11 @@ export function createDragDropOrchestrator(options: DragDropOrchestratorOptions)
     over(request: DropRequest): DragFeedback | null {
       const operation = decideDrop(options.state(), request);
       if (operation == null) {
+        publish(null);
+        return null;
+      }
+      destination ??= { pane: request.pane, tab: request.tab };
+      if (destination.pane !== request.pane || destination.tab !== request.tab) {
         publish(null);
         return null;
       }
@@ -69,6 +77,13 @@ export function createDragDropOrchestrator(options: DragDropOrchestratorOptions)
     },
 
     async drop(request: DropRequest): Promise<DropOutcome> {
+      if (
+        destination != null
+        && (destination.pane !== request.pane || destination.tab !== request.tab)
+      ) {
+        clear("refuse");
+        return "refused";
+      }
       const operation = decideDrop(options.state(), request);
       if (operation == null) {
         clear("refuse");

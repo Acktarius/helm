@@ -5,6 +5,7 @@
  * a number typed into a brief (Forge TDD: expected values come from the fixture).
  */
 import { mkdtemp, writeFile, mkdir } from "node:fs/promises";
+import { randomBytes, randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -27,6 +28,13 @@ export interface LivePaneChromeFixture extends SmokeFixture {
   filesByAscendingSize: string[];
   namesByAscendingName: string[];
   namesByDescendingName: string[];
+}
+
+export interface DragDropFixture extends SmokeFixture {
+  sourceDir: string;
+  destinationDir: string;
+  destinationName: string;
+  sourceFiles: Array<{ name: string; contents: Buffer }>;
 }
 
 /**
@@ -100,6 +108,56 @@ export async function createLivePaneChromeFixture(): Promise<LivePaneChromeFixtu
     filesByAscendingSize,
     namesByAscendingName,
     namesByDescendingName,
+  };
+}
+
+/** Isolated, runtime-discriminating storage for packaged in-app drag proofs. */
+export async function createDragDropFixture(): Promise<DragDropFixture> {
+  const isolation = await mkdtemp(join(tmpdir(), "helm-pw-drag-"));
+  const token = randomUUID().slice(0, 8);
+  const sourceDir = join(isolation, `source-${token}`);
+  const destinationName = `destination-${token}`;
+  const destinationDir = join(sourceDir, destinationName);
+  await mkdir(destinationDir, { recursive: true });
+
+  const sourceFiles = [
+    "copy",
+    "move",
+    "chosen-a",
+    "chosen-b",
+    "unselected",
+    "same-pane",
+    "stale-tab",
+    "drag-end",
+  ].map(
+    (role, index) => ({
+      name: `${role}-${token}.bin`,
+      contents: Buffer.concat([
+        Buffer.from(`${role}:${token}:${index}:`, "utf8"),
+        randomBytes(19 + index),
+      ]),
+    }),
+  );
+  for (const file of sourceFiles) {
+    await writeFile(join(sourceDir, file.name), file.contents);
+  }
+
+  const settingsFile = join(isolation, "settings.toml");
+  await writeFile(
+    settingsFile,
+    'version = 1\n[ui]\ntheme = "dark"\nfirst_run_seen = true\n',
+    "utf8",
+  );
+
+  return {
+    root: sourceDir,
+    entryNames: [destinationName, ...sourceFiles.map(({ name }) => name)],
+    isolation,
+    settingsFile,
+    sourceDir,
+    destinationDir,
+    destinationName,
+    sourceFiles,
   };
 }
 

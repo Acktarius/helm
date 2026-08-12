@@ -16,9 +16,9 @@
 
 ## 3. Real-WebKit acceptance contract
 
-- [ ] 3.1 Add isolated source/destination fixtures and a packaged-WebKit drag helper that uses production drag events and waits on work/listing state rather than wall-clock guesses.
-- [ ] 3.2 Prove default copy preserves source bytes, Shift-move removes the source after landing identical bytes, and selected multi-entry drag operates on the chosen set.
-- [ ] 3.3 Prove same-pane and stale-tab drops have no filesystem effect, destination feedback clears, and the guarded command-call-site inventory includes the new gateway-owned route.
+- [x] 3.1 Add isolated source/destination fixtures and a packaged-WebKit drag helper that uses production drag events and waits on work/listing state rather than wall-clock guesses.
+- [x] 3.2 Prove default copy preserves source bytes, Shift-move removes the source after landing identical bytes, and selected multi-entry drag operates on the chosen set.
+- [x] 3.3 Prove same-pane and stale-tab drops have no filesystem effect, destination feedback clears, and the guarded command-call-site inventory includes the new gateway-owned route.
 
 ## 4. Product proof and documentation
 
