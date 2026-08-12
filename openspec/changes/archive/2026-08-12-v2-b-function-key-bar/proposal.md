@@ -72,3 +72,7 @@ CSS; the command-boundary inventory; Playwright/acceptance fixtures. No new
 dependency, no new core subsystem, no keymap change (bindings already exist), no
 new mutation command — buttons reuse `Query::Commands`, `execute`, and the
 existing overlay routing.
+
+## Decision record
+
+This change is recorded as ADR-0069 (docs/adr/0069-discoverability-chrome-projects-the-command-registry.md).
