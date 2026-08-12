@@ -49,6 +49,14 @@ places the cursor, then enters a directory or archive; on a regular file,
 are native controls: click a background label to activate its opaque tab, or use
 its separately named close button to close it without activating it first.
 
+Right-click a file row to open its command menu; Helm first makes that exact row
+the cursor, so actions such as View and Rename target what you clicked. With a
+file list focused, **Shift+F10** opens the same menu for the current cursor.
+Labels and shortcut hints come from the live command registry, so a binding
+changed in Settings appears the next time the menu opens. Use Arrow keys,
+**Home**, **End**, **Enter** / **Space**, and **Escape**; keyboard dismissal
+returns focus to the originating file list.
+
 ### Pane layout (desktop)
 
 The visible separator between the panes can be dragged, but clamps the left pane

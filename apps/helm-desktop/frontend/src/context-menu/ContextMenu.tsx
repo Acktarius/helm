@@ -39,8 +39,9 @@ export function ContextMenu(props: ContextMenuProps) {
   let menu!: HTMLDivElement;
 
   function dismiss(restoreFocus = false) {
+    const origin = restoreFocus ? props.origin : null;
     props.onDismiss();
-    if (restoreFocus) queueMicrotask(() => props.origin.focus());
+    if (origin) window.requestAnimationFrame(() => origin.focus());
   }
 
   function activate(command: ContextMenuCommand) {
@@ -48,7 +49,7 @@ export function ContextMenu(props: ContextMenuProps) {
     props.onDismiss();
   }
 
-  function place() {
+  function place(reveal: boolean) {
     const bounds = menu.getBoundingClientRect();
     setPosition(
       clampContextMenuPosition({
@@ -58,7 +59,7 @@ export function ContextMenu(props: ContextMenuProps) {
         inset: VIEWPORT_INSET,
       }),
     );
-    setMeasured(true);
+    if (reveal) setMeasured(true);
   }
 
   createEffect(() => {
@@ -67,8 +68,22 @@ export function ContextMenu(props: ContextMenuProps) {
   });
 
   onMount(() => {
-    place();
-    const onResize = () => place();
+    // Portal children can mount before WebKit has completed their first layout,
+    // and the popup width can change once its first clamped position lands.
+    // Keep it hidden for that first move, then remeasure and reveal next frame.
+    let placementFrame = 0;
+    const schedulePlacement = () => {
+      window.cancelAnimationFrame(placementFrame);
+      placementFrame = window.requestAnimationFrame(() => {
+        place(false);
+        placementFrame = window.requestAnimationFrame(() => {
+          place(true);
+          itemRefs[keyboard().focusedIndex ?? -1]?.focus();
+        });
+      });
+    };
+    schedulePlacement();
+    const onResize = () => schedulePlacement();
     const onScroll = () => props.onDismiss();
     const onPointerDown = (event: PointerEvent) => {
       if (!menu.contains(event.target as Node)) props.onDismiss();
@@ -84,6 +99,7 @@ export function ContextMenu(props: ContextMenuProps) {
     document.addEventListener("pointerdown", onPointerDown, true);
     document.addEventListener("focusin", onFocusIn);
     onCleanup(() => {
+      window.cancelAnimationFrame(placementFrame);
       window.removeEventListener("resize", onResize);
       window.removeEventListener("scroll", onScroll, true);
       document.removeEventListener("pointerdown", onPointerDown, true);

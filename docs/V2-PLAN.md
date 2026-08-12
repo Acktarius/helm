@@ -116,6 +116,15 @@ The heart of the release. Reference: `design/gui-redesign/` mockups (updated to 
 - Help overlay (F1): searchable keymap **generated from the live keymap** — docs can
   never drift from bindings.
 
+**Context menu: implemented and accepted.** The packaged WebKit loop proves
+non-cursor targeting, View and prompt-backed Rename effects, live binding
+updates, accessible menu structure, viewport containment, keyboard traversal,
+Escape dismissal, and focus restoration.
+
+**Still open:** in-app drag & drop, F1 live-keymap help, and final mouse-only and
+keyboard-only V2-b acceptance. These remain required before the slice exit below
+can be marked complete.
+
 **Exit:** a full TC-day workflow (navigate → filter → select → copy → rename → view →
 find) completable **mouse-only and keyboard-only** in the Playwright suite; every
 command discoverable via at least two surfaces (palette, fn-bar, context menu, help);

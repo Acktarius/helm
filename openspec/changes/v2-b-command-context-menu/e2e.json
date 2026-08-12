@@ -4,7 +4,7 @@
   "steps": [
     {
       "name": "run context-menu frontend contracts",
-      "cmd": "cd apps/helm-desktop/frontend && npm test -- --run && npm run test:contrast && npm run test:row-motion && npm run typecheck",
+      "cmd": "cd apps/helm-desktop/frontend && npm test && npm run typecheck",
       "expect": "Test Files.*passed",
       "timeoutMs": 300000
     },

@@ -47,6 +47,7 @@ describe("context menu integration source contract", () => {
   it("bounds oversized menus to the viewport inset and scrolls their contents", () => {
     const menuRule = styles.match(/\.context-menu \{([^}]*)\}/)?.[1] ?? "";
     expect(menuRule).toContain("box-sizing: border-box");
+    expect(menuRule).toContain("width: max-content");
     expect(menuRule).toContain("max-width: calc(100vw - 2 * var(--space-2))");
     expect(menuRule).toContain("max-height: calc(100vh - 2 * var(--space-2))");
     expect(menuRule).toContain("overflow: auto");

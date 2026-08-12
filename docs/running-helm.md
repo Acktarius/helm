@@ -1054,6 +1054,30 @@ printf 'exec no.such.command\n' | ./target/release/helm-cli workspace --root /tm
 no-ops**: they succeed with no path/hotlist/history/locations mutation so a
 frontend can open chrome. Headless `helm-cli` prints success and moves on; the
 desktop opens the matching overlay (locations for Alt+F1/F2).
+
+### Desktop file context menu
+
+The packaged desktop exposes the command-registry file menu from a row
+right-click or **Shift+F10** on a focused list. A right-click routes cursor
+placement through the normal shell path before publishing the menu. Activating
+an item then uses the same command-id route as the palette and function-key bar,
+including the existing viewer overlay, rename prompt, refresh, and error paths.
+The popup is portaled outside the virtual scroller, clamped to the viewport,
+and its labels and shortcut hints refresh after an in-app keymap edit.
+
+The dedicated packaged-WebKit check is:
+
+```bash
+cd apps/helm-desktop/frontend
+HELM_DESKTOP_BIN=../../../target/release/helm-desktop \
+  npm run test:e2e -- e2e/command-context-menu.spec.ts
+```
+
+Build that exact binary first with
+`cargo build -p helm-desktop --release --features e2e-testing` from the repo
+root. The test uses an isolated fixture and production DOM events; it does not
+call the bridge or core directly.
+
 ### Entering an archive
 
 `nav.enter` / `Ctrl+PgDn` also opens allowlisted archives (`.zip`, `.tar`, `.tar.gz`,

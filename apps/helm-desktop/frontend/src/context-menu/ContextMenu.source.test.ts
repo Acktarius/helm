@@ -27,7 +27,26 @@ describe("ContextMenu component contract", () => {
     expect(source).toContain('document.addEventListener("pointerdown"');
     expect(source).toContain('document.addEventListener("focusin"');
     expect(source).toContain("queueMicrotask");
-    expect(source).toContain("props.origin.focus()");
+    expect(source).toMatch(
+      /const origin = restoreFocus \? props\.origin : null;\s*props\.onDismiss\(\);\s*if \(origin\) window\.requestAnimationFrame\(\(\) => origin\.focus\(\)\);/,
+    );
     expect(source).not.toMatch(/\.\.(?:\/)+(?:api|coreCommandGateway|coreCommandBridge)/);
+  });
+
+  it("defers first measurement and replaces or cancels pending placement frames", () => {
+    expect(source).toContain("const schedulePlacement = () => {");
+    expect(source).toMatch(
+      /window\.requestAnimationFrame\(\(\) => \{\s*place\(false\);\s*placementFrame = window\.requestAnimationFrame\(\(\) => \{\s*place\(true\);/,
+    );
+    expect(source).toContain("const onResize = () => schedulePlacement()");
+    expect(source).toMatch(
+      /onCleanup\(\(\) => \{\s*window\.cancelAnimationFrame\(placementFrame\);/,
+    );
+  });
+
+  it("focuses the initial item after portal layout makes item refs available", () => {
+    expect(source).toMatch(
+      /place\(true\);\s*itemRefs\[keyboard\(\)\.focusedIndex \?\? -1\]\?\.focus\(\);/,
+    );
   });
 });

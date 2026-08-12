@@ -242,6 +242,7 @@ body {
 .context-menu {
   z-index: 10;
   box-sizing: border-box;
+  width: max-content;
   min-width: min(15rem, calc(100vw - 2 * var(--space-2)));
   max-width: calc(100vw - 2 * var(--space-2));
   max-height: calc(100vh - 2 * var(--space-2));

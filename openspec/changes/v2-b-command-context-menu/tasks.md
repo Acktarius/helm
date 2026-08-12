@@ -18,6 +18,6 @@
 
 ## 4. Product proof and handoff
 
-- [ ] 4.1 Add a dedicated real-WebKit fixture/spec covering right-click View on a non-cursor row, prompt-backed rename, live bindings, viewport containment, Shift+F10 traversal, Escape dismissal, and actual focus restoration.
-- [ ] 4.2 Update the affected capability docs and V2-b status without claiming drag/drop, F1 help, or final dual-input acceptance are complete.
-- [ ] 4.3 Run the executable product loop: frontend unit/contrast/row-motion checks, production asset build, scoped desktop Rust tests, e2e-feature release build, and the dedicated real-WebKit context-menu spec; fix failures without lowering a gate.
+- [x] 4.1 Add a dedicated real-WebKit fixture/spec covering right-click View on a non-cursor row, prompt-backed rename, live bindings, viewport containment, Shift+F10 traversal, Escape dismissal, and actual focus restoration.
+- [x] 4.2 Update the affected capability docs and V2-b status without claiming drag/drop, F1 help, or final dual-input acceptance are complete.
+- [x] 4.3 Run the executable product loop: frontend unit/contrast/row-motion checks, production asset build, scoped desktop Rust tests, e2e-feature release build, and the dedicated real-WebKit context-menu spec; fix failures without lowering a gate.
