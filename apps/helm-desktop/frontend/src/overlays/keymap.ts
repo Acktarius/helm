@@ -243,7 +243,7 @@ export interface KeymapListCallbacks {
  * reviewer measured three ArrowDown presses landing two positions short.
  * `#highlightIndex` here is the same fix: a private field this class alone
  * advances, synchronously, on every `move()` call — never derived from
- * `onCommandsChange`'s (async) reload. This list is far longer (68 commands,
+ * `onCommandsChange`'s (async) reload. This list is far longer (69 commands,
  * filtered) than the four-item theme list, so the same defect would be
  * worse: `move()` never awaits anything.
  *

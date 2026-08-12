@@ -25,6 +25,11 @@
 #
 # File operations (F3-F8, Ctrl+M, Alt+Enter, …) plus Alt+F7 find files.
 
+# --- Help --------------------------------------------------------------
+[[binding]]
+chord = "F1"
+command = "ui.help_open"
+
 # --- Panel -------------------------------------------------------------
 [[binding]]
 chord = "Tab"

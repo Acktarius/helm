@@ -1,0 +1,62 @@
+<!-- forge-brief-specs-hash:56919af5843a3895 -->
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Helm V2-b — Live Keyboard Help and final acceptance</title>
+  <style>
+    :root { color-scheme: dark; font-family: system-ui, sans-serif; background: #10141a; color: #edf2f7; }
+    body { margin: 0; }
+    main { max-width: 74ch; margin: 0 auto; padding: 48px 24px 72px; }
+    h1 { margin: 0 0 12px; font-size: 2rem; letter-spacing: -0.025em; }
+    h2 { margin: 32px 0 10px; font-size: 1.15rem; }
+    p, li { color: #c7d0dc; line-height: 1.58; }
+    strong, code { color: #f7fafc; }
+    code { background: #1b2330; border-radius: 5px; padding: 2px 5px; }
+    .flow { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 20px 0; }
+    .node { border: 1px solid #39475a; border-radius: 8px; padding: 10px 12px; background: #171e28; }
+    .arrow { color: #7dd3fc; }
+    .decision { border: 1px solid #315a70; border-radius: 10px; padding: 14px 16px; background: #122532; }
+  </style>
+</head>
+<body>
+<main>
+  <h1>Live Keyboard Help closes V2-b</h1>
+  <p>F1 will open a searchable reference generated from the command registry and
+  active keymap. It teaches what Helm runs now—including alternate and unbound
+  commands—rather than copying shortcuts into a static manual.</p>
+
+  <h2>How Help stays honest</h2>
+  <div class="flow" aria-label="Help command flow">
+    <span class="node">F1 / Palette / Menu</span><span class="arrow">→</span>
+    <span class="node"><code>ui.help_open</code></span><span class="arrow">→</span>
+    <span class="node">One command gateway</span><span class="arrow">→</span>
+    <span class="node">Fresh <code>Query::Commands</code></span><span class="arrow">→</span>
+    <span class="node">Read-only Help dialog</span>
+  </div>
+  <ul>
+    <li>Search titles, ids, categories, F-keys, and alternate chords.</li>
+    <li>See every live binding or an explicit <strong>Unbound</strong>.</li>
+    <li>Rebind in Settings, reopen Help, and see the new mapping.</li>
+    <li>Escape or Close returns focus to the pane you came from.</li>
+  </ul>
+
+  <div class="decision"><strong>Main decision:</strong> F1 is a real core-resolved,
+  rebindable UI-entry command. The frontend never intercepts the physical key, and
+  Help never becomes a second command executor.</div>
+
+  <h2>What completes V2-b</h2>
+  <p>Two isolated packaged-WebKit workflows will each perform navigate → filter →
+  select → copy → rename → view → find. The pointer path chooses every action from
+  visible mouse surfaces; text fields still accept normal typing. The keyboard path
+  uses no pointer action. Both must leave the expected bytes and visible results.</p>
+
+  <h2>Proof before archive</h2>
+  <p>Focused TDD covers the registry command, F1 resolution, Help search/projection,
+  routing, suppression, focus, and states. Exact release tests prove live rebinds,
+  complete registry coverage, and both full daily workflows. Forge then runs all
+  frontend, Rust consumer, build, lint, boundary, and product-loop gates.</p>
+</main>
+</body>
+</html>

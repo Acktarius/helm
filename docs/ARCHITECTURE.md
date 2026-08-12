@@ -315,6 +315,7 @@ therefore mechanically enforced rather than aspirational.
 | Key | Command |
 |---|---|
 | `Tab` | Switch active pane |
+| `F1` | Keyboard Help |
 | `F3` | View file (internal viewer) |
 | `F4` | Edit file |
 | `Shift+F4` | Create new file and edit |

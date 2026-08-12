@@ -603,6 +603,12 @@ pub fn phase2a_commands() -> Vec<CommandMeta> {
             Category::Ui,
             None,
         ),
+        CommandMeta::new::<NoArgs>(
+            CommandId::new("ui.help_open"),
+            "Keyboard Help",
+            Category::Ui,
+            Some("F1"),
+        ),
         // Phase 7-iii task 6.3: connection manager overlay entry point
         // (ADR-0051 shape — successful no-op; shell opens the overlay after
         // execute). No default binding — V2 D12 / palette-reachable only.

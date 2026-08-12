@@ -47,9 +47,9 @@
 //! - [`session_persist`] — open/restore from [`crate::SessionStore`],
 //!   capture, dirty tracking, debounce flush, and Drop flush.
 //!
-//! `nav.history_list`, `palette.open`, and `panel.drive_menu` are wired as
-//! successful no-ops in [`commands`] so frontends can open overlays after
-//! `Ok` without mutating pane/tab/hotlist/history/locations state.
+//! `nav.history_list`, `palette.open`, `panel.drive_menu`, `ui.settings_open`,
+//! and `ui.help_open` are wired as successful no-ops in [`commands`] so
+//! frontends can open overlays after `Ok` without mutating workspace state.
 //! Drive selection's product path remains `locations.list` +
 //! `locations.open` (frontend-rendered from the list, or later
 //! `Query::Locations`).

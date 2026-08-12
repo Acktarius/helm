@@ -47,6 +47,7 @@
 //! Phase 7-ii (`phase-7-ii-config-ui`) task 3.3 adds `ui.settings_open` —
 //! the Config UI overlay's entry point, same UI entry-point no-op shape as
 //! `palette.open` / `nav.history_list` / `panel.drive_menu` below.
+//! `ui.help_open` follows the same contract for Keyboard Help.
 //!
 //! # UI entry-point no-ops (wired, no workspace mutation)
 //! - `nav.history_list` — surfaces a history menu; core returns `Ok(())`
@@ -62,9 +63,11 @@
 //!   `phase-7-ii-config-ui`): reachable from the palette only, per that
 //!   change's design decision — see `command::catalog`'s doc comment on
 //!   this id for the reasoning.
+//! - `ui.help_open` — opens Keyboard Help after successful execution; F1
+//!   resolves through the live keymap rather than frontend policy.
 //!
 //! # `file.copy_path` (ADR-0051 shape, but NOT a no-op — task 4.1)
-//! Unlike the three above, `file.copy_path`'s handler can fail: it owns the
+//! Unlike the entries above, `file.copy_path`'s handler can fail: it owns the
 //! yes/no decision of whether the active pane has a cursor entry
 //! ([`CoreError::NothingChosen`] when not, the same refusal `file.rename`
 //! already uses via [`Workspace::cursor_path`]) but never mutates workspace
@@ -78,7 +81,8 @@
 //!
 //! 33 + 8 file + 1 queue-control + 5 locations + 4 connections + 4 find +
 //! 5 view + 1 file.edit + 1 shell.open_terminal + 1 ui.theme_cycle +
-//! 1 file.copy_path + 1 ui.settings_open + 1 connections.manager_open
+//! 1 file.copy_path + 1 ui.settings_open + 1 ui.help_open +
+//! 1 connections.manager_open
 //! wired accounts for the catalog.
 //!
 //! # `view.sort`'s direction (Task 5.10 follow-up)
@@ -549,6 +553,8 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
     // (ADR-0051, phase-7-ii-config-ui task 3.3).
     registry
         .attach_handler::<NoArgs, _>(CommandId::new("ui.settings_open"), |_ws, NoArgs| Ok(()))?;
+    // UI entry-point: frontend opens keyboard Help after Ok.
+    registry.attach_handler::<NoArgs, _>(CommandId::new("ui.help_open"), |_ws, NoArgs| Ok(()))?;
     // UI entry-point: frontend opens the connection manager after Ok
     // (phase-7-iii-deferred-chrome task 6.3).
     registry.attach_handler::<NoArgs, _>(

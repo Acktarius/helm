@@ -1166,7 +1166,7 @@ printf 'exec file.copy\n' | ./target/release/helm-cli workspace --root /tmp/helm
 
 ## 4. Every command available today
 
-68 commands. `helm-cli commands list` prints this live; the bindings come from the shipped
+69 commands. `helm-cli commands list` prints this live; the bindings come from the shipped
 Total Commander keymap and are snapshot-guarded in CI (ADR-0009).
 
 | Command | Binding(s) | Notes |
@@ -1175,6 +1175,7 @@ Total Commander keymap and are snapshot-guarded in CI (ADR-0009).
 | `panel.swap` | `Ctrl+U` | Swap the two panes |
 | `panel.toggle_hidden` | `Ctrl+H` | Toggle hidden-entry visibility on the active pane; composes with (not replaces) quick-filter — Phase 7, TC-authentic addition to the snapshot-guarded default map |
 | `panel.drive_menu` | `Alt+F1` `Alt+F2` | UI entry-point no-op; desktop opens locations overlay (`Query::Locations`); pick → `locations.open` with bound pane |
+| `ui.help_open` | `F1` | UI entry-point no-op; frontends open Keyboard Help after successful execution |
 | `locations.list` | — | Refresh/list OS Locations (optional `{"refresh":true}`); CLI surfaces results via `query locations` |
 | `locations.open` | — | `{"id":"loc:…","pane":"left"\|"right"}` — navigate pane to that Location root |
 | `nav.enter` | `Enter` `Ctrl+PgDn` | Enter the directory under the cursor, or mount+enter an allowlisted archive (`.zip` / `.tar` / `.tar.gz` / `.tgz` / `.7z`; `.rar` only with `--features unrar`) after magic sniff |
