@@ -41,3 +41,5 @@ model/component, shell orchestration, CSS tokens/styles, the command-boundary in
 desktop acceptance fixtures, Playwright fixtures, and the four capability specs above.
 It adds no dependency, command id, binding, core mutation, API shape, or product logic to
 the bridge.
+
+No ADR — non-architectural change
