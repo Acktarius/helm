@@ -1,41 +1,54 @@
 /**
- * Locations / drive-menu overlay — list from `Query::Locations`.
- * Confirm dispatches `locations.open` with id + target pane, then closes
- * via native `.close()`.
+ * Locations / drive-menu dropdown — Locations + saved connections, opened by
+ * the pane's drive-menu button or `panel.drive_menu` (Alt+F1/F2). Confirm
+ * dispatches `locations.open` / `connections.connect` with the target pane,
+ * then closes via native `.close()`.
  *
- * Same D8 / IntroOverlay dismiss path as the other shell overlays: Esc,
- * Cancel, and successful open call `.close()`; parent reacts to `onClose`.
+ * Non-modal and anchored under the invoking pane's chrome: it is a menu for
+ * one pane, not a workspace-blocking dialog. Esc and click-outside dismiss;
+ * the single `onClose` path tells confirm from cancel via `confirmed`.
  */
-import { createResource, createSignal, For, onMount, Show } from "solid-js";
+import { createResource, createSignal, For, onCleanup, onMount, Show } from "solid-js";
 
-import type { LocationInfo } from "../generated/api";
 import type { ExecutedPane } from "../keys/resolver";
+import type { LocationStripItem } from "../panel/paneLocations";
+import { paneDriveMenuTestId } from "../panel/paneTestIds";
 import { closeShellDialog } from "./dialog";
-import { clampLocationsIndex, loadLocations, openLocation } from "./locations";
+import {
+  clampLocationsIndex,
+  confirmCommand,
+  connectLocation,
+  filterLocationItems,
+  groupLocationItems,
+  loadLocationMenu,
+  openLocation,
+} from "./locations";
 
 export interface LocationsOverlayProps {
-  /** Pane that Alt+F1/F2 (or palette fallback) targeted. */
+  /** Pane the drive-menu button / chord targeted. */
   pane: ExecutedPane;
-  /** After a successful open — parent closes + refetches workspace. */
-  onConfirm: () => void;
+  /** After a successful open/connect — parent closes + refetches workspace. */
+  onConfirm: (commandId: "locations.open" | "connections.connect") => void;
   onCancel: () => void;
 }
 
+/** Right-aligned row state: the action, or the connected fact. */
+function actionCopy(item: LocationStripItem): string {
+  return item.actionCopy;
+}
+
 export function LocationsOverlay(props: LocationsOverlayProps) {
-  const [entries] = createResource(loadLocations);
+  const [entries] = createResource(loadLocationMenu);
+  const [needle, setNeedle] = createSignal("");
   const [selected, setSelected] = createSignal(0);
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
   let dialogRef: HTMLDialogElement | undefined;
   /** Set before `.close()` so the single `onClose` path can tell confirm from cancel. */
-  let confirmed = false;
+  let confirmed: "locations.open" | "connections.connect" | null = null;
 
-  onMount(() => {
-    dialogRef?.showModal();
-  });
-
-  function list(): LocationInfo[] {
-    return entries() ?? [];
+  function list(): LocationStripItem[] {
+    return filterLocationItems(entries() ?? [], needle());
   }
 
   function highlight(): number {
@@ -46,12 +59,15 @@ export function LocationsOverlay(props: LocationsOverlayProps) {
     closeShellDialog(dialogRef);
   }
 
-  async function pick(id: string) {
+  async function pick(item: LocationStripItem) {
+    const command = confirmCommand(item);
+    if (command == null) return;
     setBusy(true);
     setError(null);
     try {
-      await openLocation(id, props.pane);
-      confirmed = true;
+      if (item.action === "open") await openLocation(item.locationIdForOpen, props.pane);
+      else if (item.action === "connect") await connectLocation(item.nickname, props.pane);
+      confirmed = command;
       requestClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -60,23 +76,25 @@ export function LocationsOverlay(props: LocationsOverlayProps) {
   }
 
   function confirmSelected() {
-    const items = list();
-    if (items.length === 0) return;
-    const entry = items[highlight()];
+    const entry = list()[highlight()];
     if (!entry) return;
-    void pick(entry.id);
+    void pick(entry);
   }
 
   function onDialogClose() {
-    if (confirmed) {
-      confirmed = false;
-      props.onConfirm();
-    } else {
-      props.onCancel();
-    }
+    const command = confirmed;
+    confirmed = null;
+    if (command != null) props.onConfirm(command);
+    else props.onCancel();
   }
 
   function onKeyDown(event: KeyboardEvent) {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      requestClose();
+      return;
+    }
     if (event.key === "ArrowDown") {
       event.preventDefault();
       setSelected(clampLocationsIndex(highlight() + 1, list().length));
@@ -94,79 +112,117 @@ export function LocationsOverlay(props: LocationsOverlayProps) {
     }
   }
 
+  onMount(() => {
+    // Non-modal: anchored to the invoking pane's chrome, not screen-centered.
+    dialogRef?.show();
+    const anchor = document.querySelector(`[data-testid="${paneDriveMenuTestId(props.pane)}"]`);
+    const rect = anchor?.getBoundingClientRect();
+    if (dialogRef && rect) {
+      dialogRef.style.top = `${Math.round(rect.bottom) + 4}px`;
+      dialogRef.style.left = `${Math.round(rect.left)}px`;
+    } else if (dialogRef) {
+      // No chrome button to anchor to (e.g. QuickView replaced the panel):
+      // fall back to a plain centered position rather than the viewport corner.
+      dialogRef.style.top = "15%";
+      dialogRef.style.left = "50%";
+      dialogRef.style.transform = "translateX(-50%)";
+    }
+    dialogRef?.querySelector("input")?.focus();
+    const onPointerDown = (event: PointerEvent) => {
+      if (dialogRef && event.target instanceof Node && !dialogRef.contains(event.target)) {
+        requestClose();
+      }
+    };
+    document.addEventListener("pointerdown", onPointerDown, true);
+    onCleanup(() => document.removeEventListener("pointerdown", onPointerDown, true));
+  });
+
   return (
     <dialog
       ref={dialogRef}
-      class="shell-overlay"
+      class="locations-menu"
       data-testid="locations-overlay"
       data-pane={props.pane}
-      aria-label="Locations"
+      aria-label={`${props.pane === "left" ? "Left" : "Right"} pane locations`}
       onClose={onDialogClose}
       onKeyDown={onKeyDown}
     >
-      <header class="shell-overlay__header">
-        <h2 class="shell-overlay__title">Locations</h2>
-        <p class="shell-overlay__hint">
-          Open a drive or root into the {props.pane} pane.
-        </p>
-      </header>
-      <div class="shell-overlay__body">
+      <div class="locations-menu__filter">
+        <input
+          type="search"
+          placeholder="Filter locations…"
+          aria-label="Filter locations"
+          value={needle()}
+          onInput={(event) => {
+            setNeedle(event.currentTarget.value);
+            setSelected(0);
+          }}
+        />
+      </div>
+      <div class="locations-menu__body">
         <Show when={entries.error} fallback={
-          <Show when={entries()} fallback={<p class="shell-overlay__loading">Loading…</p>}>
-            {(items) => (
-              <Show
-                when={items().length > 0}
-                fallback={<p class="shell-overlay__loading">No locations available.</p>}
-              >
-                <ul class="shell-overlay__list" role="listbox">
-                  <For each={items()}>
-                    {(entry, index) => (
-                      <li
-                        class="shell-overlay__row"
-                        classList={{ "shell-overlay__row--active": index() === highlight() }}
-                        role="option"
-                        aria-selected={index() === highlight()}
-                        onClick={() => {
-                          setSelected(index());
-                          void pick(entry.id);
+          <Show when={entries()} fallback={<p class="locations-menu__empty">Loading…</p>}>
+            <Show
+              when={list().length > 0}
+              fallback={<p class="locations-menu__empty">No locations match.</p>}
+            >
+              <ul class="locations-menu__list" role="listbox">
+                <For each={groupLocationItems(list())}>
+                  {(section) => (
+                    <>
+                      <li class="locations-menu__section" role="presentation">{section.title}</li>
+                      <For each={section.items}>
+                        {(item) => {
+                          const index = () => list().indexOf(item);
+                          return (
+                            <li
+                              class="locations-menu__row"
+                              classList={{
+                                "locations-menu__row--active": index() === highlight(),
+                                "locations-menu__row--inert": item.action === "none",
+                              }}
+                              role="option"
+                              aria-selected={index() === highlight()}
+                              aria-label={`${item.label}: ${item.availabilityCopy}; ${item.actionCopy}`}
+                              onClick={() => {
+                                setSelected(index());
+                                void pick(item);
+                              }}
+                            >
+                              <span class="locations-menu__row-main">
+                                <span class="locations-menu__row-title">{item.label}</span>
+                                <Show when={item.action === "open" && item.root}>
+                                  <span class="locations-menu__row-id">{item.action === "open" ? item.root : ""}</span>
+                                </Show>
+                              </span>
+                              <Show when={item.availability !== "Available"}>
+                                <span class="locations-menu__row-availability">{item.availabilityCopy}</span>
+                              </Show>
+                              <span class="locations-menu__row-action">{actionCopy(item)}</span>
+                            </li>
+                          );
                         }}
-                      >
-                        <span class="shell-overlay__row-main">
-                          <span class="shell-overlay__row-title">{entry.label}</span>
-                          <span class="shell-overlay__row-id">{entry.root}</span>
-                        </span>
-                        <span class="shell-overlay__row-section">{entry.kind}</span>
-                      </li>
-                    )}
-                  </For>
-                </ul>
-              </Show>
-            )}
+                      </For>
+                    </>
+                  )}
+                </For>
+              </ul>
+            </Show>
           </Show>
         }>
           {(err) => (
-            <p class="shell-overlay__error">
+            <p class="locations-menu__error" role="alert">
               {err() instanceof Error ? err().message : String(err())}
             </p>
           )}
         </Show>
         <Show when={error()}>
-          {(text) => <p class="shell-overlay__error">{text()}</p>}
+          {(text) => <p class="locations-menu__error" role="alert">{text()}</p>}
         </Show>
       </div>
-      <div class="shell-overlay__actions">
-        <button type="button" class="shell-overlay__btn" onClick={() => requestClose()}>
-          Cancel
-        </button>
-        <button
-          type="button"
-          class="shell-overlay__btn shell-overlay__btn--primary"
-          disabled={busy() || list().length === 0}
-          onClick={() => confirmSelected()}
-        >
-          Open
-        </button>
-      </div>
+      <Show when={busy()}>
+        <p class="locations-menu__busy" role="status">Working…</p>
+      </Show>
     </dialog>
   );
 }

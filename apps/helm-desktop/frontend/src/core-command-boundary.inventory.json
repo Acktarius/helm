@@ -323,168 +323,175 @@
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 1020,
+      "line": 1017,
       "column": 13
     },
     {
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 1164,
+      "line": 1161,
       "column": 13
     },
     {
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 1174,
+      "line": 1171,
       "column": 13
     },
     {
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 1209,
+      "line": 1206,
       "column": 13
     },
     {
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 1234,
+      "line": 1231,
       "column": 13
     },
     {
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 1307,
+      "line": 1304,
       "column": 13
     },
     {
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 1375,
+      "line": 1372,
       "column": 13
     },
     {
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 1497,
+      "line": 1494,
       "column": 13
     },
     {
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 1508,
+      "line": 1505,
       "column": 13
     },
     {
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 1526,
+      "line": 1523,
       "column": 13
     },
     {
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 1576,
+      "line": 1573,
       "column": 13
     },
     {
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 1642,
+      "line": 1639,
       "column": 13
     },
     {
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 1706,
+      "line": 1703,
       "column": 13
     },
     {
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 1806,
+      "line": 1803,
       "column": 13
     },
     {
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 2069,
+      "line": 1907,
+      "column": 11
+    },
+    {
+      "file": "main.tsx",
+      "imported": "execute",
+      "local": "execute",
+      "line": 2062,
       "column": 13
     },
     {
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 2086,
+      "line": 2079,
       "column": 13
     },
     {
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 2112,
+      "line": 2105,
       "column": 15
     },
     {
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 2135,
+      "line": 2128,
       "column": 13
     },
     {
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 608,
+      "line": 605,
       "column": 13
     },
     {
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 631,
+      "line": 628,
       "column": 13
     },
     {
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 704,
+      "line": 701,
       "column": 13
     },
     {
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 809,
+      "line": 806,
       "column": 13
     },
     {
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 976,
+      "line": 973,
       "column": 13
     },
     {
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 986,
+      "line": 983,
       "column": 13
     },
     {
@@ -547,7 +554,14 @@
       "file": "overlays/locations.ts",
       "imported": "execute",
       "local": "execute",
-      "line": 20,
+      "line": 34,
+      "column": 9
+    },
+    {
+      "file": "overlays/locations.ts",
+      "imported": "execute",
+      "local": "execute",
+      "line": 39,
       "column": 9
     },
     {
@@ -568,22 +582,22 @@
       "file": "panel/filePanelSortOrchestrator.ts",
       "imported": "addressed",
       "local": "options.commandGateway.addressed",
-      "line": 133,
+      "line": 103,
       "column": 22
     },
     {
       "file": "panel/paneChromeController.ts",
       "imported": "addressed",
       "local": "gateway.addressed",
-      "line": 109,
-      "column": 10
+      "line": 16,
+      "column": 25
     },
     {
       "file": "panel/paneChromeController.ts",
       "imported": "addressed",
       "local": "gateway.addressed",
-      "line": 17,
-      "column": 25
+      "line": 77,
+      "column": 10
     },
     {
       "file": "panel/paneChromeController.ts",
@@ -598,42 +612,42 @@
       "file": "main.tsx",
       "imported": "coreCommands",
       "local": "coreCommands",
-      "line": 372,
+      "line": 371,
       "column": 33
     },
     {
       "file": "main.tsx",
       "imported": "dispatch",
       "local": "dispatch",
-      "line": 1702,
+      "line": 1699,
       "column": 61
     },
     {
       "file": "main.tsx",
       "imported": "dispatch",
       "local": "dispatch",
-      "line": 500,
+      "line": 497,
       "column": 43
     },
     {
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 1935,
+      "line": 1940,
       "column": 7
     },
     {
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 1947,
+      "line": 1952,
       "column": 7
     },
     {
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 495,
+      "line": 492,
       "column": 51
     },
     {

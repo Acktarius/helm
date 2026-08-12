@@ -1,6 +1,5 @@
 import type { AddressedCommand, AddressedOutcome, CoreCommandGateway } from "../coreCommandGateway";
 import type { PaneChromeSnapshot, PaneSide, Query, QueryResult, SortKey, WindowResult } from "../generated/api";
-import { composeLocationStrip, type LocationStripItem } from "./paneLocations";
 import type { WindowRequest } from "./window";
 import { sortHeaderCommand } from "./sortHeaders";
 
@@ -61,21 +60,6 @@ export async function fetchPanelWindow(
   return { tab, window: result.Window };
 }
 
-/** Low-frequency registry projection, deliberately separate from listing work. */
-export async function fetchLocationStrip(queryCore: CoreQuery): Promise<LocationStripItem[]> {
-  const [locationsResult, connectionsResult] = await Promise.all([
-    queryCore("Locations"),
-    queryCore("Connections"),
-  ]);
-  if (!("Locations" in locationsResult)) {
-    throw new Error(`expected a Locations result, got ${Object.keys(locationsResult)[0]}`);
-  }
-  if (!("Connections" in connectionsResult)) {
-    throw new Error(`expected a Connections result, got ${Object.keys(connectionsResult)[0]}`);
-  }
-  return composeLocationStrip(locationsResult.Locations, connectionsResult.Connections);
-}
-
 export interface PaneChromeProjection {
   tab: number;
   chrome: PaneChromeSnapshot;
@@ -112,13 +96,4 @@ export function sortPaneByHeader(
 /** Echo a core-produced cumulative target byte-for-byte. */
 export function navigatePaneBreadcrumb(gateway: CoreCommandGateway, intent: PaneChromeActionIntent, target: string): Promise<AddressedOutcome> {
   return addressedProjection(gateway, intent, { Navigate: { path: target } });
-}
-
-/** Location action is chosen by the pure composer, never by availability. */
-export function activatePaneLocation(gateway: CoreCommandGateway, intent: PaneChromeActionIntent, pane: PaneSide, item: LocationStripItem): Promise<AddressedOutcome> {
-  if (item.action === "none") return Promise.resolve("stale");
-  const mutation = item.action === "open"
-    ? { Execute: { id: "locations.open", args: { id: item.locationIdForOpen, pane } } } as const
-    : { Execute: { id: "connections.connect", args: { nickname: item.nickname, pane } } } as const;
-  return addressedProjection(gateway, intent, mutation);
 }

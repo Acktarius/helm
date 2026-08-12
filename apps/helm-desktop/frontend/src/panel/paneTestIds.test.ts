@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { paneBreadcrumbTestId, paneLocationRetryTestId, paneLocationTestId, paneRowsTestId, paneSortTestId, paneTestId } from "./paneTestIds";
+import { paneBreadcrumbTestId, paneDriveMenuTestId, paneRowsTestId, paneSortTestId, paneTestId } from "./paneTestIds";
 import type { PaneSide } from "../generated/api";
 
 describe("pane presentation test ids", () => {
@@ -27,10 +27,9 @@ describe("pane presentation test ids", () => {
     expect(paneSortTestId("right", "Mtime")).toBe("pane-right-sort-mtime");
   });
 
-  it("stabilizes breadcrumb indexes and encoded location identities", () => {
+  it("stabilizes breadcrumb indexes and per-pane drive-menu hooks", () => {
     expect(paneBreadcrumbTestId("left", 2)).toBe("pane-left-breadcrumb-2");
-    expect(paneLocationTestId("right", "loc:sftp:a/b")).toBe("pane-right-location-loc%3Asftp%3Aa%2Fb");
-    expect(paneLocationRetryTestId("left")).toBe("pane-left-locations-retry");
-    expect(paneLocationRetryTestId("right")).toBe("pane-right-locations-retry");
+    expect(paneDriveMenuTestId("left")).toBe("pane-left-drive-menu");
+    expect(paneDriveMenuTestId("right")).toBe("pane-right-drive-menu");
   });
 });

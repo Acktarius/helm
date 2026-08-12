@@ -29,7 +29,7 @@ describe("FilePanel production quick-filter orchestration", () => {
       }
       throw new Error("unexpected query");
     };
-    const orchestrator = createFilePanelSortOrchestrator({ queryCore, commandGateway: gateway, pane: () => "left", tab: () => 3, refreshWorkspace: async () => workspace("left", 3), publish: (projection) => publications.push(projection), fail: () => undefined, failLocations: () => undefined });
+    const orchestrator = createFilePanelSortOrchestrator({ queryCore, commandGateway: gateway, pane: () => "left", tab: () => 3, refreshWorkspace: async () => workspace("left", 3), publish: (projection) => publications.push(projection), fail: () => undefined });
 
     await expect(orchestrator.filter("only", { offset: narrowedRow.name.length, len: 20 })).resolves.toBe("published");
 
@@ -41,7 +41,7 @@ describe("FilePanel production quick-filter orchestration", () => {
   it("coalesces rapid same-pane drafts before mutation and publishes only newest exact pair", async () => {
     let committed = ""; const commands: string[] = []; const queries: Query[] = []; const publications: PanelProjection[] = [];
     const gateway = new CoreCommandGateway(async (command) => { commands.push(commandName(command)); if (typeof command !== "string" && "SetFilter" in command) committed = command.SetFilter.pattern ?? ""; return null; });
-    const orchestrator = createFilePanelSortOrchestrator({ queryCore: queryFor(() => committed, queries), commandGateway: gateway, pane: () => "left", tab: () => 3, refreshWorkspace: async () => workspace("left", 3), publish: (projection) => publications.push(projection), fail: () => undefined, failLocations: () => undefined });
+    const orchestrator = createFilePanelSortOrchestrator({ queryCore: queryFor(() => committed, queries), commandGateway: gateway, pane: () => "left", tab: () => 3, refreshWorkspace: async () => workspace("left", 3), publish: (projection) => publications.push(projection), fail: () => undefined });
     const old = orchestrator.filter("o", request); const newest = orchestrator.filter("only", request);
     await expect(Promise.all([old, newest])).resolves.toEqual(["superseded", "published"]);
     expect(commands).toEqual(["tab.activate", "tab.activate", "filter:only"]);
@@ -52,7 +52,7 @@ describe("FilePanel production quick-filter orchestration", () => {
   it.each([["left", "right"], ["right", "left"]] as const)("keeps different panes independent in %s then %s queue order", async (first, second) => {
     const committed: Record<PaneSide, string> = { left: "", right: "" }; let active: PaneSide = "left"; const commands: string[] = [];
     const gateway = new CoreCommandGateway(async (command) => { commands.push(commandName(command)); if (typeof command !== "string" && "Execute" in command) active = command.Execute.args?.tab === 30 ? "left" : "right"; if (typeof command !== "string" && "SetFilter" in command) committed[active] = command.SetFilter.pattern ?? ""; return null; });
-    const make = (side: PaneSide, tab: number) => createFilePanelSortOrchestrator({ queryCore: queryFor(() => committed[side], []), commandGateway: gateway, pane: () => side, tab: () => tab, refreshWorkspace: async () => workspace(side, tab), publish: () => undefined, fail: () => undefined, failLocations: () => undefined });
+    const make = (side: PaneSide, tab: number) => createFilePanelSortOrchestrator({ queryCore: queryFor(() => committed[side], []), commandGateway: gateway, pane: () => side, tab: () => tab, refreshWorkspace: async () => workspace(side, tab), publish: () => undefined, fail: () => undefined });
     const units = { left: () => make("left", 30).filter("L", request), right: () => make("right", 40).filter("R", request) };
     await Promise.all([units[first](), units[second]()]);
     expect(committed).toEqual({ left: "L", right: "R" });
@@ -64,7 +64,7 @@ describe("FilePanel production quick-filter orchestration", () => {
     const gateway = new CoreCommandGateway(async (command) => { if (typeof command !== "string" && "SetFilter" in command) committed = command.SetFilter.pattern ?? ""; return null; });
     let oldQueryCount = 0;
     const queryCore = async (value: Query): Promise<QueryResult> => { const captured = committed; if (captured === "old" && oldQueryCount++ === 0) await oldGate; return typeof value !== "string" && "PaneChrome" in value ? { PaneChrome: chrome(captured) } : { Window: windowResult(captured.length) }; };
-    const orchestrator = createFilePanelSortOrchestrator({ queryCore, commandGateway: gateway, pane: () => "left", tab: () => 3, refreshWorkspace: async () => workspace("left", 3), publish: (projection) => publications.push(projection), fail: () => undefined, failLocations: () => undefined });
+    const orchestrator = createFilePanelSortOrchestrator({ queryCore, commandGateway: gateway, pane: () => "left", tab: () => 3, refreshWorkspace: async () => workspace("left", 3), publish: (projection) => publications.push(projection), fail: () => undefined });
     const old = orchestrator.filter("old", request); while (committed !== "old") await Promise.resolve(); const newest = orchestrator.filter("newest", request); releaseOld();
     await expect(old).resolves.toBe("superseded"); await expect(newest).resolves.toBe("published");
     expect(publications.map((item) => item.chrome.filter)).toEqual(["newest"]);
@@ -90,7 +90,6 @@ describe("FilePanel production quick-filter orchestration", () => {
       },
       publish: (projection) => publications.push(projection),
       fail: () => undefined,
-      failLocations: () => undefined,
     });
 
     await expect(orchestrator.filter("amber", request)).resolves.toBe("published");
@@ -110,7 +109,6 @@ describe("FilePanel production quick-filter orchestration", () => {
       refreshWorkspace: async () => workspace("left", 3),
       publish: () => undefined,
       fail: (message) => failures.push(message),
-      failLocations: () => undefined,
     });
 
     await orchestrator.fetchWindow(request);
@@ -131,7 +129,6 @@ describe("FilePanel production quick-filter orchestration", () => {
       chrome: () => chrome(null),
       publish: () => undefined,
       fail: (message) => failures.push(message),
-      failLocations: () => undefined,
     });
 
     const old = orchestrator.fetchWindow(request);
@@ -144,7 +141,7 @@ describe("FilePanel production quick-filter orchestration", () => {
   it.each(["mutation", "refetch"] as const)("preserves projection and reports %s rejection", async (kind) => {
     const publications: PanelProjection[] = []; const failures: string[] = [];
     const gateway = new CoreCommandGateway(async (command) => { if (kind === "mutation" && typeof command !== "string" && "SetFilter" in command) throw new Error("mutation rejected"); return null; });
-    const orchestrator = createFilePanelSortOrchestrator({ queryCore: async () => { if (kind === "refetch") throw new Error("refetch rejected"); return { PaneChrome: chrome("next") }; }, commandGateway: gateway, pane: () => "left", tab: () => 3, refreshWorkspace: async () => workspace("left", 3), publish: (projection) => publications.push(projection), fail: (message) => failures.push(message), failLocations: () => undefined });
+    const orchestrator = createFilePanelSortOrchestrator({ queryCore: async () => { if (kind === "refetch") throw new Error("refetch rejected"); return { PaneChrome: chrome("next") }; }, commandGateway: gateway, pane: () => "left", tab: () => 3, refreshWorkspace: async () => workspace("left", 3), publish: (projection) => publications.push(projection), fail: (message) => failures.push(message) });
     await expect(orchestrator.filter("next", request)).resolves.toBe("failed");
     expect(publications).toEqual([]); expect(failures).toEqual([`${kind} rejected`]);
   });

@@ -27,12 +27,7 @@ export function paneBreadcrumbTestId(side: PaneSide, index: number): string {
   return `pane-${side}-breadcrumb-${index}`;
 }
 
-/** Location strip action keyed by typed location identity. */
-export function paneLocationTestId(side: PaneSide, locationId: string): string {
-  return `pane-${side}-location-${encodeURIComponent(locationId)}`;
-}
-
-/** Registry failure retry for one pane. */
-export function paneLocationRetryTestId(side: PaneSide): string {
-  return `pane-${side}-locations-retry`;
+/** Drive-menu button opening the pane's locations dropdown. */
+export function paneDriveMenuTestId(side: PaneSide): string {
+  return `pane-${side}-drive-menu`;
 }

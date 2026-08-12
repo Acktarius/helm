@@ -115,7 +115,7 @@ test.describe("live pane chrome in the real WebKit product", () => {
     for (const selector of [
       '[data-testid="pane-right-sort-name"]',
       '[data-testid="pane-right-breadcrumbs"] button[aria-current="location"]',
-      '[data-testid="pane-right-locations"] button[data-location-kind="Local"]',
+      '[data-testid="pane-right-drive-menu"]',
       '[data-testid="pane-right-quick-filter"]',
     ]) {
       const state = (await page.evaluate(`(() => {
@@ -189,19 +189,23 @@ test.describe("live pane chrome in the real WebKit product", () => {
     await expect(pane.getByTestId(`pane-${side}-rows`)).toBeFocused({ timeout: ASSERT_TIMEOUT_MS });
     await expect(async () => expect(await rowNames()).toEqual(fixture!.namesByDescendingName)).toPass({ timeout: ASSERT_TIMEOUT_MS });
 
-    const locations = pane.getByTestId(`pane-${side}-locations`);
-    await expect(locations).toHaveAttribute("aria-label", `${side === "left" ? "Left" : "Right"} pane locations`);
-    const localLocation = locations.locator('button[data-location-kind="Local"]').first();
-    await expect(localLocation, "no typed Local Location in visible strip").toBeVisible();
-    const locationLabel = await localLocation.getAttribute("aria-label");
-    const locationTestId = await localLocation.getAttribute("data-testid");
-    const locationRoot = await localLocation.getAttribute("data-location-root");
-    expect(locationRoot, "typed Local Location root hook missing").not.toBeNull();
-    await localLocation.click();
+    await pane.getByTestId(`pane-${side}-drive-menu`).click();
+    const overlay = page.getByTestId("locations-overlay");
+    await expect(overlay).toBeVisible({ timeout: ASSERT_TIMEOUT_MS });
+    await expect(overlay).toHaveAttribute("data-pane", side);
+    const localRow = overlay
+      .locator("li.locations-menu__section", { hasText: "Local" })
+      .locator('xpath=following-sibling::li[@role="option"][1]');
+    await expect(localRow, "no Local location row in the locations menu").toBeVisible();
+    const locationLabel = await localRow.getAttribute("aria-label");
+    const locationRoot = (await localRow.locator(".locations-menu__row-id").textContent())?.trim() ?? null;
+    expect(locationRoot, "Local location row root missing").not.toBeNull();
+    await localRow.click();
+    await expect(overlay).toHaveCount(0, { timeout: ASSERT_TIMEOUT_MS });
     await expect(async () => {
       const path = (await currentCrumb.getAttribute("data-target")) ?? "";
       const alerts = await page.allTextContents(`[data-testid="pane-${side}"] [role="alert"]`);
-      expect(path, `Local Location did not open: ${locationLabel} (${locationTestId}); alerts=${alerts.join(" | ")}`).toBe(locationRoot);
+      expect(path, `Local location did not open: ${locationLabel}; alerts=${alerts.join(" | ")}`).toBe(locationRoot);
     }).toPass({ timeout: ASSERT_TIMEOUT_MS });
     await expect(async () => expect(await rowNames()).not.toEqual(expect.arrayContaining(fixture!.entryNames))).toPass({ timeout: ASSERT_TIMEOUT_MS });
   });

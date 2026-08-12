@@ -274,8 +274,8 @@ function Pane(props: {
   pane: PaneSnapshot;
   active: boolean;
   revisionOf: (tab: number) => number;
-  locationRevision: number;
-  onLocationMutation: (commandId: string) => void;
+  /** Drive-menu button in the pane chrome — opens this pane's locations dropdown. */
+  onDriveMenu: () => void;
   /** Ctrl+Q: replace listing with quick-view in the inactive pane. */
   showQuickView: boolean;
   quickViewRevision: number;
@@ -366,9 +366,8 @@ function Pane(props: {
                 tab={tab().tab}
                 total={tab().total}
                 revision={props.revisionOf(tab().tab)}
-                locationRevision={props.locationRevision}
                 side={props.pane.side}
-                onLocationMutation={props.onLocationMutation}
+                onDriveMenu={props.onDriveMenu}
                 commandGateway={coreCommands}
                 refreshWorkspace={props.refreshWorkspace}
                 onRowClick={(index, modifiers) =>
@@ -481,8 +480,6 @@ function App(props: AppProps) {
   // not make the right pane re-read a directory nothing touched — which on a
   // slow network share would be a real cost, not a theoretical one.
   const [revisions, setRevisions] = createStore<Record<number, number>>({});
-  // Low-frequency registry invalidation shared by both panes.
-  const [locationRevision, setLocationRevision] = createSignal(0);
   const resolver = new ChordResolver({
     // The active pane's visible row count is the page PgUp/PgDn move by;
     // the panel owning that pane measures it (`panel/viewports.ts`).
@@ -1902,9 +1899,17 @@ function App(props: AppProps) {
     await reportConnectionsResult(observed);
   }
 
+  /**
+   * Pane-chrome drive-menu button: the same `panel.drive_menu` execute +
+   * shell routing path the Alt+F1/F2 chord takes, targeted at the clicked pane.
+   */
+  async function driveMenuFor(pane: ExecutedPane): Promise<void> {
+    await execute("panel.drive_menu", { pane });
+    handleExecutedCommand("panel.drive_menu", pane);
+  }
+
   /** Open palette / history / hotlist / locations / settings / viewer for UI entry-point ids. */
-  function openShellOverlayFor(id: string, pane?: ExecutedPane) {
-    const target = shellOverlayForCommand(id);
+  function openShellOverlayFor(id: string, pane?: ExecutedPane) {    const target = shellOverlayForCommand(id);
     if (target === "palette") setPaletteOpen(true);
     else if (target === "history") setHistoryOpen(true);
     else if (target === "hotlist") setHotlistOpen(true);
@@ -1986,18 +1991,6 @@ function App(props: AppProps) {
     if (id === "ui.quick_filter_open") {
       focusQuickFilter(resolveActiveSide());
       return;
-    }
-    if (
-      [
-        "connections.save",
-        "connections.delete",
-        "connections.connect",
-        "locations.connect",
-        "locations.disconnect",
-        "locations.open",
-      ].includes(id)
-    ) {
-      setLocationRevision((n) => n + 1);
     }
     // Ctrl+Q: flip local enablement / bump revision while enabled (inactive
     // pane swap). Not an overlay — routing returns null for view.quick_toggle.
@@ -2384,8 +2377,7 @@ function App(props: AppProps) {
                   pane={ws().left}
                   active={ws().left.side === ws().active_side}
                   revisionOf={(tab) => revisions[tab] ?? 0}
-                  locationRevision={locationRevision()}
-                  onLocationMutation={() => setLocationRevision((n) => n + 1)}
+                  onDriveMenu={() => void driveMenuFor("left")}
                   refreshWorkspace={refreshWorkspaceForChrome}
                   showQuickView={paneShowsQuickView(
                     quickView().enabled,
@@ -2409,8 +2401,7 @@ function App(props: AppProps) {
                   pane={ws().right}
                   active={ws().right.side === ws().active_side}
                   revisionOf={(tab) => revisions[tab] ?? 0}
-                  locationRevision={locationRevision()}
-                  onLocationMutation={() => setLocationRevision((n) => n + 1)}
+                  onDriveMenu={() => void driveMenuFor("right")}
                   refreshWorkspace={refreshWorkspaceForChrome}
                   showQuickView={paneShowsQuickView(
                     quickView().enabled,
@@ -2518,9 +2509,9 @@ function App(props: AppProps) {
       <Show when={locationsOpen()}>
         <LocationsOverlay
           pane={locationsPane()}
-          onConfirm={() => {
+          onConfirm={(commandId) => {
             setLocationsOpen(false);
-            handleExecutedCommand("locations.open");
+            handleExecutedCommand(commandId);
           }}
           onCancel={() => setLocationsOpen(false)}
         />

@@ -127,12 +127,11 @@ export function auditFilePanelChromeWiring(panelSource: string, orchestratorSour
     issues.push("provider SVG must render the live kind-specific glyph geometry");
   }
 
-  const locationButton = liveOpenings.find((element) => attr(panel, element, "data-testid")?.includes("paneLocationTestId"));
-  if (locationButton == null || compact(attr(panel, locationButton, "onClick") ?? "") !== "{()=>voidactivateLocation(item)}") {
-    issues.push("location item button must activate its exact composed item");
+  const driveMenuButton = liveOpenings.find((element) => attr(panel, element, "data-testid")?.includes("paneDriveMenuTestId"));
+  if (driveMenuButton == null || compact(attr(panel, driveMenuButton, "onClick") ?? "") !== "{()=>props.onDriveMenu()}") {
+    issues.push("drive-menu button must delegate to the shell-routed onDriveMenu prop");
   }
   if (!compact(directFunction(livePanel, "navigateBreadcrumb")?.body?.getText(panel) ?? "").includes("sortOrchestrator.navigate(target,request)")) issues.push("breadcrumb handler must use production orchestrator");
-  if (!compact(directFunction(livePanel, "activateLocation")?.body?.getText(panel) ?? "").includes("sortOrchestrator.activateLocation(item,request)")) issues.push("location handler must use production orchestrator");
 
   const localWindow = compact(directFunction(livePanel, "fetchWindow")?.body?.getText(panel) ?? "");
   const localRoutes = [...localWindow.matchAll(/sortOrchestrator\.(\w+)\(/g)].map((match) => match[1]);
@@ -149,71 +148,25 @@ export function auditFilePanelChromeWiring(panelSource: string, orchestratorSour
   const tabEffects = effects.filter((effect) => effect.includes("props.tab"));
   const tabEffect = tabEffects.length === 1 ? tabEffects[0] : undefined;
   if (tabEffect == null || !tabEffect.includes("sortOrchestrator.initial(windowFor(currentViewport(),props.total))")
-    || /sortOrchestrator\.(fetch|fetchWindow|refreshLocations)\(/.test(tabEffect)) issues.push("tab effect must use initial only");
+    || /sortOrchestrator\.(fetch|fetchWindow)\(/.test(tabEffect)) issues.push("tab effect must use initial only");
   const revisionEffects = effects.filter((effect) => effect.includes("props.revision"));
   const revisionEffect = revisionEffects.length === 1 ? revisionEffects[0] : undefined;
   if (revisionEffect !== "createEffect(on(()=>[props.revision,props.total],()=>voidfetchWindow(true),{defer:true}));") {
     issues.push("direct revision and streaming total effect must depend on exactly revision plus total and use local fetchWindow only");
   }
-  const locationsEffects = effects.filter((effect) => effect.includes("props.locationRevision"));
-  const locationsEffect = locationsEffects.length === 1 ? locationsEffects[0] : undefined;
-  if (locationsEffect == null || !locationsEffect.includes("sortOrchestrator.refreshLocations()")
-    || /sortOrchestrator\.(initial|fetch|fetchWindow)\(/.test(locationsEffect)) issues.push("location revision must refresh locations only");
   const cursorEffects = effects.filter((effect) => effect.includes("window_()?.cursor_index"));
   const cursorEffect = cursorEffects.length === 1 ? cursorEffects[0] : undefined;
   if (cursorEffect == null || !cursorEffect.includes("voidfetchWindow()") || cursorEffect.includes("sortOrchestrator.")) {
     issues.push("cursor reveal must delegate to local fetchWindow only");
   }
 
-  const panelBody = compact(livePanel.body?.getText(panel) ?? "");
-  const publishLocations = nodes(livePanel).filter((node): node is ts.PropertyAssignment =>
-    ts.isPropertyAssignment(node) && node.name.getText(panel) === "publishLocations");
-  const registryClears = nodes(livePanel).filter((node): node is ts.CallExpression =>
-    ts.isCallExpression(node)
-      && ts.isIdentifier(unwrapHarmlessExpression(node.expression))
-      && (unwrapHarmlessExpression(node.expression) as ts.Identifier).text === "setRegistryFailure"
-      && node.arguments.length === 1
-      && compact(node.arguments[0]!.getText(panel)) === "null");
-  const soleClearIsInPublishLocations = publishLocations.length === 1 && registryClears.length === 1
-    && registryClears[0]!.pos >= publishLocations[0]!.initializer.pos
-    && registryClears[0]!.end <= publishLocations[0]!.initializer.end;
-  if (!panelBody.includes("const[registryFailure,setRegistryFailure]=createSignal<string|null>(null)")
-    || !panelBody.includes("failLocations:setRegistryFailure") || !soleClearIsInPublishLocations) {
-    issues.push("registry errors must have their own lane and only successful publishLocations may clear it");
-  }
-  const registryAlerts = liveOpenings.filter((element) => attr(panel, element, "data-testid")?.includes("locations-error"));
-  const registryAlert = registryAlerts.length === 1 ? registryAlerts[0] : undefined;
-  const registryText = registryAlert?.parent?.getText(panel) ?? "";
-  const retryButtons = registryAlert == null ? [] : openingElements(panel, registryAlert.parent).filter((element) =>
-    element.tagName.getText(panel) === "button" && attr(panel, element, "data-testid")?.includes("paneLocationRetryTestId"));
-  const retryButton = retryButtons.length === 1 ? retryButtons[0] : undefined;
-  if (registryAlert == null || attr(panel, registryAlert, "role") !== '"alert"'
-    || !registryText.includes("Unable to refresh {paneLabel()} locations:")
-    || !registryText.includes("Listing remains available.") || registryText.includes("Retry the location action")
-    || compact(attr(panel, retryButton!, "aria-label") ?? "") !== "{`Retry${paneLabel()}locations`}"
-    || compact(attr(panel, retryButton!, "onClick") ?? "") !== "{()=>voidsortOrchestrator.refreshLocations()}") {
-    issues.push("pane registry failure must render a durable pane-labelled native retry button on the registry-only route");
-  }
-
   const navigation = compact(callableBody(controller, "navigatePaneBreadcrumb"));
   if (!navigation.includes("{Navigate:{path:target}}") || navigation.includes("split(")) issues.push("navigation must preserve the typed target without parsing");
-  const activation = compact(callableBody(controller, "activatePaneLocation"));
-  if (!activation.includes('if(item.action==="none")returnPromise.resolve("stale")')
-    || !activation.includes('{Execute:{id:"locations.open",args:{id:item.locationIdForOpen,pane}}}')
-    || !activation.includes('{Execute:{id:"connections.connect",args:{nickname:item.nickname,pane}}}')
-    || activation.includes("password") || activation.includes('pane:"')) {
-    issues.push("location action must use connected no-op and exact pane/id/nickname secret-free builders");
-  }
 
   const hotPath = compact(returnedMethodBody(orchestrator, "createFilePanelSortOrchestrator", "fetchWindow"));
   if (!hotPath.includes("fetchPanelWindow(options.queryCore,tab,request)")
-    || hotPath.includes("fetchPanelProjection") || hotPath.includes("fetchLocationStrip") || hotPath.includes("options.queryCore(")) {
+    || hotPath.includes("fetchPanelProjection") || hotPath.includes("options.queryCore(")) {
     issues.push("production scroll method must delegate only to the one-window loader");
-  }
-  const action = compact(returnedMethodBody(orchestrator, "createFilePanelSortOrchestrator", "activateLocation"));
-  if (!action.includes('constcommandId=item.action==="open"?"locations.open":"connections.connect"')
-    || !action.includes("if(options.locationMutated)options.locationMutated(commandId);elseawaitrefreshLocations(options.tab())")) {
-    issues.push("successful open/connect must trigger the gated registry refresh route");
   }
   return issues;
 }

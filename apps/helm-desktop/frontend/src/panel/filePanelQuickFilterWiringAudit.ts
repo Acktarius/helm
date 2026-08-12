@@ -48,7 +48,7 @@ export function auditFilePanelQuickFilterWiring(panelSource: string, orchestrato
   const method = returnedMethod(orchestrator, "createFilePanelSortOrchestrator", "filter");
   const methodBody = compact(method?.body?.getText(orchestrator) ?? "");
   for (const required of ["constseq=++sequence;", "consttab=options.tab();", "constfilterRequest={offset:0,len:request.len};", "returnawaitoptions.commandGateway.addressed({", "pane:options.pane(),", "tab,", "mutation:{SetFilter:{pattern}},", "refreshWorkspace:options.refreshWorkspace,", "refetch:()=>fetchPanelProjection(options.queryCore,tab,filterRequest),", "publish:(projection)=>publish(seq,tab,filterRequest,projection)"]) if (!methodBody.includes(required)) issues.push(`filter orchestration missing ${required}`);
-  if (methodBody.includes("dispatch(") || methodBody.includes("setTimeout(") || methodBody.includes("fetchPanelWindow(") || methodBody.includes("fetchLocationStrip(")) issues.push("filter path contains bypass, debounce, or extra query");
+  if (methodBody.includes("dispatch(") || methodBody.includes("setTimeout(") || methodBody.includes("fetchPanelWindow(")) issues.push("filter path contains bypass, debounce, or extra query");
 
   const handler = topFunction(main, "App");
   const mainBody = compact(handler?.body?.getText(main) ?? "");
