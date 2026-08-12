@@ -19,6 +19,10 @@
 import { createEffect, createSignal, For, Index, on, onCleanup, onMount, Show } from "solid-js";
 
 import { query } from "../api";
+import {
+  deriveKeyboardContextMenuIntent,
+  type ContextMenuIntent,
+} from "../context-menu/contextMenuOrchestration";
 import type { CoreCommandGateway } from "../coreCommandGateway";
 import { recordRoundtrip, registerPanel } from "../instrument";
 import type { PaneSide, Row, WorkspaceSnapshot } from "../generated/api";
@@ -172,6 +176,8 @@ export interface FilePanelProps {
   onRowClick: (index: number, modifiers: PointerModifiers) => void;
   /** Double-click on a row: cursor there, then `nav.enter`. */
   onRowActivate: (index: number) => void;
+  /** Right-click or Shift+F10: report a shell-owned menu-open intent. */
+  onContextMenu: (intent: ContextMenuIntent) => void;
 }
 
 export function FilePanel(props: FilePanelProps) {
@@ -303,6 +309,23 @@ export function FilePanel(props: FilePanelProps) {
     await sortOrchestrator.navigate(target, request);
   }
 
+  function openKeyboardContextMenu(event: KeyboardEvent) {
+    if (event.key !== "F10" || !event.shiftKey || scroller == null) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const activeId = activeRowOptionId(props.side, placed());
+    const intent = deriveKeyboardContextMenuIntent({
+      side: props.side,
+      tab: props.tab,
+      windowOffset: held()?.offset ?? 0,
+      renderedRowCount: rows().length,
+      cursorIndex: window_()?.cursor_index,
+      origin: scroller,
+      rowForIndex: () => activeId == null ? null : document.getElementById(activeId),
+    });
+    if (intent != null) props.onContextMenu(intent);
+  }
+
   return (
     <div class="panel">
       <Show when={chrome()}>
@@ -407,6 +430,7 @@ export function FilePanel(props: FilePanelProps) {
         aria-activedescendant={activeRowOptionId(props.side, placed())}
         ref={scroller}
         onScroll={() => void fetchWindow()}
+        onKeyDown={openKeyboardContextMenu}
         tabindex="0"
       >
         <Show
@@ -446,6 +470,17 @@ export function FilePanel(props: FilePanelProps) {
                         })
                       }
                       onDblClick={() => props.onRowActivate(entry().index)}
+                      onContextMenu={(event) => {
+                        event.preventDefault();
+                        if (scroller == null) return;
+                        props.onContextMenu({
+                          side: props.side,
+                          tab: props.tab,
+                          index: entry().index,
+                          anchor: { x: event.clientX, y: event.clientY },
+                          origin: scroller,
+                        });
+                      }}
                     >
                       <span class="row__name-cell">
                         <EntryIcon row={entry().row} />

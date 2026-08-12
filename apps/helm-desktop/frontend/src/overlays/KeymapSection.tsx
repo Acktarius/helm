@@ -46,7 +46,11 @@ import {
   loadKeymapPreset,
 } from "./keymap";
 
-export function KeymapSection() {
+export interface KeymapSectionProps {
+  onRegistryChange: () => void;
+}
+
+export function KeymapSection(props: KeymapSectionProps) {
   const [commands, setCommands] = createSignal<readonly CommandInfo[]>([]);
   const [highlightIndex, setHighlightIndex] = createSignal(0);
   const [armed, setArmed] = createSignal(false);
@@ -73,6 +77,7 @@ export function KeymapSection() {
     onPresetHighlightChange: setPresetHighlight,
     onPresetApplied: setPreset,
     onError: setError,
+    onRegistryChange: props.onRegistryChange,
   });
 
   onMount(() => {

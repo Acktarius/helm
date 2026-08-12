@@ -8,10 +8,16 @@
  */
 import { render } from "solid-js/web";
 import { createStore } from "solid-js/store";
-import { createResource, createSignal, ErrorBoundary, For, onMount, Show } from "solid-js";
+import { createEffect, createResource, createSignal, ErrorBoundary, For, onMount, Show } from "solid-js";
 
 import { query, queueStatus, CoreError } from "./api";
 import { coreCommands, dispatch, execute } from "./coreCommandGateway";
+import { ContextMenu } from "./context-menu/ContextMenu";
+import {
+  openContextMenuAfterCursorPlacement,
+  type ContextMenuIntent,
+} from "./context-menu/contextMenuOrchestration";
+import { projectContextMenu } from "./context-menu/contextMenuModel";
 import { autorunRequested, runAcceptance } from "./acceptance";
 import { onJobUpdated, onListingInvalidated } from "./events";
 import {
@@ -291,6 +297,8 @@ function Pane(props: {
   onRowClick: (side: PaneSide, index: number, modifiers: PointerModifiers) => void;
   /** Row double-click: cursor there, then enter. */
   onRowActivate: (side: PaneSide, index: number) => void;
+  /** Row/listbox menu intent: shell owns cursor placement and popup state. */
+  onContextMenu: (intent: ContextMenuIntent) => void;
 }) {
   const activeTab = () => props.pane.tabs.find((tab) => tab.tab === props.pane.active_tab);
 
@@ -376,6 +384,7 @@ function Pane(props: {
                   props.onRowClick(props.pane.side, index, modifiers)
                 }
                 onRowActivate={(index) => props.onRowActivate(props.pane.side, index)}
+                onContextMenu={props.onContextMenu}
               />
             }
           >
@@ -421,9 +430,12 @@ function App(props: AppProps) {
     );
   // Function-key bar: visibility is read once before first render and kept live
   // when the Settings toggle writes it; its buttons are a projection of the
-  // command registry, loaded once.
+  // command registry, loaded once and refreshed after in-app keymap editing.
   const [fnBarHidden, setFnBarHidden] = createSignal(props.initialFnBarHidden);
-  const [fnBarCommands] = createResource(() => loadPaletteCommands(""));
+  const [fnBarCommands, { refetch: refetchCommands }] = createResource(() =>
+    loadPaletteCommands(""),
+  );
+  const [contextMenuIntent, setContextMenuIntent] = createSignal<ContextMenuIntent | null>(null);
   const refreshFnBarHidden = async () => {
     try {
       setFnBarHidden(fnBarHiddenFromSettings(await loadSettingsSnapshot()));
@@ -2156,6 +2168,32 @@ function App(props: AppProps) {
     }
   }
 
+  function contextMenuIdentityIsCurrent(
+    identity: Pick<ContextMenuIntent, "side" | "tab">,
+  ): boolean {
+    if (workspace.error != null) return false;
+    const snapshot = workspace();
+    if (snapshot == null || snapshot.active_side !== identity.side) return false;
+    const pane = identity.side === "left" ? snapshot.left : snapshot.right;
+    return pane.active_tab === identity.tab;
+  }
+
+  async function openContextMenu(intent: ContextMenuIntent) {
+    await openContextMenuAfterCursorPlacement(intent, {
+      placeCursor: (side, index) =>
+        routePointerFromMouse(side, index, { ctrl: false, shift: false }),
+      isCurrent: contextMenuIdentityIsCurrent,
+      publishOpen: setContextMenuIntent,
+    });
+  }
+
+  createEffect(() => {
+    const intent = contextMenuIntent();
+    if (intent != null && !contextMenuIdentityIsCurrent(intent)) {
+      setContextMenuIntent(null);
+    }
+  });
+
   /** Double-click: plain cursor placement, then `nav.enter` (a no-op on files). */
   async function activateRowFromMouse(side: PaneSide, index: number) {
     if (!(await routePointerFromMouse(side, index, { ctrl: false, shift: false }))) {
@@ -2428,6 +2466,7 @@ function App(props: AppProps) {
                     void routePointerFromMouse(side, index, modifiers)
                   }
                   onRowActivate={(side, index) => void activateRowFromMouse(side, index)}
+                  onContextMenu={(intent) => void openContextMenu(intent)}
                 />
                 <PaneSplitter
                   value={liveSplitPercent()}
@@ -2452,6 +2491,7 @@ function App(props: AppProps) {
                     void routePointerFromMouse(side, index, modifiers)
                   }
                   onRowActivate={(side, index) => void activateRowFromMouse(side, index)}
+                  onContextMenu={(intent) => void openContextMenu(intent)}
                 />
               </div>
             )}
@@ -2555,6 +2595,7 @@ function App(props: AppProps) {
       </Show>
       <Show when={settingsOpen()}>
         <SettingsOverlay
+          onCommandRegistryChange={() => void refetchCommands()}
           onDismissed={() => {
             setSettingsOpen(false);
             // The General section may have toggled fn_bar_hidden — reflect it live.
@@ -2614,6 +2655,17 @@ function App(props: AppProps) {
           commands={fnBarCommands() ?? []}
           onActivate={(id) => void activateFnBarCommand(id)}
         />
+      </Show>
+      <Show when={contextMenuIntent()}>
+        {(intent) => (
+          <ContextMenu
+            anchor={intent().anchor}
+            origin={intent().origin}
+            entries={projectContextMenu(fnBarCommands() ?? [])}
+            onActivate={() => setContextMenuIntent(null)}
+            onDismiss={() => setContextMenuIntent(null)}
+          />
+        )}
       </Show>
       <footer class="statusbar">
         <span>Helm</span>

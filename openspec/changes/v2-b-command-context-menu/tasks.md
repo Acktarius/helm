@@ -6,9 +6,9 @@
 
 ## 2. Context menu component
 
-- [ ] 2.1 Add the portal-rendered menu component with menu/menuitem/separator semantics, live labels/bindings, stable hooks, measured viewport placement, outside/focus dismissal, and existing design-token styling.
-- [ ] 2.2 Wire row `contextmenu` and listbox Shift+F10 entry points so a non-cursor row uses the existing pointer route before open, the core cursor stays authoritative, and pane/tab/scroll changes close the menu.
-- [ ] 2.3 Add focused component/source checks for accessibility, portal ownership, no scroller clipping, and no direct bridge/gateway bypass; keep the frontend contrast and no-row-motion gates green.
+- [x] 2.1 Add the portal-rendered menu component with menu/menuitem/separator semantics, live labels/bindings, stable hooks, measured viewport placement, outside/focus dismissal, and existing design-token styling.
+- [x] 2.2 Wire row `contextmenu` and listbox Shift+F10 entry points so a non-cursor row uses the existing pointer route before open, the core cursor stays authoritative, and pane/tab/scroll changes close the menu.
+- [x] 2.3 Add focused component/source checks for accessibility, portal ownership, no scroller clipping, and no direct bridge/gateway bypass; keep the frontend contrast and no-row-motion gates green.
 
 ## 3. Shell command path
 
