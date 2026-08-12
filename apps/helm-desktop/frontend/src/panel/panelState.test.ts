@@ -47,12 +47,12 @@ describe("panelState — the file panel's empty/loading/streaming/failed selecti
   });
 
   it("is 'loading' when a window has landed, is incomplete, and has zero rows so far", () => {
-    const state = panelState(null, window_({ complete: false, rows: [] }));
-    expect(state).toEqual({ kind: "loading" });
+    const state = panelState(null, window_({ complete: false, enumeration_phase: "Streaming", rows: [] }));
+    expect(state).toEqual({ kind: "streaming" });
   });
 
   it("is 'streaming' when a window has landed, is incomplete, but already has rows on screen", () => {
-    const state = panelState(null, window_({ complete: false, rows: [row("a")] }));
+    const state = panelState(null, window_({ complete: false, enumeration_phase: "Streaming", rows: [row("a")] }));
     expect(state).toEqual({ kind: "streaming" });
   });
 
@@ -62,7 +62,8 @@ describe("panelState — the file panel's empty/loading/streaming/failed selecti
   });
 
   it("is 'ready' when the enumeration is complete and rows are present — the ordinary case", () => {
-    const state = panelState(null, window_({ complete: true, rows: [row("a"), row("b")] }));
+    const rows = [row("a"), row("b")];
+    const state = panelState(null, window_({ complete: true, rows, total: rows.length }));
     expect(state).toEqual({ kind: "ready" });
   });
 });

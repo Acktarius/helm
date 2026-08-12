@@ -86,6 +86,7 @@ import {
 import { activateTabCommand, closeTabCommand } from "./panel/tabActions";
 import { pointerCommandPlan, type PointerModifiers } from "./panel/pointerRoute";
 import { pageRows } from "./panel/viewports";
+import { focusQuickFilter } from "./panel/quickFilterFocus";
 import { ConflictCard } from "./queue/ConflictCard";
 import { JobPanel } from "./queue/JobPanel";
 import { ProgressStrip } from "./queue/ProgressStrip";
@@ -1985,6 +1986,10 @@ function App(props: AppProps) {
     // pickers, the autoruns. Counting a chord execution on both paths is
     // harmless: the gate compares marks for *change*, never for magnitude.
     confirmDeleteGate.noteExecution();
+    if (id === "ui.quick_filter_open") {
+      focusQuickFilter(resolveActiveSide());
+      return;
+    }
     if (
       [
         "connections.save",

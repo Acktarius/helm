@@ -1,4 +1,4 @@
-import type { CoreCommandGateway } from "../coreCommandGateway";
+import type { AddressedOutcome, CoreCommandGateway } from "../coreCommandGateway";
 import type { PaneChromeSnapshot, PaneSide, SortKey, WindowResult, WorkspaceSnapshot } from "../generated/api";
 import { activatePaneLocation, fetchLocationStrip, fetchPanelProjection, fetchPanelWindow, navigatePaneBreadcrumb, sortPaneByHeader, type CoreQuery } from "./paneChromeController";
 import type { LocationStripItem } from "./paneLocations";
@@ -20,7 +20,7 @@ interface FilePanelSortOrchestratorOptions {
   locations?: () => LocationStripItem[];
   chrome?: () => PaneChromeSnapshot | null;
   window?: () => WindowResult | null;
-  publish: (projection: PanelProjection, request: WindowRequest) => void;
+  publish: (projection: PanelProjection, request: WindowRequest, chromeFresh: boolean) => void;
   publishLocations?: (locations: LocationStripItem[]) => void;
   locationMutated?: (commandId: "locations.open" | "connections.connect") => void;
   fail: (message: string) => void;
@@ -38,9 +38,9 @@ export function createFilePanelSortOrchestrator(options: FilePanelSortOrchestrat
   const fail = (seq: number, tab: number, error: unknown) => {
     if (current(seq, tab)) options.fail(error instanceof Error ? error.message : String(error));
   };
-  const publish = (seq: number, tab: number, request: WindowRequest, projection: Omit<PanelProjection, "locations">) => {
+  const publish = (seq: number, tab: number, request: WindowRequest, projection: Omit<PanelProjection, "locations">, chromeFresh = true) => {
     if (!current(seq, tab) || projection.tab !== options.tab()) return;
-    options.publish({ ...projection, locations: options.locations?.() ?? [] }, request);
+    options.publish({ ...projection, locations: options.locations?.() ?? [] }, request, chromeFresh);
   };
 
   async function refreshLocations(expectedTab = options.tab()): Promise<void> {
@@ -98,7 +98,7 @@ export function createFilePanelSortOrchestrator(options: FilePanelSortOrchestrat
         const result = await fetchPanelWindow(options.queryCore, tab, request);
         options.recordRoundtrip?.(now() - started);
         const chrome = options.chrome?.();
-        if (chrome != null) publish(seq, tab, request, { tab: result.tab, chrome, window: result.window });
+        if (chrome != null) publish(seq, tab, request, { tab: result.tab, chrome, window: result.window }, false);
       } catch (error) { fail(seq, tab, error); }
     },
 
@@ -114,6 +114,25 @@ export function createFilePanelSortOrchestrator(options: FilePanelSortOrchestrat
           publish: (projection) => publish(seq, tab, request, projection),
         }, key);
       } catch (error) { fail(seq, tab, error); }
+    },
+
+    async filter(pattern: string, request: WindowRequest): Promise<AddressedOutcome | "failed"> {
+      const seq = ++sequence;
+      const tab = options.tab();
+      const filterRequest = { offset: 0, len: request.len };
+      try {
+        return await options.commandGateway.addressed({
+          pane: options.pane(),
+          tab,
+          mutation: { SetFilter: { pattern } },
+          refreshWorkspace: options.refreshWorkspace,
+          refetch: () => fetchPanelProjection(options.queryCore, tab, filterRequest),
+          publish: (projection) => publish(seq, tab, filterRequest, projection),
+        });
+      } catch (error) {
+        fail(seq, tab, error);
+        return "failed";
+      }
     },
 
     async navigate(target: string, request: WindowRequest): Promise<void> {

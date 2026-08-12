@@ -302,6 +302,47 @@ body {
   color: var(--text-secondary);
 }
 
+.panel__filter {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  padding: var(--space-1) var(--space-2);
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--surface-raised);
+}
+
+.panel__filter label {
+  flex: 0 0 auto;
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+}
+
+.panel__filter input {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface-base);
+  color: var(--text-primary);
+  font: inherit;
+}
+
+.panel__status {
+  min-height: var(--space-5);
+  margin: 0;
+  padding: var(--space-1) var(--space-3);
+  border-bottom: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+}
+
+.panel__status--slow {
+  color: var(--accent);
+  font-weight: 600;
+}
+
 .panel__sort {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto auto;
@@ -484,38 +525,6 @@ body {
   background: var(--surface-sunken);
   color: var(--danger);
   font-size: var(--text-sm);
-}
-
-/* Still enumerating: said out loud, because a partial listing that looks
-   final is how a user concludes a file is missing. The pulsing dot is the
-   one piece of motion allowed near the listing — it conveys state. */
-.panel__streaming {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  margin: 0;
-  padding: var(--space-1) var(--space-3);
-  color: var(--text-secondary);
-  font-size: var(--text-xs);
-}
-
-.panel__streaming::before {
-  content: "";
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--accent);
-  animation: streaming-pulse 1s var(--ease-out) infinite;
-}
-
-@keyframes streaming-pulse {
-  0%,
-  100% {
-    opacity: 1;
-  }
-  50% {
-    opacity: 0.35;
-  }
 }
 
 /* Shared chrome-entrance signature: fade + a small rise. Both properties are

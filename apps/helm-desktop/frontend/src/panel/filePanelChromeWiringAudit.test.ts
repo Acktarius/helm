@@ -34,7 +34,7 @@ describe("FilePanel breadcrumb/location production AST audit", () => {
     expect(audit(panel, unit, controller.replace('nickname: item.nickname, pane', 'nickname: item.nickname, pane: "left"'))).not.toEqual([]);
   });
   it("pins every live FilePanel window trigger to the local window-only route", () => {
-    expect(audit(panel.replace("await sortOrchestrator.fetchWindow(windowFor(viewport, props.total));", "await sortOrchestrator.initial(windowFor(viewport, props.total));"))).not.toEqual([]);
+    expect(audit(panel.replace("await sortOrchestrator.fetchWindow(windowFor(viewport, listingTotal()));", "await sortOrchestrator.initial(windowFor(viewport, listingTotal()));"))).not.toEqual([]);
     expect(audit(panel.replace('onScroll={() => void fetchWindow()}', 'onScroll={() => void sortOrchestrator.initial(windowFor(currentViewport(), props.total))}'))).not.toEqual([]);
     expect(audit(panel.replace("void fetchWindow();", "void sortOrchestrator.fetch(windowFor(currentViewport(), props.total));"))).not.toEqual([]);
     expect(audit(panel.replace("() => void fetchWindow(true), { defer: true }", "() => void sortOrchestrator.initial(windowFor(currentViewport(), props.total)), { defer: true }"))).not.toEqual([]);
@@ -42,7 +42,7 @@ describe("FilePanel breadcrumb/location production AST audit", () => {
     expect(audit(panel.replace("() => void sortOrchestrator.refreshLocations(), { defer: true }", "() => void fetchWindow(true), { defer: true }"))).not.toEqual([]);
   });
   it("does not accept dead descendant decoys for a mutated live route", () => {
-    const mutated = panel.replace("await sortOrchestrator.fetchWindow(windowFor(viewport, props.total));", "await sortOrchestrator.initial(windowFor(viewport, props.total));")
+    const mutated = panel.replace("await sortOrchestrator.fetchWindow(windowFor(viewport, listingTotal()));", "await sortOrchestrator.initial(windowFor(viewport, listingTotal()));")
       .replace("// A tab load owns", "if (false) { async function fetchWindow() { await sortOrchestrator.fetchWindow(windowFor(currentViewport(), props.total)); } }\n  // A tab load owns");
     expect(audit(mutated)).not.toEqual([]);
   });

@@ -23,13 +23,16 @@ import type { CoreCommandGateway } from "../coreCommandGateway";
 import { recordRoundtrip, registerPanel } from "../instrument";
 import type { PaneChromeSnapshot, PaneSide, Row, WindowResult, WorkspaceSnapshot } from "../generated/api";
 import { createFilePanelSortOrchestrator } from "./filePanelSortOrchestrator";
-import { panelState } from "./panelState";
+import { createStatusController, filterMatchStatus } from "./quickFilter";
+import { registerQuickFilter } from "./quickFilterFocus";
+import { panelEmptyCopy, panelState, panelStatus } from "./panelState";
 import { paneBreadcrumbTestId, paneLocationRetryTestId, paneLocationTestId, paneRowsTestId, paneSortTestId } from "./paneTestIds";
 import type { LocationStripItem } from "./paneLocations";
 import { providerGlyph, providerPresentation } from "./paneLocations";
 import { paneSortHeaders } from "./sortHeaders";
 import type { PointerModifiers } from "./pointerRoute";
 import { registerPageRows } from "./viewports";
+import { activeRowOptionId, virtualOptionMetadata } from "./virtualListAccessibility";
 import {
   needsRefetch,
   pageRowCount,
@@ -172,8 +175,12 @@ export function FilePanel(props: FilePanelProps) {
   const [held, setHeld] = createSignal<WindowRequest | null>(null);
   const [failure, setFailure] = createSignal<string | null>(null);
   const [registryFailure, setRegistryFailure] = createSignal<string | null>(null);
+  const [draft, setDraft] = createSignal("");
+  const [statusMessage, setStatusMessage] = createSignal("");
 
   let scroller: HTMLDivElement | undefined;
+  let filterInput: HTMLInputElement | undefined;
+  const status = createStatusController(setStatusMessage);
   // The acceptance run needs a scroller to drive and a row count to check.
   // Registration is a no-op unless the run turned instrumentation on.
   const publish = () => registerPanel(() => scroller, () => rows().length);
@@ -197,11 +204,12 @@ export function FilePanel(props: FilePanelProps) {
     window: window_,
     publishLocations: (next) => { setLocations(next); setRegistryFailure(null); },
     locationMutated: props.onLocationMutation,
-    publish: (projection, request) => {
+    publish: (projection, request, chromeFresh) => {
       setHeld(request);
       setChrome(projection.chrome);
       setWindow(projection.window);
       setLocations(projection.locations);
+      if (chromeFresh) setDraft(projection.chrome.filter ?? "");
       setFailure(null);
     },
     fail: setFailure,
@@ -211,8 +219,8 @@ export function FilePanel(props: FilePanelProps) {
 
   async function fetchWindow(force = false) {
     const viewport = currentViewport();
-    if (!force && !needsRefetch(viewport, props.total, held())) return;
-    await sortOrchestrator.fetchWindow(windowFor(viewport, props.total));
+    if (!force && !needsRefetch(viewport, listingTotal(), held())) return;
+    await sortOrchestrator.fetchWindow(windowFor(viewport, listingTotal()));
   }
 
   // A tab load owns the one low-frequency registry projection. Listing
@@ -232,7 +240,7 @@ export function FilePanel(props: FilePanelProps) {
           return;
         }
         const viewport = currentViewport();
-        const next = scrollTopToRevealCursor(cursorIndex, viewport, props.total);
+        const next = scrollTopToRevealCursor(cursorIndex, viewport, listingTotal());
         if (next !== viewport.scrollTopPx) {
           scroller.scrollTop = next;
           void fetchWindow();
@@ -242,31 +250,29 @@ export function FilePanel(props: FilePanelProps) {
   );
 
   const rows = () => window_()?.rows ?? [];
+  // Workspace total is only a bootstrap size. The first bounded response
+  // replaces it for every rendered and requested listing decision.
+  const listingTotal = () => window_()?.total ?? props.total;
+  const placed = () => placeRows(rows(), held()?.offset ?? 0, window_()?.cursor_index);
+  const state = () => panelState(failure(), window_());
+  createEffect(() => {
+    status.publish(panelStatus(state(), filterMatchStatus(chrome()?.filter ?? null, window_())));
+  });
   onMount(() => {
     publish();
     // The chord resolver asks for this pane's page size on every
     // PgUp/PgDn — see `panel/viewports.ts` for why a registry and not a
     // signal.
     onCleanup(registerPageRows(props.side, () => pageRowCount(currentViewport())));
+    onCleanup(registerQuickFilter(props.side, () => filterInput));
   });
-  const placed = () => placeRows(rows(), held()?.offset ?? 0, window_()?.cursor_index);
 
-  // The three-way (really five-way, once "loading" and "streaming" split
-  // apart) rendering decision lives in `panelState`, a pure function tested
-  // without a DOM — this component does nothing but switch on its result.
-  const state = () => panelState(failure(), window_());
   const failureMessage = () => {
     const s = state();
     return s.kind === "failed" ? s.message : null;
   };
-  // "loading" (including pre-first-response, when `window_()` is still
-  // null) and "streaming" (a landed, incomplete window with rows already on
-  // screen) both mean "more may still arrive" — the same wait from a user's
-  // seat, just with or without rows visible underneath.
-  const stillReading = () => {
-    const kind = state().kind;
-    return kind === "loading" || kind === "streaming";
-  };
+  const listingBusy = () => ["loading", "streaming", "slow"].includes(state().kind);
+  const emptyCopy = () => panelEmptyCopy(chrome()?.filter ?? null);
   const paneLabel = () => `${props.side === "left" ? "Left" : "Right"} pane`;
   const headers = () => {
     const snapshot = chrome();
@@ -274,17 +280,30 @@ export function FilePanel(props: FilePanelProps) {
   };
 
   async function sortByHeader(key: "Name" | "Size" | "Mtime") {
-    const request = held() ?? windowFor(currentViewport(), props.total);
+    const request = held() ?? windowFor(currentViewport(), listingTotal());
     await sortOrchestrator.activate(key, request);
   }
 
+  async function applyFilter(pattern: string) {
+    const request = held() ?? windowFor(currentViewport(), listingTotal());
+    return sortOrchestrator.filter(pattern, request);
+  }
+
+  async function clearFilter(event: KeyboardEvent) {
+    if (event.key !== "Escape") return;
+    event.preventDefault();
+    event.stopPropagation();
+    const outcome = await applyFilter("");
+    if (outcome === "published") scroller?.focus();
+  }
+
   async function navigateBreadcrumb(target: string) {
-    const request = held() ?? windowFor(currentViewport(), props.total);
+    const request = held() ?? windowFor(currentViewport(), listingTotal());
     await sortOrchestrator.navigate(target, request);
   }
 
   async function activateLocation(item: LocationStripItem) {
-    const request = held() ?? windowFor(currentViewport(), props.total);
+    const request = held() ?? windowFor(currentViewport(), listingTotal());
     await sortOrchestrator.activateLocation(item, request);
   }
 
@@ -327,6 +346,33 @@ export function FilePanel(props: FilePanelProps) {
             onClick={() => void sortOrchestrator.refreshLocations()}>Retry</button>
         </p>}
       </Show>
+      <div class="panel__filter">
+        <label for={`pane-${props.side}-quick-filter`}>{paneLabel()} quick filter</label>
+        <input
+          id={`pane-${props.side}-quick-filter`}
+          ref={filterInput}
+          type="search"
+          data-testid={`pane-${props.side}-quick-filter`}
+          value={draft()}
+          aria-label={`${paneLabel()} quick filter`}
+          onInput={(event) => {
+            setDraft(event.currentTarget.value);
+            void applyFilter(event.currentTarget.value);
+          }}
+          onKeyDown={(event) => void clearFilter(event)}
+        />
+      </div>
+      <p
+        class="panel__status"
+        classList={{
+          "panel__status--streaming": state().kind === "streaming",
+          "panel__status--slow": state().kind === "slow",
+        }}
+        data-testid={`pane-${props.side}-status`}
+        role="status"
+        aria-live="polite"
+        aria-atomic="true"
+      >{statusMessage()}</p>
       <div class="panel__sort" role="group" aria-label={`${paneLabel()} sort controls`}>
         <For each={headers()}>
           {(header) => (
@@ -345,7 +391,7 @@ export function FilePanel(props: FilePanelProps) {
         </For>
       </div>
       <Show when={failureMessage()}>
-        {(message) => <p class="panel__error">{message()}</p>}
+        {(message) => <p class="panel__error" role="alert" data-testid={`pane-${props.side}-listing-error`}>{message()}</p>}
       </Show>
       {/* The scroller stays mounted in every state — `fetchWindow` reads its
           `clientHeight` to size the first request, so it must exist before
@@ -353,6 +399,11 @@ export function FilePanel(props: FilePanelProps) {
       <div
         class="panel__scroller"
         data-testid={paneRowsTestId(props.side)}
+        role="listbox"
+        aria-label={`${paneLabel()} files`}
+        aria-busy={listingBusy()}
+        aria-multiselectable="true"
+        aria-activedescendant={activeRowOptionId(props.side, placed())}
         ref={scroller}
         onScroll={() => void fetchWindow()}
         tabindex="0"
@@ -362,7 +413,7 @@ export function FilePanel(props: FilePanelProps) {
           fallback={
             /* Full-height spacer: the scrollbar reflects the whole directory
                while only a window of rows exists in the DOM. */
-            <div class="panel__spacer" style={{ height: `${props.total * ROW_HEIGHT}px` }}>
+            <div class="panel__spacer" style={{ height: `${listingTotal() * ROW_HEIGHT}px` }}>
               <div
                 class="panel__rows"
                 style={{ transform: `translateY(${(held()?.offset ?? 0) * ROW_HEIGHT}px)` }}
@@ -376,6 +427,11 @@ export function FilePanel(props: FilePanelProps) {
                   {(entry) => (
                     <div
                       class={`row ${roleClass(entry().row)}`}
+                      role="option"
+                      id={virtualOptionMetadata(props.side, entry(), listingTotal()).id}
+                      aria-selected={entry().row.selected}
+                      aria-posinset={virtualOptionMetadata(props.side, entry(), listingTotal()).posInSet}
+                      aria-setsize={virtualOptionMetadata(props.side, entry(), listingTotal()).setSize}
                       classList={{
                         "row--selected": entry().row.selected,
                         "row--cursor": entry().isCursor,
@@ -408,16 +464,11 @@ export function FilePanel(props: FilePanelProps) {
               instead of only reasoning about it in a comment. */}
           <div class="empty-state">
             <EmptyDirectoryIcon />
-            <p class="empty-state__title">This folder is empty</p>
-            <p class="empty-state__hint">Nothing here yet — new files will appear automatically.</p>
+            <p class="empty-state__title">{emptyCopy().title}</p>
+            <p class="empty-state__hint">{emptyCopy().hint}</p>
           </div>
         </Show>
       </div>
-      <Show when={stillReading()}>
-        {/* Still enumerating: said out loud, because a partial listing that
-            looks final is how a user concludes a file is missing. */}
-        <p class="panel__streaming">still reading…</p>
-      </Show>
     </div>
   );
 }
