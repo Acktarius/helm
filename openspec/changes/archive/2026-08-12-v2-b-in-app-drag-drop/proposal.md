@@ -29,3 +29,7 @@ None.
 ## Impact
 
 The desktop frontend gains a small drag-intent model, `FilePanel` event wiring, an atomic gateway operation, shell orchestration, styling, tests, and product-loop documentation. `helm-api` and core gain the optional `cursor.to` generation precondition plus a typed mismatch error; schema snapshots and downstream compatibility checks update in the same change. Core selection semantics, the operation engine, queue UI, command registry, and existing index-only callers remain unchanged; no new dependency is needed.
+
+## Decision record
+
+This change is recorded as ADR-0070 (`docs/adr/0070-view-index-mutations-carry-listing-generation.md`).
