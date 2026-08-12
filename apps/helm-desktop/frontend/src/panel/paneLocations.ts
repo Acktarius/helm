@@ -1,7 +1,7 @@
-import type { ConnectionInfo, LocationAvailability, LocationInfo, ProviderKind } from "../generated/api";
+import type { ConnectionInfo, LocationAvailability, LocationInfo, LocationKind, ProviderKind } from "../generated/api";
 
 export type LocationStripItem =
-  | { locationId: string; label: string; availability: LocationAvailability; availabilityCopy: string; action: "open"; actionCopy: "Open"; locationIdForOpen: string }
+  | { locationId: string; label: string; kind?: LocationKind; root?: string; availability: LocationAvailability; availabilityCopy: string; action: "open"; actionCopy: "Open"; locationIdForOpen: string }
   | { locationId: string; label: string; availability: LocationAvailability; availabilityCopy: string; action: "connect"; actionCopy: "Disconnected — Connect"; nickname: string }
   | { locationId: string; label: string; availability: LocationAvailability; availabilityCopy: string; action: "none"; actionCopy: "Connected" };
 
@@ -45,7 +45,7 @@ export function composeLocationStrip(locations: readonly LocationInfo[], connect
   for (const location of locations) {
     if (seen.has(location.id)) continue;
     seen.add(location.id);
-    items.push({ locationId: location.id, label: location.label, availability: location.availability,
+    items.push({ locationId: location.id, label: location.label, kind: location.kind, root: location.root, availability: location.availability,
       availabilityCopy: availabilityCopy(location.availability), action: "open", actionCopy: "Open", locationIdForOpen: location.id });
   }
   for (const connection of connections) {

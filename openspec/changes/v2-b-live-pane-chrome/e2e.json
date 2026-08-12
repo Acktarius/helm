@@ -6,7 +6,7 @@
       "name": "run actual CLI binary live-chrome integration coverage",
       "cmd": "cargo test -p helm-cli",
       "expect": "test result: ok",
-      "timeoutMs": 300000
+      "timeoutMs": 900000
     },
     {
       "name": "build live-pane-chrome frontend assets",

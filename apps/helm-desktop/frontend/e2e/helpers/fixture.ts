@@ -19,6 +19,16 @@ export interface SmokeFixture {
   settingsFile: string;
 }
 
+export interface LivePaneChromeFixture extends SmokeFixture {
+  nestedDir: string;
+  nestedEntryNames: string[];
+  filterNeedle: string;
+  filterMatches: string[];
+  filesByAscendingSize: string[];
+  namesByAscendingName: string[];
+  namesByDescendingName: string[];
+}
+
 /**
  * Create a listing with at least two real files so each pane has rows after open.
  */
@@ -43,6 +53,54 @@ export async function createSmokeFixture(): Promise<SmokeFixture> {
   );
 
   return { root, entryNames, isolation, settingsFile };
+}
+
+/** Discriminating names, sizes, and nesting for the live pane-chrome loop. */
+export async function createLivePaneChromeFixture(): Promise<LivePaneChromeFixture> {
+  const isolation = await mkdtemp(join(tmpdir(), "helm-pw-chrome-"));
+  const root = join(isolation, "listing");
+  const nestedDir = join(root, "nested-place");
+  await mkdir(nestedDir, { recursive: true });
+
+  const fileContents: Record<string, string> = {
+    "amber-small.txt": "a",
+    "cobalt-large.bin": "c".repeat(41),
+    "amber-medium.md": "m".repeat(17),
+  };
+  for (const [name, contents] of Object.entries(fileContents)) {
+    await writeFile(join(root, name), contents, "utf8");
+  }
+  const nestedEntryNames = ["inside-nested.txt"];
+  await writeFile(join(nestedDir, nestedEntryNames[0]!), "nested\n", "utf8");
+
+  const settingsFile = join(isolation, "settings.toml");
+  await writeFile(
+    settingsFile,
+    'version = 1\n[ui]\ntheme = "dark"\nfirst_run_seen = true\n',
+    "utf8",
+  );
+
+  const entryNames = [...Object.keys(fileContents), "nested-place"];
+  const filesByAscendingSize = Object.entries(fileContents)
+    .sort(([, left], [, right]) => left.length - right.length)
+    .map(([name]) => name);
+  const filterNeedle = "amber";
+  const filterMatches = entryNames.filter((name) => name.includes(filterNeedle)).sort();
+  const namesByAscendingName = ["nested-place", ...Object.keys(fileContents).sort()];
+  const namesByDescendingName = ["nested-place", ...Object.keys(fileContents).sort().reverse()];
+  return {
+    root,
+    entryNames,
+    isolation,
+    settingsFile,
+    nestedDir,
+    nestedEntryNames,
+    filterNeedle,
+    filterMatches,
+    filesByAscendingSize,
+    namesByAscendingName,
+    namesByDescendingName,
+  };
 }
 
 export function expectedMinRows(fixture: SmokeFixture): number {

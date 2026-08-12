@@ -32,14 +32,21 @@ interface FilePanelSortOrchestratorOptions {
 /** Sequenced production orchestrator with independent listing and registry work lanes. */
 export function createFilePanelSortOrchestrator(options: FilePanelSortOrchestratorOptions) {
   let sequence = 0;
+  let windowSequence = 0;
   let locationSequence = 0;
   const now = options.now ?? (() => performance.now());
   const current = (seq: number, tab: number) => seq === sequence && tab === options.tab();
   const fail = (seq: number, tab: number, error: unknown) => {
     if (current(seq, tab)) options.fail(error instanceof Error ? error.message : String(error));
   };
+  const failWindow = (seq: number, tab: number, error: unknown) => {
+    if (seq === windowSequence && tab === options.tab()) {
+      options.fail(error instanceof Error ? error.message : String(error));
+    }
+  };
   const publish = (seq: number, tab: number, request: WindowRequest, projection: Omit<PanelProjection, "locations">, chromeFresh = true) => {
     if (!current(seq, tab) || projection.tab !== options.tab()) return;
+    if (chromeFresh) windowSequence += 1;
     options.publish({ ...projection, locations: options.locations?.() ?? [] }, request, chromeFresh);
   };
 
@@ -91,15 +98,17 @@ export function createFilePanelSortOrchestrator(options: FilePanelSortOrchestrat
 
     /** Scroll/total-stream refresh: exactly one ListWindow query. */
     async fetchWindow(request: WindowRequest): Promise<void> {
-      const seq = ++sequence;
+      const seq = ++windowSequence;
       const tab = options.tab();
       const started = now();
       try {
         const result = await fetchPanelWindow(options.queryCore, tab, request);
         options.recordRoundtrip?.(now() - started);
         const chrome = options.chrome?.();
-        if (chrome != null) publish(seq, tab, request, { tab: result.tab, chrome, window: result.window }, false);
-      } catch (error) { fail(seq, tab, error); }
+        if (seq === windowSequence && tab === options.tab() && result.tab === options.tab() && chrome != null) {
+          options.publish({ tab: result.tab, chrome, window: result.window, locations: options.locations?.() ?? [] }, request, false);
+        }
+      } catch (error) { failWindow(seq, tab, error); }
     },
 
     refreshLocations,

@@ -29,6 +29,15 @@ function candidateBinaries(): string[] {
 }
 
 async function resolveBinary(): Promise<string> {
+  const selected = process.env.HELM_DESKTOP_BIN;
+  if (selected) {
+    try {
+      await access(selected, constants.X_OK);
+      return selected;
+    } catch {
+      throw new Error(`HELM_DESKTOP_BIN is not an executable file: ${selected}`);
+    }
+  }
   for (const path of candidateBinaries()) {
     try {
       await access(path, constants.X_OK);

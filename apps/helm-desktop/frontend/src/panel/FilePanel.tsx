@@ -80,6 +80,15 @@ function formatBytes(bytes: number): string {
   return `${value < 10 ? value.toFixed(1) : Math.round(value)} ${units[unit]}`;
 }
 
+/** Format provider mtime from the generated Row DTO; absent metadata stays honest. */
+function formatModified(mtime: number | null | undefined): string {
+  if (mtime == null) return "—";
+  return new Intl.DateTimeFormat(undefined, {
+    dateStyle: "short",
+    timeStyle: "short",
+  }).format(new Date(mtime * 1000));
+}
+
 function roleClass(row: Row): string {
   if (row.is_symlink) return "row--symlink";
   if (row.is_dir) return "row--dir";
@@ -177,6 +186,7 @@ export function FilePanel(props: FilePanelProps) {
   const [registryFailure, setRegistryFailure] = createSignal<string | null>(null);
   const [draft, setDraft] = createSignal("");
   const [statusMessage, setStatusMessage] = createSignal("");
+  const [announcementCount, setAnnouncementCount] = createSignal(0);
 
   let scroller: HTMLDivElement | undefined;
   let filterInput: HTMLInputElement | undefined;
@@ -256,7 +266,10 @@ export function FilePanel(props: FilePanelProps) {
   const placed = () => placeRows(rows(), held()?.offset ?? 0, window_()?.cursor_index);
   const state = () => panelState(failure(), window_());
   createEffect(() => {
-    status.publish(panelStatus(state(), filterMatchStatus(chrome()?.filter ?? null, window_())));
+    const changed = status.publish(panelStatus(state(), filterMatchStatus(chrome()?.filter ?? null, window_())));
+    if (changed) {
+      setAnnouncementCount(status.workCount());
+    }
   });
   onMount(() => {
     publish();
@@ -332,6 +345,8 @@ export function FilePanel(props: FilePanelProps) {
       <div class="panel__locations" role="group" aria-label={`${paneLabel()} locations`} data-testid={`pane-${props.side}-locations`}>
         <For each={locations()}>{(item) =>
           <button type="button" data-testid={paneLocationTestId(props.side, item.locationId)}
+            data-location-kind={item.action === "open" ? item.kind : undefined}
+            data-location-root={item.action === "open" ? item.root : undefined}
             disabled={item.action === "none"} aria-label={`${item.label}: ${item.availabilityCopy}; ${item.actionCopy}`}
             onClick={() => void activateLocation(item)}>
             <svg class="panel__location-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 4h5l1 2h6v7H2z" /></svg>
@@ -369,6 +384,7 @@ export function FilePanel(props: FilePanelProps) {
           "panel__status--slow": state().kind === "slow",
         }}
         data-testid={`pane-${props.side}-status`}
+        data-announcement-count={announcementCount()}
         role="status"
         aria-live="polite"
         aria-atomic="true"
@@ -446,9 +462,12 @@ export function FilePanel(props: FilePanelProps) {
                       }
                       onDblClick={() => props.onRowActivate(entry().index)}
                     >
-                      <EntryIcon row={entry().row} />
-                      <span class="row__name">{entry().row.name}</span>
+                      <span class="row__name-cell">
+                        <EntryIcon row={entry().row} />
+                        <span class="row__name">{entry().row.name}</span>
+                      </span>
                       <span class="row__size">{formatSize(entry().row)}</span>
+                      <span class="row__modified">{formatModified(entry().row.mtime)}</span>
                     </div>
                   )}
                 </Index>

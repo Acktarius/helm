@@ -30,10 +30,18 @@ describe("location strip composer", () => {
     const saved = connection({ location_id: "shared", connected: true, nickname: "duplicate" });
     const disconnected = connection({ location_id: "saved", nickname: "saved" });
     expect(composeLocationStrip([mounted, local], [disconnected, saved])).toEqual([
-      { locationId: "shared", label: "Mounted", availability: "Available", availabilityCopy: "Available", action: "open", actionCopy: "Open", locationIdForOpen: "shared" },
-      { locationId: local.id, label: "Home", availability: "Available", availabilityCopy: "Available", action: "open", actionCopy: "Open", locationIdForOpen: local.id },
+      { locationId: "shared", label: "Mounted", kind: "Remote", root: "/", availability: "Available", availabilityCopy: "Available", action: "open", actionCopy: "Open", locationIdForOpen: "shared" },
+      { locationId: local.id, label: "Home", kind: "Local", root: "/", availability: "Available", availabilityCopy: "Available", action: "open", actionCopy: "Open", locationIdForOpen: local.id },
       { locationId: "saved", label: "saved", availability: "Unknown", availabilityCopy: "Availability unknown", action: "connect", actionCopy: "Disconnected — Connect", nickname: "saved" },
     ]);
+  });
+  it("carries typed kind and exact root only for mounted Location controls", () => {
+    const local = location({ id: "local", kind: "Local", root: "/fixture-local" });
+    const saved = connection({ location_id: "saved" });
+    const items = composeLocationStrip([local], [saved]);
+    expect(items[0]).toMatchObject({ locationId: "local", kind: "Local", root: "/fixture-local" });
+    expect(items[1]).not.toHaveProperty("kind");
+    expect(items[1]).not.toHaveProperty("root");
   });
   it("keeps availability separate from actions and never reconnects connected-without-mounted", () => {
     expect(availabilityCopy("Available")).toBe("Available");

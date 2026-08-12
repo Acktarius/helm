@@ -70,6 +70,77 @@ describe("FilePanel production quick-filter orchestration", () => {
     expect(publications.map((item) => item.chrome.filter)).toEqual(["newest"]);
   });
 
+  it("keeps the committed chrome pair when Workspace total starts a window-only refresh", async () => {
+    let committed = "";
+    const publications: PanelProjection[] = [];
+    const gateway = new CoreCommandGateway(async (command) => {
+      if (typeof command !== "string" && "SetFilter" in command) committed = command.SetFilter.pattern ?? "";
+      return null;
+    });
+    const queryCore = queryFor(() => committed, []);
+    let orchestrator!: ReturnType<typeof createFilePanelSortOrchestrator>;
+    orchestrator = createFilePanelSortOrchestrator({
+      queryCore,
+      commandGateway: gateway,
+      pane: () => "left",
+      tab: () => 3,
+      refreshWorkspace: async () => {
+        void orchestrator.fetchWindow(request);
+        return workspace("left", 3);
+      },
+      publish: (projection) => publications.push(projection),
+      fail: () => undefined,
+      failLocations: () => undefined,
+    });
+
+    await expect(orchestrator.filter("amber", request)).resolves.toBe("published");
+    await Promise.resolve();
+
+    expect(publications.at(-1)?.chrome.filter).toBe("amber");
+    expect(publications.at(-1)?.window.total).toBe("amber".length);
+  });
+
+  it("reports a current window-only rejection through the panel failure path", async () => {
+    const failures: string[] = [];
+    const orchestrator = createFilePanelSortOrchestrator({
+      queryCore: async () => { throw new Error("current window rejected"); },
+      commandGateway: new CoreCommandGateway(async () => null),
+      pane: () => "left",
+      tab: () => 3,
+      refreshWorkspace: async () => workspace("left", 3),
+      publish: () => undefined,
+      fail: (message) => failures.push(message),
+      failLocations: () => undefined,
+    });
+
+    await orchestrator.fetchWindow(request);
+    expect(failures).toEqual(["current window rejected"]);
+  });
+
+  it("ignores a superseded window-only rejection", async () => {
+    let rejectOld!: (reason: Error) => void;
+    const oldWindow = new Promise<QueryResult>((_resolve, reject) => { rejectOld = reject; });
+    let calls = 0;
+    const failures: string[] = [];
+    const orchestrator = createFilePanelSortOrchestrator({
+      queryCore: async () => calls++ === 0 ? oldWindow : { Window: windowResult(1) },
+      commandGateway: new CoreCommandGateway(async () => null),
+      pane: () => "left",
+      tab: () => 3,
+      refreshWorkspace: async () => workspace("left", 3),
+      chrome: () => chrome(null),
+      publish: () => undefined,
+      fail: (message) => failures.push(message),
+      failLocations: () => undefined,
+    });
+
+    const old = orchestrator.fetchWindow(request);
+    await orchestrator.fetchWindow(request);
+    rejectOld(new Error("superseded window rejected"));
+    await old;
+    expect(failures).toEqual([]);
+  });
+
   it.each(["mutation", "refetch"] as const)("preserves projection and reports %s rejection", async (kind) => {
     const publications: PanelProjection[] = []; const failures: string[] = [];
     const gateway = new CoreCommandGateway(async (command) => { if (kind === "mutation" && typeof command !== "string" && "SetFilter" in command) throw new Error("mutation rejected"); return null; });

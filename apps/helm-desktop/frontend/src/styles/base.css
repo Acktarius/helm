@@ -82,6 +82,8 @@ body {
   background: var(--surface-base);
   min-height: 0;
   min-width: 0;
+  container-name: file-pane;
+  container-type: inline-size;
 }
 
 /* The path bar is the pane's location readout: monospace like every shell
@@ -236,6 +238,8 @@ body {
 /* ---- the virtualized file panel ---- */
 
 .panel {
+  --panel-columns: minmax(0, 1fr) minmax(5rem, auto) minmax(8rem, auto);
+
   display: flex;
   flex-direction: column;
   flex: 1;
@@ -345,7 +349,7 @@ body {
 
 .panel__sort {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto auto;
+  grid-template-columns: var(--panel-columns);
   border-bottom: 1px solid var(--border-subtle);
   background: var(--surface-raised);
 }
@@ -427,7 +431,8 @@ body {
 }
 
 .row {
-  display: flex;
+  display: grid;
+  grid-template-columns: var(--panel-columns);
   align-items: center;
   gap: var(--space-2);
   padding: 0 var(--row-padding-x);
@@ -451,16 +456,32 @@ body {
   color: var(--text-secondary);
 }
 
+.row__name-cell {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
 .row__name {
-  flex: 1;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-.row__size {
-  flex: 0 0 auto;
+.row__size,
+.row__modified {
   color: var(--text-secondary);
   font-variant-numeric: tabular-nums;
+}
+
+.row__size {
+  text-align: right;
+}
+
+.row__modified {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .row--dir .row__name { color: var(--entry-dir); font-weight: 500; }
@@ -482,6 +503,7 @@ body {
 
 .row--selected .row__name,
 .row--selected .row__size,
+.row--selected .row__modified,
 .row--selected .row__icon {
   color: var(--selection-text);
 }
@@ -496,6 +518,7 @@ body {
 }
 
 .pane[data-active="false"] .row--selected .row__size,
+.pane[data-active="false"] .row--selected .row__modified,
 .pane[data-active="false"] .row--selected .row__icon {
   color: var(--text-secondary);
 }
@@ -507,6 +530,25 @@ body {
 
 .pane[data-active="false"] .row--cursor {
   outline-color: var(--cursor-outline-inactive);
+}
+
+/* Each pane adapts independently as the splitter moves. Chrome remains in
+   the focus order; only spacing and the data-column minimums compact. */
+@container file-pane (max-width: 30rem) {
+  .panel {
+    --panel-columns: minmax(0, 1fr) minmax(4rem, auto) minmax(6rem, auto);
+  }
+
+  .panel__sort-button,
+  .row {
+    padding-inline: var(--space-2);
+  }
+
+  .panel__chrome,
+  .panel__locations,
+  .panel__filter {
+    gap: var(--space-1);
+  }
 }
 
 /* The empty-directory state lives inside the (always-mounted) scroller —
