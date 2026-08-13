@@ -1,0 +1,65 @@
+# V2-d identity decision
+
+**Date:** 2026-08-13 · **Decided by:** user pick from `index.html`
+(no revision round used — first viewing was accepted).
+This record is the input contract for the `v2-d-implement-identity` change.
+
+## Winning identity: A — Night Helm Mk II
+
+Night Helm wins its second contest, this time as a full identity against two
+built-to-win challengers (Signal Mk II, Ember):
+
+- **Palette:** the shipped navy + brass signature (`candidates.mjs`,
+  `night-helm-mk2`), now with a first-class light variant ("day watch":
+  navy-tinted paper, deepened brass accent at hue 85). All 36 contrast checks
+  pass the shipped gate's thresholds, including the inactive cursor outline
+  at ≥3:1 which dark/light currently exempt.
+- **Density:** three modes — compact 18 px / default 22 px / comfortable
+  26 px rows with 12 / 14 / 16 px icons. Implementation must first resolve
+  the `--row-height` token ↔ `ROW_HEIGHT` JS-constant duplication
+  (`FilePanel.tsx`) so the virtualizer follows the token.
+- **Motion: "Steady Helm"** — ease `cubic-bezier(0.16, 1, 0.3, 1)` (the
+  shipped `--ease-out`), 4 px entrance rises, hover at `--motion-fast`,
+  overlays at `--motion-med`, entrances at `--motion-slow`. No new budget:
+  the existing 80/160/200 ms tokens, chrome only, rows never animated.
+
+## Icon set: Phosphor (regular weight)
+
+Full adoption across all glyph roles — entries, providers, and UI glyphs;
+the hand-drawn set retires at implementation (it remains in
+`design/signature-theme/` and git history).
+
+- Filled shapes stay legible at the real 14 px row size where 2 px-stroke
+  outline sets (Lucide, Tabler) go muddy — the deciding factor on
+  `icons.html`.
+- 9000+ glyphs across 6 weights: room for density modes to re-weight
+  (e.g. thin/light at comfortable sizes) without changing sets, and for the
+  TUI/desktop pairing to stay coherent as surfaces grow.
+- License: MIT (`@phosphor-icons/core`); vendor the SVGs (or package) with
+  license text preserved.
+
+## R9 real-GPU verification plan (release-blocking, V2-PLAN §5)
+
+- **Acquire one reference mini-PC** (used ThinkCentre Tiny / NUC class,
+  Intel iGPU, ~€150–250) running bare-metal Linux; verify the frame budget
+  under both X11 and Wayland on it. **Purchase trigger: V2-c completion**
+  (hardware arrives before V2-d implementation needs it).
+- **AMD + NVIDIA coverage via a beta-tester hardware matrix** during the
+  V2-d soak: at least one bare-metal report per vendor, X11 or Wayland each,
+  using the existing `HELM_UI_AUTORUN=1` instrument with
+  `HELM_UI_TRUST_TIMING=1` so the absolute 60 fps gate is actually enforced.
+- The VM-relative perf baseline (`perf-baseline.json`) stays the CI gate
+  throughout; R9 closes on the real-hardware reports, not on CI.
+
+## What `v2-d-implement-identity` must deliver (scope contract)
+
+1. Night Helm Mk II tokens land in `tokens.css` (the light variant becomes
+   the shipped light theme for `data-theme="night-helm"`-adjacent modes as
+   designed there) and in the TUI theme layer — one definition source,
+   role-named, per proposal D3/thread-3 (extend, don't fork).
+2. Phosphor icons replace the hand-drawn set on both frontends' equivalents
+   (desktop SVG; TUI keeps its text glyphs — terminal constraints allow no
+   more).
+3. Density modes wired through settings + virtualizer; motion pass and
+   empty-state/first-run-intro restyle per the V2-d slice; soak + R9 per the
+   plan above.

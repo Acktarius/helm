@@ -1,0 +1,5 @@
+{
+  "change": "v2-d-identity-exploration",
+  "notApplicable": "Design-only exploration: HTML mockups, a generator, and the DECISION.md record under design/identity/, plus openspec artifacts. No product runtime code, no wiring — nothing under apps/ or crates/ changed. The runtime spine belongs to the follow-up v2-d-implement-identity change, which is blocked on DECISION.md plus V2-c completion.",
+  "rows": []
+}

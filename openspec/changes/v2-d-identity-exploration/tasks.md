@@ -39,12 +39,12 @@
 
 ## 4. Pick and record
 
-- [ ] 4.1 Present the picker to the user; run at most one revision round on the
+- [x] 4.1 Present the picker to the user; run at most one revision round on the
       viewed candidates (R7 timebox)
-- [ ] 4.2 Write `design/identity/DECISION.md`: winning identity, icon-set
+- [x] 4.2 Write `design/identity/DECISION.md`: winning identity, icon-set
       decision, rationale for both, and the R9 hardware plan (hardware to acquire
       + what the beta-tester matrix must cover, purchase trigger tied to V2-c
       completion)
-- [ ] 4.3 Confirm no production paths changed (`git diff --stat` touches only
+- [x] 4.3 Confirm no production paths changed (`git diff --stat` touches only
       `design/identity/` and `openspec/`); note in DECISION.md that
       `v2-d-implement-identity` is blocked on this record plus V2-c completion
