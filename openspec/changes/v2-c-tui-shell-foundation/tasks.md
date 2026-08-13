@@ -12,9 +12,9 @@
 
 ## 3. Live quick filter
 
-- [ ] 3.1 Implement quick-filter input state test-first for core-resolved Ctrl+F, seeded filter text, live edits, Backspace, Enter-keep, Esc-clear, pane/tab targeting, and rejected-edit focus/error behavior
-- [ ] 3.2 Implement quick-filter mode and wire every edit/clear through `Command::SetFilter`, then re-query the addressed core tab/window without storing authoritative filtered rows
-- [ ] 3.3 Harden quick filtering test-first for subset counts, independent tab filters, typed failures, and narrow-layout availability, adding the needed integration/render regression coverage and minimal fixes
+- [x] 3.1 Implement quick-filter input state test-first for core-resolved Ctrl+F, seeded filter text, live edits, Backspace, Enter-keep, Esc-clear, pane/tab targeting, and rejected-edit focus/error behavior
+- [x] 3.2 Implement quick-filter mode and wire every edit/clear through `Command::SetFilter`, then re-query the addressed core tab/window without storing authoritative filtered rows
+- [x] 3.3 Harden quick filtering test-first for subset counts, independent tab filters, typed failures, and narrow-layout availability, adding the needed integration/render regression coverage and minimal fixes
 
 ## 4. Queue progress strip and invalidation
 

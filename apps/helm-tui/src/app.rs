@@ -84,7 +84,9 @@ pub struct App {
 
 /// Fetched pane data for one draw pass.
 struct PaneRender {
+    tab: helm_api::TabId,
     path: String,
+    filter: Option<String>,
     active: bool,
     window: WindowResult,
     request: WindowRequest,
@@ -141,9 +143,10 @@ impl App {
     /// Feed one core chord through the keymap resolver.
     pub fn handle_chord(&mut self, chord: Chord) -> FeedOutcome {
         match &self.mode {
-            UiMode::NamePrompt { .. } | UiMode::Conflict { .. } | UiMode::ConfirmDelete { .. } => {
-                return FeedOutcome::Ignored;
-            }
+            UiMode::NamePrompt { .. }
+            | UiMode::Conflict { .. }
+            | UiMode::ConfirmDelete { .. }
+            | UiMode::QuickFilter { .. } => return FeedOutcome::Ignored,
             UiMode::Normal => {}
         }
 
@@ -174,6 +177,14 @@ impl App {
             }
             ChordResolution::Command { id, args } => {
                 self.pending_chords.clear();
+                if id == "ui.quick_filter_open" {
+                    return match self.open_quick_filter() {
+                        Ok(()) => self.record_outcome(FeedOutcome::Executed { id }),
+                        Err(err) => self.record_outcome(FeedOutcome::Failed {
+                            message: format_api_error(&err),
+                        }),
+                    };
+                }
                 if requires_name_prompt(&id) {
                     self.name_prompt_input.clear();
                     self.mode = UiMode::NamePrompt {
@@ -229,11 +240,14 @@ impl App {
     pub fn handle_key(&mut self, event: crossterm::event::KeyEvent) -> FeedOutcome {
         use crossterm::event::{KeyCode, KeyModifiers};
 
-        if event.code == KeyCode::Char('q') && event.modifiers.is_empty() {
+        if event.code == KeyCode::Char('c') && event.modifiers.contains(KeyModifiers::CONTROL) {
             self.should_quit = true;
             return FeedOutcome::Quit;
         }
-        if event.code == KeyCode::Char('c') && event.modifiers.contains(KeyModifiers::CONTROL) {
+        if matches!(self.mode, UiMode::QuickFilter { .. }) {
+            return self.handle_quick_filter_key(event);
+        }
+        if event.code == KeyCode::Char('q') && event.modifiers.is_empty() {
             self.should_quit = true;
             return FeedOutcome::Quit;
         }
@@ -242,6 +256,7 @@ impl App {
             UiMode::NamePrompt { .. } => return self.handle_name_prompt_key(event),
             UiMode::Conflict { .. } => return self.handle_conflict_key(event),
             UiMode::ConfirmDelete { .. } => return self.handle_confirm_delete_key(event),
+            UiMode::QuickFilter { .. } => unreachable!("quick filter returned above"),
             UiMode::Normal => {}
         }
 
@@ -290,6 +305,136 @@ impl App {
             }
             _ => FeedOutcome::Ignored,
         }
+    }
+
+    fn handle_quick_filter_key(&mut self, event: crossterm::event::KeyEvent) -> FeedOutcome {
+        use crossterm::event::{KeyCode, KeyModifiers};
+
+        match event.code {
+            KeyCode::Enter => {
+                self.mode = UiMode::Normal;
+                FeedOutcome::Ignored
+            }
+            KeyCode::Esc => {
+                let outcome = self.apply_filter_edit(String::new());
+                if !matches!(outcome, FeedOutcome::Failed { .. }) {
+                    self.mode = UiMode::Normal;
+                }
+                outcome
+            }
+            KeyCode::Backspace => {
+                let mut candidate = match &self.mode {
+                    UiMode::QuickFilter { draft, .. } => draft.clone(),
+                    _ => return FeedOutcome::Ignored,
+                };
+                if candidate.pop().is_none() {
+                    return FeedOutcome::Ignored;
+                }
+                self.apply_filter_edit(candidate)
+            }
+            KeyCode::Char(c)
+                if event.modifiers.is_empty() || event.modifiers == KeyModifiers::SHIFT =>
+            {
+                let mut candidate = match &self.mode {
+                    UiMode::QuickFilter { draft, .. } => draft.clone(),
+                    _ => return FeedOutcome::Ignored,
+                };
+                candidate.push(c);
+                self.apply_filter_edit(candidate)
+            }
+            _ => FeedOutcome::Ignored,
+        }
+    }
+
+    fn open_quick_filter(&mut self) -> Result<(), ApiError> {
+        let snapshot = self.workspace_snapshot()?;
+        let pane = pane_snapshot(&snapshot, snapshot.active_side);
+        let tab = find_tab(&pane.tabs, pane.active_tab)
+            .ok_or_else(|| api_internal("active filter tab missing".to_string()))?;
+        let committed = tab.filter.clone().unwrap_or_default();
+        self.mode = UiMode::QuickFilter {
+            side: snapshot.active_side,
+            tab: tab.tab,
+            draft: committed.clone(),
+            committed,
+        };
+        Ok(())
+    }
+
+    fn apply_filter_edit(&mut self, candidate: String) -> FeedOutcome {
+        let (side, tab) = match self.mode {
+            UiMode::QuickFilter { side, tab, .. } => (side, tab),
+            _ => return FeedOutcome::Ignored,
+        };
+        match self.commit_filter(side, tab, &candidate) {
+            Ok(committed) => {
+                if let UiMode::QuickFilter {
+                    draft,
+                    committed: stored,
+                    ..
+                } = &mut self.mode
+                {
+                    *draft = candidate;
+                    *stored = committed;
+                }
+                self.last_error = None;
+                FeedOutcome::Ignored
+            }
+            Err(err) => {
+                if let UiMode::QuickFilter { draft, .. } = &mut self.mode {
+                    *draft = candidate;
+                }
+                self.record_outcome(FeedOutcome::Failed {
+                    message: format_api_error(&err),
+                })
+            }
+        }
+    }
+
+    fn commit_filter(
+        &self,
+        side: PaneSide,
+        tab: helm_api::TabId,
+        pattern: &str,
+    ) -> Result<String, ApiError> {
+        let visible_rows = self.page_rows.get().max(1);
+        let scroll_top = if side == PaneSide::Left {
+            self.left_scroll.top
+        } else {
+            self.right_scroll.top
+        };
+        self.shell.with_workspace(|ws, reg, km| {
+            let before = query_workspace(ws, reg, km)?;
+            let pane = pane_snapshot(&before, side);
+            if before.active_side != side || pane.active_tab != tab {
+                return Err(api_internal(format!(
+                    "quick filter target is no longer active ({side:?} tab {tab:?})"
+                )));
+            }
+
+            handle_command(
+                ws,
+                reg,
+                Command::SetFilter {
+                    pattern: pattern.to_string(),
+                },
+            )?;
+
+            let after = query_workspace(ws, reg, km)?;
+            let tab_snapshot =
+                find_tab(&pane_snapshot(&after, side).tabs, tab).ok_or_else(|| {
+                    api_internal(format!("quick filter target tab {tab:?} disappeared"))
+                })?;
+            let request = window_for(
+                Viewport {
+                    visible_rows,
+                    scroll_top,
+                },
+                tab_snapshot.total,
+            );
+            let _fresh_window = query_list_window(ws, reg, km, tab, &request)?;
+            Ok(tab_snapshot.filter.clone().unwrap_or_default())
+        })
     }
 
     fn handle_conflict_key(&mut self, event: crossterm::event::KeyEvent) -> FeedOutcome {
@@ -447,7 +592,36 @@ impl App {
             ShellContent::Jobs { .. } | ShellContent::Minimum { .. } => {}
         }
 
-        self.draw_reserved_row(frame, layout.quick_filter, &theme, false);
+        let active_filter_pane = match self.mode {
+            UiMode::QuickFilter {
+                side: PaneSide::Right,
+                ..
+            } => &right,
+            UiMode::QuickFilter {
+                side: PaneSide::Left,
+                ..
+            } => &left,
+            _ if active == PaneSide::Right => &right,
+            _ => &left,
+        };
+        let filter_target = match self.mode {
+            UiMode::QuickFilter { side, tab, .. } if active_filter_pane.tab != tab => {
+                Some((side, tab))
+            }
+            _ => None,
+        };
+        let addressed_filter_pane = match filter_target {
+            Some((side, tab)) => match self.fetch_filter_target(pane_height, side, tab) {
+                Ok(pane) => Some(pane),
+                Err(err) => {
+                    self.last_error = Some(format_api_error(&err));
+                    None
+                }
+            },
+            None => None,
+        };
+        let filter_pane = addressed_filter_pane.as_ref().unwrap_or(active_filter_pane);
+        self.draw_quick_filter(frame, layout.quick_filter, filter_pane, &theme);
         self.draw_reserved_row(frame, layout.progress, &theme, true);
         self.draw_status(frame, layout.status, &theme, settings_error.as_deref());
 
@@ -503,6 +677,37 @@ impl App {
         })
     }
 
+    fn fetch_filter_target(
+        &self,
+        pane_body_hint: u16,
+        side: PaneSide,
+        tab: helm_api::TabId,
+    ) -> Result<PaneRender, ApiError> {
+        let body_height = pane_body_hint.saturating_sub(2).max(1);
+        let scroll_top = if side == PaneSide::Left {
+            self.left_scroll.top
+        } else {
+            self.right_scroll.top
+        };
+        self.shell.with_workspace(|ws, reg, km| {
+            let snapshot = query_workspace(ws, reg, km)?;
+            let tab_snapshot =
+                find_tab(&pane_snapshot(&snapshot, side).tabs, tab).ok_or_else(|| {
+                    api_internal(format!("quick filter target tab {tab:?} disappeared"))
+                })?;
+            self.build_pane(
+                tab_snapshot,
+                false,
+                body_height,
+                scroll_top,
+                tab,
+                ws,
+                reg,
+                km,
+            )
+        })
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn build_pane(
         &self,
@@ -549,7 +754,9 @@ impl App {
         }
 
         Ok(PaneRender {
+            tab: tab_id,
             path: display_path(&tab.path),
+            filter: tab.filter.clone(),
             active,
             window,
             request,
@@ -611,6 +818,51 @@ impl App {
         frame.render_widget(Paragraph::new("").style(style), area);
     }
 
+    fn draw_quick_filter(
+        &self,
+        frame: &mut Frame,
+        area: Rect,
+        pane: &PaneRender,
+        theme: &TuiTheme,
+    ) {
+        let (text, style) = match &self.mode {
+            UiMode::QuickFilter {
+                tab,
+                draft,
+                committed,
+                ..
+            } if *tab == pane.tab => {
+                if draft == committed {
+                    (
+                        format!("Filter [editing]: {draft}█ — {} matches", pane.window.total),
+                        theme.selection,
+                    )
+                } else {
+                    let committed = if committed.is_empty() {
+                        "off"
+                    } else {
+                        committed
+                    };
+                    (
+                        format!(
+                            "Filter [editing]: {draft}█ — not applied; committed: {committed} — {} matches",
+                            pane.window.total
+                        ),
+                        theme.warning,
+                    )
+                }
+            }
+            _ => {
+                let filter = pane.filter.as_deref().unwrap_or("off");
+                (
+                    format!("Filter: {filter} — {} matches", pane.window.total),
+                    theme.muted,
+                )
+            }
+        };
+        frame.render_widget(Paragraph::new(text).style(style), area);
+    }
+
     fn draw_status(
         &self,
         frame: &mut Frame,
@@ -655,6 +907,9 @@ impl App {
                 format!("Confirm: {}", confirm_delete_prompt(target)),
                 theme.warning,
             ),
+            UiMode::QuickFilter { .. } => self
+                .normal_status_text(theme)
+                .unwrap_or_else(|| (String::new(), theme.primary)),
         };
         if text.is_empty() {
             return;
@@ -673,7 +928,7 @@ impl App {
     fn sync_conflict_mode(&mut self) {
         if matches!(
             self.mode,
-            UiMode::NamePrompt { .. } | UiMode::ConfirmDelete { .. }
+            UiMode::NamePrompt { .. } | UiMode::ConfirmDelete { .. } | UiMode::QuickFilter { .. }
         ) {
             return;
         }
@@ -832,6 +1087,25 @@ fn api_internal(message: String) -> ApiError {
 
 fn find_tab(tabs: &[TabSnapshot], active: helm_api::TabId) -> Option<&TabSnapshot> {
     tabs.iter().find(|t| t.tab == active)
+}
+
+fn pane_snapshot(snapshot: &WorkspaceSnapshot, side: PaneSide) -> &helm_api::PaneSnapshot {
+    if side == PaneSide::Left {
+        &snapshot.left
+    } else {
+        &snapshot.right
+    }
+}
+
+fn query_workspace(
+    ws: &mut helm_core::Workspace,
+    reg: &helm_core::Registry<helm_core::Workspace>,
+    km: &helm_core::Keymap,
+) -> Result<WorkspaceSnapshot, ApiError> {
+    match handle_query(Some(ws), reg, km, Query::Workspace)? {
+        QueryResult::Workspace(snapshot) => Ok(snapshot),
+        other => Err(api_internal(format!("expected Workspace, got {other:?}"))),
+    }
 }
 
 fn display_path(path: &helm_api::VPathRepr) -> String {
@@ -1044,6 +1318,183 @@ mod tests {
         assert!(fallback_text.contains("using System theme"));
         assert!(fallback_text.contains("alpha.txt"));
         assert_eq!(fallback.cell((0, 0)).expect("border").bg, Color::Reset);
+    }
+
+    #[test]
+    fn quick_filter_input_opens_edits_keeps_and_clears_core_filter() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers};
+
+        fn key(code: KeyCode) -> KeyEvent {
+            KeyEvent {
+                code,
+                modifiers: KeyModifiers::NONE,
+                kind: KeyEventKind::Press,
+                state: KeyEventState::NONE,
+            }
+        }
+
+        fn active_filter(app: &App) -> Option<String> {
+            let snapshot = app.workspace_snapshot().expect("workspace");
+            let pane = if snapshot.active_side == PaneSide::Left {
+                &snapshot.left
+            } else {
+                &snapshot.right
+            };
+            find_tab(&pane.tabs, pane.active_tab)
+                .expect("active tab")
+                .filter
+                .clone()
+        }
+
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        let before = app.workspace_snapshot().expect("workspace");
+        let opened = app.handle_chord(Chord::from_str("Ctrl+F").expect("Ctrl+F"));
+        assert_eq!(
+            opened,
+            FeedOutcome::Executed {
+                id: "ui.quick_filter_open".to_string()
+            },
+            "the composed keymap command must be the only editor entry point"
+        );
+        assert!(matches!(
+            app.mode(),
+            UiMode::QuickFilter {
+                side: PaneSide::Left,
+                tab,
+                draft,
+                committed,
+            } if *tab == before.left.active_tab && draft.is_empty() && committed.is_empty()
+        ));
+
+        app.handle_key(key(KeyCode::Char('a')));
+        assert_eq!(active_filter(&app).as_deref(), Some("a"));
+        app.handle_key(key(KeyCode::Backspace));
+        assert_eq!(active_filter(&app), None);
+        app.handle_key(key(KeyCode::Char('b')));
+        app.handle_key(key(KeyCode::Enter));
+        assert!(matches!(app.mode(), UiMode::Normal));
+        assert_eq!(active_filter(&app).as_deref(), Some("b"));
+
+        app.handle_chord(Chord::from_str("Ctrl+F").expect("Ctrl+F"));
+        assert!(matches!(
+            app.mode(),
+            UiMode::QuickFilter { draft, committed, .. }
+                if draft == "b" && committed == "b"
+        ));
+        app.handle_key(key(KeyCode::Esc));
+        assert!(matches!(app.mode(), UiMode::Normal));
+        assert_eq!(active_filter(&app), None);
+    }
+
+    #[test]
+    fn quick_filter_live_core_renders_subset_count_and_independent_tabs() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers};
+
+        fn type_text(app: &mut App, text: &str) {
+            for c in text.chars() {
+                app.handle_key(KeyEvent {
+                    code: KeyCode::Char(c),
+                    modifiers: KeyModifiers::NONE,
+                    kind: KeyEventKind::Press,
+                    state: KeyEventState::NONE,
+                });
+            }
+        }
+
+        let fixture = tempfile::tempdir().expect("fixture");
+        for name in ["alpha.txt", "almond.txt", "beta.log"] {
+            std::fs::write(fixture.path().join(name), name).expect("file");
+        }
+        let mut app = open_app(fixture.path());
+        render_buffer(&mut app, 80, 24);
+
+        app.handle_chord(Chord::from_str("Ctrl+F").expect("Ctrl+F"));
+        type_text(&mut app, "*.txt");
+        let left_render = buffer_text(&render_buffer(&mut app, 60, 24));
+        assert!(left_render.contains("Filter [editing]: *.txt█ — 2 matches"));
+        assert!(left_render.contains("alpha.txt"));
+        assert!(left_render.contains("almond.txt"));
+        assert!(!left_render.contains("beta.log"));
+        app.handle_key(KeyEvent::from(KeyCode::Enter));
+
+        app.handle_chord(Chord::from_str("Tab").expect("Tab"));
+        app.handle_chord(Chord::from_str("Ctrl+F").expect("Ctrl+F"));
+        type_text(&mut app, "beta*");
+        app.handle_key(KeyEvent::from(KeyCode::Enter));
+
+        let snapshot = app.workspace_snapshot().expect("workspace");
+        let left = find_tab(&snapshot.left.tabs, snapshot.left.active_tab).expect("left tab");
+        let right = find_tab(&snapshot.right.tabs, snapshot.right.active_tab).expect("right tab");
+        assert_eq!(left.filter.as_deref(), Some("*.txt"));
+        assert_eq!(left.total, 2);
+        assert_eq!(right.filter.as_deref(), Some("beta*"));
+        assert_eq!(right.total, 1);
+    }
+
+    #[test]
+    fn quick_filter_hardened_refuses_target_drift_without_faking_commit() {
+        use crossterm::event::{KeyCode, KeyEvent};
+
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        render_buffer(&mut app, 60, 20);
+        app.handle_chord(Chord::from_str("Ctrl+F").expect("Ctrl+F"));
+        app.handle_key(KeyEvent::from(KeyCode::Char('a')));
+
+        let (side, tab) = match app.mode() {
+            UiMode::QuickFilter { side, tab, .. } => (*side, *tab),
+            other => panic!("expected quick filter mode, got {other:?}"),
+        };
+        app.execute_command("tab.new", serde_json::Value::Null)
+            .expect("simulate same-pane tab drift outside the filter input path");
+
+        let typed = app
+            .commit_filter(side, tab, "ab")
+            .expect_err("inactive addressed tab must be refused before SetFilter");
+        assert_eq!(typed.kind, helm_api::ApiErrorKind::Ops);
+        assert!(typed.reason.contains("no longer active"));
+
+        let outcome = app.handle_key(KeyEvent::from(KeyCode::Char('b')));
+        assert!(matches!(
+            outcome,
+            FeedOutcome::Failed { ref message } if message.contains("no longer active")
+        ));
+        assert!(matches!(
+            app.mode(),
+            UiMode::QuickFilter { side: PaneSide::Left, tab: focused, draft, committed }
+                if *focused == tab && draft == "ab" && committed == "a"
+        ));
+
+        let snapshot = app.workspace_snapshot().expect("workspace");
+        let left = find_tab(&snapshot.left.tabs, tab).expect("addressed left tab");
+        let new_active =
+            find_tab(&snapshot.left.tabs, snapshot.left.active_tab).expect("new active left tab");
+        let right = find_tab(&snapshot.right.tabs, snapshot.right.active_tab).expect("right tab");
+        assert_eq!(left.filter.as_deref(), Some("a"));
+        assert_eq!(
+            new_active.filter, None,
+            "target drift must not filter the new tab"
+        );
+        assert_eq!(
+            right.filter, None,
+            "target drift must not filter the other pane"
+        );
+
+        let rendered = buffer_text(&render_buffer(&mut app, 60, 20));
+        assert!(rendered.contains("not applied; committed: a"));
+        assert!(rendered.contains("no longer active"));
+
+        app.handle_key(KeyEvent::from(KeyCode::Enter));
+        assert!(matches!(app.mode(), UiMode::Normal));
+        assert_eq!(
+            find_tab(&app.workspace_snapshot().expect("workspace").left.tabs, tab,)
+                .expect("left tab")
+                .filter
+                .as_deref(),
+            Some("a"),
+            "Enter after a rejection must keep the last successful core filter"
+        );
     }
 
     #[test]

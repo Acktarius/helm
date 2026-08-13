@@ -1,6 +1,6 @@
-//! UI modes — exclusive input focus (Normal, NamePrompt, Conflict, ConfirmDelete).
+//! UI modes — exclusive input focus (normal, quick filter, prompts, conflict).
 
-use helm_api::{JobConflict, JobId};
+use helm_api::{JobConflict, JobId, PaneSide, TabId};
 
 /// Which interaction mode owns keyboard input.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -15,6 +15,14 @@ pub enum UiMode {
     /// `file.delete_permanent` was refused with `ConfirmationRequired`;
     /// `y` re-issues it with `{"confirmed": true}` (finding F39).
     ConfirmDelete { target: String },
+    /// Live editor for one exact core tab. `draft` may differ from
+    /// `committed` after a rejected update, but never becomes authoritative.
+    QuickFilter {
+        side: PaneSide,
+        tab: TabId,
+        draft: String,
+        committed: String,
+    },
 }
 
 /// Commands whose chord bindings omit `{ name }` — prompt first, never fake success.
