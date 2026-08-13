@@ -572,6 +572,22 @@ def search_workflow(tui: TuiProcess) -> None:
         and "* feed-01.search" in text
         and "Results" not in text,
     )
+    tui.send(ALT_F7)
+    tui.wait_screen(
+        "post-Esc reopen is a fresh draft rather than resumed results",
+        lambda text: "[>] Name:" in text
+        and "Ready · Enter to search" in text
+        and "Complete · 14 hits" not in text
+        and "page-00.search" not in text,
+    )
+    tui.send(ALT_F7)
+    tui.wait_screen(
+        "fresh draft hides back to selected panes before quit",
+        lambda text: "[L active]" in text
+        and "* feed-00.search" in text
+        and "* feed-01.search" in text
+        and "Ready · Enter to search" not in text,
+    )
 
     required = [
         ALT_F7,

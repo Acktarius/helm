@@ -191,7 +191,7 @@ pub(crate) fn calculate_layout(area: Rect, surface: ShellSurface) -> ShellLayout
 pub(crate) fn calculate_search_layout(area: Rect) -> SearchLayout {
     let reserved_height = SEARCH_FORM_ROWS.saturating_add(SEARCH_SHELL_ROWS);
     let results_height = area.height.saturating_sub(reserved_height);
-    if area.width < USEFUL_PANE_MIN_WIDTH || results_height == 0 {
+    if area.width < USEFUL_PANE_MIN_WIDTH || results_height <= 2 {
         return SearchLayout {
             content: SearchContent::Minimum { area },
             progress: Rect::default(),
@@ -480,5 +480,22 @@ mod tests {
             assert_eq!(layout.content, SearchContent::Minimum { area });
             assert_eq!(layout.result_area(), None);
         }
+    }
+
+    #[test]
+    fn search_requires_one_inner_result_row_and_minimum_message_height_is_truthful() {
+        for height in [5, 6, 7] {
+            let area = Rect::new(0, 0, 24, height);
+            let layout = calculate_search_layout(area);
+            assert_eq!(layout.content, SearchContent::Minimum { area });
+            assert_eq!(layout.result_area(), None);
+        }
+
+        let first_usable = Rect::new(0, 0, 24, 8);
+        let results = calculate_search_layout(first_usable)
+            .result_area()
+            .expect("height 8 has one bordered inner result row");
+        assert_eq!(results.height, 3);
+        assert_eq!(results.height.saturating_sub(2), 1);
     }
 }

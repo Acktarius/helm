@@ -258,6 +258,14 @@ impl App {
         &self.mode
     }
 
+    /// Apply terminal geometry immediately, before the next event refresh.
+    pub fn handle_resize(&mut self, width: u16, height: u16) {
+        let rows = calculate_search_layout(Rect::new(0, 0, width, height))
+            .result_area()
+            .map_or(0, |results| u32::from(results.height.saturating_sub(2)));
+        self.search_rows.set(rows);
+    }
+
     /// Workspace snapshot — test helper.
     pub fn workspace_snapshot(&self) -> Result<WorkspaceSnapshot, ApiError> {
         #[cfg(test)]
@@ -1925,11 +1933,11 @@ impl App {
     fn draw_search_shell(&self, frame: &mut Frame, area: Rect, theme: &TuiTheme) {
         let layout = calculate_search_layout(area);
         let crate::layout::SearchContent::Workspace { form, results, .. } = layout.content else {
-            self.draw_minimum_size(frame, area, theme);
+            self.draw_search_minimum_size(frame, area, theme);
             return;
         };
         let Some(search) = self.search.as_ref() else {
-            self.draw_minimum_size(frame, area, theme);
+            self.draw_search_minimum_size(frame, area, theme);
             return;
         };
 
@@ -2730,6 +2738,13 @@ impl App {
     fn draw_minimum_size(&self, frame: &mut Frame, area: Rect, theme: &TuiTheme) {
         frame.render_widget(
             Paragraph::new("Terminal too small — resize to at least 24×6.").style(theme.warning),
+            area,
+        );
+    }
+
+    fn draw_search_minimum_size(&self, frame: &mut Frame, area: Rect, theme: &TuiTheme) {
+        frame.render_widget(
+            Paragraph::new("Terminal too small — resize to at least 24×8.").style(theme.warning),
             area,
         );
     }
@@ -4406,6 +4421,71 @@ mod tests {
             after_failure.stale_error.as_ref().map(|error| &error.kind),
             Some(&helm_api::ApiErrorKind::NoFindSession)
         );
+    }
+
+    #[test]
+    fn search_resize_event_gates_visible_refresh_and_hidden_resume_on_current_geometry() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        app.handle_chord(Chord::from_str("Alt+F7").expect("Alt+F7"));
+        let _ = render_buffer(&mut app, 100, 24);
+        app.search.as_mut().expect("search").drafts.name = "*.txt".into();
+        app.handle_key(KeyEvent::from(KeyCode::Enter));
+        wait_for_search_total(&mut app, 2);
+
+        app.handle_resize(24, 7);
+        app.reset_query_counts();
+        app.handle_events(std::iter::empty());
+        assert_eq!(app.query_counts().find, 0);
+        assert_eq!(app.query_counts().list_window, 0);
+        assert_eq!(app.search_rows.get(), 0);
+
+        let alt_f7 = KeyEvent::new(KeyCode::F(7), KeyModifiers::ALT);
+        app.handle_key(alt_f7);
+        app.handle_resize(60, 12);
+        let narrow_len = u32::from(
+            calculate_search_layout(Rect::new(0, 0, 60, 12))
+                .result_area()
+                .expect("narrow search")
+                .height
+                .saturating_sub(2),
+        );
+        app.reset_query_counts();
+        assert!(matches!(
+            app.handle_key(alt_f7),
+            FeedOutcome::SearchOpened { .. }
+        ));
+        assert_eq!(app.query_counts().find, 1);
+        assert_eq!(app.query_counts().last_find_len, Some(narrow_len));
+
+        app.handle_key(alt_f7);
+        app.handle_resize(24, 7);
+        app.reset_query_counts();
+        assert!(matches!(
+            app.handle_key(alt_f7),
+            FeedOutcome::SearchOpened { .. }
+        ));
+        assert_eq!(app.query_counts().find, 0);
+        assert_eq!(app.search_rows.get(), 0);
+        assert_eq!(app.mode(), &UiMode::Search);
+        assert!(buffer_text(&render_buffer(&mut app, 24, 7)).contains("Terminal too small"));
+    }
+
+    #[test]
+    fn search_and_shared_shell_render_truthful_distinct_minimum_sizes() {
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+
+        let browse = buffer_text(&render_buffer(&mut app, 80, 5));
+        assert!(browse.contains("resize to at least 24×6"));
+        assert!(!browse.contains("24×8"));
+
+        app.handle_chord(Chord::from_str("Alt+F7").expect("Alt+F7"));
+        let search = buffer_text(&render_buffer(&mut app, 80, 7));
+        assert!(search.contains("resize to at least 24×8"));
+        assert!(!search.contains("24×6"));
     }
 
     /// Wait for the asynchronous listing to expose `name`, then select it

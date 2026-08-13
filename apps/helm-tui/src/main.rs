@@ -85,7 +85,7 @@ fn run_loop(
                 Event::Key(key) if key.kind == KeyEventKind::Press => {
                     app.handle_key(key);
                 }
-                Event::Resize(_, _) => {}
+                Event::Resize(width, height) => app.handle_resize(width, height),
                 _ => {}
             }
         }
