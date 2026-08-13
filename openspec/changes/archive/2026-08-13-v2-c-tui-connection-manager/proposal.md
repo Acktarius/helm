@@ -39,3 +39,5 @@ the `helm-tui` capability spec. TUI shell startup will use the existing
 `ConnectionStore`, frontend API commands and queries, OS credential store, and
 SFTP known-hosts behavior. User and V2 progress documentation will be updated.
 No new dependency, provider, persisted schema, or frontend API type is planned.
+
+No ADR — non-architectural change
