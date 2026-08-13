@@ -764,6 +764,7 @@ impl Workspace {
         sort_key: Option<String>,
         sort_direction: Option<String>,
         confirm_permanent_delete: Option<bool>,
+        density: Option<String>,
     ) -> Result<()> {
         let store = crate::dispatch::settings_store(self)?;
         let mut settings = store.load().map_err(CoreError::from)?;
@@ -808,6 +809,10 @@ impl Workspace {
         if let Some(confirm_permanent_delete) = confirm_permanent_delete {
             settings.safety.confirm_permanent_delete = confirm_permanent_delete;
         }
+        if let Some(density) = density {
+            settings.ui.density =
+                crate::settings::DensityChoice::parse(&density).map_err(CoreError::from)?;
+        }
         store.save(&settings).map_err(CoreError::from)
     }
 
@@ -824,6 +829,7 @@ impl Workspace {
             .theme;
         self.update_settings(
             Some(current.next().as_str().to_owned()),
+            None,
             None,
             None,
             None,

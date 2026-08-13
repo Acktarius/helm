@@ -337,6 +337,10 @@ pub enum Command {
         /// `[safety] confirm_permanent_delete`.
         #[serde(default)]
         confirm_permanent_delete: Option<bool>,
+        /// `[ui] density` — `compact | default | comfortable`. `String`, not
+        /// [`DensityChoice`] — see `preset`'s doc comment.
+        #[serde(default)]
+        density: Option<String>,
     },
 
     // ---------------------------------------------------------- session ---
@@ -1460,10 +1464,37 @@ pub struct UiSettingsSnapshot {
     /// input while every newly produced snapshot still carries the value.
     #[serde(default)]
     pub fn_bar_hidden: bool,
+    /// Row-density selection; default `default` (the shipped 22px grid).
+    ///
+    /// Defaulting this additive field keeps older serialized snapshots valid
+    /// input while every newly produced snapshot still carries the value.
+    #[serde(default)]
+    pub density: DensityChoice,
 }
 
 fn default_pane_split_percent() -> u8 {
     50
+}
+
+/// Row-density selection carried by [`UiSettingsSnapshot`].
+///
+/// Wire-level mirror of `helm_core::DensityChoice` — see [`SortKey`]'s doc
+/// comment for why this is a distinct type rather than a shared one.
+/// Serialized with the settings file's own spelling (`compact`, `default`,
+/// `comfortable`).
+///
+/// [`Command::UpdateSettings`] deliberately carries the density as a plain
+/// `String` instead — see that variant's doc comment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum DensityChoice {
+    /// 18px rows — the most listing per screen.
+    Compact,
+    /// The shipped 22px row grid.
+    #[default]
+    Default,
+    /// 26px rows — touchpads, presentations, tired eyes.
+    Comfortable,
 }
 
 /// Keymap preset selection carried by [`KeymapSettingsSnapshot`].
@@ -2564,6 +2595,7 @@ mod tests {
                     first_run_seen: true,
                     pane_split_percent: 25 + 25,
                     fn_bar_hidden: true,
+                    density: DensityChoice::Default,
                 },
                 keymap: KeymapSettingsSnapshot {
                     preset: KeymapPreset::VanillaTc,
@@ -3088,6 +3120,7 @@ mod tests {
                 sort_key: None,
                 sort_direction: None,
                 confirm_permanent_delete: None,
+                density: None,
             }
         );
 
@@ -3103,6 +3136,7 @@ mod tests {
             sort_key: None,
             sort_direction: None,
             confirm_permanent_delete: None,
+            density: None,
         };
         let value = serde_json::to_value(&partial).expect("serialize");
         assert_eq!(
@@ -3163,6 +3197,7 @@ mod tests {
             sort_key: Some("size".into()),
             sort_direction: Some("desc".into()),
             confirm_permanent_delete: Some(false),
+            density: None,
         };
         let value = serde_json::to_value(&full).expect("serialize");
         assert_eq!(
@@ -3260,6 +3295,7 @@ mod tests {
             sort_key: None,
             sort_direction: None,
             confirm_permanent_delete: None,
+            density: None,
         };
         let value = serde_json::to_value(&command).expect("serialize update");
         assert_eq!(
@@ -3276,6 +3312,7 @@ mod tests {
             first_run_seen: false,
             pane_split_percent: fixture_percent,
             fn_bar_hidden: false,
+            density: DensityChoice::Default,
         };
         let value = serde_json::to_value(&ui).expect("serialize snapshot");
         assert_eq!(
@@ -3307,6 +3344,7 @@ mod tests {
                 first_run_seen: true,
                 pane_split_percent: 25 + 25,
                 fn_bar_hidden: true,
+                density: DensityChoice::Default,
             },
             keymap: KeymapSettingsSnapshot {
                 preset: KeymapPreset::HelmDefault,
@@ -3354,6 +3392,7 @@ mod tests {
                 first_run_seen: false,
                 pane_split_percent: 25 + 25,
                 fn_bar_hidden: true,
+                density: DensityChoice::Default,
             },
             keymap: KeymapSettingsSnapshot {
                 preset: KeymapPreset::VanillaTc,

@@ -704,6 +704,7 @@ mod tests {
                 sort_key: None,
                 sort_direction: None,
                 confirm_permanent_delete: None,
+                density: None,
             },
         )
         .expect("settings update must succeed");

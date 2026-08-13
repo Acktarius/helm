@@ -292,6 +292,7 @@ fn handle_command_core(
             sort_key,
             sort_direction,
             confirm_permanent_delete,
+            density,
         } => {
             workspace.update_settings(
                 theme,
@@ -305,6 +306,7 @@ fn handle_command_core(
                 sort_key,
                 sort_direction,
                 confirm_permanent_delete,
+                density,
             )?;
             Ok(None)
         }
@@ -976,6 +978,7 @@ fn to_api_settings_snapshot(settings: &crate::Settings) -> helm_api::SettingsSna
             first_run_seen: settings.ui.first_run_seen,
             pane_split_percent: settings.ui.pane_split_percent,
             fn_bar_hidden: settings.ui.fn_bar_hidden,
+            density: to_api_density(settings.ui.density),
         },
         keymap: helm_api::KeymapSettingsSnapshot {
             preset: to_api_keymap_preset(settings.keymap.preset),
@@ -1040,6 +1043,14 @@ fn to_api_theme(theme: crate::ThemeChoice) -> helm_api::ThemeChoice {
         crate::ThemeChoice::Dark => helm_api::ThemeChoice::Dark,
         crate::ThemeChoice::Light => helm_api::ThemeChoice::Light,
         crate::ThemeChoice::NightHelm => helm_api::ThemeChoice::NightHelm,
+    }
+}
+
+fn to_api_density(density: crate::settings::DensityChoice) -> helm_api::DensityChoice {
+    match density {
+        crate::settings::DensityChoice::Compact => helm_api::DensityChoice::Compact,
+        crate::settings::DensityChoice::Default => helm_api::DensityChoice::Default,
+        crate::settings::DensityChoice::Comfortable => helm_api::DensityChoice::Comfortable,
     }
 }
 
@@ -4142,6 +4153,7 @@ mod dispatch_tests {
             sort_key: None,
             sort_direction: None,
             confirm_permanent_delete: None,
+            density: None,
         }
     }
 
@@ -4196,6 +4208,7 @@ mod dispatch_tests {
                 first_run_seen,
                 pane_split_percent: crate::settings::PANE_SPLIT_DEFAULT_PERCENT,
                 fn_bar_hidden: false,
+                density: helm_api::DensityChoice::Default,
             },
             keymap: helm_api::KeymapSettingsSnapshot { preset },
             tools: helm_api::ToolsSettingsSnapshot {
@@ -4353,6 +4366,7 @@ mod dispatch_tests {
                 sort_key: None,
                 sort_direction: None,
                 confirm_permanent_delete: None,
+                density: None,
             },
         )
         .expect("valid pane split must update");
@@ -4439,6 +4453,7 @@ mod dispatch_tests {
                 sort_key: Some("size".into()),
                 sort_direction: Some("desc".into()),
                 confirm_permanent_delete: Some(false),
+                density: None,
             },
         )
         .expect("update naming every new field must succeed");
@@ -4513,6 +4528,7 @@ mod dispatch_tests {
                 sort_key: Some("not-a-real-key".into()),
                 sort_direction: None,
                 confirm_permanent_delete: None,
+                density: None,
             },
         )
         .expect_err("an out-of-set sort_key must refuse the whole update");
@@ -4552,6 +4568,7 @@ mod dispatch_tests {
                     sort_key: None,
                     sort_direction: None,
                     confirm_permanent_delete: None,
+                    density: None,
                 },
                 "keymap.preset",
             ),
@@ -4568,6 +4585,7 @@ mod dispatch_tests {
                     sort_key: None,
                     sort_direction: None,
                     confirm_permanent_delete: None,
+                    density: None,
                 },
                 "viewer.default_mode",
             ),
@@ -4584,6 +4602,7 @@ mod dispatch_tests {
                     sort_key: Some("owner".into()),
                     sort_direction: None,
                     confirm_permanent_delete: None,
+                    density: None,
                 },
                 "panel.sort_key",
             ),
@@ -4600,6 +4619,7 @@ mod dispatch_tests {
                     sort_key: None,
                     sort_direction: Some("sideways".into()),
                     confirm_permanent_delete: None,
+                    density: None,
                 },
                 "panel.sort_direction",
             ),

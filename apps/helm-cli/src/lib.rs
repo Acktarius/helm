@@ -4117,7 +4117,7 @@ pub fn run_settings_show(store: Option<PathBuf>) -> Result<String, CliError> {
     };
     Ok(format!(
         "settings: ui.theme={} ui.first_run_seen={} ui.pane_split_percent={} \
-         ui.fn_bar_hidden={} \
+         ui.fn_bar_hidden={} ui.density={} \
          keymap.preset={} tools.editor={:?} \
          viewer.default_mode={} panel.show_hidden={} panel.sort_key={} \
          panel.sort_direction={} safety.confirm_permanent_delete={}\n",
@@ -4125,6 +4125,7 @@ pub fn run_settings_show(store: Option<PathBuf>) -> Result<String, CliError> {
         snapshot.ui.first_run_seen,
         snapshot.ui.pane_split_percent,
         snapshot.ui.fn_bar_hidden,
+        density_choice_str(snapshot.ui.density),
         keymap_preset_str(snapshot.keymap.preset),
         snapshot.tools.editor,
         viewer_default_mode_str(snapshot.viewer.default_mode),
@@ -4138,8 +4139,8 @@ pub fn run_settings_show(store: Option<PathBuf>) -> Result<String, CliError> {
 /// Valid `settings set` field names, in the order `run_settings_show` prints
 /// them — shared by the unknown-field refusal so the two never drift apart.
 const SETTINGS_FIELD_NAMES: &str =
-    "ui.theme, ui.first_run_seen, ui.pane_split_percent, ui.fn_bar_hidden, keymap.preset, \
-     tools.editor, viewer.default_mode, panel.show_hidden, panel.sort_key, \
+    "ui.theme, ui.first_run_seen, ui.pane_split_percent, ui.fn_bar_hidden, ui.density, \
+     keymap.preset, tools.editor, viewer.default_mode, panel.show_hidden, panel.sort_key, \
      panel.sort_direction, safety.confirm_permanent_delete";
 
 /// Parse a settings boolean value strictly (`true`/`false`), naming `field`
@@ -4186,9 +4187,11 @@ pub fn run_settings_set(
     let mut sort_key = None;
     let mut sort_direction = None;
     let mut confirm_permanent_delete = None;
+    let mut density = None;
 
     match field {
         "ui.theme" => theme = Some(value.to_owned()),
+        "ui.density" => density = Some(value.to_owned()),
         "ui.first_run_seen" => first_run_seen = Some(parse_settings_bool(field, value)?),
         "ui.pane_split_percent" => {
             pane_split_percent = Some(value.parse::<i64>().map_err(|_| {
@@ -4230,6 +4233,7 @@ pub fn run_settings_set(
             sort_key,
             sort_direction,
             confirm_permanent_delete,
+            density,
         },
     )
     .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
@@ -4277,6 +4281,14 @@ fn theme_choice_str(theme: helm_api::ThemeChoice) -> &'static str {
         helm_api::ThemeChoice::Dark => "dark",
         helm_api::ThemeChoice::Light => "light",
         helm_api::ThemeChoice::NightHelm => "night-helm",
+    }
+}
+
+fn density_choice_str(density: helm_api::DensityChoice) -> &'static str {
+    match density {
+        helm_api::DensityChoice::Compact => "compact",
+        helm_api::DensityChoice::Default => "default",
+        helm_api::DensityChoice::Comfortable => "comfortable",
     }
 }
 
@@ -6940,6 +6952,7 @@ mod tests {
                 sort_key: None,
                 sort_direction: None,
                 confirm_permanent_delete: None,
+                density: None,
             },
         )
         .expect("settings update must succeed");

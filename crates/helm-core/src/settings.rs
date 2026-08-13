@@ -17,6 +17,7 @@
 //! first_run_seen = false
 //! pane_split_percent = 50       # integer 25..=75
 //! fn_bar_hidden = false         # hide the bottom function-key bar
+//! density = "default"           # compact | default | comfortable
 //! [keymap]
 //! preset = "helm-default"     # helm-default | vanilla-tc
 //! [tools]
@@ -167,6 +168,47 @@ impl ThemeChoice {
     }
 }
 
+/// Row-density selection for the desktop shell (ADR-0072): how tall the
+/// listing's row grid is. The values are names, not pixels — each frontend
+/// maps them to its own geometry (the desktop re-picks the `--row-height`
+/// and `--row-icon` tokens).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DensityChoice {
+    /// 18px rows — the most listing per screen.
+    Compact,
+    /// The shipped 22px row grid.
+    #[default]
+    Default,
+    /// 26px rows — touchpads, presentations, tired eyes.
+    Comfortable,
+}
+
+impl DensityChoice {
+    /// TOML form of this density.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Compact => "compact",
+            Self::Default => "default",
+            Self::Comfortable => "comfortable",
+        }
+    }
+
+    /// Parse a density string. Unknown values are rejected naming
+    /// `ui.density`.
+    pub fn parse(raw: &str) -> Result<Self, SettingsError> {
+        match raw {
+            "compact" => Ok(Self::Compact),
+            "default" => Ok(Self::Default),
+            "comfortable" => Ok(Self::Comfortable),
+            other => Err(SettingsError::InvalidChoice {
+                key: "ui.density".to_owned(),
+                value: other.to_owned(),
+                expected: "compact | default | comfortable".to_owned(),
+            }),
+        }
+    }
+}
+
 /// `[ui]` section: presentation and first-run state.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UiSettings {
@@ -178,6 +220,8 @@ pub struct UiSettings {
     pub pane_split_percent: u8,
     /// Hide the bottom function-key bar; default `false` (bar visible).
     pub fn_bar_hidden: bool,
+    /// Row-density selection; default `default` (the shipped 22px grid).
+    pub density: DensityChoice,
 }
 
 impl Default for UiSettings {
@@ -187,6 +231,7 @@ impl Default for UiSettings {
             first_run_seen: false,
             pane_split_percent: PANE_SPLIT_DEFAULT_PERCENT,
             fn_bar_hidden: false,
+            density: DensityChoice::Default,
         }
     }
 }
@@ -475,6 +520,7 @@ impl SettingsStore {
                 first_run_seen: settings.ui.first_run_seen,
                 pane_split_percent: settings.ui.pane_split_percent,
                 fn_bar_hidden: settings.ui.fn_bar_hidden,
+                density: settings.ui.density.as_str(),
             },
             keymap: RawKeymapSettingsOut {
                 preset: settings.keymap.preset.as_str(),
@@ -554,6 +600,8 @@ struct RawUiSettings {
     pane_split_percent: Option<i64>,
     #[serde(default)]
     fn_bar_hidden: Option<bool>,
+    #[serde(default)]
+    density: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -609,6 +657,7 @@ struct RawUiSettingsOut<'a> {
     first_run_seen: bool,
     pane_split_percent: u8,
     fn_bar_hidden: bool,
+    density: &'a str,
 }
 
 #[derive(Debug, Serialize)]
@@ -696,12 +745,18 @@ fn parse_settings_toml(path: &Path, source: &str) -> Result<Settings, SettingsEr
         None => PANE_SPLIT_DEFAULT_PERCENT,
     };
 
+    let density = match doc.ui.density {
+        Some(raw) => DensityChoice::parse(&raw)?,
+        None => DensityChoice::default(),
+    };
+
     Ok(Settings {
         ui: UiSettings {
             theme,
             first_run_seen: doc.ui.first_run_seen.unwrap_or(false),
             pane_split_percent,
             fn_bar_hidden: doc.ui.fn_bar_hidden.unwrap_or(false),
+            density,
         },
         keymap: KeymapSettings { preset },
         tools: ToolsSettings {
@@ -849,6 +904,50 @@ mod tests {
             "saved file must carry the flag, got:\n{on_disk}"
         );
         assert_eq!(store.load().expect("reload"), hidden);
+    }
+
+    #[test]
+    fn density_defaults_absent_and_round_trips() {
+        // A legacy v1 file without the key loads at the shipped 22px grid.
+        let (_dir, store) = store_with("version = 1\n[ui]\ntheme = \"dark\"\n");
+        let settings = store.load().expect("absent density is not an error");
+        assert_eq!(settings.ui.density, DensityChoice::Default);
+
+        // Setting compact and saving round-trips through reload.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = SettingsStore::at(dir.path().join("settings.toml"));
+        let compact = Settings {
+            ui: UiSettings {
+                density: DensityChoice::Compact,
+                ..UiSettings::default()
+            },
+            ..Settings::default()
+        };
+        store.save(&compact).expect("save");
+        let on_disk = std::fs::read_to_string(store.path()).expect("read saved file");
+        assert!(
+            on_disk.contains("density = \"compact\""),
+            "saved file must carry the density, got:\n{on_disk}"
+        );
+        assert_eq!(store.load().expect("reload"), compact);
+    }
+
+    #[test]
+    fn unknown_density_value_fails_naming_key_and_set() {
+        let (_dir, store) = store_with("version = 1\n[ui]\ndensity = \"cozy\"\n");
+        let err = store.load().expect_err("unknown density must fail");
+        match &err {
+            SettingsError::InvalidChoice {
+                key,
+                value,
+                expected,
+            } => {
+                assert_eq!(key, "ui.density");
+                assert_eq!(value, "cozy");
+                assert_eq!(expected, "compact | default | comfortable");
+            }
+            other => panic!("expected SettingsError::InvalidChoice, got {other:?}"),
+        }
     }
 
     #[test]
@@ -1333,6 +1432,7 @@ mod tests {
                 first_run_seen: true,
                 pane_split_percent: PANE_SPLIT_MAX_PERCENT,
                 fn_bar_hidden: false,
+                density: DensityChoice::Default,
             },
             ..Settings::default()
         };
