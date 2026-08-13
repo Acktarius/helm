@@ -224,9 +224,14 @@ const PAIRS = [
  * spec requirement ("Night Helm signature theme": non-text indicators
  * >= 3:1) is new and scoped to Night Helm alone, so Night Helm re-picks this
  * role with its own value instead of inheriting the gap, and IS gated.
+ *
+ * The Mk II identity re-picked the light theme wholesale ("day watch",
+ * ADR-0072), including this role — a freshly re-picked theme inherits no
+ * legacy exemption, so light is gated too. Only the untouched base dark
+ * theme keeps the pre-existing exemption.
  */
 const INACTIVE_CURSOR_PAIR = ["cursor-outline-inactive", "surface-base", "inactive cursor outline on base surface"];
-const GATE_INACTIVE_CURSOR_FOR = new Set(["night-helm"]);
+const GATE_INACTIVE_CURSOR_FOR = new Set(["night-helm", "light"]);
 
 // ---- run -----------------------------------------------------------------
 
