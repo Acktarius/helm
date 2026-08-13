@@ -39,3 +39,5 @@ projection, layout, input, render, and PTY acceptance work. It reuses existing
 `find.cancel`, `find.jump`, and `find.feed_to_listbox` unchanged. No dependency,
 public API schema, persistence format, desktop behavior, or keymap data change is
 planned.
+
+No ADR — non-architectural change
