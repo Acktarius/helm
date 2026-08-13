@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Helm — V2-d identity candidates</title>
+    <style>
+    :root { color-scheme: dark; }
+    * { box-sizing: border-box; }
+    body { margin: 0; padding: 24px; background: oklch(0.17 0.008 255); color: oklch(0.93 0.005 255); font-family: system-ui, sans-serif; }
+    h1 { margin: 0 0 4px; font-size: 1.2rem; }
+    .lead { margin: 0 0 20px; color: oklch(0.7 0.012 255); font-size: 0.85rem; max-width: 72ch; }
+    .lead a { color: oklch(0.8 0.13 80); }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); gap: 20px; }
+    .card { border: 1px solid oklch(0.31 0.01 255); border-radius: 8px; overflow: hidden; background: oklch(0.21 0.008 255); }
+    .card__frame { display: block; height: 300px; overflow: hidden; position: relative; }
+    .card__frame iframe { width: 200%; height: 200%; transform: scale(0.5); transform-origin: 0 0; border: 0; pointer-events: none; }
+    .card__head { padding: 12px 16px 16px; }
+    .card__head h2 { margin: 0 0 4px; font-size: 1rem; }
+    .card__head p { margin: 0 0 6px; color: oklch(0.7 0.012 255); font-size: 0.8rem; }
+    .card__motion strong { color: oklch(0.93 0.005 255); }
+    .card__links { display: flex; gap: 12px; margin-top: 8px; }
+    .card__links a { color: oklch(0.8 0.13 80); font-size: 0.85rem; }
+    .footnote { margin-top: 24px; padding: 12px 16px; border: 1px solid oklch(0.31 0.01 255); border-radius: 8px; color: oklch(0.7 0.012 255); font-size: 0.8rem; max-width: 90ch; }
+    </style>
+  </head>
+  <body>
+    <h1>V2-d identity candidates</h1>
+    <p class="lead">
+      Three full identities — palette (dark + light), density modes, motion language — on a replica of the
+      current V2-b shell. Every variant passed the shipped contrast gate's math before this page was built.
+      The icon set is a separate, global decision: <a href="icons.html">open the icon-set comparison</a>.
+    </p>
+    <div class="grid">
+
+      <section class="card">
+        <a class="card__frame" href="night-helm-mk2.html" title="Open A — Night Helm Mk II full-window">
+          <iframe src="night-helm-mk2.html" tabindex="-1" loading="lazy"></iframe>
+        </a>
+        <header class="card__head">
+          <h2>A — Night Helm Mk II</h2>
+          <p>The shipped signature palette, given the icon language, density behavior, and motion feel it never had.</p>
+          <p class="card__motion">Motion: <strong>Steady Helm</strong> — cubic-bezier(0.16, 1, 0.3, 1)</p>
+          <nav class="card__links">
+            <a href="night-helm-mk2.html">Shell</a>
+            <a href="night-helm-mk2-density.html">Density</a>
+            <a href="night-helm-mk2-motion.html">Motion</a>
+          </nav>
+        </header>
+      </section>
+
+      <section class="card">
+        <a class="card__frame" href="signal-mk2.html" title="Open B — Signal Mk II full-window">
+          <iframe src="signal-mk2.html" tabindex="-1" loading="lazy"></iframe>
+        </a>
+        <header class="card__head">
+          <h2>B — Signal Mk II</h2>
+          <p>The near-black runner-up built out to a full identity: one loud teal owns direction, amber flips to the symlink role.</p>
+          <p class="card__motion">Motion: <strong>Signal Flash</strong> — cubic-bezier(0.3, 0, 0, 1)</p>
+          <nav class="card__links">
+            <a href="signal-mk2.html">Shell</a>
+            <a href="signal-mk2-density.html">Density</a>
+            <a href="signal-mk2-motion.html">Motion</a>
+          </nav>
+        </header>
+      </section>
+
+      <section class="card">
+        <a class="card__frame" href="ember.html" title="Open C — Ember full-window">
+          <iframe src="ember.html" tabindex="-1" loading="lazy"></iframe>
+        </a>
+        <header class="card__head">
+          <h2>C — Ember</h2>
+          <p>The new direction: warm graphite surfaces, a copper accent, gold directories — a lamplit chart desk instead of a bridge at night.</p>
+          <p class="card__motion">Motion: <strong>Ember Glow</strong> — cubic-bezier(0.33, 0.8, 0.4, 1)</p>
+          <nav class="card__links">
+            <a href="ember.html">Shell</a>
+            <a href="ember-density.html">Density</a>
+            <a href="ember-motion.html">Motion</a>
+          </nav>
+        </header>
+      </section>
+    </div>
+    <p class="footnote">
+      Timebox (design D3/R7): exactly these three candidates, at most one revision round after first viewing.
+      The pick lands in <code>DECISION.md</code> — identity, icon set, rationale, and the R9 hardware plan —
+      and becomes the input contract for <code>v2-d-implement-identity</code>.
+      Regenerate with <code>node design/identity/build.mjs</code>.
+    </p>
+  </body>
+</html>
