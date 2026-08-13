@@ -1,9 +1,9 @@
 //! Dual-pane TUI: draw loop state and key/command dispatch.
 
 use helm_api::{
-    ApiError, ChordResolution, Command, ConflictDecision, Event as ApiEvent, JobErrorWindow, JobId,
-    JobInfo, JobState, PaneSide, Query, QueryResult, Row, TabSnapshot, ThemeChoice, ViewResult,
-    WindowResult, WorkspaceSnapshot,
+    ApiError, ChordResolution, Command, ConflictDecision, EnumerationPhase, Event as ApiEvent,
+    JobErrorWindow, JobId, JobInfo, JobState, PaneSide, Query, QueryResult, Row, TabSnapshot,
+    ThemeChoice, ViewResult, WindowResult, WorkspaceSnapshot,
 };
 use helm_core::{handle_command, handle_query, Chord};
 use ratatui::layout::Rect;
@@ -15,8 +15,8 @@ use ratatui::Frame;
 use std::collections::HashSet;
 
 use crate::layout::{
-    calculate_layout, calculate_viewer_layout, ShellContent, ShellSurface, ViewerContent,
-    ViewerSurface,
+    calculate_layout, calculate_search_layout, calculate_viewer_layout, ShellContent, ShellSurface,
+    ViewerContent, ViewerSurface,
 };
 use crate::mode::{
     confirm_delete_prompt, confirmed_name_args, conflict_key_hints, format_conflict_body,
@@ -25,6 +25,9 @@ use crate::mode::{
 use crate::queue::{
     aggregate_queue, can_cancel_job, conflict_job_command, primary_job_command, QueueKind,
     QueueSummary,
+};
+use crate::search::{
+    project_search, SearchDrafts, SearchFocus, SearchProjectionState, SearchSelection,
 };
 use crate::state::ShellState;
 use crate::theme::TuiTheme;
@@ -42,6 +45,10 @@ pub enum FeedOutcome {
     Pending,
     Unbound,
     Executed {
+        id: String,
+    },
+    /// A resolved `find.start` opened the draft form without starting core work.
+    SearchOpened {
         id: String,
     },
     NeedsName {
@@ -97,6 +104,25 @@ struct QuickViewerState {
     content: QuickViewContent,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SearchLifecycle {
+    Draft,
+    Live,
+}
+
+#[derive(Debug, Clone)]
+struct SearchState {
+    lifecycle: SearchLifecycle,
+    drafts: SearchDrafts,
+    focus: SearchFocus,
+    selection: SearchSelection,
+    window_offset: u64,
+    last_good: Option<helm_api::FindResult>,
+    stale_error: Option<ApiError>,
+    next_generation: u64,
+    applied_generation: u64,
+}
+
 /// The TUI application shell: owns [`ShellState`], mode, and viewport scroll.
 pub struct App {
     shell: ShellState,
@@ -115,8 +141,10 @@ pub struct App {
     page_rows: std::cell::Cell<u32>,
     /// Useful viewer content rows from the latest terminal geometry.
     viewer_rows: std::cell::Cell<u32>,
+    search_rows: std::cell::Cell<u32>,
     viewer: Option<FullViewerState>,
     quick_view: Option<QuickViewerState>,
+    search: Option<SearchState>,
     pub should_quit: bool,
     last_error: Option<String>,
     queue_jobs: Vec<JobInfo>,
@@ -139,6 +167,8 @@ struct QueryCounts {
     view: u32,
     quick_view: u32,
     last_quick_view_len: Option<u32>,
+    find: u32,
+    last_find_len: Option<u32>,
 }
 
 /// Fetched pane data for one draw pass.
@@ -165,8 +195,10 @@ impl App {
             right_scroll: PaneScroll::default(),
             page_rows: std::cell::Cell::new(1),
             viewer_rows: std::cell::Cell::new(1),
+            search_rows: std::cell::Cell::new(0),
             viewer: None,
             quick_view: None,
+            search: None,
             should_quit: false,
             last_error: None,
             queue_jobs: Vec::new(),
@@ -216,8 +248,9 @@ impl App {
                 .get(job)
                 .is_none_or(|seen| *generation > *seen)
         });
+        let search_changed = self.refresh_visible_search();
         if jobs.is_empty() {
-            return saw_listing;
+            return saw_listing || search_changed;
         }
 
         let refreshed = (|| -> Result<(), ApiError> {
@@ -252,6 +285,52 @@ impl App {
                 false
             }
         }
+    }
+
+    fn refresh_visible_search(&mut self) -> bool {
+        if !matches!(self.mode, UiMode::Search) {
+            return false;
+        }
+        let len = self.search_rows.get();
+        if len == 0 {
+            return false;
+        }
+        let should_refresh = self.search.as_ref().is_some_and(|search| {
+            search.lifecycle == SearchLifecycle::Live
+                && search.last_good.as_ref().is_none_or(|result| {
+                    matches!(
+                        result.window.enumeration_phase,
+                        EnumerationPhase::Streaming | EnumerationPhase::Slow
+                    )
+                })
+        });
+        if !should_refresh {
+            return false;
+        }
+        let (offset, generation) = {
+            let Some(search) = self.search.as_mut() else {
+                return false;
+            };
+            search.next_generation = search.next_generation.saturating_add(1);
+            (search.window_offset, search.next_generation)
+        };
+        let answer = self.query_find(offset, len);
+        let Some(search) = self.search.as_mut() else {
+            return false;
+        };
+        if generation < search.applied_generation {
+            return false;
+        }
+        search.applied_generation = generation;
+        match answer {
+            Ok(result) => {
+                search.selection.reconcile(result.window.total);
+                search.last_good = Some(result);
+                search.stale_error = None;
+            }
+            Err(error) => search.stale_error = Some(error),
+        }
+        true
     }
 
     pub fn handle_event(&mut self, event: ApiEvent) -> bool {
@@ -322,7 +401,8 @@ impl App {
             | UiMode::Conflict { .. }
             | UiMode::ConfirmDelete { .. }
             | UiMode::QuickFilter { .. }
-            | UiMode::Jobs { .. } => return FeedOutcome::Ignored,
+            | UiMode::Jobs { .. }
+            | UiMode::Search => return FeedOutcome::Ignored,
             UiMode::Normal => {}
         }
 
@@ -353,6 +433,14 @@ impl App {
             }
             ChordResolution::Command { id, args } => {
                 self.pending_chords.clear();
+                if id == "find.start" {
+                    return match self.open_search_form() {
+                        Ok(()) => self.record_outcome(FeedOutcome::SearchOpened { id }),
+                        Err(err) => self.record_outcome(FeedOutcome::Failed {
+                            message: format_api_error(&err),
+                        }),
+                    };
+                }
                 if id == "ui.quick_filter_open" {
                     return match self.open_quick_filter() {
                         Ok(()) => self.record_outcome(FeedOutcome::Executed { id }),
@@ -372,6 +460,29 @@ impl App {
                 self.execute_or_confirm(&id, args)
             }
         }
+    }
+
+    fn open_search_form(&mut self) -> Result<(), ApiError> {
+        let snapshot = self.workspace_snapshot()?;
+        let pane = pane_snapshot(&snapshot, snapshot.active_side);
+        let tab = find_tab(&pane.tabs, pane.active_tab)
+            .ok_or_else(|| api_internal("active search tab missing from snapshot".to_string()))?;
+        self.search = Some(SearchState {
+            lifecycle: SearchLifecycle::Draft,
+            drafts: SearchDrafts {
+                root: display_path(&tab.path),
+                ..SearchDrafts::default()
+            },
+            focus: SearchFocus::Name,
+            selection: SearchSelection::default(),
+            window_offset: 0,
+            last_good: None,
+            stale_error: None,
+            next_generation: 0,
+            applied_generation: 0,
+        });
+        self.mode = UiMode::Search;
+        Ok(())
     }
 
     /// Dispatch an execute; on core's typed `ConfirmationRequired` refusal of
@@ -469,6 +580,9 @@ impl App {
         if matches!(self.mode, UiMode::Viewer | UiMode::ViewerGoto) {
             return self.handle_viewer_key(event);
         }
+        if matches!(self.mode, UiMode::Search) {
+            return self.handle_search_key(event);
+        }
         if matches!(self.mode, UiMode::QuickFilter { .. }) {
             return self.handle_quick_filter_key(event);
         }
@@ -501,6 +615,7 @@ impl App {
             UiMode::Jobs { .. } => unreachable!("jobs returned above"),
             UiMode::Viewer => return FeedOutcome::Ignored,
             UiMode::ViewerGoto => return FeedOutcome::Ignored,
+            UiMode::Search => return FeedOutcome::Ignored,
             UiMode::Normal => {}
         }
 
@@ -513,6 +628,93 @@ impl App {
         match crate::chord::chord_from_key(event) {
             Some(chord) => self.handle_chord(chord),
             None => FeedOutcome::Ignored,
+        }
+    }
+
+    fn handle_search_key(&mut self, event: crossterm::event::KeyEvent) -> FeedOutcome {
+        use crossterm::event::{KeyCode, KeyModifiers};
+
+        let Some(search) = self.search.as_mut() else {
+            return FeedOutcome::Ignored;
+        };
+        match event.code {
+            KeyCode::Tab if event.modifiers.is_empty() => {
+                search.focus = search.focus.next();
+                return FeedOutcome::Ignored;
+            }
+            KeyCode::BackTab => {
+                search.focus = search.focus.previous();
+                return FeedOutcome::Ignored;
+            }
+            KeyCode::Backspace if event.modifiers.is_empty() => {
+                search.drafts.backspace(search.focus);
+                return FeedOutcome::Ignored;
+            }
+            KeyCode::Char(character)
+                if event.modifiers.is_empty() || event.modifiers == KeyModifiers::SHIFT =>
+            {
+                search.drafts.push(search.focus, character);
+                return FeedOutcome::Ignored;
+            }
+            KeyCode::Enter
+                if event.modifiers.is_empty() && search.focus != SearchFocus::Results => {}
+            _ => return FeedOutcome::Ignored,
+        }
+
+        let args = serde_json::json!({
+            "name": search.drafts.name,
+            "content": non_empty(&search.drafts.content),
+            "root": non_empty(&search.drafts.root),
+        });
+        match self.dispatch_execute("find.start", args) {
+            Ok(()) => {
+                if let Some(search) = self.search.as_mut() {
+                    search.lifecycle = SearchLifecycle::Live;
+                    search.selection = SearchSelection::default();
+                    search.window_offset = 0;
+                    search.last_good = None;
+                    search.stale_error = None;
+                }
+                let len = self.search_rows.get();
+                if len != 0 {
+                    let generation = if let Some(search) = self.search.as_mut() {
+                        search.next_generation = search.next_generation.saturating_add(1);
+                        search.next_generation
+                    } else {
+                        0
+                    };
+                    match self.query_find(0, len) {
+                        Ok(result) => {
+                            if let Some(search) = self.search.as_mut() {
+                                if generation >= search.applied_generation {
+                                    search.applied_generation = generation;
+                                    search.selection.reconcile(result.window.total);
+                                    search.last_good = Some(result);
+                                }
+                            }
+                        }
+                        Err(err) => {
+                            if let Some(search) = self.search.as_mut() {
+                                if generation >= search.applied_generation {
+                                    search.applied_generation = generation;
+                                    search.stale_error = Some(err);
+                                }
+                            }
+                        }
+                    }
+                }
+                self.record_outcome(FeedOutcome::Executed {
+                    id: "find.start".to_string(),
+                })
+            }
+            Err(err) => {
+                if let Some(search) = self.search.as_mut() {
+                    search.stale_error = Some(err.clone());
+                }
+                self.record_outcome(FeedOutcome::Failed {
+                    message: format_typed_api_error(&err),
+                })
+            }
         }
     }
 
@@ -1292,6 +1494,18 @@ impl App {
             return;
         }
 
+        if matches!(self.mode, UiMode::Search) {
+            let search_layout = calculate_search_layout(area);
+            self.search_rows.set(
+                search_layout
+                    .result_area()
+                    .map(|results| u32::from(results.height.saturating_sub(2)))
+                    .unwrap_or(0),
+            );
+            self.draw_search_shell(frame, area, &theme);
+            return;
+        }
+
         if matches!(self.mode, UiMode::Jobs { .. }) {
             self.draw_jobs_shell(frame, area, &theme, settings_error.as_deref());
             return;
@@ -1466,6 +1680,60 @@ impl App {
         };
         frame.render_widget(Paragraph::new(lines), inner);
         self.draw_status(frame, layout.status, theme, settings_error);
+    }
+
+    fn draw_search_shell(&self, frame: &mut Frame, area: Rect, theme: &TuiTheme) {
+        let layout = calculate_search_layout(area);
+        let crate::layout::SearchContent::Workspace { form, results, .. } = layout.content else {
+            self.draw_minimum_size(frame, area, theme);
+            return;
+        };
+        let Some(search) = self.search.as_ref() else {
+            self.draw_minimum_size(frame, area, theme);
+            return;
+        };
+
+        let form_lines = vec![
+            Line::styled(format!("Name: {}", search.drafts.name), theme.primary),
+            Line::styled(format!("Content: {}", search.drafts.content), theme.primary),
+            Line::styled(format!("Root: {}", search.drafts.root), theme.primary),
+        ];
+        frame.render_widget(Paragraph::new(form_lines), form);
+
+        let result_block = Block::default()
+            .borders(Borders::ALL)
+            .border_style(theme.border)
+            .title(" Results ");
+        let result_inner = result_block.inner(results);
+        frame.render_widget(result_block, results);
+        let state = match (&search.last_good, &search.stale_error) {
+            (Some(last_good), Some(error)) => SearchProjectionState::Stale { last_good, error },
+            (Some(result), None) => SearchProjectionState::Fresh(result),
+            (None, Some(error)) => SearchProjectionState::Error(error),
+            (None, None) => SearchProjectionState::Starting,
+        };
+        let projection = project_search(state, result_inner.width, result_inner.height);
+        frame.render_widget(
+            List::new(
+                projection
+                    .rows
+                    .into_iter()
+                    .map(|row| ListItem::new(Line::styled(row, theme.primary)))
+                    .collect::<Vec<_>>(),
+            ),
+            result_inner,
+        );
+        frame.render_widget(
+            Paragraph::new(Line::styled(projection.status, theme.muted)),
+            layout.progress,
+        );
+        frame.render_widget(
+            Paragraph::new(Line::styled(
+                "Tab fields/results  Enter start  Alt+F7 hide  Esc cancel",
+                theme.muted,
+            )),
+            layout.status,
+        );
     }
 
     fn draw_quick_view_shell(
@@ -2152,6 +2420,11 @@ impl App {
                 let suffix = error.map(|error| format!(" — {error}")).unwrap_or_default();
                 (format!("Goto offset: {input}█{suffix}"), theme.warning)
             }
+            UiMode::Search => self
+                .last_error
+                .as_ref()
+                .map(|error| (format!("Search: {error}"), theme.failure))
+                .unwrap_or_else(|| ("Search".to_string(), theme.muted)),
         };
         if text.is_empty() {
             return;
@@ -2176,6 +2449,7 @@ impl App {
                 | UiMode::Jobs { .. }
                 | UiMode::Viewer
                 | UiMode::ViewerGoto
+                | UiMode::Search
         ) {
             return;
         }
@@ -2286,6 +2560,21 @@ impl App {
         })
     }
 
+    fn query_find(&self, offset: u64, len: u32) -> Result<helm_api::FindResult, ApiError> {
+        debug_assert_ne!(len, 0, "find queries must be viewport bounded and non-zero");
+        #[cfg(test)]
+        self.bump_query_count(|counts| {
+            counts.find += 1;
+            counts.last_find_len = Some(len);
+        });
+        self.shell.with_workspace(|ws, reg, km| {
+            match handle_query(Some(ws), reg, km, Query::Find { offset, len })? {
+                QueryResult::Find(result) => Ok(result),
+                other => Err(api_internal(format!("expected Find, got {other:?}"))),
+            }
+        })
+    }
+
     fn sync_quick_view(&mut self, offsets: ViewerOffsets) {
         match self.query_quick_view(offsets.domain) {
             Ok(result) => {
@@ -2376,6 +2665,7 @@ impl App {
         match &outcome {
             FeedOutcome::Failed { message } => self.last_error = Some(message.clone()),
             FeedOutcome::Executed { .. }
+            | FeedOutcome::SearchOpened { .. }
             | FeedOutcome::NeedsName { .. }
             | FeedOutcome::ConflictResolved { .. } => self.last_error = None,
             _ => {}
@@ -2535,6 +2825,10 @@ fn display_path(path: &helm_api::VPathRepr) -> String {
     path.as_str().to_string()
 }
 
+fn non_empty(value: &str) -> Option<&str> {
+    (!value.is_empty()).then_some(value)
+}
+
 fn pane_rows(pane: &PaneRender, theme: &TuiTheme) -> Vec<ListItem<'static>> {
     let offset = pane.request.offset;
     let cursor = pane.window.cursor_index;
@@ -2629,6 +2923,358 @@ mod tests {
     /// one run in twelve on tests that never touched the environment (F40).
     fn open_app(root: &Path) -> crate::test_support::IsolatedApp {
         crate::test_support::open_isolated_app(root)
+    }
+
+    #[test]
+    fn search_alt_f7_opens_form_without_starting_core_session() {
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        let before = app.workspace_snapshot().expect("workspace before search");
+
+        assert_eq!(
+            app.handle_chord(Chord::from_str("Alt+F7").expect("Alt+F7")),
+            FeedOutcome::SearchOpened {
+                id: "find.start".to_string()
+            }
+        );
+
+        assert_ne!(app.mode(), &UiMode::Normal);
+        let search = app.search.as_ref().expect("search form state");
+        let active = pane_snapshot(&before, before.active_side);
+        let active_tab = find_tab(&active.tabs, active.active_tab).expect("active tab");
+        assert_eq!(search.drafts.root, display_path(&active_tab.path));
+        assert_eq!(search.focus, SearchFocus::Name);
+        assert_eq!(
+            app.workspace_snapshot().expect("workspace after search"),
+            before,
+            "opening the form must not change pane state"
+        );
+        let error = app
+            .shell
+            .with_workspace(|ws, reg, km| {
+                handle_query(Some(ws), reg, km, Query::Find { offset: 0, len: 1 })
+            })
+            .expect_err("opening the form must not start a core find session");
+        assert_eq!(error.kind, helm_api::ApiErrorKind::NoFindSession);
+    }
+
+    #[test]
+    fn search_rejected_start_preserves_drafts_and_panes() {
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        app.handle_chord(Chord::from_str("Alt+F7").expect("Alt+F7"));
+        let before = app.workspace_snapshot().expect("workspace before start");
+        let search = app.search.as_mut().expect("search form state");
+        search.drafts.name = "*.txt".to_string();
+        search.drafts.content = "needle".to_string();
+        search.drafts.root = "relative/path".to_string();
+        let expected_drafts = search.drafts.clone();
+
+        let outcome = app.handle_key(crossterm::event::KeyEvent::from(
+            crossterm::event::KeyCode::Enter,
+        ));
+
+        assert!(matches!(outcome, FeedOutcome::Failed { .. }));
+        assert_eq!(app.mode(), &UiMode::Search);
+        assert_eq!(
+            app.search.as_ref().expect("search retained").drafts,
+            expected_drafts
+        );
+        assert_eq!(
+            app.workspace_snapshot().expect("workspace after start"),
+            before,
+            "a rejected start must not change pane state"
+        );
+        let error_text = buffer_text(&render_buffer(&mut app, 100, 24));
+        assert!(error_text.contains("InvalidPath"));
+    }
+
+    #[test]
+    fn search_form_edits_exact_drafts_and_starts_one_bounded_find() {
+        let fixture = tempfile::tempdir().expect("fixture");
+        let nested = fixture.path().join("nested");
+        let expected_root = helm_vfs::VPath::from_os_path(&nested)
+            .expect("nested vpath")
+            .to_string();
+        std::fs::create_dir(&nested).expect("nested directory");
+        std::fs::write(nested.join("wanted.rs"), b"unique needle\n").expect("wanted file");
+        std::fs::write(nested.join("wrong.rs"), b"other content\n").expect("wrong content");
+        std::fs::write(nested.join("wanted.txt"), b"unique needle\n").expect("wrong name");
+        let mut app = open_app(fixture.path());
+        app.handle_chord(Chord::from_str("Alt+F7").expect("Alt+F7"));
+        let width = 100;
+        let height = 24;
+        let layout = crate::layout::calculate_search_layout(Rect::new(0, 0, width, height));
+        let expected_len = u32::from(
+            layout
+                .result_area()
+                .expect("search result viewport")
+                .height
+                .saturating_sub(2),
+        );
+        let _ = render_buffer(&mut app, width, height);
+
+        for character in "*.rs".chars() {
+            app.handle_key(crossterm::event::KeyEvent::new(
+                crossterm::event::KeyCode::Char(character),
+                crossterm::event::KeyModifiers::NONE,
+            ));
+        }
+        app.handle_key(crossterm::event::KeyEvent::from(
+            crossterm::event::KeyCode::Tab,
+        ));
+        for character in "unique needle".chars() {
+            app.handle_key(crossterm::event::KeyEvent::new(
+                crossterm::event::KeyCode::Char(character),
+                crossterm::event::KeyModifiers::NONE,
+            ));
+        }
+        app.handle_key(crossterm::event::KeyEvent::from(
+            crossterm::event::KeyCode::Tab,
+        ));
+        let root_len = app
+            .search
+            .as_ref()
+            .expect("search")
+            .drafts
+            .root
+            .chars()
+            .count();
+        for _ in 0..root_len {
+            app.handle_key(crossterm::event::KeyEvent::from(
+                crossterm::event::KeyCode::Backspace,
+            ));
+        }
+        for character in expected_root.chars() {
+            app.handle_key(crossterm::event::KeyEvent::new(
+                crossterm::event::KeyCode::Char(character),
+                crossterm::event::KeyModifiers::NONE,
+            ));
+        }
+        app.handle_key(crossterm::event::KeyEvent::from(
+            crossterm::event::KeyCode::Tab,
+        ));
+        app.handle_key(crossterm::event::KeyEvent::new(
+            crossterm::event::KeyCode::BackTab,
+            crossterm::event::KeyModifiers::SHIFT,
+        ));
+        let search = app.search.as_ref().expect("search");
+        assert_eq!(search.focus, SearchFocus::Root);
+        assert_eq!(search.drafts.name, "*.rs");
+        assert_eq!(search.drafts.content, "unique needle");
+        assert_eq!(search.drafts.root, expected_root);
+        app.reset_query_counts();
+
+        assert_eq!(
+            app.handle_key(crossterm::event::KeyEvent::from(
+                crossterm::event::KeyCode::Enter,
+            )),
+            FeedOutcome::Executed {
+                id: "find.start".to_string()
+            }
+        );
+
+        assert_eq!(app.query_counts().find, 1);
+        assert_eq!(app.query_counts().last_find_len, Some(expected_len));
+        assert!(expected_len > 0);
+        assert_eq!(app.mode(), &UiMode::Search);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let rows = loop {
+            app.handle_events(std::iter::empty());
+            if let Some(result) = app
+                .search
+                .as_ref()
+                .and_then(|search| search.last_good.as_ref())
+                .filter(|result| result.window.complete)
+            {
+                break result.window.rows.clone();
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "find fixture becomes ready"
+            );
+            std::thread::yield_now();
+        };
+        assert_eq!(
+            rows.len(),
+            1,
+            "name and content drafts both filter the fixture"
+        );
+        assert!(rows[0].name.ends_with("/nested/wanted.rs"));
+    }
+
+    #[test]
+    fn search_tick_refreshes_one_current_bounded_window_and_minimum_queries_none() {
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        app.handle_chord(Chord::from_str("Alt+F7").expect("Alt+F7"));
+        let width = 100;
+        let height = 24;
+        let layout = calculate_search_layout(Rect::new(0, 0, width, height));
+        let expected_len = u32::from(
+            layout
+                .result_area()
+                .expect("search result viewport")
+                .height
+                .saturating_sub(2),
+        );
+        let _ = render_buffer(&mut app, width, height);
+        app.search.as_mut().expect("search").drafts.name = "*.txt".to_string();
+        app.handle_key(crossterm::event::KeyEvent::from(
+            crossterm::event::KeyCode::Enter,
+        ));
+        let initial_generation = app.search.as_ref().expect("search").applied_generation;
+        assert!(
+            initial_generation > 0,
+            "the initial bounded query is generation-tagged"
+        );
+        app.search.as_mut().expect("search").last_good = None;
+        app.reset_query_counts();
+
+        app.handle_events(std::iter::empty());
+
+        assert_eq!(
+            app.query_counts().find,
+            1,
+            "one query per drained tick batch"
+        );
+        assert_eq!(app.query_counts().last_find_len, Some(expected_len));
+        assert!(app.search.as_ref().expect("search").last_good.is_some());
+        assert!(
+            app.search.as_ref().expect("search").applied_generation > initial_generation,
+            "each synchronous tick query advances the monotonic generation"
+        );
+
+        let mut minimum = open_app(fixture.path());
+        minimum.handle_chord(Chord::from_str("Alt+F7").expect("Alt+F7"));
+        let _ = render_buffer(&mut minimum, 20, 4);
+        minimum.search.as_mut().expect("search").drafts.name = "*.txt".to_string();
+        minimum.reset_query_counts();
+        minimum.handle_key(crossterm::event::KeyEvent::from(
+            crossterm::event::KeyCode::Enter,
+        ));
+        minimum.handle_events(std::iter::empty());
+        assert_eq!(minimum.query_counts().find, 0);
+        assert_eq!(minimum.query_counts().list_window, 0);
+    }
+
+    #[test]
+    fn search_tick_does_not_query_before_explicit_start() {
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        let panes_before = app.workspace_snapshot().expect("workspace before search");
+        assert!(matches!(
+            app.handle_chord(Chord::from_str("Alt+F7").expect("Alt+F7")),
+            FeedOutcome::SearchOpened { .. }
+        ));
+        let drafts_before = app.search.as_ref().expect("search").drafts.clone();
+        let _ = render_buffer(&mut app, 100, 24);
+        app.reset_query_counts();
+
+        assert!(!app.handle_events(std::iter::empty()));
+
+        assert_eq!(app.query_counts().find, 0);
+        let search = app.search.as_ref().expect("search remains open");
+        assert_eq!(search.drafts, drafts_before);
+        assert!(search.stale_error.is_none());
+        assert_eq!(
+            app.workspace_snapshot().expect("workspace after idle tick"),
+            panes_before
+        );
+        let screen = buffer_text(&render_buffer(&mut app, 100, 24));
+        assert!(!screen.contains("NoFindSession"));
+    }
+
+    #[test]
+    fn search_draw_keeps_last_good_rows_stale_and_never_calls_failed_empty() {
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        app.handle_chord(Chord::from_str("Alt+F7").expect("Alt+F7"));
+        let _ = render_buffer(&mut app, 100, 24);
+        app.search.as_mut().expect("search").drafts.name = "*.txt".to_string();
+        app.handle_key(crossterm::event::KeyEvent::from(
+            crossterm::event::KeyCode::Enter,
+        ));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            app.handle_events(std::iter::empty());
+            let ready = app
+                .search
+                .as_ref()
+                .and_then(|search| search.last_good.as_ref())
+                .is_some_and(|result| {
+                    result.window.complete
+                        && result
+                            .window
+                            .rows
+                            .iter()
+                            .any(|row| row.name.contains("alpha.txt"))
+                });
+            if ready {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "find fixture becomes ready"
+            );
+            std::thread::yield_now();
+        }
+        let last_good = app
+            .search
+            .as_ref()
+            .and_then(|search| search.last_good.clone())
+            .expect("last-good result");
+        app.execute_command("find.cancel", serde_json::Value::Null)
+            .expect("cancel session behind visible presentation");
+        app.search
+            .as_mut()
+            .expect("search")
+            .last_good
+            .as_mut()
+            .expect("last good")
+            .window
+            .enumeration_phase = EnumerationPhase::Streaming;
+
+        app.handle_events(std::iter::empty());
+        let stale = buffer_text(&render_buffer(&mut app, 100, 24));
+        assert!(stale.contains("Stale"));
+        assert!(stale.contains("NoFindSession"));
+        assert!(stale.contains("alpha.txt"));
+        assert_eq!(
+            app.search
+                .as_ref()
+                .expect("search")
+                .last_good
+                .as_ref()
+                .expect("preserved")
+                .window
+                .rows,
+            last_good.window.rows
+        );
+
+        let failed_error = ApiError {
+            kind: helm_api::ApiErrorKind::Vfs,
+            target: Some("/fixture".to_string()),
+            reason: "walk denied".to_string(),
+            action: Some("check access".to_string()),
+        };
+        app.search.as_mut().expect("search").last_good = Some(helm_api::FindResult {
+            window: WindowResult {
+                rows: Vec::new(),
+                total: 0,
+                generation: last_good.window.generation.saturating_add(1),
+                cursor_index: None,
+                complete: true,
+                enumeration_phase: EnumerationPhase::Failed,
+                listing_error: Some(failed_error),
+            },
+            find_cursor: 0,
+        });
+        app.search.as_mut().expect("search").stale_error = None;
+        let failed = buffer_text(&render_buffer(&mut app, 100, 24));
+        assert!(failed.contains("Failed"));
+        assert!(failed.contains("walk denied"));
+        assert!(!failed.contains("No matches"));
     }
 
     /// Wait for the asynchronous listing to expose `name`, then select it
@@ -4260,6 +4906,7 @@ mod tests {
                 view: 0,
                 quick_view: 0,
                 last_quick_view_len: None,
+                ..QueryCounts::default()
             },
             "a job event refreshes bounded job summaries only"
         );

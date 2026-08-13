@@ -33,6 +33,8 @@ pub enum UiMode {
     Viewer,
     /// Exclusive numeric `view.goto` input inside the full-screen viewer.
     ViewerGoto,
+    /// Full-screen find form/results workspace. Search owns all keyboard input.
+    Search,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

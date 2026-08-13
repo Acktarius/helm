@@ -6,10 +6,10 @@
 
 ## 2. Open, form, and bounded refresh lifecycle
 
-- [ ] 2.1 Wire resolved Alt+F7 / `find.start` success to explicit Search input ownership with active-pane Root prefill; prove failed start leaves form and panes intact
-- [ ] 2.2 Wire Tab/Shift+Tab, printable text, Backspace, and form Enter to exact drafts and successful `find.start` restart without leaking field input to browse commands
-- [ ] 2.3 Query only the current non-zero result viewport, refresh incomplete visible sessions from the TUI tick path, coalesce requests, and discard stale generations
-- [ ] 2.4 Preserve one last-good bounded window across fresh typed query failures and render Failed enumeration separately from clean zero-hit completion
+- [x] 2.1 Wire resolved Alt+F7 / `find.start` success to explicit Search input ownership with active-pane Root prefill; prove failed start leaves form and panes intact
+- [x] 2.2 Wire Tab/Shift+Tab, printable text, Backspace, and form Enter to exact drafts and successful `find.start` restart without leaking field input to browse commands
+- [x] 2.3 Query only the current non-zero result viewport, refresh incomplete visible sessions from the TUI tick path, coalesce requests, and discard stale generations
+- [x] 2.4 Preserve one last-good bounded window across fresh typed query failures and render Failed enumeration separately from clean zero-hit completion
 
 ## 3. Results and core actions
 
