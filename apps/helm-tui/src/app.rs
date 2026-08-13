@@ -14,6 +14,7 @@ use ratatui::Frame;
 
 use std::collections::HashSet;
 
+use crate::connections::ConnectionManagerState;
 use crate::layout::{
     calculate_layout, calculate_search_layout, calculate_viewer_layout, ShellContent, ShellSurface,
     ViewerContent, ViewerSurface,
@@ -22,6 +23,7 @@ use crate::mode::{
     confirm_delete_prompt, confirmed_name_args, conflict_key_hints, format_conflict_body,
     name_prompt_label, requires_name_prompt, JobPanelView, UiMode,
 };
+use crate::palette::{project_palette, PaletteLayout, PaletteState};
 use crate::queue::{
     aggregate_queue, can_cancel_job, conflict_job_command, primary_job_command, QueueKind,
     QueueSummary,
@@ -185,9 +187,13 @@ pub struct App {
     /// Useful viewer content rows from the latest terminal geometry.
     viewer_rows: std::cell::Cell<u32>,
     search_rows: std::cell::Cell<u32>,
+    palette_size: std::cell::Cell<(u16, u16)>,
     viewer: Option<FullViewerState>,
     quick_view: Option<QuickViewerState>,
     search: Option<SearchState>,
+    palette: Option<PaletteState>,
+    palette_needs_initial_refresh: bool,
+    connections: Option<ConnectionManagerState>,
     pub should_quit: bool,
     last_error: Option<String>,
     queue_jobs: Vec<JobInfo>,
@@ -202,6 +208,7 @@ pub struct App {
 #[cfg(test)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct QueryCounts {
+    commands: u32,
     jobs: u32,
     job: u32,
     job_errors: u32,
@@ -239,9 +246,13 @@ impl App {
             page_rows: std::cell::Cell::new(1),
             viewer_rows: std::cell::Cell::new(1),
             search_rows: std::cell::Cell::new(0),
+            palette_size: std::cell::Cell::new((80, 24)),
             viewer: None,
             quick_view: None,
             search: None,
+            palette: None,
+            palette_needs_initial_refresh: false,
+            connections: None,
             should_quit: false,
             last_error: None,
             queue_jobs: Vec::new(),
@@ -254,12 +265,43 @@ impl App {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn shell(&self) -> &ShellState {
+        &self.shell
+    }
+
     pub fn mode(&self) -> &UiMode {
         &self.mode
     }
 
     /// Apply terminal geometry immediately, before the next event refresh.
     pub fn handle_resize(&mut self, width: u16, height: u16) {
+        self.palette_size.set((width, height));
+        if matches!(self.mode, UiMode::Palette)
+            && self.palette_needs_initial_refresh
+            && PaletteLayout::for_size(width, height)
+                .visible_rows()
+                .is_some()
+        {
+            self.palette_needs_initial_refresh = false;
+            let query = self.palette.as_ref().map(PaletteState::query);
+            if let Some(query) = query {
+                match self.query_commands(&query) {
+                    Ok(commands) => {
+                        if let Some(palette) = self.palette.as_mut() {
+                            palette.apply_result(commands);
+                        }
+                    }
+                    Err(error) => {
+                        let message = format_typed_api_error(&error);
+                        if let Some(palette) = self.palette.as_mut() {
+                            palette.apply_error(message.clone());
+                        }
+                        self.last_error = Some(message);
+                    }
+                }
+            }
+        }
         let rows = calculate_search_layout(Rect::new(0, 0, width, height))
             .result_area()
             .map_or(0, |results| u32::from(results.height.saturating_sub(2)));
@@ -442,7 +484,9 @@ impl App {
             | UiMode::ConfirmDelete { .. }
             | UiMode::QuickFilter { .. }
             | UiMode::Jobs { .. }
-            | UiMode::Search => return FeedOutcome::Ignored,
+            | UiMode::Search
+            | UiMode::Palette
+            | UiMode::Connections => return FeedOutcome::Ignored,
             UiMode::Normal => {}
         }
 
@@ -473,33 +517,63 @@ impl App {
             }
             ChordResolution::Command { id, args } => {
                 self.pending_chords.clear();
-                if id == "find.start" {
-                    return match self.open_or_resume_search() {
-                        Ok(()) => self.record_outcome(FeedOutcome::SearchOpened { id }),
-                        Err(err) => self.record_outcome(FeedOutcome::Failed {
-                            message: format_api_error(&err),
-                        }),
-                    };
-                }
-                if id == "ui.quick_filter_open" {
-                    return match self.open_quick_filter() {
-                        Ok(()) => self.record_outcome(FeedOutcome::Executed { id }),
-                        Err(err) => self.record_outcome(FeedOutcome::Failed {
-                            message: format_api_error(&err),
-                        }),
-                    };
-                }
-                if requires_name_prompt(&id) {
-                    self.name_prompt_input.clear();
-                    self.mode = UiMode::NamePrompt {
-                        command_id: id.clone(),
-                    };
-                    return self.record_outcome(FeedOutcome::NeedsName { id });
-                }
-                let args = self.with_page_rows(&id, args);
-                self.execute_or_confirm(&id, args)
+                self.route_resolved_command(id, args)
             }
         }
+    }
+
+    fn route_resolved_command(&mut self, id: String, args: serde_json::Value) -> FeedOutcome {
+        if id == "palette.open" {
+            return match self.open_palette() {
+                Ok(()) => self.record_outcome(FeedOutcome::Executed { id }),
+                Err(err) => self.record_outcome(FeedOutcome::Failed {
+                    message: format_api_error(&err),
+                }),
+            };
+        }
+        if id == "find.start" {
+            return match self.open_or_resume_search() {
+                Ok(()) => self.record_outcome(FeedOutcome::SearchOpened { id }),
+                Err(err) => self.record_outcome(FeedOutcome::Failed {
+                    message: format_api_error(&err),
+                }),
+            };
+        }
+        if id == "ui.quick_filter_open" {
+            return match self.open_quick_filter() {
+                Ok(()) => self.record_outcome(FeedOutcome::Executed { id }),
+                Err(err) => self.record_outcome(FeedOutcome::Failed {
+                    message: format_api_error(&err),
+                }),
+            };
+        }
+        if requires_name_prompt(&id) {
+            self.name_prompt_input.clear();
+            self.mode = UiMode::NamePrompt {
+                command_id: id.clone(),
+            };
+            return self.record_outcome(FeedOutcome::NeedsName { id });
+        }
+        let args = self.with_page_rows(&id, args);
+        self.execute_or_confirm(&id, args)
+    }
+
+    fn open_palette(&mut self) -> Result<(), ApiError> {
+        self.dispatch_execute("palette.open", serde_json::Value::Null)?;
+        let mut palette = PaletteState::default();
+        let (width, height) = self.palette_size.get();
+        if PaletteLayout::for_size(width, height)
+            .visible_rows()
+            .is_some()
+        {
+            palette.apply_result(self.query_commands(&palette.query())?);
+            self.palette_needs_initial_refresh = false;
+        } else {
+            self.palette_needs_initial_refresh = true;
+        }
+        self.palette = Some(palette);
+        self.mode = UiMode::Palette;
+        Ok(())
     }
 
     fn open_search_form(&mut self) -> Result<(), ApiError> {
@@ -601,6 +675,15 @@ impl App {
                         });
                     }
                 }
+                if id == "connections.manager_open" {
+                    let mut connections = ConnectionManagerState::default();
+                    match self.query_connections() {
+                        Ok(rows) => connections.apply_result(rows),
+                        Err(error) => connections.apply_error(format_typed_api_error(&error)),
+                    }
+                    self.connections = Some(connections);
+                    self.mode = UiMode::Connections;
+                }
                 self.record_outcome(FeedOutcome::Executed { id: id.to_string() })
             }
             Err(err)
@@ -663,6 +746,9 @@ impl App {
     pub fn handle_key(&mut self, event: crossterm::event::KeyEvent) -> FeedOutcome {
         use crossterm::event::{KeyCode, KeyModifiers};
 
+        if matches!(self.mode, UiMode::Palette) {
+            return self.handle_palette_key(event);
+        }
         if event.code == KeyCode::Char('c') && event.modifiers.contains(KeyModifiers::CONTROL) {
             self.should_quit = true;
             return FeedOutcome::Quit;
@@ -672,6 +758,9 @@ impl App {
         }
         if matches!(self.mode, UiMode::Search) {
             return self.handle_search_key(event);
+        }
+        if matches!(self.mode, UiMode::Connections) {
+            return self.handle_connections_key(event);
         }
         if matches!(self.mode, UiMode::QuickFilter { .. }) {
             return self.handle_quick_filter_key(event);
@@ -706,6 +795,8 @@ impl App {
             UiMode::Viewer => return FeedOutcome::Ignored,
             UiMode::ViewerGoto => return FeedOutcome::Ignored,
             UiMode::Search => return FeedOutcome::Ignored,
+            UiMode::Palette => return FeedOutcome::Ignored,
+            UiMode::Connections => return FeedOutcome::Ignored,
             UiMode::Normal => {}
         }
 
@@ -718,6 +809,340 @@ impl App {
         match crate::chord::chord_from_key(event) {
             Some(chord) => self.handle_chord(chord),
             None => FeedOutcome::Ignored,
+        }
+    }
+
+    fn handle_palette_key(&mut self, event: crossterm::event::KeyEvent) -> FeedOutcome {
+        use crossterm::event::{KeyCode, KeyModifiers};
+
+        if !matches!(event.modifiers, KeyModifiers::NONE | KeyModifiers::SHIFT) {
+            return FeedOutcome::Ignored;
+        }
+        if event.code == KeyCode::Esc {
+            self.palette = None;
+            self.palette_needs_initial_refresh = false;
+            self.mode = UiMode::Normal;
+            return FeedOutcome::Ignored;
+        }
+        let (width, height) = self.palette_size.get();
+        let rows = PaletteLayout::for_size(width, height)
+            .visible_rows()
+            .map_or(1, |rows| rows.get());
+        match event.code {
+            KeyCode::Up => self.palette.as_mut().map(PaletteState::row_up),
+            KeyCode::Down => self.palette.as_mut().map(PaletteState::row_down),
+            KeyCode::PageUp => self.palette.as_mut().map(|state| state.page_up(rows)),
+            KeyCode::PageDown => self.palette.as_mut().map(|state| state.page_down(rows)),
+            KeyCode::Home => self.palette.as_mut().map(PaletteState::home),
+            KeyCode::End => self.palette.as_mut().map(PaletteState::end),
+            KeyCode::Backspace => {
+                let mut filter = self
+                    .palette
+                    .as_ref()
+                    .map(|state| state.filter().to_string())
+                    .unwrap_or_default();
+                filter.pop();
+                return self.refresh_palette_filter(filter);
+            }
+            KeyCode::Char(character) => {
+                let mut filter = self
+                    .palette
+                    .as_ref()
+                    .map(|state| state.filter().to_string())
+                    .unwrap_or_default();
+                filter.push(character);
+                return self.refresh_palette_filter(filter);
+            }
+            KeyCode::Enter => return self.execute_palette_selection(),
+            _ => None,
+        };
+        FeedOutcome::Ignored
+    }
+
+    fn handle_connections_key(&mut self, event: crossterm::event::KeyEvent) -> FeedOutcome {
+        use crossterm::event::{KeyCode, KeyModifiers};
+
+        if matches!(event.code, KeyCode::Char(_)) && event.modifiers != KeyModifiers::NONE {
+            return FeedOutcome::Ignored;
+        }
+
+        if let Some(prompt) = self
+            .connections
+            .as_ref()
+            .and_then(|connections| connections.prompt.clone())
+        {
+            return match (prompt, event.code) {
+                (crate::connections::NestedPrompt::Delete { nickname }, KeyCode::Char('y')) => {
+                    if let Some(connections) = self.connections.as_mut() {
+                        connections.prompt = None;
+                    }
+                    self.delete_connection(nickname)
+                }
+                (
+                    crate::connections::NestedPrompt::Delete { .. },
+                    KeyCode::Char('n') | KeyCode::Esc,
+                ) => {
+                    if let Some(connections) = self.connections.as_mut() {
+                        connections.prompt = None;
+                    }
+                    FeedOutcome::Ignored
+                }
+                _ => FeedOutcome::Ignored,
+            };
+        }
+
+        if self
+            .connections
+            .as_ref()
+            .is_some_and(|connections| connections.form.is_some())
+        {
+            let Some(connections) = self.connections.as_mut() else {
+                return FeedOutcome::Ignored;
+            };
+            match event.code {
+                KeyCode::Enter => return self.save_connection_form(),
+                KeyCode::Tab => connections.focus_next(),
+                KeyCode::BackTab => connections.focus_previous(),
+                KeyCode::Backspace => connections.backspace(),
+                KeyCode::Esc => connections.cancel_form(),
+                KeyCode::Char(character) => connections.type_character(character),
+                _ => {}
+            }
+            return FeedOutcome::Ignored;
+        }
+
+        match event.code {
+            KeyCode::Up => {
+                if let Some(connections) = self.connections.as_mut() {
+                    connections.row_up();
+                }
+                FeedOutcome::Ignored
+            }
+            KeyCode::Down => {
+                if let Some(connections) = self.connections.as_mut() {
+                    connections.row_down();
+                }
+                FeedOutcome::Ignored
+            }
+            KeyCode::Char('n') => {
+                if let Some(connections) = self.connections.as_mut() {
+                    connections.begin_new();
+                }
+                FeedOutcome::Ignored
+            }
+            KeyCode::Char('e') => {
+                if let Some(connections) = self.connections.as_mut() {
+                    connections.begin_edit_selected();
+                }
+                FeedOutcome::Ignored
+            }
+            KeyCode::Char('r') => self.refresh_connections(),
+            KeyCode::Char('x') => self.disconnect_selected_connection(),
+            KeyCode::Char('o') => self.open_selected_connection(),
+            KeyCode::Char('d') => {
+                let nickname = self
+                    .connections
+                    .as_ref()
+                    .and_then(ConnectionManagerState::selected_nickname)
+                    .map(str::to_owned);
+                if let (Some(connections), Some(nickname)) = (self.connections.as_mut(), nickname) {
+                    connections.prompt =
+                        Some(crate::connections::NestedPrompt::Delete { nickname });
+                }
+                FeedOutcome::Ignored
+            }
+            KeyCode::Esc => {
+                self.connections = None;
+                self.mode = UiMode::Normal;
+                FeedOutcome::Ignored
+            }
+            _ => FeedOutcome::Ignored,
+        }
+    }
+
+    fn refresh_connections(&mut self) -> FeedOutcome {
+        match self.query_connections() {
+            Ok(rows) => {
+                if let Some(connections) = self.connections.as_mut() {
+                    connections.apply_result(rows);
+                }
+                FeedOutcome::Ignored
+            }
+            Err(error) => {
+                let message = format_typed_api_error(&error);
+                if let Some(connections) = self.connections.as_mut() {
+                    connections.apply_error(message.clone());
+                }
+                self.record_outcome(FeedOutcome::Failed { message })
+            }
+        }
+    }
+
+    fn save_connection_form(&mut self) -> FeedOutcome {
+        let args = self
+            .connections
+            .as_ref()
+            .map(ConnectionManagerState::validated_form_save_args);
+        let args = match args {
+            None | Some(Ok(None)) => return FeedOutcome::Ignored,
+            Some(Ok(Some(args))) => args,
+            Some(Err(message)) => {
+                if let Some(connections) = self.connections.as_mut() {
+                    connections.apply_action_error(message.clone());
+                }
+                return self.record_outcome(FeedOutcome::Failed { message });
+            }
+        };
+        if let Err(error) = self.dispatch_execute("connections.save", args) {
+            return self.record_connection_failure(error);
+        }
+        if let Some(connections) = self.connections.as_mut() {
+            connections.cancel_form();
+        }
+        self.refresh_connections_after_mutation("connections.save")
+    }
+
+    fn delete_connection(&mut self, nickname: String) -> FeedOutcome {
+        if let Err(error) = self.dispatch_execute(
+            "connections.delete",
+            serde_json::json!({ "nickname": nickname }),
+        ) {
+            return self.record_connection_failure(error);
+        }
+        self.refresh_connections_after_mutation("connections.delete")
+    }
+
+    fn disconnect_selected_connection(&mut self) -> FeedOutcome {
+        let Some(location_id) = self
+            .connections
+            .as_ref()
+            .and_then(ConnectionManagerState::selected_connection)
+            .map(|connection| connection.location_id.clone())
+        else {
+            return FeedOutcome::Ignored;
+        };
+        if let Err(error) = self.dispatch_execute(
+            "locations.disconnect",
+            serde_json::json!({ "id": location_id }),
+        ) {
+            return self.record_connection_failure(error);
+        }
+        self.refresh_connections_after_mutation("locations.disconnect")
+    }
+
+    fn open_selected_connection(&mut self) -> FeedOutcome {
+        let Some(location_id) = self
+            .connections
+            .as_ref()
+            .and_then(ConnectionManagerState::selected_connection)
+            .map(|connection| connection.location_id.clone())
+        else {
+            return FeedOutcome::Ignored;
+        };
+        let pane = match self.workspace_snapshot() {
+            Ok(snapshot) => snapshot.active_side,
+            Err(error) => return self.record_connection_failure(error),
+        };
+        match self.dispatch_execute(
+            "locations.open",
+            serde_json::json!({ "id": location_id, "pane": pane }),
+        ) {
+            Ok(()) => {
+                self.connections = None;
+                self.mode = UiMode::Normal;
+                self.record_outcome(FeedOutcome::Executed {
+                    id: "locations.open".into(),
+                })
+            }
+            Err(error) => {
+                match self.query_connections() {
+                    Ok(rows) => {
+                        if let Some(connections) = self.connections.as_mut() {
+                            connections.apply_result(rows);
+                        }
+                    }
+                    Err(query_error) => {
+                        let message = format_typed_api_error(&query_error);
+                        if let Some(connections) = self.connections.as_mut() {
+                            connections.apply_error(message);
+                        }
+                    }
+                }
+                self.record_connection_failure(error)
+            }
+        }
+    }
+
+    fn refresh_connections_after_mutation(&mut self, id: &str) -> FeedOutcome {
+        match self.query_connections() {
+            Ok(rows) => {
+                if let Some(connections) = self.connections.as_mut() {
+                    connections.apply_result(rows);
+                }
+                self.record_outcome(FeedOutcome::Executed { id: id.into() })
+            }
+            Err(error) => {
+                let message = format_typed_api_error(&error);
+                if let Some(connections) = self.connections.as_mut() {
+                    connections.apply_error(message.clone());
+                }
+                self.record_outcome(FeedOutcome::Failed { message })
+            }
+        }
+    }
+
+    fn record_connection_failure(&mut self, error: ApiError) -> FeedOutcome {
+        let message = format_typed_api_error(&error);
+        if let Some(connections) = self.connections.as_mut() {
+            connections.apply_action_error(message.clone());
+        }
+        self.record_outcome(FeedOutcome::Failed { message })
+    }
+
+    fn execute_palette_selection(&mut self) -> FeedOutcome {
+        let Some(id) = self
+            .palette
+            .as_ref()
+            .and_then(PaletteState::selected_id)
+            .map(str::to_string)
+        else {
+            return FeedOutcome::Ignored;
+        };
+        let retained = self.palette.take();
+        self.palette_needs_initial_refresh = false;
+        self.mode = UiMode::Normal;
+        let outcome = self.route_resolved_command(id, serde_json::Value::Null);
+        if let FeedOutcome::Failed { message } = &outcome {
+            self.palette = retained;
+            if let Some(palette) = self.palette.as_mut() {
+                palette.apply_error(message.clone());
+            }
+            self.mode = UiMode::Palette;
+        }
+        outcome
+    }
+
+    fn refresh_palette_filter(&mut self, filter: String) -> FeedOutcome {
+        let Some(palette) = self.palette.as_mut() else {
+            return FeedOutcome::Ignored;
+        };
+        palette.set_filter(filter);
+        let query = palette.query();
+        match self.query_commands(&query) {
+            Ok(commands) => {
+                if let Some(palette) = self.palette.as_mut() {
+                    palette.apply_result(commands);
+                }
+                FeedOutcome::Ignored
+            }
+            Err(error) => {
+                if let Some(palette) = self.palette.as_mut() {
+                    palette.apply_error(format_typed_api_error(&error));
+                }
+                self.record_outcome(FeedOutcome::Failed {
+                    message: format_typed_api_error(&error),
+                })
+            }
         }
     }
 
@@ -1711,6 +2136,7 @@ impl App {
         self.sync_conflict_mode();
 
         let area = frame.area();
+        self.palette_size.set((area.width, area.height));
         let (theme, settings_error) = match self.query_theme() {
             Ok(choice) => (TuiTheme::from_choice(choice), None),
             Err(err) => {
@@ -1751,6 +2177,16 @@ impl App {
                     .unwrap_or(0),
             );
             self.draw_search_shell(frame, area, &theme);
+            return;
+        }
+
+        if matches!(self.mode, UiMode::Palette) {
+            self.draw_palette_shell(frame, area, &theme);
+            return;
+        }
+
+        if matches!(self.mode, UiMode::Connections) {
+            frame.render_widget(Paragraph::new("Connections").style(theme.primary), area);
             return;
         }
 
@@ -2036,6 +2472,91 @@ impl App {
             )),
             layout.status,
         );
+    }
+
+    fn draw_palette_shell(&self, frame: &mut Frame, area: Rect, theme: &TuiTheme) {
+        let Some(palette) = self.palette.as_ref() else {
+            self.draw_minimum_size(frame, area, theme);
+            return;
+        };
+        let layout = PaletteLayout::for_size(area.width, area.height);
+        let projection = project_palette(palette, layout);
+        if projection.minimum_size {
+            frame.render_widget(
+                Paragraph::new("Resize terminal (minimum 28×6) for Command Palette.")
+                    .style(theme.warning),
+                area,
+            );
+            return;
+        }
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .border_style(theme.border)
+            .title(" Command Palette ");
+        let inner = block.inner(area);
+        frame.render_widget(block, area);
+        let filter_area = Rect::new(inner.x, inner.y, inner.width, inner.height.min(1));
+        let rows_area = Rect::new(
+            inner.x,
+            inner.y.saturating_add(1),
+            inner.width,
+            inner.height.saturating_sub(2),
+        );
+        let hints_area = Rect::new(
+            inner.x,
+            inner.bottom().saturating_sub(1),
+            inner.width,
+            inner.height.min(1),
+        );
+        let state_marker = match (&projection.error, projection.rows.is_empty()) {
+            (Some(error), true) => format!("  [ERROR] {error}"),
+            (Some(error), false) => format!("  [STALE] {error}"),
+            (None, _) => String::new(),
+        };
+        frame.render_widget(
+            Paragraph::new(format!("Filter: {}{state_marker}", palette.filter())).style(
+                if projection.stale {
+                    theme.warning
+                } else {
+                    theme.primary
+                },
+            ),
+            filter_area,
+        );
+        frame.render_widget(
+            List::new(
+                projection
+                    .rows
+                    .into_iter()
+                    .map(|row| {
+                        let marker = if row.selected { "> " } else { "  " };
+                        let binding = if row.binding.is_empty() {
+                            "[unbound]"
+                        } else {
+                            row.binding.as_str()
+                        };
+                        ListItem::new(Line::styled(
+                            format!(
+                                "{marker}{}  [{}]  {}  {binding}",
+                                row.title, row.category, row.id
+                            ),
+                            if row.selected {
+                                theme.cursor
+                            } else {
+                                theme.primary
+                            },
+                        ))
+                    })
+                    .collect::<Vec<_>>(),
+            ),
+            rows_area,
+        );
+        let hints = if area.width >= 80 {
+            "[↑/↓] Move  [PgUp/PgDn] Page  [Home/End] First/Last  [Enter] Run  [Esc] Close"
+        } else {
+            "[↑↓] Move [Enter] Run [Esc] Close"
+        };
+        frame.render_widget(Paragraph::new(hints).style(theme.muted), hints_area);
     }
 
     fn draw_quick_view_shell(
@@ -2727,6 +3248,8 @@ impl App {
                 .as_ref()
                 .map(|error| (format!("Search: {error}"), theme.failure))
                 .unwrap_or_else(|| ("Search".to_string(), theme.muted)),
+            UiMode::Palette => ("Command Palette".to_string(), theme.muted),
+            UiMode::Connections => ("Connections".to_string(), theme.muted),
         };
         if text.is_empty() {
             return;
@@ -2759,6 +3282,8 @@ impl App {
                 | UiMode::Viewer
                 | UiMode::ViewerGoto
                 | UiMode::Search
+                | UiMode::Palette
+                | UiMode::Connections
         ) {
             return;
         }
@@ -2800,6 +3325,26 @@ impl App {
             match handle_query(Some(ws), reg, km, Query::Jobs)? {
                 QueryResult::Jobs(jobs) => Ok(jobs),
                 other => Err(api_internal(format!("expected Jobs, got {other:?}"))),
+            }
+        })
+    }
+
+    fn query_commands(&self, query: &Query) -> Result<Vec<helm_api::CommandInfo>, ApiError> {
+        #[cfg(test)]
+        self.bump_query_count(|counts| counts.commands += 1);
+        self.shell.with_workspace(|ws, reg, km| {
+            match handle_query(Some(ws), reg, km, query.clone())? {
+                QueryResult::Commands(commands) => Ok(commands),
+                other => Err(api_internal(format!("expected Commands, got {other:?}"))),
+            }
+        })
+    }
+
+    fn query_connections(&self) -> Result<Vec<helm_api::ConnectionInfo>, ApiError> {
+        self.shell.with_workspace(|ws, reg, km| {
+            match handle_query(Some(ws), reg, km, Query::Connections)? {
+                QueryResult::Connections(connections) => Ok(connections),
+                other => Err(api_internal(format!("expected Connections, got {other:?}"))),
             }
         })
     }
@@ -3232,6 +3777,902 @@ mod tests {
     /// one run in twelve on tests that never touched the environment (F40).
     fn open_app(root: &Path) -> crate::test_support::IsolatedApp {
         crate::test_support::open_isolated_app(root)
+    }
+
+    fn save_connection_fixture(app: &mut App, nickname: &str, host: &str) {
+        app.execute_command(
+            "connections.save",
+            serde_json::json!({
+                "nickname": nickname,
+                "kind": "sftp",
+                "host": host,
+                "port": 2222,
+                "username": "fixture-user",
+                "remote_root": "/srv/fixture",
+                "auto_reconnect": true
+            }),
+        )
+        .expect("save connection fixture");
+    }
+
+    fn connections_path(app: &App) -> std::path::PathBuf {
+        app.shell.with_workspace(|ws, _, _| {
+            ws.connection_store()
+                .expect("connection store")
+                .path()
+                .to_path_buf()
+        })
+    }
+
+    #[test]
+    fn task_3_1_manager_refresh_failure_preserves_marked_last_good_rows() {
+        use crossterm::event::{KeyCode, KeyEvent};
+
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        save_connection_fixture(&mut app, "last-good", "good.example");
+
+        assert_eq!(
+            app.execute_or_confirm("connections.manager_open", serde_json::Value::Null),
+            FeedOutcome::Executed {
+                id: "connections.manager_open".into()
+            }
+        );
+        assert_eq!(app.mode(), &UiMode::Connections);
+        let manager = app.connections.as_ref().expect("manager state");
+        assert_eq!(manager.connections().len(), 1);
+        assert_eq!(manager.connections()[0].nickname, "last-good");
+
+        std::fs::write(connections_path(&app), "not valid = [")
+            .expect("corrupt connection fixture");
+        let outcome = app.handle_key(KeyEvent::from(KeyCode::Char('r')));
+
+        assert!(matches!(outcome, FeedOutcome::Failed { .. }));
+        let manager = app.connections.as_ref().expect("manager remains open");
+        assert_eq!(manager.connections().len(), 1);
+        assert_eq!(manager.connections()[0].host, "good.example");
+        let projection = crate::connections::project_connections(
+            manager,
+            crate::connections::ConnectionLayout::for_size(100, 16),
+        );
+        assert!(projection.stale);
+        assert!(
+            projection
+                .error
+                .as_deref()
+                .is_some_and(|error| { error.contains("Connections") && error.contains("TOML") }),
+            "typed refresh error: {:?}",
+            projection.error
+        );
+    }
+
+    #[test]
+    fn task_3_1_manual_refresh_failure_takes_priority_over_older_action_error() {
+        use crossterm::event::{KeyCode, KeyEvent};
+
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        save_connection_fixture(&mut app, "priority", "remote.example");
+        register_fixture_remote(&app, true);
+        app.execute_or_confirm("connections.manager_open", serde_json::Value::Null);
+        let open_failure = app.handle_key(KeyEvent::from(KeyCode::Char('o')));
+        assert!(matches!(
+            open_failure,
+            FeedOutcome::Failed { ref message } if message.contains("fixture open denied")
+        ));
+
+        std::fs::write(connections_path(&app), "newer refresh = [")
+            .expect("corrupt connection fixture");
+        app.handle_key(KeyEvent::from(KeyCode::Char('r')));
+
+        let manager = app.connections.as_ref().expect("manager remains open");
+        assert_eq!(manager.connections()[0].nickname, "priority");
+        let projection = crate::connections::project_connections(
+            manager,
+            crate::connections::ConnectionLayout::for_size(100, 16),
+        );
+        assert!(projection.stale);
+        let error = projection.error.expect("combined error context");
+        let query_index = error.find("Connections").expect("query error first");
+        let action_index = error
+            .find("fixture open denied")
+            .expect("older action context retained");
+        assert!(
+            query_index < action_index,
+            "new query error must have priority: {error}"
+        );
+    }
+
+    #[test]
+    fn task_3_2_connection_form_keyboard_lifecycle_is_secret_free() {
+        use crate::connections::ConnectionField;
+        use crossterm::event::{KeyCode, KeyEvent};
+
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        save_connection_fixture(&mut app, "editable", "old.example");
+        app.execute_or_confirm("connections.manager_open", serde_json::Value::Null);
+
+        app.handle_key(KeyEvent::from(KeyCode::Char('n')));
+        let manager = app.connections.as_ref().expect("manager state");
+        assert_eq!(manager.form_focus(), Some(ConnectionField::Nickname));
+        assert_eq!(manager.form.as_ref().expect("new form").port, 22);
+        assert!(manager.form.as_ref().expect("new form").nickname.is_empty());
+
+        for character in "fresh".chars() {
+            app.handle_key(KeyEvent::from(KeyCode::Char(character)));
+        }
+        app.handle_key(KeyEvent::from(KeyCode::Tab));
+        for character in "new.example".chars() {
+            app.handle_key(KeyEvent::from(KeyCode::Char(character)));
+        }
+        app.handle_key(KeyEvent::from(KeyCode::Tab));
+        app.handle_key(KeyEvent::from(KeyCode::Backspace));
+        app.handle_key(KeyEvent::from(KeyCode::Backspace));
+        for character in "2200".chars() {
+            app.handle_key(KeyEvent::from(KeyCode::Char(character)));
+        }
+        app.handle_key(KeyEvent::from(KeyCode::Tab));
+        for character in "alice".chars() {
+            app.handle_key(KeyEvent::from(KeyCode::Char(character)));
+        }
+        app.handle_key(KeyEvent::from(KeyCode::Tab));
+        for character in "/srv/new".chars() {
+            app.handle_key(KeyEvent::from(KeyCode::Char(character)));
+        }
+        app.handle_key(KeyEvent::from(KeyCode::Tab));
+        app.handle_key(KeyEvent::from(KeyCode::Char(' ')));
+
+        let manager = app.connections.as_ref().expect("manager state");
+        let args = manager.form_save_args().expect("save args");
+        assert_eq!(args["nickname"], "fresh");
+        assert_eq!(args["host"], "new.example");
+        assert_eq!(args["port"], 2200);
+        assert_eq!(args["username"], "alice");
+        assert_eq!(args["remote_root"], "/srv/new");
+        assert_eq!(args["auto_reconnect"], true);
+        assert!(args.get("password").is_none());
+
+        app.handle_key(KeyEvent::from(KeyCode::BackTab));
+        assert_eq!(
+            app.connections.as_ref().expect("manager").form_focus(),
+            Some(ConnectionField::RemoteRoot)
+        );
+        app.handle_key(KeyEvent::from(KeyCode::Esc));
+        assert!(app.connections.as_ref().expect("manager").form.is_none());
+        assert_eq!(app.mode(), &UiMode::Connections);
+
+        app.handle_key(KeyEvent::from(KeyCode::Char('e')));
+        let edit = app
+            .connections
+            .as_ref()
+            .and_then(|manager| manager.form.as_ref())
+            .expect("edit form");
+        assert_eq!(edit.nickname, "editable");
+        assert_eq!(edit.host, "old.example");
+    }
+
+    #[test]
+    fn task_3_2_modified_character_keys_do_not_type_or_trigger_manager_actions() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        save_connection_fixture(&mut app, "protected", "protected.example");
+        app.execute_or_confirm("connections.manager_open", serde_json::Value::Null);
+
+        for modifiers in [KeyModifiers::CONTROL, KeyModifiers::ALT] {
+            assert_eq!(
+                app.handle_key(KeyEvent::new(KeyCode::Char('d'), modifiers)),
+                FeedOutcome::Ignored
+            );
+            assert!(app.connections.as_ref().expect("manager").prompt.is_none());
+            assert_eq!(
+                app.handle_key(KeyEvent::new(KeyCode::Char('n'), modifiers)),
+                FeedOutcome::Ignored
+            );
+            assert!(app.connections.as_ref().expect("manager").form.is_none());
+        }
+
+        app.handle_key(KeyEvent::from(KeyCode::Char('n')));
+        for modifiers in [KeyModifiers::CONTROL, KeyModifiers::ALT] {
+            app.handle_key(KeyEvent::new(KeyCode::Char('x'), modifiers));
+        }
+        assert!(app
+            .connections
+            .as_ref()
+            .and_then(|manager| manager.form.as_ref())
+            .expect("new form")
+            .nickname
+            .is_empty());
+        app.handle_key(KeyEvent::from(KeyCode::Esc));
+
+        app.handle_key(KeyEvent::from(KeyCode::Char('d')));
+        for modifiers in [KeyModifiers::CONTROL, KeyModifiers::ALT] {
+            app.handle_key(KeyEvent::new(KeyCode::Char('y'), modifiers));
+            assert!(app
+                .query_connections()
+                .expect("connection remains before plain confirmation")
+                .iter()
+                .any(|connection| connection.nickname == "protected"));
+        }
+        assert!(app.connections.as_ref().expect("manager").prompt.is_some());
+    }
+
+    #[test]
+    fn task_3_3_save_upserts_and_confirmed_delete_mutate_the_store() {
+        use crate::connections::{ConnectionForm, NestedPrompt};
+        use crossterm::event::{KeyCode, KeyEvent};
+
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        save_connection_fixture(&mut app, "alpha", "alpha.example");
+        save_connection_fixture(&mut app, "bravo", "bravo.example");
+        app.execute_or_confirm("connections.manager_open", serde_json::Value::Null);
+        app.handle_key(KeyEvent::from(KeyCode::Down));
+        assert_eq!(
+            app.connections
+                .as_ref()
+                .and_then(ConnectionManagerState::selected_nickname),
+            Some("bravo")
+        );
+
+        app.handle_key(KeyEvent::from(KeyCode::Char('e')));
+        app.connections.as_mut().expect("manager").form = Some(ConnectionForm {
+            nickname: "bravo".into(),
+            host: "updated.example".into(),
+            port: 2201,
+            username: "updated-user".into(),
+            remote_root: Some("/updated".into()),
+            auto_reconnect: false,
+        });
+        assert_eq!(
+            app.handle_key(KeyEvent::from(KeyCode::Enter)),
+            FeedOutcome::Executed {
+                id: "connections.save".into()
+            }
+        );
+        let saved = app.query_connections().expect("query saved connections");
+        assert_eq!(saved.len(), 2, "save must upsert the selected nickname");
+        let updated = saved
+            .iter()
+            .find(|connection| connection.nickname == "bravo")
+            .expect("updated connection");
+        assert_eq!(updated.host, "updated.example");
+        assert_eq!(updated.remote_root.as_deref(), Some("/updated"));
+        assert_eq!(
+            app.connections
+                .as_ref()
+                .and_then(ConnectionManagerState::selected_nickname),
+            Some("bravo"),
+            "refresh must reconcile selection by nickname"
+        );
+
+        app.handle_key(KeyEvent::from(KeyCode::Char('d')));
+        assert!(matches!(
+            app.connections.as_ref().and_then(|manager| manager.prompt.as_ref()),
+            Some(NestedPrompt::Delete { nickname }) if nickname == "bravo"
+        ));
+        assert!(app
+            .query_connections()
+            .expect("query before confirmation")
+            .iter()
+            .any(|connection| connection.nickname == "bravo"));
+        assert_eq!(
+            app.handle_key(KeyEvent::from(KeyCode::Char('e'))),
+            FeedOutcome::Ignored,
+            "the nested prompt must own input"
+        );
+        assert_eq!(
+            app.handle_key(KeyEvent::from(KeyCode::Char('y'))),
+            FeedOutcome::Executed {
+                id: "connections.delete".into()
+            }
+        );
+        let after_delete = app.query_connections().expect("query after delete");
+        assert!(!after_delete
+            .iter()
+            .any(|connection| connection.nickname == "bravo"));
+        assert_eq!(
+            app.connections
+                .as_ref()
+                .and_then(ConnectionManagerState::selected_nickname),
+            Some("alpha")
+        );
+    }
+
+    #[test]
+    fn task_3_3_failed_save_keeps_last_good_truth_and_typed_error() {
+        use crate::connections::ConnectionForm;
+        use crossterm::event::{KeyCode, KeyEvent};
+
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        save_connection_fixture(&mut app, "truth", "truth.example");
+        app.execute_or_confirm("connections.manager_open", serde_json::Value::Null);
+        std::fs::write(connections_path(&app), "broken = [").expect("break store");
+
+        app.handle_key(KeyEvent::from(KeyCode::Char('e')));
+        app.connections.as_mut().expect("manager").form = Some(ConnectionForm {
+            nickname: "truth".into(),
+            host: "not-saved.example".into(),
+            port: 22,
+            username: "fixture-user".into(),
+            remote_root: None,
+            auto_reconnect: false,
+        });
+        let failed = app.handle_key(KeyEvent::from(KeyCode::Enter));
+
+        assert!(matches!(
+            failed,
+            FeedOutcome::Failed { ref message } if message.contains("Connections")
+        ));
+        let manager = app.connections.as_ref().expect("manager remains open");
+        assert!(manager.form.is_some(), "failed save keeps the user's draft");
+        assert_eq!(manager.connections()[0].host, "truth.example");
+        let projection = crate::connections::project_connections(
+            manager,
+            crate::connections::ConnectionLayout::for_size(100, 16),
+        );
+        assert!(!projection.stale);
+        assert!(projection
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains("Connections")));
+    }
+
+    #[test]
+    fn task_3_3_save_validates_and_trims_without_mutating_store() {
+        use crate::connections::ConnectionForm;
+        use crossterm::event::{KeyCode, KeyEvent};
+
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        save_connection_fixture(&mut app, "existing", "existing.example");
+        app.execute_or_confirm("connections.manager_open", serde_json::Value::Null);
+
+        let invalid = [
+            ("   ", "host.example", "user", 22, "nickname is required"),
+            ("new", "  ", "user", 22, "host is required"),
+            ("new", "host.example", "\t", 22, "username is required"),
+            (
+                "new",
+                "host.example",
+                "user",
+                0,
+                "port must be between 1 and 65535",
+            ),
+        ];
+        for (nickname, host, username, port, expected_error) in invalid {
+            app.connections.as_mut().expect("manager").form = Some(ConnectionForm {
+                nickname: nickname.into(),
+                host: host.into(),
+                port,
+                username: username.into(),
+                remote_root: None,
+                auto_reconnect: false,
+            });
+            let failed = app.handle_key(KeyEvent::from(KeyCode::Enter));
+            assert!(matches!(
+                failed,
+                FeedOutcome::Failed { ref message } if message == expected_error
+            ));
+            let manager = app.connections.as_ref().expect("manager remains open");
+            assert!(manager.form.is_some());
+            let projection = crate::connections::project_connections(
+                manager,
+                crate::connections::ConnectionLayout::for_size(100, 16),
+            );
+            assert!(!projection.stale);
+            assert_eq!(projection.error.as_deref(), Some(expected_error));
+            assert_eq!(app.query_connections().expect("unchanged store").len(), 1);
+        }
+
+        app.connections.as_mut().expect("manager").form = Some(ConnectionForm {
+            nickname: "  trimmed  ".into(),
+            host: " host.example ".into(),
+            port: u16::MAX,
+            username: " user ".into(),
+            remote_root: Some("/root".into()),
+            auto_reconnect: false,
+        });
+        assert!(matches!(
+            app.handle_key(KeyEvent::from(KeyCode::Enter)),
+            FeedOutcome::Executed { .. }
+        ));
+        let saved = app.query_connections().expect("saved valid edge port");
+        let trimmed = saved
+            .iter()
+            .find(|connection| connection.nickname == "trimmed")
+            .expect("trimmed row");
+        assert_eq!(trimmed.host, "host.example");
+        assert_eq!(trimmed.username, "user");
+        assert_eq!(trimmed.port, u16::MAX);
+    }
+
+    fn register_fixture_remote(app: &App, fail_open: bool) -> helm_core::Location {
+        use std::sync::Arc;
+
+        use helm_testkit::{FakeVfs, FaultRule, OpKind};
+        use helm_vfs::{VPath, VfsError};
+
+        let location =
+            helm_core::Location::sftp("fixture-user", "remote.example", 2222, "/srv/fixture");
+        let remote = FakeVfs::builder()
+            .dir("/")
+            .file("/remote-marker.txt", 7)
+            .build();
+        if fail_open {
+            remote.schedule(
+                FaultRule::fail(
+                    OpKind::Metadata,
+                    VfsError::Other {
+                        message: "fixture open denied".into(),
+                    },
+                )
+                .on_path(&VPath::parse("/").expect("remote root")),
+            );
+        }
+        app.shell.with_workspace_mut(|ws, _| {
+            ws.register_remote(location.clone(), Arc::new(remote))
+                .expect("register fixture remote");
+        });
+        location
+    }
+
+    #[test]
+    fn task_3_4_disconnect_and_open_use_queried_location_id() {
+        use crossterm::event::{KeyCode, KeyEvent};
+        use helm_vfs::VPath;
+
+        let open_fixture = fixture();
+        let mut opening_app = open_app(open_fixture.path());
+        save_connection_fixture(&mut opening_app, "opaque-open", "remote.example");
+        let open_location = register_fixture_remote(&opening_app, false);
+        opening_app.execute_or_confirm("connections.manager_open", serde_json::Value::Null);
+        let queried = &opening_app
+            .connections
+            .as_ref()
+            .expect("manager")
+            .connections()[0];
+        assert!(queried.connected);
+        assert_eq!(queried.location_id, open_location.id);
+
+        assert_eq!(
+            opening_app.handle_key(KeyEvent::from(KeyCode::Char('o'))),
+            FeedOutcome::Executed {
+                id: "locations.open".into()
+            }
+        );
+        assert_eq!(opening_app.mode(), &UiMode::Normal);
+        let opened_path = opening_app
+            .workspace_snapshot()
+            .expect("workspace after open")
+            .left
+            .tabs
+            .iter()
+            .find(|tab| {
+                tab.tab
+                    == opening_app
+                        .workspace_snapshot()
+                        .expect("workspace")
+                        .left
+                        .active_tab
+            })
+            .expect("active left tab")
+            .path
+            .as_str()
+            .to_owned();
+        assert_eq!(
+            opened_path,
+            VPath::from_os_path(&open_location.root)
+                .expect("remote mount path")
+                .to_string()
+        );
+
+        let disconnect_fixture = fixture();
+        let mut disconnect_app = open_app(disconnect_fixture.path());
+        save_connection_fixture(&mut disconnect_app, "opaque-disconnect", "remote.example");
+        let disconnect_location = register_fixture_remote(&disconnect_app, false);
+        disconnect_app.execute_or_confirm("connections.manager_open", serde_json::Value::Null);
+        assert_eq!(
+            disconnect_app.handle_key(KeyEvent::from(KeyCode::Char('x'))),
+            FeedOutcome::Executed {
+                id: "locations.disconnect".into()
+            }
+        );
+        assert_eq!(disconnect_app.mode(), &UiMode::Connections);
+        assert!(!disconnect_app.query_connections().expect("refreshed query")[0].connected);
+        disconnect_app.shell.with_workspace(|ws, _, _| {
+            assert!(ws
+                .list_locations(false)
+                .iter()
+                .all(|location| location.id != disconnect_location.id));
+        });
+    }
+
+    #[test]
+    fn task_3_4_failed_open_keeps_current_connected_truth_visible() {
+        use crossterm::event::{KeyCode, KeyEvent};
+
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        save_connection_fixture(&mut app, "failed-open", "remote.example");
+        register_fixture_remote(&app, true);
+        app.execute_or_confirm("connections.manager_open", serde_json::Value::Null);
+        assert!(app.connections.as_ref().expect("manager").connections()[0].connected);
+
+        let failed = app.handle_key(KeyEvent::from(KeyCode::Char('o')));
+
+        assert!(matches!(
+            failed,
+            FeedOutcome::Failed { ref message } if message.contains("fixture open denied")
+        ));
+        assert_eq!(app.mode(), &UiMode::Connections);
+        let manager = app.connections.as_ref().expect("manager remains open");
+        assert!(manager.connections()[0].connected);
+        let projection = crate::connections::project_connections(
+            manager,
+            crate::connections::ConnectionLayout::for_size(100, 16),
+        );
+        assert!(!projection.stale);
+        assert!(projection
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains("fixture open denied")));
+    }
+
+    #[test]
+    fn task_3_4_failed_open_and_failed_followup_query_keep_both_errors_and_last_good() {
+        use crossterm::event::{KeyCode, KeyEvent};
+
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        save_connection_fixture(&mut app, "dual-failure", "remote.example");
+        register_fixture_remote(&app, true);
+        app.execute_or_confirm("connections.manager_open", serde_json::Value::Null);
+        assert!(app.connections.as_ref().expect("manager").connections()[0].connected);
+        std::fs::write(connections_path(&app), "followup query = [")
+            .expect("break follow-up query");
+
+        let failed = app.handle_key(KeyEvent::from(KeyCode::Char('o')));
+
+        assert!(matches!(
+            failed,
+            FeedOutcome::Failed { ref message } if message.contains("fixture open denied")
+        ));
+        let manager = app.connections.as_ref().expect("manager remains open");
+        assert_eq!(manager.connections()[0].nickname, "dual-failure");
+        assert!(manager.connections()[0].connected);
+        let projection = crate::connections::project_connections(
+            manager,
+            crate::connections::ConnectionLayout::for_size(100, 16),
+        );
+        assert!(projection.stale);
+        let error = projection.error.expect("both failures visible");
+        assert!(error.contains("Connections") && error.contains("TOML"));
+        assert!(error.contains("fixture open denied"));
+    }
+
+    #[test]
+    fn task_2_1_resolved_palette_open_enters_catalog_without_changing_workspace() {
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        let before = app.workspace_snapshot().expect("workspace before palette");
+
+        assert_eq!(
+            app.handle_chord(Chord::from_str("Ctrl+P").expect("Ctrl+P")),
+            FeedOutcome::Executed {
+                id: "palette.open".to_string()
+            }
+        );
+        assert_ne!(app.mode(), &UiMode::Normal);
+        assert_eq!(
+            app.workspace_snapshot().expect("workspace after palette"),
+            before,
+            "the UI-entry command must not change pane state"
+        );
+
+        let screen = buffer_text(&render_buffer(&mut app, 80, 14));
+        assert!(screen.contains("Command Palette"));
+        let palette_open = app
+            .palette
+            .as_ref()
+            .expect("palette state")
+            .commands()
+            .iter()
+            .find(|command| command.id == "palette.open")
+            .expect("fresh catalog includes palette.open");
+        assert_eq!(palette_open.bindings, vec!["Ctrl+P"]);
+    }
+
+    #[test]
+    fn task_2_2_palette_keyboard_lifecycle_is_bounded_and_exclusive() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        app.handle_resize(80, 10);
+        app.handle_chord(Chord::from_str("Ctrl+P").expect("Ctrl+P"));
+        assert_eq!(app.query_counts().commands, 1);
+
+        assert_eq!(
+            app.handle_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL)),
+            FeedOutcome::Ignored,
+            "Palette owns Ctrl+C instead of passing it to global quit"
+        );
+        assert!(!app.should_quit);
+        assert_eq!(app.mode(), &UiMode::Palette);
+
+        app.handle_key(KeyEvent::from(KeyCode::Char('f')));
+        assert_eq!(
+            app.palette.as_ref().expect("palette").query(),
+            Query::Commands {
+                query: Some("f".to_string())
+            }
+        );
+        assert_eq!(app.query_counts().commands, 2);
+        app.handle_key(KeyEvent::from(KeyCode::Backspace));
+        assert_eq!(
+            app.palette.as_ref().expect("palette").query(),
+            Query::Commands { query: None }
+        );
+
+        let ids: Vec<String> = app
+            .palette
+            .as_ref()
+            .expect("palette")
+            .commands()
+            .iter()
+            .map(|command| command.id.clone())
+            .collect();
+        assert!(
+            ids.len() > 8,
+            "fixture must discriminate row and page moves"
+        );
+        app.handle_key(KeyEvent::from(KeyCode::Down));
+        assert_eq!(
+            app.palette.as_ref().and_then(PaletteState::selected_id),
+            Some(ids[1].as_str())
+        );
+        app.handle_key(KeyEvent::from(KeyCode::PageDown));
+        assert_eq!(
+            app.palette.as_ref().and_then(PaletteState::selected_id),
+            Some(ids[7].as_str())
+        );
+        app.handle_key(KeyEvent::from(KeyCode::PageUp));
+        assert_eq!(
+            app.palette.as_ref().and_then(PaletteState::selected_id),
+            Some(ids[1].as_str())
+        );
+        app.handle_key(KeyEvent::from(KeyCode::End));
+        assert_eq!(
+            app.palette.as_ref().and_then(PaletteState::selected_id),
+            ids.last().map(String::as_str)
+        );
+        app.handle_key(KeyEvent::from(KeyCode::Home));
+        assert_eq!(
+            app.palette.as_ref().and_then(PaletteState::selected_id),
+            Some(ids[0].as_str())
+        );
+        app.handle_key(KeyEvent::from(KeyCode::Up));
+        assert_eq!(
+            app.palette.as_ref().and_then(PaletteState::selected_id),
+            Some(ids[0].as_str())
+        );
+
+        let before_resize = app.query_counts().commands;
+        app.handle_resize(40, 7);
+        assert_eq!(
+            app.query_counts().commands,
+            before_resize,
+            "resize only changes projection"
+        );
+        app.handle_key(KeyEvent::from(KeyCode::Esc));
+        assert_eq!(app.mode(), &UiMode::Normal);
+        assert!(app.palette.is_none());
+
+        let mut minimum = open_app(fixture.path());
+        minimum.handle_resize(20, 3);
+        minimum.reset_query_counts();
+        minimum.handle_chord(Chord::from_str("Ctrl+P").expect("Ctrl+P"));
+        assert_eq!(minimum.mode(), &UiMode::Palette);
+        assert_eq!(minimum.query_counts().commands, 0);
+        assert!(buffer_text(&render_buffer(&mut minimum, 20, 3)).contains("Resize"));
+
+        minimum.handle_resize(28, 6);
+        assert_eq!(
+            minimum.query_counts().commands,
+            1,
+            "crossing into usable geometry performs the deferred first refresh"
+        );
+        assert!(
+            minimum
+                .palette
+                .as_ref()
+                .and_then(PaletteState::selected_id)
+                .is_some(),
+            "the deferred refresh populates and selects the catalog without typing"
+        );
+        minimum.handle_resize(80, 20);
+        assert_eq!(
+            minimum.query_counts().commands,
+            1,
+            "later usable-to-usable resizes only change projection"
+        );
+    }
+
+    #[test]
+    fn task_2_3_palette_enter_reuses_every_tui_aware_command_route() {
+        use crossterm::event::{KeyCode, KeyEvent};
+
+        fn select(app: &mut App, id: &str) {
+            app.handle_resize(100, 20);
+            app.handle_chord(Chord::from_str("Ctrl+P").expect("Ctrl+P"));
+            let query = {
+                let palette = app.palette.as_mut().expect("palette");
+                palette.set_filter(id.to_string());
+                palette.query()
+            };
+            let commands = app.query_commands(&query).expect("filtered commands");
+            app.palette
+                .as_mut()
+                .expect("palette")
+                .apply_result(commands);
+            assert_eq!(
+                app.palette.as_ref().and_then(PaletteState::selected_id),
+                Some(id),
+                "filter fixture must select the intended route"
+            );
+        }
+
+        let fixture = fixture();
+
+        let mut search = open_app(fixture.path());
+        select(&mut search, "find.start");
+        assert!(matches!(
+            search.handle_key(KeyEvent::from(KeyCode::Enter)),
+            FeedOutcome::SearchOpened { .. }
+        ));
+        assert_eq!(search.mode(), &UiMode::Search);
+
+        let mut viewer = open_app(fixture.path());
+        move_active_cursor_to_name(&mut viewer, "alpha.txt");
+        select(&mut viewer, "view.open");
+        assert!(matches!(
+            viewer.handle_key(KeyEvent::from(KeyCode::Enter)),
+            FeedOutcome::Executed { ref id } if id == "view.open"
+        ));
+        assert_eq!(viewer.mode(), &UiMode::Viewer);
+
+        let mut jobs = open_app(fixture.path());
+        select(&mut jobs, "queue.panel_open");
+        assert!(matches!(
+            jobs.handle_key(KeyEvent::from(KeyCode::Enter)),
+            FeedOutcome::Executed { ref id } if id == "queue.panel_open"
+        ));
+        assert!(matches!(jobs.mode(), UiMode::Jobs { .. }));
+
+        let mut quick_filter = open_app(fixture.path());
+        select(&mut quick_filter, "ui.quick_filter_open");
+        assert!(matches!(
+            quick_filter.handle_key(KeyEvent::from(KeyCode::Enter)),
+            FeedOutcome::Executed { ref id } if id == "ui.quick_filter_open"
+        ));
+        assert!(matches!(quick_filter.mode(), UiMode::QuickFilter { .. }));
+
+        let mut connections = open_app(fixture.path());
+        select(&mut connections, "connections.manager_open");
+        assert!(matches!(
+            connections.handle_key(KeyEvent::from(KeyCode::Enter)),
+            FeedOutcome::Executed { ref id } if id == "connections.manager_open"
+        ));
+        assert_eq!(format!("{:?}", connections.mode()), "Connections");
+
+        let mut ordinary = open_app(fixture.path());
+        let before_theme = ordinary.query_theme().expect("theme before");
+        select(&mut ordinary, "ui.theme_cycle");
+        assert!(matches!(
+            ordinary.handle_key(KeyEvent::from(KeyCode::Enter)),
+            FeedOutcome::Executed { ref id } if id == "ui.theme_cycle"
+        ));
+        assert_ne!(ordinary.query_theme().expect("theme after"), before_theme);
+        assert_eq!(ordinary.mode(), &UiMode::Normal);
+
+        let mut unsupported = open_app(fixture.path());
+        let before = unsupported
+            .workspace_snapshot()
+            .expect("workspace before refusal");
+        select(&mut unsupported, "connections.delete");
+        assert!(matches!(
+            unsupported.handle_key(KeyEvent::from(KeyCode::Enter)),
+            FeedOutcome::Failed { .. }
+        ));
+        assert_eq!(unsupported.mode(), &UiMode::Palette);
+        assert_eq!(
+            unsupported
+                .workspace_snapshot()
+                .expect("workspace after refusal"),
+            before
+        );
+    }
+
+    #[test]
+    fn task_2_4_palette_renderer_shows_metadata_state_hints_and_minimum() {
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        app.handle_resize(100, 12);
+        app.handle_chord(Chord::from_str("Ctrl+P").expect("Ctrl+P"));
+        let query = {
+            let palette = app.palette.as_mut().expect("palette");
+            palette.set_filter("nav.parent".to_string());
+            palette.query()
+        };
+        let commands = app
+            .query_commands(&query)
+            .expect("filtered command fixture");
+        app.palette
+            .as_mut()
+            .expect("palette")
+            .apply_result(commands);
+        let command = app
+            .palette
+            .as_ref()
+            .expect("palette")
+            .commands()
+            .first()
+            .expect("filtered row")
+            .clone();
+
+        let wide = buffer_text(&render_buffer(&mut app, 100, 12));
+        let category = format!("{:?}", command.category);
+        for expected in [
+            "Command Palette",
+            "Filter: nav.parent",
+            command.title.as_str(),
+            command.id.as_str(),
+            category.as_str(),
+            "> ",
+            "[↑/↓] Move  [PgUp/PgDn] Page  [Home/End] First/Last  [Enter] Run  [Esc] Close",
+        ] {
+            assert!(wide.contains(expected), "wide palette omitted {expected:?}");
+        }
+        for binding in &command.bindings {
+            assert!(
+                wide.contains(binding),
+                "wide palette omitted current binding {binding}"
+            );
+        }
+
+        let narrow = buffer_text(&render_buffer(&mut app, 40, 8));
+        assert!(narrow.contains("Command Palette"));
+        assert!(narrow.contains("Filter: nav.parent"));
+        assert!(narrow.contains("[↑↓] Move [Enter] Run [Esc] Close"));
+
+        app.palette
+            .as_mut()
+            .expect("palette")
+            .apply_error("registry unavailable now".to_string());
+        let stale = buffer_text(&render_buffer(&mut app, 100, 12));
+        assert!(stale.contains("[STALE]"));
+        assert!(stale.contains("registry unavailable now"));
+        assert!(
+            stale.contains(command.id.as_str()),
+            "last-good row must remain visible"
+        );
+
+        let mut error_only = open_app(fixture.path());
+        let mut failed = PaletteState::default();
+        failed.apply_error("catalog failed before first result".to_string());
+        error_only.palette = Some(failed);
+        error_only.mode = UiMode::Palette;
+        let error = buffer_text(&render_buffer(&mut error_only, 80, 10));
+        assert!(error.contains("[ERROR]"));
+        assert!(error.contains("catalog failed before first result"));
+
+        let minimum = buffer_text(&render_buffer(&mut app, 20, 3));
+        assert!(minimum.contains("Resize"));
+        assert!(!minimum.contains(command.id.as_str()));
     }
 
     fn wait_for_search_total(app: &mut App, total: u64) {

@@ -5,9 +5,14 @@
 
 mod app;
 mod chord;
+#[allow(dead_code)]
+mod connections;
+pub mod connections_file;
 mod error;
 mod layout;
 mod mode;
+#[allow(dead_code)]
+mod palette;
 mod queue;
 pub mod queue_dir;
 // Pure search pieces are wired into the input/draw loop in later work groups.

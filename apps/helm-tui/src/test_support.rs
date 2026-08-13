@@ -26,12 +26,13 @@
 //! still call these helpers inside that bracket.
 
 use std::ops::{Deref, DerefMut};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use helm_testkit::env::{env_lock, scoped_var};
 use tempfile::TempDir;
 
 use crate::app::App;
+use crate::connections_file::CONNECTIONS_FILE_ENV;
 use crate::queue_dir::QUEUE_DIR_ENV;
 use crate::settings_file::SETTINGS_FILE_ENV;
 use crate::ShellState;
@@ -50,6 +51,31 @@ pub(crate) struct IsolatedApp {
     _stores: TempDir,
 }
 
+impl IsolatedApp {
+    fn stores_path(&self) -> &Path {
+        self._stores.path()
+    }
+
+    fn connections_path(&self) -> PathBuf {
+        self.shell()
+            .with_workspace(|ws, _, _| {
+                ws.connection_store()
+                    .map(|store| store.path().to_path_buf())
+            })
+            .expect("isolated shell has a connection store")
+    }
+
+    fn known_hosts_path(&self) -> &Path {
+        self.shell()
+            .known_hosts_path()
+            .expect("isolated shell retains known_hosts")
+    }
+
+    fn shell(&self) -> &ShellState {
+        self.app.shell()
+    }
+}
+
 impl Deref for IsolatedApp {
     type Target = App;
 
@@ -66,7 +92,7 @@ impl DerefMut for IsolatedApp {
 
 /// Open an app on `root` with a private queue directory and settings file.
 pub(crate) fn open_isolated_app(root: &Path) -> IsolatedApp {
-    open_inner(root, None, None)
+    open_inner(root, None, None, None, None)
 }
 
 /// Open an app on `root` against a caller-supplied queue directory.
@@ -74,20 +100,43 @@ pub(crate) fn open_isolated_app(root: &Path) -> IsolatedApp {
 /// For the tests that seed a journal, break one on purpose, or read jobs back
 /// out of it. The settings file is still private.
 pub(crate) fn open_isolated_app_with_queue(root: &Path, queue: &Path) -> IsolatedApp {
-    open_inner(root, Some(queue), None)
+    open_inner(root, Some(queue), None, None, None)
 }
 
 /// Open an app with exact settings text at its private settings path.
 pub(crate) fn open_isolated_app_with_settings(root: &Path, settings_source: &str) -> IsolatedApp {
-    open_inner(root, None, Some(settings_source))
+    open_inner(root, None, Some(settings_source), None, None)
 }
 
-fn open_inner(root: &Path, queue: Option<&Path>, settings_source: Option<&str>) -> IsolatedApp {
+fn open_isolated_app_with_connections(
+    root: &Path,
+    connections_source: Option<&str>,
+) -> IsolatedApp {
+    open_inner(root, None, None, connections_source, None)
+}
+
+fn open_isolated_app_with_connections_error(root: &Path, reason: &str) -> IsolatedApp {
+    open_inner(root, None, None, None, Some(reason))
+}
+
+fn open_inner(
+    root: &Path,
+    queue: Option<&Path>,
+    settings_source: Option<&str>,
+    connections_source: Option<&str>,
+    connections_error: Option<&str>,
+) -> IsolatedApp {
     let stores = tempfile::tempdir().expect("store tempdir");
     let private_queue = stores.path().join("queue");
     let settings = stores.path().join("settings.toml");
+    let connections = stores.path().join("connections.toml");
+    let known_hosts = stores.path().join("known_hosts");
+    std::fs::write(&known_hosts, "").expect("write isolated known_hosts fixture");
     if let Some(source) = settings_source {
         std::fs::write(&settings, source).expect("write isolated settings fixture");
+    }
+    if let Some(source) = connections_source {
+        std::fs::write(&connections, source).expect("write isolated connections fixture");
     }
 
     let guard = env_lock();
@@ -99,7 +148,17 @@ fn open_inner(root: &Path, queue: Option<&Path>, settings_source: Option<&str>) 
     // checkout gives on every machine — never the developer's real
     // settings.toml.
     let _settings_var = scoped_var(SETTINGS_FILE_ENV, Some(settings.as_os_str()));
-    let shell = ShellState::open(root).expect("open");
+    let _connections_var = scoped_var(CONNECTIONS_FILE_ENV, Some(connections.as_os_str()));
+    let _known_hosts_var = scoped_var("HELM_SFTP_KNOWN_HOSTS", Some(known_hosts.as_os_str()));
+    let _credentials_var = scoped_var("HELM_FAKE_CREDENTIALS", Some(std::ffi::OsStr::new("1")));
+    let shell = match connections_error {
+        Some(reason) => ShellState::open_with_connections_resolution(root, Err(reason.into())),
+        None => ShellState::open(root),
+    }
+    .expect("open");
+    drop(_credentials_var);
+    drop(_known_hosts_var);
+    drop(_connections_var);
     drop(_settings_var);
     drop(_queue_var);
     drop(guard);
@@ -112,6 +171,185 @@ fn open_inner(root: &Path, queue: Option<&Path>, settings_source: Option<&str>) 
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{Arc, Barrier};
+
+    use helm_api::{Query, QueryResult};
+
+    use helm_platform::credentials::CredentialStore;
+
+    use super::{
+        open_isolated_app, open_isolated_app_with_connections,
+        open_isolated_app_with_connections_error,
+    };
+
+    #[test]
+    fn task_1_1_startup_attaches_injected_connections_without_blocking_browse() {
+        let root = tempfile::tempdir().expect("root");
+        let app = open_isolated_app_with_connections(
+            root.path(),
+            Some(
+                r#"[[connection]]
+nickname = "lab-discriminating"
+kind = "sftp"
+host = "fixture.example"
+port = 2222
+username = "tester"
+remote_root = "/srv"
+auto_reconnect = true
+"#,
+            ),
+        );
+
+        app.shell().with_workspace(|ws, registry, keymap| {
+            assert!(matches!(
+                helm_core::handle_query(Some(ws), registry, keymap, Query::Workspace),
+                Ok(QueryResult::Workspace(_))
+            ));
+            let QueryResult::Connections(rows) =
+                helm_core::handle_query(Some(ws), registry, keymap, Query::Connections)
+                    .expect("connections query")
+            else {
+                panic!("expected connections result");
+            };
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].nickname, "lab-discriminating");
+            assert_eq!(rows[0].host, "fixture.example");
+        });
+    }
+
+    #[test]
+    fn task_1_1_missing_and_malformed_connections_do_not_stop_browse() {
+        let root = tempfile::tempdir().expect("root");
+        let missing = open_isolated_app_with_connections(root.path(), None);
+        missing.shell().with_workspace(|ws, registry, keymap| {
+            let result = helm_core::handle_query(Some(ws), registry, keymap, Query::Connections)
+                .expect("missing file is an empty list");
+            assert!(matches!(result, QueryResult::Connections(rows) if rows.is_empty()));
+        });
+
+        let malformed = open_isolated_app_with_connections(root.path(), Some("not valid = ["));
+        malformed.shell().with_workspace(|ws, registry, keymap| {
+            assert!(matches!(
+                helm_core::handle_query(Some(ws), registry, keymap, Query::Workspace),
+                Ok(QueryResult::Workspace(_))
+            ));
+            assert!(
+                helm_core::handle_query(Some(ws), registry, keymap, Query::Connections).is_err()
+            );
+        });
+    }
+
+    #[test]
+    fn task_1_1_fake_credential_switch_uses_an_empty_in_memory_store() {
+        let root = tempfile::tempdir().expect("root");
+        let app = open_isolated_app(root.path());
+        app.shell().with_workspace(|ws, _, _| {
+            let service = "helm.test.fake-only";
+            let account = "task-1.1";
+            ws.credentials()
+                .set(service, account, "fixture-secret")
+                .expect("workspace writes fake");
+            assert_eq!(
+                app.shell()
+                    .fake_credentials()
+                    .expect("retained fake handle")
+                    .get(service, account)
+                    .expect("retained handle sees workspace write"),
+                "fixture-secret"
+            );
+        });
+    }
+
+    #[test]
+    fn task_1_1_connection_resolution_failure_is_retained_for_manager_diagnostics() {
+        let root = tempfile::tempdir().expect("root");
+        let reason = "platform connection data directory unavailable";
+        let app = open_isolated_app_with_connections_error(root.path(), reason);
+        assert_eq!(app.shell().connections_error(), Some(reason));
+        assert!(app.workspace_snapshot().is_ok(), "browse still starts");
+    }
+
+    #[test]
+    fn task_1_2_isolated_app_pins_connections_known_hosts_and_fake_credentials() {
+        let root = tempfile::tempdir().expect("root");
+        let app = open_isolated_app(root.path());
+
+        assert!(app.connections_path().starts_with(app.stores_path()));
+        assert!(app.known_hosts_path().starts_with(app.stores_path()));
+        assert!(app.known_hosts_path().is_file());
+        app.shell().with_workspace(|ws, _, _| {
+            let service = "helm.test\0isolated-fake";
+            ws.credentials()
+                .set(service, "task-1.2", "fixture-secret")
+                .expect("isolated fake set");
+            assert_eq!(
+                ws.credentials()
+                    .get(service, "task-1.2")
+                    .expect("isolated fake get"),
+                "fixture-secret"
+            );
+            ws.credentials()
+                .delete(service, "task-1.2")
+                .expect("isolated fake cleanup");
+        });
+        app.shell().with_workspace(|ws, registry, keymap| {
+            let result = helm_core::handle_query(Some(ws), registry, keymap, Query::Connections)
+                .expect("private missing connections file is an empty result");
+            assert!(matches!(result, QueryResult::Connections(rows) if rows.is_empty()));
+        });
+    }
+
+    #[test]
+    fn task_1_2_parallel_opens_use_distinct_store_sets() {
+        let root = tempfile::tempdir().expect("root");
+        let root = Arc::new(root);
+        let barrier = Arc::new(Barrier::new(3));
+        let mut workers = Vec::new();
+
+        for secret in ["first-secret", "second-secret"] {
+            let root = Arc::clone(&root);
+            let barrier = Arc::clone(&barrier);
+            workers.push(std::thread::spawn(move || {
+                barrier.wait();
+                let app = open_isolated_app(root.path());
+                app.shell().with_workspace(|ws, _, _| {
+                    let service = "helm.test.parallel";
+                    let account = "same-account";
+                    ws.credentials()
+                        .set(service, account, secret)
+                        .expect("parallel fake set");
+                    barrier.wait();
+                    let read_back = app
+                        .shell()
+                        .fake_credentials()
+                        .expect("retained worker fake")
+                        .get(service, account)
+                        .expect("retained fake sees its workspace write");
+                    (
+                        ws.connection_store()
+                            .expect("attached connection store")
+                            .path()
+                            .to_path_buf(),
+                        app.shell()
+                            .known_hosts_path()
+                            .expect("retained known_hosts")
+                            .to_path_buf(),
+                        read_back,
+                    )
+                })
+            }));
+        }
+        barrier.wait();
+        barrier.wait();
+
+        let first = workers.remove(0).join().expect("first open");
+        let second = workers.remove(0).join().expect("second open");
+        assert_ne!(first.0, second.0);
+        assert_ne!(first.1, second.1);
+        assert_eq!(first.2, "first-secret");
+        assert_eq!(second.2, "second-secret");
+    }
+
     /// Structural: this module is the only place in the crate's *tests* that
     /// constructs a shell.
     ///

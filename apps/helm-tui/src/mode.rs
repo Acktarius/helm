@@ -35,6 +35,10 @@ pub enum UiMode {
     ViewerGoto,
     /// Full-screen find form/results workspace. Search owns all keyboard input.
     Search,
+    /// Full-screen bounded command catalog. Palette owns all keyboard input.
+    Palette,
+    /// Full-screen saved-connection manager.
+    Connections,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

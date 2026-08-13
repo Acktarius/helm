@@ -1,0 +1,17 @@
+{
+  "change": "v2-c-tui-connection-manager",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "build-release-tui",
+      "cmd": "cargo build --release -p helm-tui",
+      "timeoutMs": 600000
+    },
+    {
+      "name": "tui-connection-manager-closed-product-loop",
+      "cmd": "bash openspec/changes/v2-c-tui-connection-manager/scripts/e2e-tui-connections.sh",
+      "expect": "TUI_CONNECTIONS_OK",
+      "timeoutMs": 600000
+    }
+  ]
+}

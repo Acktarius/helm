@@ -21,6 +21,7 @@ use std::ops::Deref;
 use std::path::Path;
 
 use helm_testkit::env::scoped_var;
+use helm_tui::connections_file::CONNECTIONS_FILE_ENV;
 use helm_tui::queue_dir::QUEUE_DIR_ENV;
 use helm_tui::settings_file::SETTINGS_FILE_ENV;
 use helm_tui::ShellState;
@@ -86,6 +87,9 @@ fn open_inner(
     // A settings path that does not exist: the shipped defaults, which is what
     // a clean checkout gives on every machine.
     let private_settings = stores.path().join("settings.toml");
+    let private_connections = stores.path().join("connections.toml");
+    let private_known_hosts = stores.path().join("known_hosts");
+    std::fs::write(&private_known_hosts, "").expect("write private known_hosts");
 
     let guard = env_lock();
     let _queue_var = scoped_var(
@@ -96,7 +100,16 @@ fn open_inner(
         SETTINGS_FILE_ENV,
         Some(settings.unwrap_or(&private_settings).as_os_str()),
     );
+    let _connections_var = scoped_var(CONNECTIONS_FILE_ENV, Some(private_connections.as_os_str()));
+    let _known_hosts_var = scoped_var(
+        "HELM_SFTP_KNOWN_HOSTS",
+        Some(private_known_hosts.as_os_str()),
+    );
+    let _credentials_var = scoped_var("HELM_FAKE_CREDENTIALS", Some(std::ffi::OsStr::new("1")));
     let opened = ShellState::open(root);
+    drop(_credentials_var);
+    drop(_known_hosts_var);
+    drop(_connections_var);
     drop(_settings_var);
     drop(_queue_var);
     drop(guard);
