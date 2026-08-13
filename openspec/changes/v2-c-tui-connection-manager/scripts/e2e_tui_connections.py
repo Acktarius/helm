@@ -336,10 +336,86 @@ def assert_secret_free(path: Path, secret: str, nickname: str) -> None:
     assert "password" not in contents.lower(), "connections TOML grew a password field"
 
 
+def viewer_payload(screen: str) -> bytes:
+    """Return the exact visible bytes inside the full-viewer border."""
+    lines = screen.splitlines()
+    try:
+        top = next(index for index, line in enumerate(lines) if line.startswith("┌") and "Viewer" in line)
+    except StopIteration as error:
+        raise AssertionError("viewer border was not visible") from error
+    rows: list[str] = []
+    for line in lines[top + 1 :]:
+        if line.startswith("└"):
+            break
+        if not line.startswith("│") or not line.endswith("│"):
+            raise AssertionError(f"unexpected viewer row: {line!r}")
+        rows.append(line[1:-1].rstrip(" "))
+    else:
+        raise AssertionError("viewer closing border was not visible")
+
+    if rows and rows[0].startswith("text / "):
+        size_match = re.search(r"\| ([0-9]+) bytes$", rows[0])
+        if size_match is None:
+            raise AssertionError(f"unexpected viewer metadata: {rows[0]!r}")
+        content: list[str] = []
+        for row in rows[1:]:
+            match = re.fullmatch(r"[0-9]+: (.*)", row)
+            if match is None:
+                break
+            content.append(match.group(1))
+        payload = "\n".join(content).encode("utf-8")
+        expected_size = int(size_match.group(1))
+        assert len(payload) == expected_size, (
+            "visible viewer payload length differs from viewer metadata: "
+            f"expected={expected_size} actual={len(payload)}"
+        )
+        return payload
+
+    return "\n".join(row for row in rows if row).encode("utf-8")
+
+
+def assert_file_bytes(path: Path, expected: bytes, description: str) -> None:
+    actual = path.read_bytes()
+    assert actual == expected, (
+        f"{description}: {path} changed\nexpected={expected!r}\nactual={actual!r}"
+    )
+
+
+def pane_surface(screen: str) -> str:
+    """Keep pane chrome and rows, excluding status/error lines below it."""
+    lines = screen.splitlines()
+    for index, line in enumerate(lines):
+        if line.startswith("└") and "[L active]" in line:
+            return "\n".join(lines[: index + 1])
+    raise AssertionError("active-pane closing border was not visible")
+
+
 def self_test() -> None:
     screen = Screen(4, 20)
     screen.feed_bytes(b"alpha\x1b[2;1Hbeta\x1b[2Jomega", final=True)
     assert screen.text().splitlines()[0] == "omega"
+    exact_viewer = "\n".join(
+        (
+            "┌ Viewer ─────┐",
+            "│e2e-ok       │",
+            "└─────────────┘",
+        )
+    )
+    extra_viewer = exact_viewer.replace("e2e-ok", "e2e-ok-extra")
+    assert viewer_payload(exact_viewer) == b"e2e-ok"
+    assert viewer_payload(extra_viewer) != b"e2e-ok"
+    projected_viewer = "\n".join(
+        (
+            "┌ Viewer ───────────────────┐",
+            "│text / utf-8 | /remote.txt | 6 bytes│",
+            "│1: e2e-ok                  │",
+            "│                           │",
+            "└───────────────────────────┘",
+        )
+    )
+    assert viewer_payload(projected_viewer) == b"e2e-ok"
+    pane_screen = "┌ /remote ┐┌ /local ┐\n└ [L active] ┘└ [R] ┘\nstatus one"
+    assert pane_surface(pane_screen) == "┌ /remote ┐┌ /local ┐\n└ [L active] ┘└ [R] ┘"
     with tempfile.TemporaryDirectory(prefix="helm-tui-connections-self-test-") as tmp:
         base = Path(tmp)
         env = isolated_env(base)
@@ -359,6 +435,7 @@ def self_test() -> None:
         blob = base64.b64encode(b"ssh-ed25519-test-key").decode("ascii")
         known_hosts.write_text(f"[127.0.0.1]:22 ssh-ed25519 {blob}\n", encoding="utf-8")
         before = known_hosts.read_bytes()
+        assert_file_bytes(known_hosts, before, "unchanged known-hosts self-test")
         changed_key(known_hosts)
         assert known_hosts.read_bytes() != before
 
@@ -423,9 +500,15 @@ def workflow(tui: TuiProcess, fixture: SftpFixture, env: dict[str, str]) -> None
 
     tui.send_and_wait_for_output(b"\x1b[H", "Home selected the remote fixture row")
     tui.send(F3)
-    tui.wait_screen(
+    viewer = tui.wait_screen(
         "remote fixture bytes in real viewer",
         lambda text: "Viewer" in text and fixture.marker in text and "e2e-ok" in text,
+    )
+    fixture_bytes = (fixture.root / fixture.marker).read_bytes()
+    actual_viewer_bytes = viewer_payload(viewer)
+    assert actual_viewer_bytes == fixture_bytes, (
+        "viewer payload differed from fixture bytes: "
+        f"expected={fixture_bytes!r} actual={actual_viewer_bytes!r}"
     )
     tui.send(F3)
     tui.wait_screen("remote listing restored", lambda text: fixture.marker in text)
@@ -443,7 +526,23 @@ def workflow(tui: TuiProcess, fixture: SftpFixture, env: dict[str, str]) -> None
         lambda text: nickname in text and "[disconnected]" in text and "[credential]" in text,
     )
 
+    tui.send(b"\x1b")
+    before_mismatch = tui.wait_screen(
+        "pane surface before mismatch",
+        lambda text: "[L active]" in text
+        and fixture.marker in text
+        and "local-only.txt" in text
+        and "Saved Connections" not in text,
+    )
+    before_mismatch_panes = pane_surface(before_mismatch)
+    open_manager(tui)
+    tui.wait_screen(
+        "disconnected saved entry before mismatch",
+        lambda text: nickname in text and "[disconnected]" in text,
+    )
+
     changed_key(known_hosts)
+    mismatch_known_hosts = known_hosts.read_bytes()
     tui.send(b"c")
     mismatch = tui.wait_screen(
         "changed-key refusal",
@@ -458,10 +557,36 @@ def workflow(tui: TuiProcess, fixture: SftpFixture, env: dict[str, str]) -> None
     )
     if "Y Accept" in still_mismatch:
         tui.fail("mismatch accepted production Y input")
+    assert_file_bytes(
+        known_hosts,
+        mismatch_known_hosts,
+        "known-hosts after ignored mismatch acceptance",
+    )
     assert_secret_free(connections, fixture.password, nickname)
 
     tui.send(b"\x1b")
-    tui.wait_screen("mismatch dismissed", lambda text: nickname in text and "Host key mismatch" not in text)
+    tui.wait_screen(
+        "mismatch dismissed to disconnected saved entry",
+        lambda text: nickname in text
+        and "[disconnected]" in text
+        and "Host key mismatch" not in text,
+    )
+    tui.send(b"\x1b")
+    after_mismatch = tui.wait_screen(
+        "mismatch backed out without changing panes",
+        lambda text: "[L active]" in text
+        and "local-only.txt" in text
+        and fixture.marker in text
+        and "Saved Connections" not in text,
+    )
+    assert pane_surface(after_mismatch) == before_mismatch_panes, (
+        "mismatch changed the production pane surface despite refusal"
+    )
+    open_manager(tui)
+    tui.wait_screen(
+        "mismatch left no connected remote location",
+        lambda text: nickname in text and "[disconnected]" in text,
+    )
     tui.send(b"d")
     tui.wait_screen("delete confirmation", lambda text: f"Delete {nickname}?" in text)
     tui.send(b"y")

@@ -115,7 +115,7 @@ pub(crate) fn open_isolated_app_with_connections(
     open_inner(root, None, None, connections_source, None)
 }
 
-fn open_isolated_app_with_connections_error(root: &Path, reason: &str) -> IsolatedApp {
+pub(crate) fn open_isolated_app_with_connections_error(root: &Path, reason: &str) -> IsolatedApp {
     open_inner(root, None, None, None, Some(reason))
 }
 

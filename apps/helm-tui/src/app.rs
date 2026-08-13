@@ -1133,7 +1133,7 @@ impl App {
             .known_hosts_path()
             .map(|path| path.display().to_string());
         if let Some(connections) = self.connections.as_mut() {
-            connections.retain_keychain_connect(connection.nickname);
+            connections.retain_keychain_connect(&connection);
         }
         self.retry_pending_connection_with_path(false, known_hosts_path)
     }
@@ -1175,43 +1175,8 @@ impl App {
         accept_new_host_key: bool,
         known_hosts_path: Option<String>,
     ) -> FeedOutcome {
-        let command = self
-            .connections
-            .as_ref()
-            .and_then(ConnectionManagerState::pending_connect)
-            .map(|pending| match pending {
-                crate::connections::PendingConnect::Keychain { nickname } => (
-                    "connections.connect",
-                    serde_json::json!({
-                        "nickname": nickname,
-                        "insecure_accept_any_host_key": false,
-                        "accept_new_host_key": accept_new_host_key,
-                        "known_hosts_path": known_hosts_path,
-                    }),
-                ),
-                crate::connections::PendingConnect::Password {
-                    host,
-                    port,
-                    username,
-                    remote_root,
-                    password,
-                    ..
-                } => (
-                    "locations.connect",
-                    serde_json::json!({
-                        "host": host,
-                        "port": port,
-                        "username": username,
-                        "password": password,
-                        "remote_root": remote_root,
-                        "insecure_accept_any_host_key": false,
-                        "accept_new_host_key": accept_new_host_key,
-                        "store_password": true,
-                        "known_hosts_path": known_hosts_path,
-                    }),
-                ),
-            });
-        let Some((id, args)) = command else {
+        let command = self.pending_connection_command(accept_new_host_key, known_hosts_path);
+        let Some((id, args, location_id)) = command else {
             return self.record_outcome(FeedOutcome::Failed {
                 message: "no pending connection to retry".into(),
             });
@@ -1233,9 +1198,79 @@ impl App {
             return self.record_connection_failure(error);
         }
         match self.refresh_connections_after_mutation(id) {
-            FeedOutcome::Executed { .. } => self.open_selected_connection(),
+            FeedOutcome::Executed { .. } => self.open_connection_location(location_id),
             failed => failed,
         }
+    }
+
+    fn pending_connection_command(
+        &self,
+        accept_new_host_key: bool,
+        known_hosts_path: Option<String>,
+    ) -> Option<(&'static str, serde_json::Value, String)> {
+        self.connections
+            .as_ref()
+            .and_then(ConnectionManagerState::pending_connect)
+            .map(|pending| match pending {
+                crate::connections::PendingConnect::Keychain {
+                    nickname,
+                    host,
+                    port,
+                    username,
+                    remote_root,
+                } if !accept_new_host_key => (
+                    "connections.connect",
+                    serde_json::json!({
+                        "nickname": nickname,
+                        "insecure_accept_any_host_key": false,
+                        "accept_new_host_key": false,
+                        "known_hosts_path": known_hosts_path.clone(),
+                    }),
+                    helm_core::sftp_location_id(username, host, *port, remote_root),
+                ),
+                crate::connections::PendingConnect::Keychain {
+                    host,
+                    port,
+                    username,
+                    remote_root,
+                    ..
+                } => (
+                    "locations.connect",
+                    serde_json::json!({
+                        "host": host,
+                        "port": port,
+                        "username": username,
+                        "remote_root": remote_root,
+                        "insecure_accept_any_host_key": false,
+                        "accept_new_host_key": true,
+                        "store_password": false,
+                        "known_hosts_path": known_hosts_path.clone(),
+                    }),
+                    helm_core::sftp_location_id(username, host, *port, remote_root),
+                ),
+                crate::connections::PendingConnect::Password {
+                    host,
+                    port,
+                    username,
+                    remote_root,
+                    password,
+                    ..
+                } => (
+                    "locations.connect",
+                    serde_json::json!({
+                        "host": host,
+                        "port": port,
+                        "username": username,
+                        "password": password,
+                        "remote_root": remote_root,
+                        "insecure_accept_any_host_key": false,
+                        "accept_new_host_key": accept_new_host_key,
+                        "store_password": true,
+                        "known_hosts_path": known_hosts_path,
+                    }),
+                    helm_core::sftp_location_id(username, host, *port, remote_root),
+                ),
+            })
     }
 
     fn open_selected_connection(&mut self) -> FeedOutcome {
@@ -1247,6 +1282,10 @@ impl App {
         else {
             return FeedOutcome::Ignored;
         };
+        self.open_connection_location(location_id)
+    }
+
+    fn open_connection_location(&mut self, location_id: String) -> FeedOutcome {
         let pane = match self.workspace_snapshot() {
             Ok(snapshot) => snapshot.active_side,
             Err(error) => return self.record_connection_failure(error),
@@ -1303,19 +1342,35 @@ impl App {
     fn record_connection_failure(&mut self, error: ApiError) -> FeedOutcome {
         let message = format_typed_api_error(&error);
         match &error.kind {
-            helm_api::ApiErrorKind::HostKeyUntrusted { host, port }
-                if self
+            helm_api::ApiErrorKind::HostKeyUntrusted { host, port } => {
+                let pending_matches = self
                     .connections
                     .as_ref()
-                    .is_some_and(|connections| connections.pending_connect().is_some()) =>
-            {
-                if let Some(connections) = self.connections.as_mut() {
-                    connections.prompt = Some(crate::connections::NestedPrompt::HostKeyUntrusted {
-                        host: host.clone(),
-                        port: *port,
+                    .and_then(ConnectionManagerState::pending_connect)
+                    .map(|pending| pending.matches_endpoint(host, *port));
+                if pending_matches == Some(true) {
+                    if let Some(connections) = self.connections.as_mut() {
+                        connections.prompt =
+                            Some(crate::connections::NestedPrompt::HostKeyUntrusted {
+                                host: host.clone(),
+                                port: *port,
+                            });
+                    }
+                    return self.record_outcome(FeedOutcome::Failed { message });
+                }
+                if pending_matches == Some(false) {
+                    let drift_message = format!(
+                        "connection endpoint changed before host-key review; reconnect to review {host}:{port}"
+                    );
+                    if let Some(connections) = self.connections.as_mut() {
+                        connections.clear_pending_connect();
+                        connections.prompt = None;
+                        connections.apply_action_error(drift_message.clone());
+                    }
+                    return self.record_outcome(FeedOutcome::Failed {
+                        message: drift_message,
                     });
                 }
-                return self.record_outcome(FeedOutcome::Failed { message });
             }
             helm_api::ApiErrorKind::HostKeyMismatch { host, port } => {
                 self.clear_pending_connect();
@@ -3827,6 +3882,14 @@ impl App {
     }
 
     fn query_connections(&self) -> Result<Vec<helm_api::ConnectionInfo>, ApiError> {
+        if let Some(reason) = self.shell.connections_error() {
+            return Err(ApiError {
+                kind: helm_api::ApiErrorKind::ConnectionsIo,
+                target: None,
+                reason: reason.to_owned(),
+                action: None,
+            });
+        }
         self.shell.with_workspace(|ws, reg, km| {
             match handle_query(Some(ws), reg, km, Query::Connections)? {
                 QueryResult::Connections(connections) => Ok(connections),
@@ -5855,6 +5918,31 @@ auto_reconnect = true
     }
 
     #[test]
+    fn task_1_1_connection_resolution_failure_is_rendered_without_blocking_browse() {
+        let fixture = fixture();
+        let reason = "platform connection data directory unavailable";
+        let mut app =
+            crate::test_support::open_isolated_app_with_connections_error(fixture.path(), reason);
+        assert!(app.workspace_snapshot().is_ok(), "browse still starts");
+
+        app.execute_or_confirm("connections.manager_open", serde_json::Value::Null);
+        let rendered = buffer_text(&render_buffer(&mut app, 80, 10));
+
+        assert!(
+            rendered.contains("[STALE]"),
+            "missing failure chrome: {rendered:?}"
+        );
+        assert!(
+            rendered.contains(reason),
+            "missing exact diagnostic: {rendered:?}"
+        );
+        assert!(
+            !rendered.contains("No saved connections"),
+            "resolution failure masqueraded as fresh empty state: {rendered:?}"
+        );
+    }
+
+    #[test]
     fn task_5_1_nested_prompts_render_and_exclusively_own_input() {
         use crate::connections::NestedPrompt;
         use crossterm::event::{KeyCode, KeyEvent};
@@ -6202,7 +6290,7 @@ auto_reconnect = true
     }
 
     #[test]
-    fn task_4_3_keychain_tofu_retry_retains_only_nickname() {
+    fn task_4_3_keychain_tofu_retry_retains_non_secret_snapshot() {
         use crossterm::event::{KeyCode, KeyEvent};
         use helm_platform::credentials::{sftp_account, CredentialStore, SFTP_SERVICE};
         use helm_vfs::sftp_fixture::{FixtureServer, FIXTURE_PASS, FIXTURE_USER};
@@ -6230,8 +6318,17 @@ auto_reconnect = true
         let manager = app.connections.as_ref().expect("manager");
         assert!(matches!(
             manager.pending_connect(),
-            Some(crate::connections::PendingConnect::Keychain { nickname })
-                if nickname == "tofu-keychain"
+            Some(crate::connections::PendingConnect::Keychain {
+                nickname,
+                host: pending_host,
+                port: pending_port,
+                username,
+                remote_root,
+            }) if nickname == "tofu-keychain"
+                && pending_host == &host
+                && *pending_port == port
+                && username == FIXTURE_USER
+                && remote_root == "/"
         ));
         assert!(!format!("{manager:?}").contains(FIXTURE_PASS));
         assert_eq!(
@@ -6242,6 +6339,246 @@ auto_reconnect = true
         );
         assert_eq!(app.mode(), &UiMode::Normal);
         assert!(app.query_connections().expect("fresh query")[0].connected);
+    }
+
+    #[test]
+    fn task_4_3_keychain_tofu_accepts_the_retained_endpoint_after_store_drift() {
+        use crossterm::event::{KeyCode, KeyEvent};
+        use helm_platform::credentials::{sftp_account, CredentialStore, SFTP_SERVICE};
+        use helm_vfs::sftp_fixture::{FixtureServer, FIXTURE_PASS, FIXTURE_USER};
+
+        let prompted_server = FixtureServer::start(&[]);
+        let changed_server = FixtureServer::start(&[]);
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        let prompted_host = prompted_server.addr().ip().to_string();
+        let prompted_port = prompted_server.addr().port();
+        let changed_host = changed_server.addr().ip().to_string();
+        let changed_port = changed_server.addr().port();
+        let known_hosts = app
+            .shell
+            .known_hosts_path()
+            .expect("isolated known-hosts path")
+            .to_path_buf();
+        save_task_4_3_sftp(
+            &mut app,
+            "tofu-keychain-drift",
+            &prompted_host,
+            prompted_port,
+            FIXTURE_USER,
+        );
+        let credentials = app.shell.fake_credentials().expect("fake credential store");
+        for (host, port) in [
+            (&prompted_host, prompted_port),
+            (&changed_host, changed_port),
+        ] {
+            credentials
+                .set(
+                    SFTP_SERVICE,
+                    &sftp_account(FIXTURE_USER, host, port),
+                    FIXTURE_PASS,
+                )
+                .expect("seed keychain password");
+        }
+        app.execute_or_confirm("connections.manager_open", serde_json::Value::Null);
+        assert!(matches!(
+            app.handle_key(KeyEvent::from(KeyCode::Char('c'))),
+            FeedOutcome::Failed { .. }
+        ));
+        let prompt = format!(
+            "{:?}",
+            app.connections
+                .as_ref()
+                .and_then(|manager| manager.prompt.as_ref())
+        );
+        assert!(prompt.contains(&prompted_host));
+        assert!(prompt.contains(&prompted_port.to_string()));
+        let (initial_id, initial_args, _) = app
+            .pending_connection_command(false, Some(known_hosts.display().to_string()))
+            .expect("stored-credential initial command");
+        assert_eq!(initial_id, "connections.connect");
+        assert_eq!(initial_args["nickname"], "tofu-keychain-drift");
+        assert!(initial_args.get("password").is_none());
+        app.dispatch_execute(
+            "connections.save",
+            serde_json::json!({
+                "nickname": "tofu-keychain-drift",
+                "kind": "sftp",
+                "host": changed_host,
+                "port": changed_port,
+                "username": FIXTURE_USER,
+                "remote_root": "/changed",
+                "auto_reconnect": false,
+            }),
+        )
+        .expect("mutate saved endpoint while prompt is open");
+
+        let (id, args, location_id) = app
+            .pending_connection_command(true, Some(known_hosts.display().to_string()))
+            .expect("pending accepted retry command");
+        assert_eq!(id, "locations.connect");
+        assert_eq!(args["host"], prompted_host);
+        assert_eq!(args["port"], prompted_port);
+        assert_eq!(args["username"], FIXTURE_USER);
+        assert_eq!(args["remote_root"], "/");
+        assert_eq!(args["accept_new_host_key"], true);
+        assert_eq!(args["store_password"], false);
+        assert!(args.get("nickname").is_none());
+        assert!(args.get("password").is_none());
+        assert!(!args.to_string().contains(&changed_port.to_string()));
+        assert_eq!(
+            location_id,
+            helm_core::sftp_location_id(FIXTURE_USER, &prompted_host, prompted_port, "/")
+        );
+
+        let accepted = app.handle_key(KeyEvent::from(KeyCode::Char('y')));
+
+        assert_eq!(
+            accepted,
+            FeedOutcome::Executed {
+                id: "locations.open".into()
+            }
+        );
+        let endpoint_a =
+            helm_core::sftp_location_id(FIXTURE_USER, &prompted_host, prompted_port, "/");
+        let endpoint_b =
+            helm_core::sftp_location_id(FIXTURE_USER, &changed_host, changed_port, "/changed");
+        assert!(app.shell.with_workspace(|ws, _, _| {
+            let locations = ws.list_locations(false);
+            locations.iter().any(|location| location.id == endpoint_a)
+                && locations.iter().all(|location| location.id != endpoint_b)
+        }));
+        assert_eq!(app.mode(), &UiMode::Normal);
+        let saved_b = app.query_connections().expect("mutated saved record");
+        assert_eq!(saved_b[0].host, changed_host);
+        assert_eq!(saved_b[0].port, changed_port);
+        assert!(!saved_b[0].connected);
+    }
+
+    #[test]
+    fn task_4_3_keychain_initial_tofu_refuses_a_different_resolved_endpoint() {
+        use crossterm::event::{KeyCode, KeyEvent};
+        use helm_platform::credentials::{sftp_account, CredentialStore, SFTP_SERVICE};
+        use helm_vfs::sftp_fixture::{FixtureServer, FIXTURE_PASS, FIXTURE_USER};
+
+        let retained_server = FixtureServer::start(&[]);
+        let resolved_server = FixtureServer::start(&[]);
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        let retained_host = retained_server.addr().ip().to_string();
+        let retained_port = retained_server.addr().port();
+        let resolved_host = resolved_server.addr().ip().to_string();
+        let resolved_port = resolved_server.addr().port();
+        let known_hosts = app
+            .shell
+            .known_hosts_path()
+            .expect("isolated known-hosts path")
+            .to_path_buf();
+        let known_before = std::fs::read(&known_hosts).expect("known-hosts before connect");
+        save_task_4_3_sftp(
+            &mut app,
+            "initial-drift",
+            &retained_host,
+            retained_port,
+            FIXTURE_USER,
+        );
+        let credentials = app.shell.fake_credentials().expect("fake credential store");
+        for (host, port) in [
+            (&retained_host, retained_port),
+            (&resolved_host, resolved_port),
+        ] {
+            credentials
+                .set(
+                    SFTP_SERVICE,
+                    &sftp_account(FIXTURE_USER, host, port),
+                    FIXTURE_PASS,
+                )
+                .expect("seed stored credential");
+        }
+        app.execute_or_confirm("connections.manager_open", serde_json::Value::Null);
+        let retained = app
+            .connections
+            .as_ref()
+            .and_then(ConnectionManagerState::selected_connection)
+            .expect("retained endpoint A row")
+            .clone();
+        app.connections
+            .as_mut()
+            .expect("manager")
+            .retain_keychain_connect(&retained);
+        app.dispatch_execute(
+            "connections.save",
+            serde_json::json!({
+                "nickname": "initial-drift",
+                "kind": "sftp",
+                "host": resolved_host,
+                "port": resolved_port,
+                "username": FIXTURE_USER,
+                "remote_root": "/resolved-b",
+                "auto_reconnect": false,
+            }),
+        )
+        .expect("mutate nickname to endpoint B before core lookup");
+
+        let first = app.retry_pending_connection(false);
+
+        assert!(
+            matches!(first, FeedOutcome::Failed { ref message } if message.contains("endpoint changed") && message.contains("reconnect")),
+            "unexpected endpoint-drift outcome: {first:?}"
+        );
+        let manager = app.connections.as_ref().expect("manager remains open");
+        assert!(
+            manager.prompt.is_none(),
+            "different endpoint must offer no accept route"
+        );
+        assert!(manager.pending_connect().is_none());
+        assert_eq!(
+            app.handle_key(KeyEvent::from(KeyCode::Char('y'))),
+            FeedOutcome::Ignored
+        );
+        assert_eq!(
+            std::fs::read(&known_hosts).expect("known-hosts after refusal"),
+            known_before
+        );
+        let endpoint_a =
+            helm_core::sftp_location_id(FIXTURE_USER, &retained_host, retained_port, "/");
+        let endpoint_b =
+            helm_core::sftp_location_id(FIXTURE_USER, &resolved_host, resolved_port, "/resolved-b");
+        assert!(app.shell.with_workspace(|ws, _, _| {
+            ws.list_locations(false)
+                .iter()
+                .all(|location| location.id != endpoint_a && location.id != endpoint_b)
+        }));
+    }
+
+    #[test]
+    fn task_4_3_password_tofu_refuses_a_different_typed_endpoint() {
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        let retained = task_5_1_connection("password-endpoint", false, false);
+        let mut manager = ConnectionManagerState::default();
+        manager.apply_result(vec![retained.clone()]);
+        manager.retain_password_connect(&retained, "private-pending-secret".into());
+        app.connections = Some(manager);
+        app.mode = UiMode::Connections;
+
+        let outcome = app.record_connection_failure(ApiError {
+            kind: helm_api::ApiErrorKind::HostKeyUntrusted {
+                host: "different.example".into(),
+                port: retained.port.saturating_add(1),
+            },
+            target: Some("different.example".into()),
+            reason: "typed endpoint differs".into(),
+            action: None,
+        });
+
+        assert!(
+            matches!(outcome, FeedOutcome::Failed { ref message } if message.contains("endpoint changed") && message.contains("reconnect"))
+        );
+        let manager = app.connections.as_ref().expect("manager");
+        assert!(manager.prompt.is_none());
+        assert!(manager.pending_connect().is_none());
+        assert!(!format!("{manager:?}").contains("private-pending-secret"));
     }
 
     #[test]

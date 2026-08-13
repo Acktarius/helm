@@ -1,36 +1,36 @@
 ## 1. Tokens — Night Helm Mk II + day watch
 
-- [ ] 1.1 Update the `night-helm` block in `tokens.css` to the Mk II values
+- [x] 1.1 Update the `night-helm` block in `tokens.css` to the Mk II values
       from `design/identity/candidates.mjs` (dark variant); re-pick the
       `light` theme to the day-watch values in BOTH declaration sites
       (explicit block and system-mode media query, kept identical)
-- [ ] 1.2 Add `light` to `GATE_INACTIVE_CURSOR_FOR` in
+- [x] 1.2 Add `light` to `GATE_INACTIVE_CURSOR_FOR` in
       `scripts/check-contrast.mjs`; run `npm run check:contrast` — all gated
       pairs green including the two newly gated inactive-cursor pairs
 
 ## 2. Icons — Phosphor regular everywhere
 
-- [ ] 2.1 Vendor the Phosphor regular glyphs as
+- [x] 2.1 Vendor the Phosphor regular glyphs as
       `src/icons/phosphor.ts` (viewBox + fill path data per role: dir, file,
       symlink, 7 providers, warning, close, empty, no-tab, empty-queue,
       drive-menu) generated from `design/identity/icons/phosphor/` plus
       fetched `browser`/`tray` glyphs; vendor LICENSE alongside
-- [ ] 2.2 Swap `EntryIcon` and `EmptyDirectoryIcon` (`panel/FilePanel.tsx`),
+- [x] 2.2 Swap `EntryIcon` and `EmptyDirectoryIcon` (`panel/FilePanel.tsx`),
       the drive-menu icon, and the provider glyph table
       (`panel/paneLocations.ts`) to the vendored module — classes and testids
       unchanged; fix `panel__provider-icon`/`panel__drive-menu-icon` CSS for
       fill-based rendering
-- [ ] 2.3 Swap `WarningIcon`, `NoTabIcon`, tab-close (`main.tsx`) and
+- [x] 2.3 Swap `WarningIcon`, `NoTabIcon`, tab-close (`main.tsx`) and
       `EmptyQueueIcon` (`queue/JobPanel.tsx`); vitest green (source-guard and
       DOM tests updated only where they asserted path data)
 
 ## 3. Density — Rust-first setting
 
-- [ ] 3.1 `crates/helm-core/src/settings.rs`: `DensityChoice`
+- [x] 3.1 `crates/helm-core/src/settings.rs`: `DensityChoice`
       (`compact|default|comfortable`, parse/next/as_str), `UiSettings.density`
       + default, schema doc, parse/validate + serialize (Raw in/out); unit
       tests for legacy-load default, refusal, round-trip
-- [ ] 3.2 Wire through: `workspace/commands.rs` `update_settings`,
+- [x] 3.2 Wire through: `workspace/commands.rs` `update_settings`,
       `dispatch.rs`, `helm-api` `UpdateSettings.density: Option<String>` +
       `UiSettingsSnapshot.density`; regenerate the public-API schema snapshot
       deliberately; `apps/helm-cli` settings field + print line;

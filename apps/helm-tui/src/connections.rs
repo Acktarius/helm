@@ -122,6 +122,10 @@ impl fmt::Debug for NestedPrompt {
 pub(crate) enum PendingConnect {
     Keychain {
         nickname: String,
+        host: String,
+        port: u16,
+        username: String,
+        remote_root: String,
     },
     Password {
         nickname: String,
@@ -137,6 +141,23 @@ impl Drop for PendingConnect {
     fn drop(&mut self) {
         if let Self::Password { password, .. } = self {
             password.clear();
+        }
+    }
+}
+
+impl PendingConnect {
+    pub(crate) fn matches_endpoint(&self, host: &str, port: u16) -> bool {
+        match self {
+            Self::Keychain {
+                host: pending_host,
+                port: pending_port,
+                ..
+            }
+            | Self::Password {
+                host: pending_host,
+                port: pending_port,
+                ..
+            } => pending_host == host && *pending_port == port,
         }
     }
 }
@@ -224,8 +245,14 @@ impl ConnectionManagerState {
         self.selected.and_then(|index| self.connections.get(index))
     }
 
-    pub(crate) fn retain_keychain_connect(&mut self, nickname: String) {
-        self.pending_connect = Some(PendingConnect::Keychain { nickname });
+    pub(crate) fn retain_keychain_connect(&mut self, connection: &ConnectionInfo) {
+        self.pending_connect = Some(PendingConnect::Keychain {
+            nickname: connection.nickname.clone(),
+            host: connection.host.clone(),
+            port: connection.port,
+            username: connection.username.clone(),
+            remote_root: connection.remote_root.clone().unwrap_or_else(|| "/".into()),
+        });
     }
 
     pub(crate) fn retain_password_connect(
@@ -667,10 +694,10 @@ mod tests {
         let projection = project_connections(&state, ConnectionLayout::for_size(100, 16));
         assert!(!format!("{projection:?}").contains(secret));
 
-        state.retain_keychain_connect("bravo-selected".into());
+        state.retain_keychain_connect(&rows[1]);
         assert!(matches!(
             state.pending_connect(),
-            Some(PendingConnect::Keychain { nickname }) if nickname == "bravo-selected"
+            Some(PendingConnect::Keychain { nickname, .. }) if nickname == "bravo-selected"
         ));
         assert!(!format!("{state:?}").contains(secret));
 
