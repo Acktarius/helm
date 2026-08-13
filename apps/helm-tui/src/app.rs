@@ -138,6 +138,7 @@ struct QueryCounts {
     list_window: u32,
     view: u32,
     quick_view: u32,
+    last_quick_view_len: Option<u32>,
 }
 
 /// Fetched pane data for one draw pass.
@@ -399,7 +400,11 @@ impl App {
                 self.record_outcome(FeedOutcome::NeedsConfirmation { id: id.to_string() })
             }
             Err(err) => self.record_outcome(FeedOutcome::Failed {
-                message: format_api_error(&err),
+                message: if id.starts_with("view.") {
+                    format_typed_api_error(&err)
+                } else {
+                    format_api_error(&err)
+                },
             }),
         }
     }
@@ -602,6 +607,9 @@ impl App {
             Ok(()) => {
                 self.viewer = None;
                 self.mode = UiMode::Normal;
+                if self.quick_view.is_some() {
+                    self.sync_quick_view(ViewerOffsets::default());
+                }
                 self.record_outcome(FeedOutcome::Executed {
                     id: "view.close".to_string(),
                 })
@@ -1407,21 +1415,40 @@ impl App {
                     state.offsets.horizontal,
                     inner.width,
                     inner.height,
-                ),
+                )
+                .into_iter()
+                .enumerate()
+                .map(|(index, line)| {
+                    Line::styled(
+                        line,
+                        if index == 0 {
+                            theme.warning
+                        } else {
+                            theme.primary
+                        },
+                    )
+                })
+                .collect(),
                 (Some(result), None) => project_view(
                     ProjectionState::Fresh(result),
                     state.offsets.horizontal,
                     inner.width,
                     inner.height,
-                ),
+                )
+                .into_iter()
+                .map(|line| Line::styled(line, theme.primary))
+                .collect(),
                 (None, Some(error)) => {
                     project_view(ProjectionState::Error(error), 0, inner.width, inner.height)
+                        .into_iter()
+                        .map(|line| Line::styled(line, theme.failure))
+                        .collect()
                 }
                 (None, None) => Vec::new(),
             },
             None => Vec::new(),
         };
-        frame.render_widget(Paragraph::new(lines.join("\n")).style(theme.primary), inner);
+        frame.render_widget(Paragraph::new(lines), inner);
         self.draw_status(frame, layout.status, theme, settings_error);
     }
 
@@ -1493,18 +1520,27 @@ impl App {
                 offsets.horizontal,
                 inner.width,
                 inner.height,
-            ),
+            )
+            .into_iter()
+            .map(|line| Line::styled(line, theme.primary))
+            .collect(),
             Some(QuickViewerState {
                 content: QuickViewContent::NoPreview,
                 ..
-            }) => project_view(ProjectionState::NoPreview, 0, inner.width, inner.height),
+            }) => project_view(ProjectionState::NoPreview, 0, inner.width, inner.height)
+                .into_iter()
+                .map(|line| Line::styled(line, theme.muted))
+                .collect(),
             Some(QuickViewerState {
                 content: QuickViewContent::Error(error),
                 ..
-            }) => project_view(ProjectionState::Error(error), 0, inner.width, inner.height),
+            }) => project_view(ProjectionState::Error(error), 0, inner.width, inner.height)
+                .into_iter()
+                .map(|line| Line::styled(line, theme.failure))
+                .collect(),
             None => Vec::new(),
         };
-        frame.render_widget(Paragraph::new(lines.join("\n")).style(theme.primary), inner);
+        frame.render_widget(Paragraph::new(lines), inner);
     }
 
     fn fetch_workspace_layout(
@@ -2218,9 +2254,12 @@ impl App {
     }
 
     fn query_quick_view(&self, offset: u64) -> Result<ViewResult, ApiError> {
-        #[cfg(test)]
-        self.bump_query_count(|counts| counts.quick_view += 1);
         let len = self.viewer_rows.get().max(1);
+        #[cfg(test)]
+        self.bump_query_count(|counts| {
+            counts.quick_view += 1;
+            counts.last_quick_view_len = Some(len);
+        });
         self.shell.with_workspace(|ws, reg, km| {
             match handle_query(Some(ws), reg, km, Query::QuickView { offset, len })? {
                 QueryResult::View(view) => Ok(view),
@@ -2306,6 +2345,13 @@ impl App {
                 .map(str::to_owned)
                 .unwrap_or_else(|| "writes unavailable".to_string());
             return Some((format!("Warning: {message}"), theme.warning));
+        }
+        if self.quick_view.is_some() {
+            return Some((
+                "Quick View: ↑/↓ select  PgUp/PgDn scroll  ←/→ clip  Home reset  Ctrl+Q close"
+                    .to_string(),
+                theme.muted,
+            ));
         }
         None
     }
@@ -2659,6 +2705,393 @@ mod tests {
 
     fn buffer_text(buffer: &ratatui::buffer::Buffer) -> String {
         buffer.content().iter().map(|c| c.symbol()).collect()
+    }
+
+    fn viewer_result(
+        payload: helm_api::ViewPayload,
+        mode: helm_api::ResolvedViewerMode,
+    ) -> ViewResult {
+        ViewResult {
+            path: helm_api::VPathRepr::new("/fixture/viewer.bin"),
+            mode,
+            encoding: None,
+            file_size: 321,
+            payload,
+        }
+    }
+
+    #[test]
+    fn group4_task_4_1_render_matrix_uses_semantic_viewer_states() {
+        use helm_api::{
+            DetectedEncoding, ResolvedViewerMode, ViewHexRow, ViewHexWindow, ViewImageFormat,
+            ViewImageInfo, ViewPayload, ViewTextLine, ViewTextWindow,
+        };
+
+        let root = tempfile::tempdir().expect("tempdir");
+        std::fs::write(root.path().join("alpha.txt"), b"alpha\n").expect("fixture");
+        let text = viewer_result(
+            ViewPayload::Text(ViewTextWindow {
+                lines: vec![ViewTextLine {
+                    line_index: 0,
+                    byte_offset: 0,
+                    text: "long viewer text abcdefghijklmnopqrstuvwxyz".into(),
+                }],
+                spans: Vec::new(),
+                exhausted: true,
+            }),
+            ResolvedViewerMode::Text,
+        );
+        let mut lossy = text.clone();
+        lossy.encoding = Some(DetectedEncoding::Utf8Lossy);
+        let hex = viewer_result(
+            ViewPayload::Hex(ViewHexWindow {
+                rows: vec![ViewHexRow {
+                    offset: 16,
+                    hex: "ff 00 41".into(),
+                    ascii: "..A".into(),
+                }],
+            }),
+            ResolvedViewerMode::Hex,
+        );
+        let image = viewer_result(
+            ViewPayload::Image(ViewImageInfo {
+                format: ViewImageFormat::Png,
+                width: 640,
+                height: 480,
+                preview: Some(vec![1, 2, 3]),
+            }),
+            ResolvedViewerMode::Image,
+        );
+
+        for (name, choice) in [
+            ("system", ThemeChoice::System),
+            ("dark", ThemeChoice::Dark),
+            ("light", ThemeChoice::Light),
+            ("night-helm", ThemeChoice::NightHelm),
+        ] {
+            let settings = format!("version = 1\n[ui]\ntheme = \"{name}\"\n");
+            let mut app =
+                crate::test_support::open_isolated_app_with_settings(root.path(), &settings);
+            let theme = TuiTheme::from_choice(choice);
+            app.mode = UiMode::Viewer;
+            app.viewer = Some(FullViewerState {
+                offsets: ViewerOffsets::default(),
+                last_good: Some(lossy.clone()),
+                stale_error: None,
+                goto_input: String::new(),
+                goto_error: None,
+            });
+            let wide = render_buffer(&mut app, 100, 12);
+            let wide_text = buffer_text(&wide);
+            assert!(wide_text.contains("text / utf-8 lossy"));
+            assert!(wide_text.contains("Viewer: Esc/F3 close"));
+
+            app.viewer.as_mut().expect("viewer").last_good = Some(hex.clone());
+            assert!(buffer_text(&render_buffer(&mut app, 60, 12)).contains("ff 00 41"));
+            app.viewer.as_mut().expect("viewer").last_good = Some(image.clone());
+            let image_text = buffer_text(&render_buffer(&mut app, 100, 12));
+            assert!(image_text.contains("dimensions: 640 x 480"));
+            assert!(image_text.contains("preview: available"));
+
+            let viewer = app.viewer.as_mut().expect("viewer");
+            viewer.last_good = Some(text.clone());
+            viewer.stale_error = Some("read failed".into());
+            let stale = render_buffer(&mut app, 60, 12);
+            assert_cell_style(
+                cell_at_text(&stale, "STALE:"),
+                theme.warning,
+                "stale marker",
+            );
+
+            let viewer = app.viewer.as_mut().expect("viewer");
+            viewer.last_good = None;
+            viewer.stale_error = Some("query failed".into());
+            let error = render_buffer(&mut app, 100, 12);
+            assert_cell_style(
+                cell_at_text(&error, "ERROR:"),
+                theme.failure,
+                "viewer error",
+            );
+
+            app.mode = UiMode::Normal;
+            app.viewer = None;
+            app.quick_view = Some(QuickViewerState {
+                offsets: ViewerOffsets::default(),
+                content: QuickViewContent::Preview(lossy.clone()),
+            });
+            assert!(buffer_text(&render_buffer(&mut app, 100, 12)).contains("text / utf-8 lossy"));
+            app.quick_view.as_mut().expect("quick view").content =
+                QuickViewContent::Preview(hex.clone());
+            assert!(buffer_text(&render_buffer(&mut app, 60, 12)).contains("ff 00 41"));
+            app.quick_view.as_mut().expect("quick view").content =
+                QuickViewContent::Preview(image.clone());
+            let quick_image = buffer_text(&render_buffer(&mut app, 100, 12));
+            assert!(quick_image.contains("dimensions: 640 x 480"));
+            assert!(quick_image.contains("preview: available"));
+            assert!(quick_image.contains("Quick View: ↑/↓ select"));
+
+            app.quick_view.as_mut().expect("quick view").content = QuickViewContent::NoPreview;
+            let no_preview = render_buffer(&mut app, 60, 12);
+            assert_cell_style(
+                cell_at_text(&no_preview, "No preview"),
+                theme.muted,
+                "no-preview state",
+            );
+            app.quick_view.as_mut().expect("quick view").content =
+                QuickViewContent::Error("typed failure".into());
+            let quick_error = render_buffer(&mut app, 100, 12);
+            assert_cell_style(
+                cell_at_text(&quick_error, "ERROR:"),
+                theme.failure,
+                "quick-view error",
+            );
+
+            assert!(buffer_text(&render_buffer(&mut app, 20, 5)).contains("Terminal too small"));
+        }
+    }
+
+    #[test]
+    fn group4_task_4_2_viewers_are_independent_and_restore_exact_panes() {
+        let root = tempfile::tempdir().expect("tempdir");
+        std::fs::write(
+            root.path().join("alpha.txt"),
+            b"alpha preview\nsecond line\n",
+        )
+        .expect("alpha");
+        std::fs::write(root.path().join("beta.txt"), b"beta preview\n").expect("beta");
+        let mut app = open_app(root.path());
+        render_buffer(&mut app, 100, 12);
+        app.execute_command("cursor.down", serde_json::Value::Null)
+            .expect("cursor on alpha");
+        app.execute_command("select.toggle", serde_json::Value::Null)
+            .expect("select alpha");
+        app.execute_command(
+            "nav.quick_filter",
+            serde_json::json!({ "pattern": "alpha" }),
+        )
+        .expect("filter alpha");
+
+        let panes_before = app.workspace_snapshot().expect("workspace before");
+        let left_before = app
+            .shell
+            .with_workspace(|ws, reg, km| {
+                query_list_window(
+                    ws,
+                    reg,
+                    km,
+                    panes_before.left.active_tab,
+                    &WindowRequest { offset: 0, len: 10 },
+                )
+            })
+            .expect("left window before");
+        assert!(left_before.rows[0].selected);
+        assert_eq!(panes_before.left.tabs[0].filter.as_deref(), Some("alpha"));
+
+        app.handle_chord(Chord::from_str("Ctrl+Q").expect("Ctrl+Q"));
+        let quick_path = match &app.quick_view.as_ref().expect("quick view").content {
+            QuickViewContent::Preview(result) => result.path.clone(),
+            _ => panic!("expected preview"),
+        };
+        app.handle_chord(Chord::from_str("F3").expect("F3"));
+        assert_eq!(app.mode(), &UiMode::Viewer);
+        let core_quick = app
+            .shell
+            .with_workspace(|ws, reg, km| {
+                handle_query(Some(ws), reg, km, Query::QuickView { offset: 0, len: 2 })
+            })
+            .expect("quick-view core session remains active during F3");
+        assert!(matches!(core_quick, QueryResult::View(_)));
+
+        app.reset_query_counts();
+        app.handle_chord(Chord::from_str("F3").expect("F3"));
+        assert_eq!(app.mode(), &UiMode::Normal);
+        assert_eq!(
+            app.query_counts().quick_view,
+            1,
+            "closing F3 refreshes the independent current preview"
+        );
+        let resumed = match &app.quick_view.as_ref().expect("resumed quick view").content {
+            QuickViewContent::Preview(result) => result,
+            _ => panic!("expected resumed preview"),
+        };
+        assert_eq!(resumed.path, quick_path);
+        let resumed_text = buffer_text(&render_buffer(&mut app, 60, 12));
+        let expected_preview = if quick_path.as_str().ends_with("alpha.txt") {
+            "alpha preview"
+        } else {
+            "beta preview"
+        };
+        assert!(resumed_text.contains(expected_preview), "{resumed_text}");
+
+        app.reset_query_counts();
+        assert!(buffer_text(&render_buffer(&mut app, 20, 5)).contains("Terminal too small"));
+        assert_eq!(app.query_counts().list_window, 0);
+        assert_eq!(app.query_counts().view, 0);
+        assert_eq!(app.query_counts().quick_view, 0);
+
+        app.handle_chord(Chord::from_str("Ctrl+Q").expect("Ctrl+Q"));
+        assert_eq!(
+            app.workspace_snapshot().expect("workspace restored"),
+            panes_before
+        );
+        let left_after = app
+            .shell
+            .with_workspace(|ws, reg, km| {
+                query_list_window(
+                    ws,
+                    reg,
+                    km,
+                    panes_before.left.active_tab,
+                    &WindowRequest { offset: 0, len: 10 },
+                )
+            })
+            .expect("left window after");
+        assert_eq!(left_after.cursor_index, left_before.cursor_index);
+        assert_eq!(left_after.rows, left_before.rows);
+    }
+
+    #[test]
+    fn group4_task_4_3_viewer_integration_bounds_input_content_and_failures() {
+        use crossterm::event::{KeyCode, KeyEvent};
+        use helm_api::ViewPayload;
+
+        let empty = tempfile::tempdir().expect("empty tempdir");
+        let mut refused = open_app(empty.path());
+        let typed = refused
+            .dispatch_execute("view.open", serde_json::Value::Null)
+            .expect_err("directory cursor is not viewable");
+        let expected = format_typed_api_error(&typed);
+        let outcome = refused.handle_chord(Chord::from_str("F3").expect("F3"));
+        assert_eq!(outcome, FeedOutcome::Failed { message: expected });
+
+        let root = tempfile::tempdir().expect("tempdir");
+        let mut bytes = vec![0xff, 0xfe];
+        bytes.extend((0..50).flat_map(|line| {
+            format!("lossy-{line}-abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz\n")
+                .into_bytes()
+        }));
+        std::fs::write(root.path().join("alpha.txt"), bytes).expect("lossy fixture");
+        let mut app = open_app(root.path());
+        render_buffer(&mut app, 40, 10);
+        app.execute_command("cursor.down", serde_json::Value::Null)
+            .expect("cursor on fixture");
+        app.reset_query_counts();
+        app.handle_chord(Chord::from_str("F3").expect("F3"));
+        assert_eq!(app.query_counts().view, 1);
+        let view = app
+            .viewer
+            .as_ref()
+            .and_then(|viewer| viewer.last_good.as_ref())
+            .expect("bounded viewer result");
+        let ViewPayload::Text(window) = &view.payload else {
+            panic!("lossy text fixture must remain text");
+        };
+        assert!(window.lines.len() <= usize::try_from(app.viewer_rows.get()).expect("rows fit"));
+        let first_buffer = render_buffer(&mut app, 40, 10);
+        let first = buffer_text(&first_buffer);
+        assert!(first.contains("utf-8 lossy"));
+        for y in first_buffer.area.y..first_buffer.area.bottom() {
+            let row: String = (first_buffer.area.x..first_buffer.area.right())
+                .map(|x| first_buffer.cell((x, y)).expect("cell").symbol())
+                .collect();
+            assert!(
+                !row.contains("abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz"),
+                "long content must clip within one terminal row: {row}"
+            );
+        }
+
+        let panes = app
+            .workspace_snapshot()
+            .expect("panes before exclusive input");
+        app.reset_query_counts();
+        for key in [KeyCode::Tab, KeyCode::F(5), KeyCode::Char('q')] {
+            assert_eq!(app.handle_key(KeyEvent::from(key)), FeedOutcome::Ignored);
+        }
+        assert_eq!(app.workspace_snapshot().expect("exclusive panes"), panes);
+        assert!(!app.should_quit);
+        assert_eq!(app.query_counts().list_window, 0);
+
+        app.reset_query_counts();
+        app.handle_key(KeyEvent::from(KeyCode::PageDown));
+        assert_eq!(app.query_counts().view, 1);
+        let next = app
+            .viewer
+            .as_ref()
+            .and_then(|viewer| viewer.last_good.as_ref())
+            .expect("next bounded result");
+        let ViewPayload::Text(next_window) = &next.payload else {
+            panic!("text remains text");
+        };
+        assert!(
+            next_window.lines.len()
+                <= usize::try_from(app.viewer_rows.get()).expect("viewer rows fit")
+        );
+
+        app.execute_command("view.close", serde_json::Value::Null)
+            .expect("remove core viewer session");
+        assert!(matches!(
+            app.handle_key(KeyEvent::from(KeyCode::Down)),
+            FeedOutcome::Failed { ref message } if message.contains("NoViewerSession")
+        ));
+    }
+
+    #[test]
+    fn group4_task_4_3_quick_view_queries_are_viewport_bounded() {
+        use crossterm::event::{KeyCode, KeyEvent};
+        use helm_api::ViewPayload;
+
+        let root = tempfile::tempdir().expect("tempdir");
+        let contents = (0..100)
+            .map(|line| format!("quick-preview-line-{line}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        std::fs::write(root.path().join("alpha.txt"), contents).expect("long fixture");
+        let mut app = open_app(root.path());
+        let terminal = Rect::new(0, 0, 100, 12);
+        render_buffer(&mut app, terminal.width, terminal.height);
+        app.execute_command("cursor.down", serde_json::Value::Null)
+            .expect("cursor on file");
+        let preview = calculate_viewer_layout(
+            terminal,
+            ViewerSurface::Quick {
+                active: PaneSide::Left,
+            },
+        )
+        .view_area()
+        .expect("preview area");
+        let payload_rows = u32::from(preview.height.saturating_sub(3)).max(1);
+
+        app.reset_query_counts();
+        app.handle_chord(Chord::from_str("Ctrl+Q").expect("Ctrl+Q"));
+        assert_eq!(app.query_counts().quick_view, 1);
+        assert_eq!(app.query_counts().last_quick_view_len, Some(payload_rows));
+        let first = match &app.quick_view.as_ref().expect("quick view").content {
+            QuickViewContent::Preview(result) => result,
+            _ => panic!("expected preview payload"),
+        };
+        let ViewPayload::Text(first_window) = &first.payload else {
+            panic!("text fixture must produce text preview");
+        };
+        assert!(!first_window.lines.is_empty());
+        assert!(first_window.lines.len() <= usize::try_from(payload_rows).expect("rows fit"));
+
+        app.reset_query_counts();
+        app.handle_key(KeyEvent::from(KeyCode::PageDown));
+        assert_eq!(app.query_counts().quick_view, 1);
+        assert_eq!(app.query_counts().last_quick_view_len, Some(payload_rows));
+        assert_eq!(
+            app.quick_view.as_ref().expect("quick view").offsets.domain,
+            u64::from(payload_rows)
+        );
+        let second = match &app.quick_view.as_ref().expect("quick view").content {
+            QuickViewContent::Preview(result) => result,
+            _ => panic!("expected paged preview payload"),
+        };
+        let ViewPayload::Text(second_window) = &second.payload else {
+            panic!("text fixture must remain text preview");
+        };
+        assert!(!second_window.lines.is_empty());
+        assert!(second_window.lines.len() <= usize::try_from(payload_rows).expect("rows fit"));
     }
 
     #[test]
@@ -3771,6 +4204,7 @@ mod tests {
                 list_window: 0,
                 view: 0,
                 quick_view: 0,
+                last_quick_view_len: None,
             },
             "a job event refreshes bounded job summaries only"
         );

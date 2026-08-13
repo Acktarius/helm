@@ -20,9 +20,9 @@
 
 ## 4. Rendering, independence, and regression coverage
 
-- [ ] 4.1 Render full-view and quick-view text, hex, image metadata, help, stale/error, and no-preview states through all four semantic TUI themes at wide, narrow, resized, and minimum geometries
-- [ ] 4.2 Prove F3 and quick-view sessions remain independent, closing F3 resumes the current preview, toggle-off restores exact pane/tab/cursor/selection/filter state, and no surface issues zero-length queries
-- [ ] 4.3 Add focused integration regressions for bounded query counts/lengths, exclusive input ownership, long content clipping, lossy encoding, and typed command/query failures
+- [x] 4.1 Render full-view and quick-view text, hex, image metadata, help, stale/error, and no-preview states through all four semantic TUI themes at wide, narrow, resized, and minimum geometries
+- [x] 4.2 Prove F3 and quick-view sessions remain independent, closing F3 resumes the current preview, toggle-off restores exact pane/tab/cursor/selection/filter state, and no surface issues zero-length queries
+- [x] 4.3 Add focused integration regressions for bounded query counts/lengths, exclusive input ownership, long content clipping, lossy encoding, and typed command/query failures
 
 ## 5. Product proof and handoff
 
