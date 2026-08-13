@@ -17,9 +17,10 @@
 > **Alt+F5** packs the selection (or cursor entry) into a new `.zip` / `.tar` /
 > `.tar.gz` / `.tgz` in the other pane (`file.pack`). Archives enter like directories
 > (`.zip` / `.tar` / `.tar.gz` / `.tgz` / `.7z`; `.rar` with `--features unrar`).
-> **`helm-tui`** now has its V2-c shell foundation: responsive dual/active-pane browse,
-> four semantic themes, live Ctrl+F filtering, F5–F8 file ops, an always-visible queue strip,
-> and an F2 full-screen job panel with real controls — all through the same core paths as desktop.
+> **`helm-tui`** now has its V2-c shell foundation plus the shared viewer: responsive
+> dual/active-pane browse, four semantic themes, live Ctrl+F filtering, F5–F8 file ops,
+> an always-visible queue strip, an F2 full-screen job panel, F3 full-screen viewing, and
+> Ctrl+Q quick view — all through the same core paths as desktop.
 >
 > **`helm-cli` remains the complete headless client** for scripting and the product loop
 > without a display. The desktop is no longer navigator-only.
@@ -741,8 +742,10 @@ Default keymap: **`F3` → `view.open`** (distinct from `Ctrl+F3` →
 `view.goto` are palette-ready. `view.open` with omitted path opens the
 active-pane cursor file; omitted mode → auto. **Desktop viewer chrome
 (Phase 7-iii):** `F3` opens a modal viewer (text/hex/image, windowed reads,
-mode switch + goto); `Ctrl+Q` toggles quick-view in the inactive pane. TUI
-chrome remains deferred (CLI/core quick-view: § Quick view).
+mode switch + goto); `Ctrl+Q` toggles quick-view in the inactive pane. **TUI viewer
+chrome (V2-c):** `F3` now opens the same bounded text/hex/image-metadata session.
+Up/Down and PgUp/PgDn scroll, Left/Right clips horizontally, Home resets, `t`/`h`/`i`/`a`
+switch mode, `g` accepts an unsigned offset, and Esc or F3 closes the session.
 
 **CLI one-shot** (opens a workspace, runs `view.open`, prints a bounded
 window; `--offset` / `--len` as on `ls`):
@@ -774,8 +777,7 @@ Product loop: `openspec/changes/archive/2026-08-02-phase-6-viewer/scripts/e2e-vi
 the CLI e2e asserts a bounded first window on a moderately large real file.
 
 Status: **shipped** (ViewerSession + commands + F3 + `helm-cli view` +
-fixture e2e). **Desktop viewer chrome (Phase 7-iii):** see § above; TUI remains
-deferred.
+fixture e2e). Desktop and TUI viewer chrome both use the shared bounded session.
 
 ### Quick view (Phase 6 slice 6c — CLI/core)
 
@@ -790,7 +792,10 @@ Default keymap: **`Ctrl+Q` → `view.quick_toggle`**. While enabled, cursor
 moves on the active pane **live-sync** the preview to the new path
 (directories keep quick view on but clear the file preview). Command id
 `view.quick_toggle` is palette-ready. **Desktop quick-view (Phase 7-iii):**
-`Ctrl+Q` swaps the inactive pane to the preview; TUI chrome remains deferred.
+`Ctrl+Q` swaps the inactive pane to the preview. **TUI quick view (V2-c):** at 80 columns
+or wider it replaces the inactive pane; below 80 it replaces the full visible list until
+toggled off. Up/Down keep selecting files through core while the preview follows;
+PgUp/PgDn, Left/Right, and Home move only the preview.
 
 **Workspace session:**
 
@@ -812,7 +817,7 @@ Product loop (until archive):
 (`forge e2e run`).
 
 Status: **shipped** (quick-view overlay + Ctrl+Q + `query quick-view` +
-fixture e2e). Desktop chrome noted above; TUI remains deferred.
+fixture e2e) in core, CLI proof, desktop, and TUI.
 
 ### External editor (Phase 6 slice 6d — CLI/core)
 
@@ -1531,6 +1536,12 @@ cargo run --release -p helm-tui -- /some/directory   # defaults to the working d
   Arrow/Page/Home/End keys navigate by stable job id; `p` pauses, resumes, or resumes recovered
   work as valid; `c` asks before cancellation; parked conflicts retain `o/s/r/f` and `1`–`4`.
   Failed-job details are fetched only when opened, in bounded 20-row pages.
+- `F3` opens the cursor file in a full-screen bounded viewer. Up/Down and PgUp/PgDn scroll;
+  Left/Right clip; Home resets; `t`, `h`, `i`, and `a` select text, hex, image metadata, or
+  auto mode; `g` goes to an unsigned offset; Esc or F3 closes.
+- `Ctrl+Q` toggles cursor-following quick view. At 80 columns or wider it replaces the inactive
+  pane. Below 80 it replaces the full list. Up/Down still select files; PgUp/PgDn,
+  Left/Right, and Home move only the preview. Toggle-off restores the pane state underneath.
 - `q` or `Ctrl+C` quits
 
 The release-shaped PTY acceptance loop is dependency-free beyond Python 3 and the repo toolchain:
@@ -1544,13 +1555,23 @@ It drives real terminal bytes through Ctrl+F, resize, navigation, F5, Esc, F2, a
 Overwrite decision. It checks the filtered active pane, responsive shape, Jobs presentation,
 exact copied bytes, and the durable terminal job record before printing `TUI_SHELL_OK`.
 
+The viewer loop uses the same dependency-free PTY approach:
+
+```bash
+bash openspec/changes/archive/2026-08-13-v2-c-tui-viewer-quick-view/scripts/e2e-tui-viewer.sh
+```
+
+It drives F3 open, bounded page movement, hex mode, F3 close, Ctrl+Q cursor-follow, narrow and
+wide resize, toggle-off, and clean exit against the release binary. It checks distinct text
+and binary payloads plus restored panes before printing `TUI_VIEWER_OK`.
+
 ### What does not
 
-- Command palette, hotlist, history UI, internal viewer / quick-view chrome remain V2-c work.
-  The viewer engine, `helm-cli view` / F3, Ctrl+Q / `view.quick_toggle`, and F4 / `file.edit`
-  are already shipped at CLI/core; see § Internal viewer, § Quick view, and § External editor.
-- Viewer, search, and connection-manager TUI chrome, static-binary packaging, and final plain-SSH
-  acceptance remain V2-c work; this shell acceptance is a local PTY proof, not that final SSH gate.
+- Command palette, hotlist, and history UI remain outside this V2-c slice. F4 / `file.edit`
+  is already shipped at CLI/core; see § External editor.
+- Search and connection-manager TUI chrome, static-binary packaging, and final plain-SSH
+  acceptance remain V2-c work. The committed shell and viewer loops are local PTY proofs,
+  not that final SSH gate.
 
 Browse-only when the queue journal cannot open: navigation stays up, status reports writes
 unavailable (same policy as desktop).

@@ -26,6 +26,6 @@
 
 ## 5. Product proof and handoff
 
-- [ ] 5.1 Build the committed dependency-free PTY viewer harness with isolated fixture/settings/queue paths, distinct text and binary content, terminal resize control, work-based waits, and a probe command
-- [ ] 5.2 Run the real release binary through F3 open→scroll→hex→close and Ctrl+Q enable→cursor-follow→narrow→wide→off→clean-exit; assert fixture-specific render changes, viewer cleanup, pane restoration, and a green `forge e2e run`
-- [ ] 5.3 Update TUI operating docs and V2 progress notes to describe only the shipped viewer/quick-view behavior, then pass focused tests, TUI Clippy/format, strict OpenSpec validation, and scoped diff checks
+- [x] 5.1 Build the committed dependency-free PTY viewer harness with isolated fixture/settings/queue paths, distinct text and binary content, terminal resize control, work-based waits, and a probe command
+- [x] 5.2 Run the real release binary through F3 open→scroll→hex→close and Ctrl+Q enable→cursor-follow→narrow→wide→off→clean-exit; assert fixture-specific render changes, viewer cleanup, pane restoration, and a green `forge e2e run`
+- [x] 5.3 Update TUI operating docs and V2 progress notes to describe only the shipped viewer/quick-view behavior, then pass focused tests, TUI Clippy/format, strict OpenSpec validation, and scoped diff checks
