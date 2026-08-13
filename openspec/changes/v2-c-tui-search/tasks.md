@@ -20,10 +20,10 @@
 
 ## 4. Hide, resume, cancel, and rendering hardening
 
-- [ ] 4.1 Wire Alt+F7 while Search is visible to hide without cancel/polling, then reopen a hidden live session through bounded `Query::Find` without redispatching `find.start`; fall back honestly when no session remains
-- [ ] 4.2 Wire Esc through `find.cancel`, proving successful `NoFindSession` cleanup and failed-cancel Search ownership; suppress unrelated browse/viewer/job chords throughout Search
-- [ ] 4.3 Render form focus, results, progress, completion, failure, stale/error, empty, help, and minimum states through all themes at wide, narrow, and resized geometry without losing drafts, highlight, offset, or pane state
-- [ ] 4.4 Add focused regression coverage for current-generation refresh, bounded query work, long/Unicode paths, async fixture readiness, typed command/query errors, and exact post-action state
+- [x] 4.1 Wire Alt+F7 while Search is visible to hide without cancel/polling, then reopen a hidden live session through bounded `Query::Find` without redispatching `find.start`; fall back honestly when no session remains
+- [x] 4.2 Wire Esc through `find.cancel`, proving successful `NoFindSession` cleanup and failed-cancel Search ownership; suppress unrelated browse/viewer/job chords throughout Search
+- [x] 4.3 Render form focus, results, progress, completion, failure, stale/error, empty, help, and minimum states through all themes at wide, narrow, and resized geometry without losing drafts, highlight, offset, or pane state
+- [x] 4.4 Add focused regression coverage for current-generation refresh, bounded query work, long/Unicode paths, async fixture readiness, typed command/query errors, and exact post-action state
 
 ## 5. Product proof and handoff
 

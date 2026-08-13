@@ -123,6 +123,7 @@ impl SearchSelection {
 }
 
 pub(crate) enum SearchProjectionState<'a> {
+    Ready,
     Starting,
     Fresh(&'a FindResult),
     Stale {
@@ -151,6 +152,7 @@ pub(crate) fn project_search(
     }
 
     let (result, status) = match state {
+        SearchProjectionState::Ready => (None, "Ready · Enter to search".into()),
         SearchProjectionState::Starting => (None, "Starting".into()),
         SearchProjectionState::Fresh(result) => (Some(result), fresh_status(result)),
         SearchProjectionState::Stale { last_good, error } => {
