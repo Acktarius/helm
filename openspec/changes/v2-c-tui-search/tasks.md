@@ -13,10 +13,10 @@
 
 ## 3. Results and core actions
 
-- [ ] 3.1 Wire Up/Down/Home/End to saturating absolute result selection and bounded page fetches while proving both pane paths/cursors remain unchanged
-- [ ] 3.2 Wire PgUp/PgDn to one visible result page with bounded query counts/lengths and stable highlighting across streaming totals and resized viewports
-- [ ] 3.3 Wire result Enter through `find.jump` with the highlighted absolute index, closing only after success and proving the pane lands on the core-selected parent/file
-- [ ] 3.4 Wire `f` through `find.feed_to_listbox`, closing only after success and proving compatible same-directory hits become the core-owned pane selection
+- [x] 3.1 Wire Up/Down/Home/End to saturating absolute result selection and bounded page fetches while proving both pane paths/cursors remain unchanged
+- [x] 3.2 Wire PgUp/PgDn to one visible result page with bounded query counts/lengths and stable highlighting across streaming totals and resized viewports
+- [x] 3.3 Wire result Enter through `find.jump` with the highlighted absolute index, closing only after success and proving the pane lands on the core-selected parent/file
+- [x] 3.4 Wire `f` through `find.feed_to_listbox`, closing only after success and proving compatible same-directory hits become the core-owned pane selection
 
 ## 4. Hide, resume, cancel, and rendering hardening
 

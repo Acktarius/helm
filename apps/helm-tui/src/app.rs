@@ -110,6 +110,22 @@ enum SearchLifecycle {
     Live,
 }
 
+#[derive(Debug, Clone, Copy)]
+enum SearchMove {
+    RowUp,
+    RowDown,
+    PageUp,
+    PageDown,
+    Home,
+    End,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum SearchAction {
+    Jump,
+    FeedToListbox,
+}
+
 #[derive(Debug, Clone)]
 struct SearchState {
     lifecycle: SearchLifecycle,
@@ -638,6 +654,34 @@ impl App {
             return FeedOutcome::Ignored;
         };
         match event.code {
+            KeyCode::Up if event.modifiers.is_empty() => {
+                return self.move_search_result(SearchMove::RowUp);
+            }
+            KeyCode::Down if event.modifiers.is_empty() => {
+                return self.move_search_result(SearchMove::RowDown);
+            }
+            KeyCode::PageUp if event.modifiers.is_empty() => {
+                return self.move_search_result(SearchMove::PageUp);
+            }
+            KeyCode::PageDown if event.modifiers.is_empty() => {
+                return self.move_search_result(SearchMove::PageDown);
+            }
+            KeyCode::Home if event.modifiers.is_empty() => {
+                return self.move_search_result(SearchMove::Home);
+            }
+            KeyCode::End if event.modifiers.is_empty() => {
+                return self.move_search_result(SearchMove::End);
+            }
+            KeyCode::Enter
+                if event.modifiers.is_empty() && search.focus == SearchFocus::Results =>
+            {
+                return self.execute_search_action(SearchAction::Jump);
+            }
+            KeyCode::Char('f')
+                if event.modifiers.is_empty() && search.focus == SearchFocus::Results =>
+            {
+                return self.execute_search_action(SearchAction::FeedToListbox);
+            }
             KeyCode::Tab if event.modifiers.is_empty() => {
                 search.focus = search.focus.next();
                 return FeedOutcome::Ignored;
@@ -713,6 +757,103 @@ impl App {
                 }
                 self.record_outcome(FeedOutcome::Failed {
                     message: format_typed_api_error(&err),
+                })
+            }
+        }
+    }
+
+    fn move_search_result(&mut self, movement: SearchMove) -> FeedOutcome {
+        let len = self.search_rows.get();
+        if len == 0 {
+            return FeedOutcome::Ignored;
+        }
+        let Some(search) = self.search.as_mut() else {
+            return FeedOutcome::Ignored;
+        };
+        if search.lifecycle != SearchLifecycle::Live || search.focus != SearchFocus::Results {
+            return FeedOutcome::Ignored;
+        }
+        let Some(total) = search.last_good.as_ref().map(|result| result.window.total) else {
+            return FeedOutcome::Ignored;
+        };
+        let Some(page_rows) = std::num::NonZeroU16::new(u16::try_from(len).unwrap_or(u16::MAX))
+        else {
+            return FeedOutcome::Ignored;
+        };
+        match movement {
+            SearchMove::RowUp => search.selection.row_up(total),
+            SearchMove::RowDown => search.selection.row_down(total),
+            SearchMove::PageUp => search.selection.page_up(page_rows, total),
+            SearchMove::PageDown => search.selection.page_down(page_rows, total),
+            SearchMove::Home => search.selection.home(total),
+            SearchMove::End => search.selection.end(total),
+        }
+        let Some(highlighted) = search.selection.highlighted() else {
+            return FeedOutcome::Ignored;
+        };
+        let query_len = len;
+        let len = u64::from(query_len);
+        let next_offset = if highlighted < search.window_offset {
+            highlighted
+        } else if highlighted >= search.window_offset.saturating_add(len) {
+            highlighted.saturating_add(1).saturating_sub(len)
+        } else {
+            search.window_offset
+        }
+        .min(total.saturating_sub(len));
+        if next_offset == search.window_offset {
+            return FeedOutcome::Ignored;
+        }
+        search.window_offset = next_offset;
+        search.next_generation = search.next_generation.saturating_add(1);
+        let generation = search.next_generation;
+
+        let answer = self.query_find(next_offset, query_len);
+        let Some(search) = self.search.as_mut() else {
+            return FeedOutcome::Ignored;
+        };
+        if generation >= search.applied_generation {
+            search.applied_generation = generation;
+            match answer {
+                Ok(result) => {
+                    search.selection.reconcile(result.window.total);
+                    search.last_good = Some(result);
+                    search.stale_error = None;
+                }
+                Err(error) => search.stale_error = Some(error),
+            }
+        }
+        FeedOutcome::Ignored
+    }
+
+    fn execute_search_action(&mut self, action: SearchAction) -> FeedOutcome {
+        let Some(search) = self.search.as_ref() else {
+            return FeedOutcome::Ignored;
+        };
+        if search.lifecycle != SearchLifecycle::Live || search.focus != SearchFocus::Results {
+            return FeedOutcome::Ignored;
+        }
+        let (id, args) = match action {
+            SearchAction::Jump => {
+                let Some(index) = search.selection.highlighted() else {
+                    return FeedOutcome::Ignored;
+                };
+                ("find.jump", serde_json::json!({ "index": index }))
+            }
+            SearchAction::FeedToListbox => ("find.feed_to_listbox", serde_json::Value::Null),
+        };
+        match self.dispatch_execute(id, args) {
+            Ok(()) => {
+                self.search = None;
+                self.mode = UiMode::Normal;
+                self.record_outcome(FeedOutcome::Executed { id: id.to_string() })
+            }
+            Err(error) => {
+                if let Some(search) = self.search.as_mut() {
+                    search.stale_error = Some(error.clone());
+                }
+                self.record_outcome(FeedOutcome::Failed {
+                    message: format_typed_api_error(&error),
                 })
             }
         }
@@ -3275,6 +3416,469 @@ mod tests {
         assert!(failed.contains("Failed"));
         assert!(failed.contains("walk denied"));
         assert!(!failed.contains("No matches"));
+    }
+
+    #[test]
+    fn search_result_rows_home_and_end_move_only_the_highlight_with_bounded_fetches() {
+        let fixture = tempfile::tempdir().expect("fixture");
+        for index in 0..24 {
+            std::fs::write(
+                fixture.path().join(format!("result-{index:02}.txt")),
+                b"search fixture\n",
+            )
+            .expect("write search fixture");
+        }
+        let mut app = open_app(fixture.path());
+        let width = 100;
+        let height = 18;
+        app.handle_chord(Chord::from_str("Alt+F7").expect("Alt+F7"));
+        let _ = render_buffer(&mut app, width, height);
+        app.search.as_mut().expect("search").drafts.name = "result-*.txt".to_string();
+        app.handle_key(crossterm::event::KeyEvent::from(
+            crossterm::event::KeyCode::Enter,
+        ));
+        for _ in 0..3 {
+            app.handle_key(crossterm::event::KeyEvent::from(
+                crossterm::event::KeyCode::Tab,
+            ));
+        }
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            app.handle_events(std::iter::empty());
+            if app
+                .search
+                .as_ref()
+                .and_then(|search| search.last_good.as_ref())
+                .is_some_and(|result| result.window.complete && result.window.total == 24)
+            {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "find fixture ready");
+            std::thread::yield_now();
+        }
+        let panes_before = app.workspace_snapshot().expect("panes before movement");
+        let cursor_before = app.shell.with_workspace(|ws, reg, km| {
+            handle_query(Some(ws), reg, km, Query::CursorPath).expect("cursor before movement")
+        });
+        let rows = app.search_rows.get();
+        assert!(rows > 0 && rows < 24);
+        app.reset_query_counts();
+
+        app.handle_key(crossterm::event::KeyEvent::from(
+            crossterm::event::KeyCode::Down,
+        ));
+        assert_eq!(
+            app.search
+                .as_ref()
+                .expect("search after down")
+                .selection
+                .highlighted(),
+            Some(1)
+        );
+        app.handle_key(crossterm::event::KeyEvent::from(
+            crossterm::event::KeyCode::End,
+        ));
+        let search = app.search.as_ref().expect("search after end");
+        assert_eq!(search.selection.highlighted(), Some(23));
+        assert_eq!(search.window_offset, 24 - u64::from(rows));
+        app.handle_key(crossterm::event::KeyEvent::from(
+            crossterm::event::KeyCode::Home,
+        ));
+        let search = app.search.as_ref().expect("search after home");
+        assert_eq!(search.selection.highlighted(), Some(0));
+        assert_eq!(search.window_offset, 0);
+        app.handle_key(crossterm::event::KeyEvent::from(
+            crossterm::event::KeyCode::Up,
+        ));
+        assert_eq!(
+            app.search
+                .as_ref()
+                .expect("search after up")
+                .selection
+                .highlighted(),
+            Some(0)
+        );
+        assert_eq!(app.query_counts().find, 2);
+        assert_eq!(app.query_counts().last_find_len, Some(rows));
+        assert_eq!(
+            app.workspace_snapshot().expect("panes after movement"),
+            panes_before
+        );
+        assert_eq!(
+            app.shell.with_workspace(|ws, reg, km| {
+                handle_query(Some(ws), reg, km, Query::CursorPath).expect("cursor after movement")
+            }),
+            cursor_before
+        );
+    }
+
+    #[test]
+    fn search_result_page_keys_use_resized_viewport_and_keep_absolute_highlight() {
+        use crossterm::event::KeyCode;
+
+        let fixture = tempfile::tempdir().expect("fixture");
+        for index in 0..48 {
+            std::fs::write(
+                fixture.path().join(format!("page-{index:02}.txt")),
+                b"search fixture\n",
+            )
+            .expect("write search fixture");
+        }
+        let mut app = open_app(fixture.path());
+        app.handle_chord(Chord::from_str("Alt+F7").expect("Alt+F7"));
+        let _ = render_buffer(&mut app, 100, 20);
+        app.search.as_mut().expect("search").drafts.name = "page-*.txt".to_string();
+        app.handle_key(crossterm::event::KeyEvent::from(KeyCode::Enter));
+        for _ in 0..3 {
+            app.handle_key(crossterm::event::KeyEvent::from(KeyCode::Tab));
+        }
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            app.handle_events(std::iter::empty());
+            if app
+                .search
+                .as_ref()
+                .and_then(|search| search.last_good.as_ref())
+                .is_some_and(|result| result.window.complete && result.window.total == 48)
+            {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "find fixture ready");
+            std::thread::yield_now();
+        }
+        let first_rows = app.search_rows.get();
+        let panes_before = app.workspace_snapshot().expect("panes before paging");
+        app.reset_query_counts();
+
+        app.handle_key(crossterm::event::KeyEvent::from(KeyCode::PageDown));
+
+        assert_eq!(
+            app.search
+                .as_ref()
+                .expect("search after first page")
+                .selection
+                .highlighted(),
+            Some(u64::from(first_rows))
+        );
+        assert_eq!(app.query_counts().find, 1);
+        assert_eq!(app.query_counts().last_find_len, Some(first_rows));
+
+        let prior_highlight = app
+            .search
+            .as_ref()
+            .expect("search before resize")
+            .selection
+            .highlighted();
+        let prior_offset = app
+            .search
+            .as_ref()
+            .expect("search before resize")
+            .window_offset;
+        let _ = render_buffer(&mut app, 76, 14);
+        let resized_rows = app.search_rows.get();
+        assert!(resized_rows > 0 && resized_rows < first_rows);
+        assert_eq!(
+            app.search
+                .as_ref()
+                .expect("search after resize")
+                .selection
+                .highlighted(),
+            prior_highlight
+        );
+        assert_eq!(
+            app.search
+                .as_ref()
+                .expect("search after resize")
+                .window_offset,
+            prior_offset
+        );
+        app.reset_query_counts();
+
+        app.handle_key(crossterm::event::KeyEvent::from(KeyCode::PageDown));
+
+        let second_highlight = u64::from(first_rows) + u64::from(resized_rows);
+        assert_eq!(
+            app.search
+                .as_ref()
+                .expect("search after resized page")
+                .selection
+                .highlighted(),
+            Some(second_highlight)
+        );
+        assert_eq!(app.query_counts().find, 1);
+        assert_eq!(app.query_counts().last_find_len, Some(resized_rows));
+
+        let search = app
+            .search
+            .as_mut()
+            .expect("search before streaming refresh");
+        let result = search.last_good.as_mut().expect("last-good result");
+        result.window.total = second_highlight + 1;
+        result.window.complete = false;
+        result.window.enumeration_phase = EnumerationPhase::Streaming;
+        app.reset_query_counts();
+        app.handle_events(std::iter::empty());
+        assert_eq!(app.query_counts().find, 1);
+        assert_eq!(app.query_counts().last_find_len, Some(resized_rows));
+        assert_eq!(
+            app.search
+                .as_ref()
+                .expect("search after growing total")
+                .selection
+                .highlighted(),
+            Some(second_highlight),
+            "a growing streamed total must not move the absolute highlight"
+        );
+
+        app.reset_query_counts();
+        app.handle_key(crossterm::event::KeyEvent::from(KeyCode::PageUp));
+        assert_eq!(
+            app.search
+                .as_ref()
+                .expect("search after page up")
+                .selection
+                .highlighted(),
+            Some(u64::from(first_rows))
+        );
+        assert_eq!(app.query_counts().find, 1);
+        assert_eq!(app.query_counts().last_find_len, Some(resized_rows));
+        assert_eq!(
+            app.workspace_snapshot().expect("panes after paging"),
+            panes_before
+        );
+    }
+
+    #[test]
+    fn search_result_enter_jumps_exact_highlight_and_closes_only_after_success() {
+        use crossterm::event::KeyCode;
+
+        let fixture = tempfile::tempdir().expect("fixture");
+        for directory in ["a", "b"] {
+            let nested = fixture.path().join(directory);
+            std::fs::create_dir(&nested).expect("create nested directory");
+            std::fs::write(nested.join("jump-target.txt"), b"target\n").expect("write target");
+        }
+        let mut app = open_app(fixture.path());
+        app.handle_chord(Chord::from_str("Alt+F7").expect("Alt+F7"));
+        let _ = render_buffer(&mut app, 100, 20);
+        app.search.as_mut().expect("search").drafts.name = "jump-target.txt".to_string();
+        app.handle_key(crossterm::event::KeyEvent::from(KeyCode::Enter));
+        for _ in 0..3 {
+            app.handle_key(crossterm::event::KeyEvent::from(KeyCode::Tab));
+        }
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            app.handle_events(std::iter::empty());
+            if app
+                .search
+                .as_ref()
+                .and_then(|search| search.last_good.as_ref())
+                .is_some_and(|result| result.window.complete && result.window.total == 2)
+            {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "find fixture ready");
+            std::thread::yield_now();
+        }
+        app.handle_key(crossterm::event::KeyEvent::from(KeyCode::Down));
+        let expected_hit = app
+            .search
+            .as_ref()
+            .and_then(|search| search.last_good.as_ref())
+            .and_then(|result| result.window.rows.get(1))
+            .expect("second result")
+            .name
+            .clone();
+
+        assert_eq!(
+            app.handle_key(crossterm::event::KeyEvent::from(KeyCode::Enter)),
+            FeedOutcome::Executed {
+                id: "find.jump".to_string()
+            }
+        );
+
+        assert_eq!(app.mode(), &UiMode::Normal);
+        assert!(app.search.is_none());
+        let cursor = app.shell.with_workspace(|ws, reg, km| {
+            handle_query(Some(ws), reg, km, Query::CursorPath).expect("cursor after jump")
+        });
+        assert_eq!(
+            cursor,
+            QueryResult::CursorPath(Some(expected_hit.clone().into()))
+        );
+        let snapshot = app.workspace_snapshot().expect("workspace after jump");
+        let pane = pane_snapshot(&snapshot, snapshot.active_side);
+        let tab = find_tab(&pane.tabs, pane.active_tab).expect("active tab after jump");
+        let expected_parent = expected_hit
+            .rsplit_once('/')
+            .map(|(parent, _)| parent)
+            .expect("hit parent");
+        assert_eq!(tab.path.as_str(), expected_parent);
+
+        app.handle_chord(Chord::from_str("Alt+F7").expect("Alt+F7"));
+        let _ = render_buffer(&mut app, 100, 20);
+        app.search.as_mut().expect("search").drafts.name = "jump-target.txt".to_string();
+        app.handle_key(crossterm::event::KeyEvent::from(KeyCode::Enter));
+        for _ in 0..3 {
+            app.handle_key(crossterm::event::KeyEvent::from(KeyCode::Tab));
+        }
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            app.handle_events(std::iter::empty());
+            if app
+                .search
+                .as_ref()
+                .and_then(|search| search.last_good.as_ref())
+                .is_some_and(|result| result.window.complete && result.window.total == 1)
+            {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "second find ready");
+            std::thread::yield_now();
+        }
+        let panes_before_failure = app.workspace_snapshot().expect("panes before failed jump");
+        let search = app.search.as_mut().expect("search before failed jump");
+        search.selection.end(9);
+        let drafts_before_failure = search.drafts.clone();
+        let last_good_before_failure = search.last_good.clone();
+
+        let failure = app.handle_key(crossterm::event::KeyEvent::from(KeyCode::Enter));
+
+        assert!(matches!(failure, FeedOutcome::Failed { .. }));
+        assert_eq!(app.mode(), &UiMode::Search);
+        let search = app
+            .search
+            .as_ref()
+            .expect("search retained after failed jump");
+        assert_eq!(search.selection.highlighted(), Some(8));
+        assert_eq!(search.drafts, drafts_before_failure);
+        assert_eq!(search.last_good, last_good_before_failure);
+        assert_eq!(
+            search.stale_error.as_ref().map(|error| &error.kind),
+            Some(&helm_api::ApiErrorKind::FindHitOutOfRange)
+        );
+        assert_eq!(
+            app.workspace_snapshot().expect("panes after failed jump"),
+            panes_before_failure
+        );
+    }
+
+    #[test]
+    fn search_result_f_feeds_same_directory_hits_and_closes_only_after_success() {
+        use crossterm::event::KeyCode;
+
+        let fixture = tempfile::tempdir().expect("fixture");
+        std::fs::write(fixture.path().join("alpha.txt"), b"alpha\n").expect("alpha");
+        std::fs::write(fixture.path().join("beta.txt"), b"beta\n").expect("beta");
+        std::fs::write(fixture.path().join("other.bin"), b"other\n").expect("other");
+        let nested = fixture.path().join("nested");
+        std::fs::create_dir(&nested).expect("nested directory");
+        std::fs::write(nested.join("nested.txt"), b"nested\n").expect("nested hit");
+        let mut app = open_app(fixture.path());
+        app.handle_chord(Chord::from_str("Alt+F7").expect("Alt+F7"));
+        let _ = render_buffer(&mut app, 100, 20);
+        app.search.as_mut().expect("search").drafts.name = "*.txt".to_string();
+        app.handle_key(crossterm::event::KeyEvent::from(KeyCode::Enter));
+        for _ in 0..3 {
+            app.handle_key(crossterm::event::KeyEvent::from(KeyCode::Tab));
+        }
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            app.handle_events(std::iter::empty());
+            if app
+                .search
+                .as_ref()
+                .and_then(|search| search.last_good.as_ref())
+                .is_some_and(|result| result.window.complete && result.window.total == 3)
+            {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "find fixture ready");
+            std::thread::yield_now();
+        }
+
+        assert_eq!(
+            app.handle_key(crossterm::event::KeyEvent::from(KeyCode::Char('f'))),
+            FeedOutcome::Executed {
+                id: "find.feed_to_listbox".to_string()
+            }
+        );
+
+        assert_eq!(app.mode(), &UiMode::Normal);
+        assert!(app.search.is_none());
+        let snapshot = app.workspace_snapshot().expect("workspace after feed");
+        let pane = pane_snapshot(&snapshot, snapshot.active_side);
+        let active_tab = find_tab(&pane.tabs, pane.active_tab).expect("active tab after feed");
+        let window = app
+            .shell
+            .with_workspace(|ws, reg, km| {
+                query_list_window(
+                    ws,
+                    reg,
+                    km,
+                    active_tab.tab,
+                    &WindowRequest {
+                        offset: 0,
+                        len: u32::try_from(active_tab.total)
+                            .expect("fixture listing fits u32")
+                            .max(1),
+                    },
+                )
+            })
+            .expect("list window after feed");
+        let selected = window
+            .rows
+            .into_iter()
+            .filter(|row| row.selected)
+            .map(|row| row.name)
+            .collect::<Vec<_>>();
+        assert_eq!(selected, vec!["alpha.txt", "beta.txt"]);
+
+        app.handle_chord(Chord::from_str("Alt+F7").expect("Alt+F7"));
+        let _ = render_buffer(&mut app, 100, 20);
+        app.search.as_mut().expect("search").drafts.name = "*.txt".to_string();
+        app.handle_key(crossterm::event::KeyEvent::from(KeyCode::Enter));
+        for _ in 0..3 {
+            app.handle_key(crossterm::event::KeyEvent::from(KeyCode::Tab));
+        }
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            app.handle_events(std::iter::empty());
+            if app
+                .search
+                .as_ref()
+                .and_then(|search| search.last_good.as_ref())
+                .is_some_and(|result| result.window.complete && result.window.total == 3)
+            {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "second find ready");
+            std::thread::yield_now();
+        }
+        app.execute_command("find.cancel", serde_json::Value::Null)
+            .expect("cancel behind visible search");
+        let panes_before_failure = app.workspace_snapshot().expect("panes before failed feed");
+        let search_before_failure = app.search.clone().expect("search before failed feed");
+
+        let failure = app.handle_key(crossterm::event::KeyEvent::from(KeyCode::Char('f')));
+
+        assert!(matches!(failure, FeedOutcome::Failed { .. }));
+        assert_eq!(app.mode(), &UiMode::Search);
+        let search = app
+            .search
+            .as_ref()
+            .expect("search retained after failed feed");
+        assert_eq!(search.drafts, search_before_failure.drafts);
+        assert_eq!(search.selection, search_before_failure.selection);
+        assert_eq!(search.last_good, search_before_failure.last_good);
+        assert_eq!(
+            search.stale_error.as_ref().map(|error| &error.kind),
+            Some(&helm_api::ApiErrorKind::NoFindSession)
+        );
+        assert_eq!(
+            app.workspace_snapshot().expect("panes after failed feed"),
+            panes_before_failure
+        );
     }
 
     /// Wait for the asynchronous listing to expose `name`, then select it
