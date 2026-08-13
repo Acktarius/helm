@@ -280,6 +280,16 @@ test.describe("Config UI keyboard-only path", () => {
     );
     await page.waitForSelector('[data-testid="pane-left"]', 30_000);
 
+    // The theme test above deliberately leaves the Settings overlay open;
+    // this test shares the same running app, so close it before Ctrl+P
+    // (an open dialog owns the keyboard).
+    if (await page.locator('[data-testid="settings-overlay"]').isVisible()) {
+      await page.keyboard.press("Escape");
+      await expect(page.locator('[data-testid="settings-overlay"]')).toBeHidden({
+        timeout: 10_000,
+      });
+    }
+
     // Baseline: the fixture does not pin ui.density, so the shipped default
     // grid applies — no data-density attribute, --row-height at 22px.
     const densityBefore = await page.getAttribute("html", "data-density");

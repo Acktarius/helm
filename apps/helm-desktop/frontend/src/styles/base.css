@@ -267,10 +267,13 @@ body {
 .context-menu {
   z-index: 10;
   box-sizing: border-box;
-  /* Steady Helm (ADR-0072): the menu enters like every other overlay —
-     the shared chrome-entrance keyframes at the medium token. Portaled to
-     the body, so this never plays inside the virtualized window. */
-  animation: chrome-entrance var(--motion-med) var(--ease-out);
+  /* Steady Helm (ADR-0072): a fade-only entrance at the medium token —
+     deliberately NOT chrome-entrance: its translateY would shift the
+     menu's rect mid-animation, and this menu's position is clamped to the
+     viewport by measured geometry (see ContextMenu.tsx), which must hold
+     from the first frame. Portaled to the body, so this never plays inside
+     the virtualized window. */
+  animation: menu-fade var(--motion-med) var(--ease-out);
   width: max-content;
   min-width: min(15rem, calc(100vw - 2 * var(--space-2)));
   max-width: calc(100vw - 2 * var(--space-2));
@@ -775,6 +778,18 @@ body {
    the animation completes the element's computed style reverts to that
    rest style anyway — matching the keyframe end means there is no visible
    snap on that handoff, with or without `prefers-reduced-motion`. */
+/* Fade-only sibling of chrome-entrance for chrome whose position is
+   measured/clamped and must be stable from the first frame (the context
+   menu) — a transform there would lie to geometry reads mid-animation. */
+@keyframes menu-fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
 @keyframes chrome-entrance {
   from {
     opacity: 0;

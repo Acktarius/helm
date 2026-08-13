@@ -35,28 +35,28 @@
       `UiSettingsSnapshot.density`; regenerate the public-API schema snapshot
       deliberately; `apps/helm-cli` settings field + print line;
       `cargo test -p helm-core -p helm-api -p helm-cli` green
-- [ ] 3.3 Frontend: apply `data-density` before first render next to the theme
+- [x] 3.3 Frontend: apply `data-density` before first render next to the theme
       (extend `theme.ts`/boot path + the `UpdateSettings`/cycle observer);
       tokens re-pick `--row-height`/`--row-icon` per density in `tokens.css`
-- [ ] 3.4 `FilePanel.tsx`: replace the `ROW_HEIGHT` constant with a
+- [x] 3.4 `FilePanel.tsx`: replace the `ROW_HEIGHT` constant with a
       token-read signal (re-read on density change); per-row height from the
       token; update `window.test.ts` usage and the source-guard test
-- [ ] 3.5 Settings overlay: density listbox in the appearance section
+- [x] 3.5 Settings overlay: density listbox in the appearance section
       (mirroring the theme control: dispatch → re-query → applied value);
       extend the config-ui Playwright/e2e coverage for density selection
 
 ## 4. Steady Helm polish
 
-- [ ] 4.1 Hover/focus feedback at `--motion-fast` on fn-bar buttons,
+- [x] 4.1 Hover/focus feedback at `--motion-fast` on fn-bar buttons,
       breadcrumb buttons, and sort headers; overlay/menu entrances at
       `--motion-med` where missing — chrome only, tokens only
-- [ ] 4.2 Empty states and first-run intro on the final look: Phosphor glyphs
+- [x] 4.2 Empty states and first-run intro on the final look: Phosphor glyphs
       (via task 2 components), entrance treatment verified;
       `npm run check:row-motion` and full `npm test` green
 
 ## 5. TUI — identity colors, theme.rs only
 
-- [ ] 5.1 `apps/helm-tui/src/theme.rs`: truecolor detection
+- [x] 5.1 `apps/helm-tui/src/theme.rs`: truecolor detection
       (`COLORTERM=truecolor|24bit`) selecting Mk II RGB values for the
       NightHelm arm (derived from the dark tokens), named-color fallback
       byte-identical to today; tests in `theme.rs` for both paths;
