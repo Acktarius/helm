@@ -1,4 +1,5 @@
 import type { ConnectionInfo, LocationAvailability, LocationInfo, LocationKind, ProviderKind } from "../generated/api";
+import { phosphorPaths } from "../icons/phosphor";
 
 export type LocationStripItem =
   | { locationId: string; label: string; kind?: LocationKind; root?: string; availability: LocationAvailability; availabilityCopy: string; action: "open"; actionCopy: "Open"; locationIdForOpen: string }
@@ -10,14 +11,15 @@ const providerIcons: Record<ProviderKind, string> = {
   Sftp: "remote", Archive: "archive", Virtual: "virtual",
 };
 
+/** Phosphor regular glyphs (ADR-0072): question, desktop, hard-drive, network, hard-drives, archive, cube. */
 const providerPaths: Record<ProviderKind, readonly string[]> = {
-  Unknown: ["M6.2 5.8a2 2 0 1 1 3.2 1.6C8.5 8 8 8.5 8 9.5M8 12h.01"],
-  System: ["M2.5 3.5h11v9h-11z", "M5 6h6M5 9h4"],
-  Local: ["M3 2.5h10v11H3z", "M5 10.5h6M10.5 5.5h.01"],
-  Network: ["M8 2.5v3M3.5 7h9M3.5 7v3M12.5 7v3", "M1.8 10h3.4v3H1.8zM10.8 10h3.4v3h-3.4zM6.3 2h3.4v3H6.3z"],
-  Sftp: ["M2.5 8a3 3 0 0 1 3-3h2", "M13.5 8a3 3 0 0 0-3-3h-1", "M5 11h6", "M8 8v5"],
-  Archive: ["M2.5 4h11v9h-11z", "M2 2h12v2H2z", "M6.5 7h3"],
-  Virtual: ["M8 1.8 13.5 5v6L8 14.2 2.5 11V5z", "M2.5 5 8 8.2 13.5 5M8 8.2v6"],
+  Unknown: [phosphorPaths.provUnknown],
+  System: [phosphorPaths.provSystem],
+  Local: [phosphorPaths.provLocal],
+  Network: [phosphorPaths.provNetwork],
+  Sftp: [phosphorPaths.provSftp],
+  Archive: [phosphorPaths.provArchive],
+  Virtual: [phosphorPaths.provVirtual],
 };
 
 /** Visible SVG geometry owned by provider kind; every kind is intentionally distinct. */

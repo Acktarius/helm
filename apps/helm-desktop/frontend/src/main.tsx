@@ -12,6 +12,7 @@ import { createEffect, createResource, createSignal, ErrorBoundary, For, onMount
 
 import { query, queueStatus, CoreError } from "./api";
 import { coreCommands, dispatch, execute } from "./coreCommandGateway";
+import { PHOSPHOR_VIEWBOX, phosphorPaths } from "./icons/phosphor";
 import { ContextMenu } from "./context-menu/ContextMenu";
 import {
   activateContextMenuCommand,
@@ -188,45 +189,25 @@ import "./styles/base.css";
 
 /**
  * Warning-triangle icon shared by the two shell-level failure states
- * (workspace load failure, the ErrorBoundary fallback) — inline SVG
- * following `FilePanel`'s `EntryIcon` idiom (no icon library, no emoji).
+ * (workspace load failure, the ErrorBoundary fallback) — the vendored
+ * Phosphor glyph (ADR-0072), recolored by role tokens via `currentColor`.
  */
 function WarningIcon() {
   return (
-    <svg
-      class="empty-state__icon"
-      viewBox="0 0 16 16"
-      fill="none"
-      stroke="currentColor"
-      stroke-width="1.1"
-      stroke-linecap="round"
-      stroke-linejoin="round"
-      aria-hidden="true"
-    >
-      <path d="M8 1.8 14.8 13.4a1 1 0 0 1-.86 1.5H2.06a1 1 0 0 1-.86-1.5L8 1.8Z" />
-      <path d="M8 6.2v3.4" />
-      <path d="M8 12h.01" />
+    <svg class="empty-state__icon" viewBox={PHOSPHOR_VIEWBOX} fill="currentColor" aria-hidden="true">
+      <path d={phosphorPaths.warning} />
     </svg>
   );
 }
 
 /**
- * "No tab" icon for a pane whose active tab cannot be resolved — a single
- * empty tab outline, same inline-SVG idiom as the rest of the shell's icons.
+ * "No tab" icon for a pane whose active tab cannot be resolved — an empty
+ * browser-frame glyph from the same vendored Phosphor set.
  */
 function NoTabIcon() {
   return (
-    <svg
-      class="empty-state__icon"
-      viewBox="0 0 16 16"
-      fill="none"
-      stroke="currentColor"
-      stroke-width="1.1"
-      stroke-linecap="round"
-      stroke-linejoin="round"
-      aria-hidden="true"
-    >
-      <path d="M1.5 5.5h4l1 1.5h8v6.5a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1Z" />
+    <svg class="empty-state__icon" viewBox={PHOSPHOR_VIEWBOX} fill="currentColor" aria-hidden="true">
+      <path d={phosphorPaths.noTab} />
     </svg>
   );
 }
@@ -411,15 +392,8 @@ function Pane(props: {
                     props.onCloseTab(tab.tab);
                   }}
                 >
-                  <svg
-                    viewBox="0 0 16 16"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="1.5"
-                    stroke-linecap="round"
-                    aria-hidden="true"
-                  >
-                    <path d="M4.5 4.5l7 7M11.5 4.5l-7 7" />
+                  <svg viewBox={PHOSPHOR_VIEWBOX} fill="currentColor" aria-hidden="true">
+                    <path d={phosphorPaths.close} />
                   </svg>
                 </button>
               </Show>

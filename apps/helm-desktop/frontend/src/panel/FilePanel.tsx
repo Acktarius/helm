@@ -32,6 +32,7 @@ import { createStatusController, filterMatchStatus } from "./quickFilter";
 import { registerQuickFilter } from "./quickFilterFocus";
 import { panelEmptyCopy, panelState, panelStatus } from "./panelState";
 import { paneBreadcrumbTestId, paneDriveMenuTestId, paneRowsTestId, paneSortTestId } from "./paneTestIds";
+import { PHOSPHOR_VIEWBOX, phosphorPaths } from "../icons/phosphor";
 import { providerGlyph, providerPresentation } from "./paneLocations";
 import { paneSortHeaders } from "./sortHeaders";
 import { createTabBoundPanelProjection } from "./tabBoundPanelProjection";
@@ -104,56 +105,34 @@ function roleClass(row: Row): string {
  * `roleClass` decides (a symlinked directory gets the arrow, not the
  * folder). Colour comes from the same role tokens as the name, via
  * `currentColor`, so a selected row recolours its icon with its text.
+ * Glyphs are the vendored Phosphor set (ADR-0072).
  */
 function EntryIcon(props: { row: Row }) {
   return (
-    <svg
-      class="row__icon"
-      viewBox="0 0 16 16"
-      fill="none"
-      stroke="currentColor"
-      stroke-width="1.3"
-      stroke-linecap="round"
-      stroke-linejoin="round"
-      aria-hidden="true"
-    >
-      {props.row.is_symlink ? (
-        <>
-          <path d="M9.5 3.5 12.5 6.5 9.5 9.5" />
-          <path d="M12.5 6.5H8a4 4 0 0 0-4 4v2" />
-        </>
-      ) : props.row.is_dir ? (
-        <path d="M2 5.2v6.2a1.1 1.1 0 0 0 1.1 1.1h9.8a1.1 1.1 0 0 0 1.1-1.1V6a1.1 1.1 0 0 0-1.1-1.1H8L6.6 3.5H3.1A1.1 1.1 0 0 0 2 4.6Z" />
-      ) : (
-        <>
-          <path d="M4.2 1.8h4.4l3.2 3.2v8.2a1 1 0 0 1-1 1H5.2a1 1 0 0 1-1-1V2.8a1 1 0 0 1 1-1Z" />
-          <path d="M8.6 1.8V5h3.2" />
-        </>
-      )}
+    <svg class="row__icon" viewBox={PHOSPHOR_VIEWBOX} fill="currentColor" aria-hidden="true">
+      <path
+        d={
+          props.row.is_symlink
+            ? phosphorPaths.symlink
+            : props.row.is_dir
+              ? phosphorPaths.dir
+              : phosphorPaths.file
+        }
+      />
     </svg>
   );
 }
 
 /**
  * The empty-state icon for a directory whose enumeration is complete with
- * zero entries — an open folder, following {@link EntryIcon}'s inline-SVG
- * idiom (no icon library, no emoji). Reuses the directory glyph's own path
- * so "this folder is empty" reads as the same folder shape a user already
- * recognizes from the row list.
+ * zero entries — an open folder, so "this folder is empty" reads as the
+ * same folder shape a user already recognizes from the row list, held open
+ * to show there is nothing inside.
  */
 function EmptyDirectoryIcon() {
   return (
-    <svg
-      class="empty-state__icon"
-      viewBox="0 0 16 16"
-      fill="none"
-      stroke="currentColor"
-      stroke-width="1"
-      stroke-linecap="round"
-      stroke-linejoin="round"
-      aria-hidden="true"
-    >
-      <path d="M2 5.2v6.2a1.1 1.1 0 0 0 1.1 1.1h9.8a1.1 1.1 0 0 0 1.1-1.1V6a1.1 1.1 0 0 0-1.1-1.1H8L6.6 3.5H3.1A1.1 1.1 0 0 0 2 4.6Z" />
+    <svg class="empty-state__icon" viewBox={PHOSPHOR_VIEWBOX} fill="currentColor" aria-hidden="true">
+      <path d={phosphorPaths.dirOpen} />
     </svg>
   );
 }
@@ -373,14 +352,12 @@ export function FilePanel(props: FilePanelProps) {
               title="Open a drive or location"
               onClick={() => props.onDriveMenu()}
             >
-              <svg class="panel__drive-menu-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true">
-                <path d="M1.8 6.2h12.4v4.6a1.4 1.4 0 0 1-1.4 1.4H3.2a1.4 1.4 0 0 1-1.4-1.4z" />
-                <path d="M11.6 9.2h.01" />
-                <path d="M3.2 3.4h9.6l1.4 2.8H1.8z" />
+              <svg class="panel__drive-menu-icon" viewBox={PHOSPHOR_VIEWBOX} fill="currentColor" aria-hidden="true">
+                <path d={phosphorPaths.driveMenu} />
               </svg>
             </button>
             <div class="panel__provider" data-testid={`pane-${props.side}-provider`}>
-              <svg class="panel__provider-icon" data-icon={provider().icon} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <svg class="panel__provider-icon" data-icon={provider().icon} viewBox={PHOSPHOR_VIEWBOX} fill="currentColor" aria-hidden="true">
                 <For each={providerGlyph(snapshot().provider_kind).paths}>{(path) => <path d={path} />}</For>
               </svg>
               <span>{provider().label}</span>

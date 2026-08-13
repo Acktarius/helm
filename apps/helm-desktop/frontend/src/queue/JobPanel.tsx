@@ -3,6 +3,7 @@
  * and state-gated controls. CompletedWithErrors is distinct and loads JobErrors.
  */
 import { For, Show } from "solid-js";
+import { PHOSPHOR_VIEWBOX, phosphorPaths } from "../icons/phosphor";
 
 import type { JobErrorWindow, JobInfo } from "../generated/api";
 import {
@@ -21,24 +22,13 @@ export interface JobPanelProps {
 }
 
 /**
- * The empty job-queue icon — a checkmark tray, following the same inline-SVG
- * idiom `FilePanel`'s `EntryIcon` uses (no icon library, no emoji): "the
- * queue is clear" rather than "nothing to see here".
+ * The empty job-queue icon — an empty tray from the vendored Phosphor set
+ * (ADR-0072): "the queue is clear" rather than "nothing to see here".
  */
 function EmptyQueueIcon() {
   return (
-    <svg
-      class="empty-state__icon"
-      viewBox="0 0 16 16"
-      fill="none"
-      stroke="currentColor"
-      stroke-width="1.1"
-      stroke-linecap="round"
-      stroke-linejoin="round"
-      aria-hidden="true"
-    >
-      <path d="M2 6.5 3.6 2.5h8.8L14 6.5" />
-      <path d="M2 6.5h3.2l.7 1.6h4.2l.7-1.6H14V12.5a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1Z" />
+    <svg class="empty-state__icon" viewBox={PHOSPHOR_VIEWBOX} fill="currentColor" aria-hidden="true">
+      <path d={phosphorPaths.emptyQueue} />
     </svg>
   );
 }
