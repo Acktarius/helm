@@ -1,4 +1,37 @@
-use helm_api::{JobInfo, JobState};
+use helm_api::{Command, ConflictDecision, JobInfo, JobState};
+
+pub(crate) fn primary_job_command(job: &JobInfo) -> Option<Command> {
+    if job.awaiting_resume {
+        return Some(Command::ResumeRecovered { job: job.id });
+    }
+    match job.state {
+        JobState::Running => Some(Command::PauseJob { job: job.id }),
+        JobState::Paused => Some(Command::ResumeJob { job: job.id }),
+        _ => None,
+    }
+}
+
+pub(crate) fn can_cancel_job(job: &JobInfo) -> bool {
+    !job.state.is_terminal()
+}
+
+pub(crate) fn conflict_job_command(job: &JobInfo, key: char) -> Option<Command> {
+    if job.state != JobState::AwaitingDecision || job.parked_on.is_none() {
+        return None;
+    }
+    let decision = match key {
+        'o' | '1' => ConflictDecision::Overwrite,
+        's' | '2' => ConflictDecision::Skip,
+        'r' | '3' => ConflictDecision::Rename,
+        'f' | '4' => ConflictDecision::Fail,
+        _ => return None,
+    };
+    Some(Command::ResolveConflict {
+        job: job.id,
+        decision,
+        apply_to_all: false,
+    })
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum QueueKind {
@@ -111,9 +144,13 @@ fn summary(kind: QueueKind, text: String) -> QueueSummary {
 
 #[cfg(test)]
 mod tests {
-    use helm_api::{JobId, JobInfo, JobProgress, JobState};
+    use helm_api::{
+        Command, ConflictDecision, JobConflict, JobId, JobInfo, JobProgress, JobState, VPathRepr,
+    };
 
-    use super::{aggregate_queue, QueueKind};
+    use super::{
+        aggregate_queue, can_cancel_job, conflict_job_command, primary_job_command, QueueKind,
+    };
 
     fn job(id: u64, state: JobState, progress: JobProgress, failures: u64) -> JobInfo {
         JobInfo {
@@ -190,5 +227,66 @@ mod tests {
         assert_eq!(idle.kind, QueueKind::Idle);
         assert!(idle.text.contains("IDLE"));
         assert!(!idle.text.contains("100%"));
+    }
+
+    #[test]
+    fn job_panel_controls_choose_exact_valid_command_variants() {
+        let running = job(10, JobState::Running, JobProgress::default(), 0);
+        assert_eq!(
+            primary_job_command(&running),
+            Some(Command::PauseJob { job: running.id })
+        );
+        assert!(can_cancel_job(&running));
+
+        let paused = job(11, JobState::Paused, JobProgress::default(), 0);
+        assert_eq!(
+            primary_job_command(&paused),
+            Some(Command::ResumeJob { job: paused.id })
+        );
+
+        let mut recovered = job(12, JobState::Paused, JobProgress::default(), 0);
+        recovered.awaiting_resume = true;
+        assert_eq!(
+            primary_job_command(&recovered),
+            Some(Command::ResumeRecovered { job: recovered.id })
+        );
+        assert_ne!(
+            primary_job_command(&recovered),
+            Some(Command::ResumeJob { job: recovered.id })
+        );
+
+        let done = job(13, JobState::Completed, JobProgress::default(), 0);
+        assert_eq!(primary_job_command(&done), None);
+        assert!(!can_cancel_job(&done));
+    }
+
+    #[test]
+    fn job_panel_conflicts_map_all_decisions_and_esc_dispatches_nothing() {
+        let mut waiting = job(20, JobState::AwaitingDecision, JobProgress::default(), 0);
+        waiting.parked_on = Some(JobConflict {
+            source: Some(VPathRepr::from("/source.txt")),
+            target: VPathRepr::from("/target.txt"),
+            existing_is_dir: false,
+            existing_size: 5,
+        });
+        for (key, decision) in [
+            ('o', ConflictDecision::Overwrite),
+            ('s', ConflictDecision::Skip),
+            ('r', ConflictDecision::Rename),
+            ('f', ConflictDecision::Fail),
+        ] {
+            assert_eq!(
+                conflict_job_command(&waiting, key),
+                Some(Command::ResolveConflict {
+                    job: waiting.id,
+                    decision,
+                    apply_to_all: false,
+                })
+            );
+        }
+        assert_eq!(conflict_job_command(&waiting, '\u{1b}'), None);
+
+        let running = job(21, JobState::Running, JobProgress::default(), 0);
+        assert_eq!(conflict_job_command(&running, 's'), None);
     }
 }

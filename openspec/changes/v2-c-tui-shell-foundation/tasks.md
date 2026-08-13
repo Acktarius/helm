@@ -24,10 +24,10 @@
 
 ## 5. Full job panel and control wiring
 
-- [ ] 5.1 Implement job-panel presentation state test-first for full-screen open/close, bounded selection/scrolling, lazy error details, allowed actions, vanished ids, and non-color status cues
-- [ ] 5.2 Implement the full-screen job list, selected-job summary, bounded `Query::JobErrors` detail view, action menu, and actionable failure rendering
-- [ ] 5.3 Wire each production control entry point to its existing domain pipeline—running→PauseJob, paused→ResumeJob, awaiting-resume→ResumeRecovered, non-terminal→CancelJob—and assert queried state transitions
-- [ ] 5.4 Wire parked conflict entry points to Skip/Overwrite/Rename/Fail through `ResolveConflict`, preserving existing keys and proving dismiss-without-decision leaves the job parked
+- [x] 5.1 Implement job-panel presentation state test-first for full-screen open/close, bounded selection/scrolling, lazy error details, allowed actions, vanished ids, and non-color status cues
+- [x] 5.2 Implement the full-screen job list, selected-job summary, bounded `Query::JobErrors` detail view, action menu, and actionable failure rendering
+- [x] 5.3 Wire each production control entry point to its existing domain pipeline—running→PauseJob, paused→ResumeJob, awaiting-resume→ResumeRecovered, non-terminal→CancelJob—and assert queried state transitions
+- [x] 5.4 Wire parked conflict entry points to Skip/Overwrite/Rename/Fail through `ResolveConflict`, preserving existing keys and proving dismiss-without-decision leaves the job parked
 
 ## 6. Product proof and handoff
 

@@ -17,12 +17,17 @@ use std::collections::HashSet;
 use crate::layout::{calculate_layout, ShellContent, ShellSurface};
 use crate::mode::{
     confirm_delete_prompt, confirmed_name_args, conflict_key_hints, format_conflict_body,
-    name_prompt_label, requires_name_prompt, UiMode,
+    name_prompt_label, requires_name_prompt, JobPanelView, UiMode,
 };
-use crate::queue::{aggregate_queue, QueueKind, QueueSummary};
+use crate::queue::{
+    aggregate_queue, can_cancel_job, conflict_job_command, primary_job_command, QueueKind,
+    QueueSummary,
+};
 use crate::state::ShellState;
 use crate::theme::TuiTheme;
 use crate::window::{scroll_to_show_cursor, window_for, Viewport, WindowRequest};
+
+const JOB_ERRORS_PAGE_LEN: u32 = 20;
 
 /// Outcome of feeding one chord — surfaced for tests and the live loop.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -175,8 +180,11 @@ impl App {
                     self.job_cache.remove(&job);
                 }
             }
-            if self.visible_job_errors == Some(job) {
-                let errors = self.query_job_errors(job)?;
+            if let Some((visible, offset)) = self.sync_visible_job_errors() {
+                if visible != job {
+                    return Ok(());
+                }
+                let errors = self.query_job_errors_window(job, offset, JOB_ERRORS_PAGE_LEN)?;
                 self.job_error_cache.insert(job, errors);
             }
             Ok(())
@@ -233,7 +241,8 @@ impl App {
             UiMode::NamePrompt { .. }
             | UiMode::Conflict { .. }
             | UiMode::ConfirmDelete { .. }
-            | UiMode::QuickFilter { .. } => return FeedOutcome::Ignored,
+            | UiMode::QuickFilter { .. }
+            | UiMode::Jobs { .. } => return FeedOutcome::Ignored,
             UiMode::Normal => {}
         }
 
@@ -292,7 +301,16 @@ impl App {
     /// end, no in-app way to confirm at the shipped default).
     fn execute_or_confirm(&mut self, id: &str, args: serde_json::Value) -> FeedOutcome {
         match self.dispatch_execute(id, args) {
-            Ok(()) => self.record_outcome(FeedOutcome::Executed { id: id.to_string() }),
+            Ok(()) => {
+                if id == "queue.panel_open" {
+                    if let Err(err) = self.open_jobs_panel() {
+                        return self.record_outcome(FeedOutcome::Failed {
+                            message: format_api_error(&err),
+                        });
+                    }
+                }
+                self.record_outcome(FeedOutcome::Executed { id: id.to_string() })
+            }
             Err(err)
                 if err.kind == helm_api::ApiErrorKind::ConfirmationRequired
                     && id == "file.delete_permanent" =>
@@ -334,6 +352,9 @@ impl App {
         if matches!(self.mode, UiMode::QuickFilter { .. }) {
             return self.handle_quick_filter_key(event);
         }
+        if matches!(self.mode, UiMode::Jobs { .. }) {
+            return self.handle_jobs_key(event);
+        }
         if event.code == KeyCode::Char('q') && event.modifiers.is_empty() {
             self.should_quit = true;
             return FeedOutcome::Quit;
@@ -344,6 +365,7 @@ impl App {
             UiMode::Conflict { .. } => return self.handle_conflict_key(event),
             UiMode::ConfirmDelete { .. } => return self.handle_confirm_delete_key(event),
             UiMode::QuickFilter { .. } => unreachable!("quick filter returned above"),
+            UiMode::Jobs { .. } => unreachable!("jobs returned above"),
             UiMode::Normal => {}
         }
 
@@ -430,6 +452,242 @@ impl App {
                 self.apply_filter_edit(candidate)
             }
             _ => FeedOutcome::Ignored,
+        }
+    }
+
+    fn open_jobs_panel(&mut self) -> Result<(), ApiError> {
+        let jobs = self.query_jobs()?;
+        let selected = jobs.first().map(|job| job.id);
+        self.queue_jobs = jobs;
+        self.mode = UiMode::Jobs {
+            selected,
+            scroll: 0,
+            view: JobPanelView::List,
+        };
+        self.visible_job_errors = None;
+        Ok(())
+    }
+
+    fn handle_jobs_key(&mut self, event: crossterm::event::KeyEvent) -> FeedOutcome {
+        use crossterm::event::KeyCode;
+
+        if let UiMode::Jobs {
+            view: JobPanelView::Errors { offset },
+            ..
+        } = &mut self.mode
+        {
+            match event.code {
+                KeyCode::PageUp => {
+                    *offset = offset.saturating_sub(JOB_ERRORS_PAGE_LEN as u64);
+                    return FeedOutcome::Ignored;
+                }
+                KeyCode::PageDown => {
+                    *offset = offset.saturating_add(JOB_ERRORS_PAGE_LEN as u64);
+                    return FeedOutcome::Ignored;
+                }
+                _ => {}
+            }
+        }
+        if matches!(
+            event.code,
+            KeyCode::Up
+                | KeyCode::Down
+                | KeyCode::Home
+                | KeyCode::End
+                | KeyCode::PageUp
+                | KeyCode::PageDown
+        ) {
+            self.move_job_selection(event.code);
+            return FeedOutcome::Ignored;
+        }
+        if event.code == KeyCode::Char('e') {
+            let selected = match self.mode {
+                UiMode::Jobs { selected, .. } => selected,
+                _ => None,
+            };
+            if let Some(info) = selected.and_then(|id| self.queue_jobs.iter().find(|j| j.id == id))
+            {
+                if matches!(info.state, JobState::Failed | JobState::CompletedWithErrors) {
+                    if let UiMode::Jobs { view, .. } = &mut self.mode {
+                        *view = JobPanelView::Errors { offset: 0 };
+                    }
+                    self.visible_job_errors = selected;
+                }
+            }
+            return FeedOutcome::Ignored;
+        }
+        if event.code == KeyCode::Esc {
+            let nested = matches!(
+                self.mode,
+                UiMode::Jobs {
+                    view: JobPanelView::Actions
+                        | JobPanelView::Errors { .. }
+                        | JobPanelView::ConfirmCancel,
+                    ..
+                }
+            );
+            if nested {
+                if let UiMode::Jobs { view, .. } = &mut self.mode {
+                    *view = JobPanelView::List;
+                }
+                self.visible_job_errors = None;
+            } else {
+                self.mode = UiMode::Normal;
+                self.visible_job_errors = None;
+            }
+        }
+        if event.code == KeyCode::Enter {
+            if let UiMode::Jobs { view, .. } = &mut self.mode {
+                *view = JobPanelView::Actions;
+            }
+            self.visible_job_errors = None;
+            return FeedOutcome::Ignored;
+        }
+        if event.code == KeyCode::Char('p') {
+            let selected = match self.mode {
+                UiMode::Jobs { selected, .. } => selected,
+                _ => None,
+            };
+            let command = selected
+                .and_then(|id| self.queue_jobs.iter().find(|job| job.id == id))
+                .and_then(primary_job_command);
+            return command.map_or(FeedOutcome::Ignored, |command| {
+                self.run_job_command(command, "job.control")
+            });
+        }
+        if let KeyCode::Char(key @ ('o' | 's' | 'r' | 'f' | '1' | '2' | '3' | '4')) = event.code {
+            let selected = match self.mode {
+                UiMode::Jobs { selected, .. } => selected,
+                _ => None,
+            };
+            let command = selected
+                .and_then(|id| self.queue_jobs.iter().find(|job| job.id == id))
+                .and_then(|job| conflict_job_command(job, key));
+            return command.map_or(FeedOutcome::Ignored, |command| {
+                self.run_job_command(command, "job.resolve_conflict")
+            });
+        }
+        if event.code == KeyCode::Char('c') {
+            let selected = match self.mode {
+                UiMode::Jobs { selected, .. } => selected,
+                _ => None,
+            };
+            let cancellable = selected
+                .and_then(|id| self.queue_jobs.iter().find(|job| job.id == id))
+                .is_some_and(can_cancel_job);
+            if cancellable {
+                if let UiMode::Jobs { view, .. } = &mut self.mode {
+                    *view = JobPanelView::ConfirmCancel;
+                }
+                self.visible_job_errors = None;
+            }
+            return FeedOutcome::Ignored;
+        }
+        if matches!(
+            self.mode,
+            UiMode::Jobs {
+                view: JobPanelView::ConfirmCancel,
+                ..
+            }
+        ) {
+            match event.code {
+                KeyCode::Char('y') | KeyCode::Char('Y') => {
+                    let selected = match self.mode {
+                        UiMode::Jobs { selected, .. } => selected,
+                        _ => None,
+                    };
+                    return selected.map_or(FeedOutcome::Ignored, |job| {
+                        self.run_job_command(Command::CancelJob { job }, "job.cancel")
+                    });
+                }
+                KeyCode::Char('n') | KeyCode::Char('N') => {
+                    if let UiMode::Jobs { view, .. } = &mut self.mode {
+                        *view = JobPanelView::List;
+                    }
+                    return FeedOutcome::Ignored;
+                }
+                _ => {}
+            }
+        }
+        FeedOutcome::Ignored
+    }
+
+    fn run_job_command(&mut self, command: Command, label: &str) -> FeedOutcome {
+        let job = match &command {
+            Command::PauseJob { job }
+            | Command::ResumeJob { job }
+            | Command::ResumeRecovered { job }
+            | Command::CancelJob { job }
+            | Command::ResolveConflict { job, .. } => *job,
+            _ => return FeedOutcome::Ignored,
+        };
+        let dispatched = self
+            .shell
+            .with_workspace_mut(|ws, reg| handle_command(ws, reg, command));
+        if let Err(err) = dispatched {
+            return self.record_outcome(FeedOutcome::Failed {
+                message: format_api_error(&err),
+            });
+        }
+        match (self.query_jobs(), self.query_job(job)) {
+            (Ok(jobs), Ok(info)) => {
+                self.queue_jobs = jobs;
+                if let Some(info) = info {
+                    self.job_cache.insert(job, info);
+                } else {
+                    self.job_cache.remove(&job);
+                }
+                self.reconcile_job_selection();
+                if let UiMode::Jobs { view, .. } = &mut self.mode {
+                    *view = JobPanelView::List;
+                }
+                self.visible_job_errors = None;
+                self.record_outcome(FeedOutcome::Executed {
+                    id: label.to_string(),
+                })
+            }
+            (Err(err), _) | (_, Err(err)) => self.record_outcome(FeedOutcome::Failed {
+                message: format_api_error(&err),
+            }),
+        }
+    }
+
+    fn move_job_selection(&mut self, key: crossterm::event::KeyCode) {
+        use crossterm::event::KeyCode;
+        if self.queue_jobs.is_empty() {
+            return;
+        }
+        let current = match self.mode {
+            UiMode::Jobs { selected, .. } => selected,
+            _ => return,
+        };
+        let index = current
+            .and_then(|id| self.queue_jobs.iter().position(|job| job.id == id))
+            .unwrap_or(0);
+        let next = match key {
+            KeyCode::Up => index.saturating_sub(1),
+            KeyCode::Down => (index + 1).min(self.queue_jobs.len() - 1),
+            KeyCode::Home => 0,
+            KeyCode::End => self.queue_jobs.len() - 1,
+            KeyCode::PageUp => index.saturating_sub(self.page_rows.get() as usize),
+            KeyCode::PageDown => {
+                (index + self.page_rows.get() as usize).min(self.queue_jobs.len() - 1)
+            }
+            _ => index,
+        };
+        if let UiMode::Jobs {
+            selected,
+            scroll,
+            view,
+        } = &mut self.mode
+        {
+            let changed = *selected != Some(self.queue_jobs[next].id);
+            *selected = Some(self.queue_jobs[next].id);
+            *scroll = next as u64;
+            if changed {
+                *view = JobPanelView::List;
+                self.visible_job_errors = None;
+            }
         }
     }
 
@@ -635,6 +893,11 @@ impl App {
             }
         };
         frame.render_widget(Block::default().style(theme.surface), area);
+
+        if matches!(self.mode, UiMode::Jobs { .. }) {
+            self.draw_jobs_shell(frame, area, &theme, settings_error.as_deref());
+            return;
+        }
 
         let active = match self.workspace_snapshot() {
             Ok(snapshot) => snapshot.active_side,
@@ -920,6 +1183,259 @@ impl App {
         frame.render_widget(list, list_rect);
     }
 
+    fn draw_jobs_shell(
+        &mut self,
+        frame: &mut Frame,
+        area: Rect,
+        theme: &TuiTheme,
+        settings_error: Option<&str>,
+    ) {
+        let layout = calculate_layout(area, ShellSurface::Jobs);
+        let ShellContent::Jobs { area: jobs_area } = layout.content else {
+            self.draw_minimum_size(frame, area, theme);
+            return;
+        };
+
+        match self.query_jobs() {
+            Ok(jobs) => self.queue_jobs = jobs,
+            Err(err) => self.last_error = Some(format_api_error(&err)),
+        }
+        self.reconcile_job_selection();
+
+        let selected = match self.mode {
+            UiMode::Jobs { selected, .. } => selected,
+            _ => None,
+        };
+        let selected_info = selected.and_then(|job| match self.query_job(job) {
+            Ok(Some(info)) => {
+                self.job_cache.insert(job, info.clone());
+                Some(info)
+            }
+            Ok(None) => None,
+            Err(err) => {
+                self.last_error = Some(format_api_error(&err));
+                None
+            }
+        });
+
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .border_style(theme.active_border)
+            .style(theme.surface)
+            .title(" Jobs ");
+        let inner = block.inner(jobs_area);
+        frame.render_widget(block, jobs_area);
+
+        if self.queue_jobs.is_empty() {
+            frame.render_widget(
+                Paragraph::new("Queue is empty. File operations will appear here.")
+                    .style(theme.muted),
+                inner,
+            );
+        } else {
+            let detail_height = 4_u16.min(inner.height);
+            let list_height = inner.height.saturating_sub(detail_height);
+            self.page_rows.set(u32::from(list_height.max(1)));
+            let list_area = Rect::new(inner.x, inner.y, inner.width, list_height);
+            let detail_area = Rect::new(
+                inner.x,
+                inner.y.saturating_add(list_height),
+                inner.width,
+                detail_height,
+            );
+            let scroll = match self.mode {
+                UiMode::Jobs { scroll, .. } => scroll as usize,
+                _ => 0,
+            };
+            let items = self
+                .queue_jobs
+                .iter()
+                .skip(scroll)
+                .take(list_height as usize)
+                .map(|job| {
+                    let marker = if Some(job.id) == selected { ">" } else { " " };
+                    ListItem::new(format!(
+                        "{marker} #{} {} [{}]",
+                        job.id,
+                        job.verb,
+                        job_state_marker(job)
+                    ))
+                    .style(if Some(job.id) == selected {
+                        theme.selection
+                    } else {
+                        theme.primary
+                    })
+                });
+            frame.render_widget(List::new(items), list_area);
+
+            if let Some(job) = selected_info.as_ref() {
+                frame.render_widget(
+                    Paragraph::new(job_detail_text(job)).style(job_style(job, theme)),
+                    detail_area,
+                );
+            }
+        }
+
+        self.draw_job_nested_surface(frame, jobs_area, selected_info.as_ref(), theme);
+        frame.render_widget(
+            Paragraph::new("↑/↓ Select  Enter: Actions  e: Errors  Esc: Browse").style(theme.muted),
+            layout.quick_filter,
+        );
+        let queue = aggregate_queue(
+            self.shell.writes_available(),
+            self.shell.queue_error(),
+            &self.queue_jobs,
+        );
+        self.draw_queue_strip(frame, layout.progress, theme, &queue);
+        self.draw_status(frame, layout.status, theme, settings_error);
+    }
+
+    fn reconcile_job_selection(&mut self) {
+        let ids: Vec<JobId> = self.queue_jobs.iter().map(|job| job.id).collect();
+        if let UiMode::Jobs {
+            selected,
+            scroll,
+            view,
+        } = &mut self.mode
+        {
+            let before = *selected;
+            if selected.is_none_or(|id| !ids.contains(&id)) {
+                *selected = ids.first().copied();
+            }
+            *scroll = (*scroll).min(ids.len().saturating_sub(1) as u64);
+            if *selected != before {
+                *view = JobPanelView::List;
+                self.visible_job_errors = None;
+            }
+        }
+    }
+
+    fn sync_visible_job_errors(&mut self) -> Option<(JobId, u64)> {
+        let target = match self.mode {
+            UiMode::Jobs {
+                selected: Some(job),
+                view: JobPanelView::Errors { offset },
+                ..
+            } => Some((job, offset)),
+            _ => None,
+        };
+        let eligible = target.filter(|(job, _)| {
+            self.job_cache
+                .get(job)
+                .or_else(|| self.queue_jobs.iter().find(|info| info.id == *job))
+                .is_some_and(job_errors_eligible)
+        });
+        self.visible_job_errors = eligible.map(|(job, _)| job);
+        eligible
+    }
+
+    fn draw_job_nested_surface(
+        &mut self,
+        frame: &mut Frame,
+        area: Rect,
+        selected: Option<&JobInfo>,
+        theme: &TuiTheme,
+    ) {
+        let view = match self.mode {
+            UiMode::Jobs { ref view, .. } => view.clone(),
+            _ => return,
+        };
+        let JobPanelView::Errors { offset } = view else {
+            if view == JobPanelView::Actions {
+                if let Some(job) = selected {
+                    let primary = if job.awaiting_resume {
+                        "p: Resume recovered"
+                    } else {
+                        match job.state {
+                            JobState::Running => "p: Pause",
+                            JobState::Paused => "p: Resume",
+                            _ => "p: No pause/resume action",
+                        }
+                    };
+                    let cancel = if can_cancel_job(job) {
+                        "c: Cancel (confirmation required)"
+                    } else {
+                        "c: Cancel unavailable (terminal)"
+                    };
+                    let conflict =
+                        if job.state == JobState::AwaitingDecision && job.parked_on.is_some() {
+                            "o/s/r/f: Overwrite / Skip / Rename / Fail"
+                        } else {
+                            "o/s/r/f: No parked conflict"
+                        };
+                    frame.render_widget(
+                        Paragraph::new(format!(
+                            "Actions #{}\n{primary}\n{cancel}\n{conflict}\nEsc: Back",
+                            job.id
+                        ))
+                        .block(
+                            Block::default()
+                                .borders(Borders::ALL)
+                                .title(" Job actions "),
+                        )
+                        .style(theme.warning),
+                        area,
+                    );
+                }
+            } else if view == JobPanelView::ConfirmCancel {
+                if let Some(job) = selected {
+                    frame.render_widget(
+                        Paragraph::new(format!(
+                            "Cancel job #{}? [y] Confirm  [n/Esc] Keep running",
+                            job.id
+                        ))
+                        .block(
+                            Block::default()
+                                .borders(Borders::ALL)
+                                .title(" Confirm cancel "),
+                        )
+                        .style(theme.warning),
+                        area,
+                    );
+                }
+            }
+            return;
+        };
+        let Some(job) = selected.filter(|job| job_errors_eligible(job)) else {
+            self.visible_job_errors = None;
+            if let UiMode::Jobs { view, .. } = &mut self.mode {
+                *view = JobPanelView::List;
+            }
+            return;
+        };
+        self.visible_job_errors = Some(job.id);
+        let errors = match self.query_job_errors_window(job.id, offset, JOB_ERRORS_PAGE_LEN) {
+            Ok(errors) => {
+                self.job_error_cache.insert(job.id, errors.clone());
+                errors
+            }
+            Err(err) => {
+                self.last_error = Some(format_api_error(&err));
+                return;
+            }
+        };
+        let lines = if errors.errors.is_empty() {
+            vec![Line::from("No recorded failures on this page.")]
+        } else {
+            errors
+                .errors
+                .iter()
+                .map(|error| Line::from(format!("{} — {}", error.path.as_str(), error.reason)))
+                .collect()
+        };
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .border_style(theme.failure)
+            .title(format!(
+                " Errors #{} — {} total — offset {} — Esc: Back ",
+                job.id, errors.total, offset
+            ));
+        frame.render_widget(
+            Paragraph::new(lines).block(block).style(theme.failure),
+            area,
+        );
+    }
+
     fn draw_queue_strip(
         &self,
         frame: &mut Frame,
@@ -1028,6 +1544,9 @@ impl App {
             UiMode::QuickFilter { .. } => self
                 .normal_status_text(theme)
                 .unwrap_or_else(|| (String::new(), theme.primary)),
+            UiMode::Jobs { .. } => self
+                .normal_status_text(theme)
+                .unwrap_or_else(|| (String::new(), theme.primary)),
         };
         if text.is_empty() {
             return;
@@ -1046,7 +1565,10 @@ impl App {
     fn sync_conflict_mode(&mut self) {
         if matches!(
             self.mode,
-            UiMode::NamePrompt { .. } | UiMode::ConfirmDelete { .. } | UiMode::QuickFilter { .. }
+            UiMode::NamePrompt { .. }
+                | UiMode::ConfirmDelete { .. }
+                | UiMode::QuickFilter { .. }
+                | UiMode::Jobs { .. }
         ) {
             return;
         }
@@ -1103,20 +1625,16 @@ impl App {
         })
     }
 
-    fn query_job_errors(&self, job: JobId) -> Result<JobErrorWindow, ApiError> {
+    fn query_job_errors_window(
+        &self,
+        job: JobId,
+        offset: u64,
+        len: u32,
+    ) -> Result<JobErrorWindow, ApiError> {
         #[cfg(test)]
         self.bump_query_count(|counts| counts.job_errors += 1);
         self.shell.with_workspace(|ws, reg, km| {
-            match handle_query(
-                Some(ws),
-                reg,
-                km,
-                Query::JobErrors {
-                    job,
-                    offset: 0,
-                    len: 100,
-                },
-            )? {
+            match handle_query(Some(ws), reg, km, Query::JobErrors { job, offset, len })? {
                 QueryResult::JobErrors(errors) => Ok(errors),
                 other => Err(api_internal(format!("expected JobErrors, got {other:?}"))),
             }
@@ -1239,6 +1757,70 @@ fn pane_snapshot(snapshot: &WorkspaceSnapshot, side: PaneSide) -> &helm_api::Pan
     }
 }
 
+fn job_state_marker(job: &JobInfo) -> &'static str {
+    if job.awaiting_resume {
+        return "RECOVERY";
+    }
+    match job.state {
+        JobState::Queued => "QUEUED",
+        JobState::Running => "RUNNING",
+        JobState::Paused => "PAUSED",
+        JobState::AwaitingDecision => "WAITING",
+        JobState::Completed => "DONE",
+        JobState::CompletedWithErrors => "DONE WITH ERRORS",
+        JobState::Failed => "FAILED",
+        JobState::Cancelled => "CANCELLED",
+    }
+}
+
+fn job_errors_eligible(job: &JobInfo) -> bool {
+    matches!(job.state, JobState::Failed | JobState::CompletedWithErrors)
+}
+
+fn job_detail_text(job: &JobInfo) -> String {
+    let progress = if job.progress.bytes_total > 0 {
+        format!(
+            "{}/{} bytes",
+            job.progress.bytes_done, job.progress.bytes_total
+        )
+    } else if job.progress.items_total > 0 {
+        format!(
+            "{}/{} items",
+            job.progress.items_done, job.progress.items_total
+        )
+    } else {
+        "progress indeterminate".to_string()
+    };
+    format!(
+        "#{} {} [{}] — {progress}\nfailures: {}  skipped: {}  recovery: {}  conflict: {}",
+        job.id,
+        job.verb,
+        job_state_marker(job),
+        job.failure_count,
+        job.skipped,
+        if job.awaiting_resume {
+            "required"
+        } else {
+            "no"
+        },
+        if job.parked_on.is_some() {
+            "waiting"
+        } else {
+            "none"
+        },
+    )
+}
+
+fn job_style(job: &JobInfo, theme: &TuiTheme) -> Style {
+    match job.state {
+        JobState::AwaitingDecision => theme.warning,
+        JobState::Failed => theme.failure,
+        JobState::CompletedWithErrors if job.failure_count > 0 => theme.failure,
+        state if state.is_terminal() => theme.success,
+        _ => theme.progress,
+    }
+}
+
 fn query_workspace(
     ws: &mut helm_core::Workspace,
     reg: &helm_core::Registry<helm_core::Workspace>,
@@ -1348,6 +1930,84 @@ mod tests {
     /// one run in twelve on tests that never touched the environment (F40).
     fn open_app(root: &Path) -> crate::test_support::IsolatedApp {
         crate::test_support::open_isolated_app(root)
+    }
+
+    fn submit_copy_job(app: &App, source: &Path, destination: &Path) -> JobId {
+        use helm_api::{ConflictPolicy, ErrorPolicy, JobSubmission, VPathRepr};
+        use helm_vfs::VPath;
+
+        let source = VPath::from_os_path(&std::fs::canonicalize(source).expect("source path"))
+            .expect("source vpath")
+            .to_string();
+        let destination =
+            VPath::from_os_path(&std::fs::canonicalize(destination).expect("destination path"))
+                .expect("destination vpath")
+                .to_string();
+        let result = app.shell.with_workspace_mut(|ws, reg| {
+            handle_command(
+                ws,
+                reg,
+                Command::SubmitJob {
+                    submission: JobSubmission::Copy {
+                        sources: vec![VPathRepr::from(source)],
+                        destination: VPathRepr::from(destination),
+                    },
+                    conflict: ConflictPolicy::Ask,
+                    error: ErrorPolicy::Continue,
+                },
+            )
+        });
+        match result.expect("SubmitJob") {
+            Some(QueryResult::JobQueued(id)) => id,
+            other => panic!("expected JobQueued, got {other:?}"),
+        }
+    }
+
+    fn queried_job(app: &App, id: JobId) -> JobInfo {
+        match app
+            .shell
+            .with_workspace(|ws, reg, km| handle_query(Some(ws), reg, km, Query::Job { job: id }))
+            .expect("Job query")
+        {
+            QueryResult::Job(Some(info)) => info,
+            other => panic!("expected Job(Some) for {id}, got {other:?}"),
+        }
+    }
+
+    fn wait_for_job(app: &App, id: JobId, predicate: impl Fn(JobState) -> bool) -> JobInfo {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while std::time::Instant::now() < deadline {
+            let info = queried_job(app, id);
+            if predicate(info.state) {
+                return info;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("job {id} did not reach the expected state")
+    }
+
+    fn open_panel_on(app: &mut App, id: JobId) {
+        if matches!(app.mode(), UiMode::Jobs { .. }) {
+            app.handle_key(crossterm::event::KeyEvent::from(
+                crossterm::event::KeyCode::Esc,
+            ));
+        }
+        assert_eq!(
+            app.handle_chord(Chord::from_str("F2").expect("F2")),
+            FeedOutcome::Executed {
+                id: "queue.panel_open".to_string()
+            }
+        );
+        app.handle_key(crossterm::event::KeyEvent::from(
+            crossterm::event::KeyCode::End,
+        ));
+        assert!(matches!(
+            app.mode(),
+            UiMode::Jobs {
+                selected: Some(selected),
+                ..
+            } if *selected == id
+        ));
     }
 
     fn render_buffer(app: &mut App, width: u16, height: u16) -> ratatui::buffer::Buffer {
@@ -1692,6 +2352,322 @@ mod tests {
         assert_eq!(app.query_counts().job, 1);
         assert_eq!(app.query_counts().workspace, 0);
         assert_eq!(app.query_counts().list_window, 0);
+    }
+
+    #[test]
+    fn job_panel_state_opens_only_through_f2_command_and_closes_to_browse() {
+        use crossterm::event::{KeyCode, KeyEvent};
+
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        let opened = app.handle_chord(Chord::from_str("F2").expect("F2"));
+        assert_eq!(
+            opened,
+            FeedOutcome::Executed {
+                id: "queue.panel_open".to_string()
+            }
+        );
+        assert!(matches!(
+            app.mode(),
+            UiMode::Jobs {
+                selected: None,
+                scroll: 0,
+                view: JobPanelView::List,
+            }
+        ));
+
+        assert_eq!(
+            app.handle_key(KeyEvent::from(KeyCode::Esc)),
+            FeedOutcome::Ignored
+        );
+        assert!(matches!(app.mode(), UiMode::Normal));
+    }
+
+    #[test]
+    fn job_panel_render_uses_full_screen_geometry_and_lazy_bounded_queries() {
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        app.handle_chord(Chord::from_str("F2").expect("F2"));
+        app.reset_query_counts();
+        let rendered = buffer_text(&render_buffer(&mut app, 80, 24));
+        assert!(rendered.contains("Jobs"));
+        assert!(rendered.contains("Queue is empty"));
+        assert!(rendered.contains("Esc: Browse"));
+        assert!(!rendered.contains("[L active]"));
+        assert!(!rendered.contains("[R active]"));
+        assert_eq!(app.query_counts().list_window, 0);
+        assert_eq!(app.query_counts().job_errors, 0);
+    }
+
+    #[test]
+    fn job_panel_error_selection_clears_visibility_and_never_queries_ineligible_job() {
+        use crossterm::event::{KeyCode, KeyEvent};
+        use helm_api::JobProgress;
+
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        let failed = JobInfo {
+            id: JobId::new(76),
+            verb: "copy".to_string(),
+            state: JobState::Failed,
+            progress: JobProgress::default(),
+            generation: 1,
+            failure_count: 1,
+            skipped: 0,
+            parked_on: None,
+            awaiting_resume: false,
+        };
+        let running = JobInfo {
+            id: JobId::new(77),
+            state: JobState::Running,
+            failure_count: 0,
+            ..failed.clone()
+        };
+        app.queue_jobs = vec![failed.clone(), running.clone()];
+        app.mode = UiMode::Jobs {
+            selected: Some(failed.id),
+            scroll: 0,
+            view: JobPanelView::Errors { offset: 0 },
+        };
+        app.visible_job_errors = Some(failed.id);
+
+        app.handle_key(KeyEvent::from(KeyCode::Down));
+        assert!(matches!(
+            app.mode(),
+            UiMode::Jobs {
+                selected: Some(selected),
+                view: JobPanelView::List,
+                ..
+            } if *selected == running.id
+        ));
+        assert_eq!(app.visible_job_errors, None);
+
+        app.mode = UiMode::Jobs {
+            selected: Some(running.id),
+            scroll: 1,
+            view: JobPanelView::Errors { offset: 0 },
+        };
+        app.visible_job_errors = Some(running.id);
+        app.reset_query_counts();
+        let backend = TestBackend::new(80, 24);
+        let mut terminal = Terminal::new(backend).expect("terminal");
+        terminal
+            .draw(|frame| {
+                app.draw_job_nested_surface(
+                    frame,
+                    frame.area(),
+                    Some(&running),
+                    &TuiTheme::from_choice(ThemeChoice::System),
+                );
+            })
+            .expect("draw");
+        assert_eq!(app.query_counts().job_errors, 0);
+        assert_eq!(app.visible_job_errors, None);
+        assert!(matches!(
+            app.mode(),
+            UiMode::Jobs {
+                view: JobPanelView::List,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn job_panel_controls_require_cancel_confirmation() {
+        use crossterm::event::{KeyCode, KeyEvent};
+        use helm_api::JobProgress;
+
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        let job = JobInfo {
+            id: JobId::new(77),
+            verb: "copy".to_string(),
+            state: JobState::Running,
+            progress: JobProgress::default(),
+            generation: 1,
+            failure_count: 0,
+            skipped: 0,
+            parked_on: None,
+            awaiting_resume: false,
+        };
+        app.queue_jobs = vec![job.clone()];
+        app.mode = UiMode::Jobs {
+            selected: Some(job.id),
+            scroll: 0,
+            view: JobPanelView::List,
+        };
+
+        assert_eq!(
+            app.handle_key(KeyEvent::from(KeyCode::Char('c'))),
+            FeedOutcome::Ignored
+        );
+        assert!(matches!(
+            app.mode(),
+            UiMode::Jobs {
+                view: JobPanelView::ConfirmCancel,
+                ..
+            }
+        ));
+        assert_eq!(
+            app.handle_key(KeyEvent::from(KeyCode::Char('n'))),
+            FeedOutcome::Ignored
+        );
+        assert!(matches!(
+            app.mode(),
+            UiMode::Jobs {
+                view: JobPanelView::List,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn job_panel_confirmed_cancel_dispatches_and_queries_cancelled_state() {
+        use crossterm::event::{KeyCode, KeyEvent};
+
+        let root = tempfile::tempdir().expect("root");
+        let source = root.path().join("cancel.txt");
+        let destination = root.path().join("destination");
+        let queue = root.path().join("queue");
+        std::fs::create_dir_all(&destination).expect("destination");
+        std::fs::create_dir_all(&queue).expect("queue");
+        std::fs::write(&source, b"new").expect("source");
+        std::fs::write(destination.join("cancel.txt"), b"existing").expect("existing");
+
+        let mut app = crate::test_support::open_isolated_app_with_queue(root.path(), &queue);
+        let id = submit_copy_job(&app, &source, &destination);
+        wait_for_job(&app, id, |state| state == JobState::AwaitingDecision);
+        open_panel_on(&mut app, id);
+
+        assert_eq!(
+            app.handle_key(KeyEvent::from(KeyCode::Char('c'))),
+            FeedOutcome::Ignored
+        );
+        assert_eq!(
+            app.handle_key(KeyEvent::from(KeyCode::Char('y'))),
+            FeedOutcome::Executed {
+                id: "job.cancel".to_string()
+            }
+        );
+        assert_eq!(
+            wait_for_job(&app, id, |state| state == JobState::Cancelled).state,
+            JobState::Cancelled
+        );
+        assert_eq!(app.job_cache.get(&id).map(|job| job.id), Some(id));
+    }
+
+    #[test]
+    fn job_panel_conflict_handlers_drive_all_real_engine_outcomes_and_esc_parks() {
+        use crossterm::event::{KeyCode, KeyEvent};
+
+        let root = tempfile::tempdir().expect("root");
+        let destination = root.path().join("destination");
+        let queue = root.path().join("queue");
+        std::fs::create_dir_all(&destination).expect("destination");
+        std::fs::create_dir_all(&queue).expect("queue");
+        let mut app = crate::test_support::open_isolated_app_with_queue(root.path(), &queue);
+
+        for (name, key) in [
+            ("overwrite.txt", 'o'),
+            ("skip.txt", 's'),
+            ("rename.txt", 'r'),
+            ("fail.txt", 'f'),
+        ] {
+            let source = root.path().join(name);
+            let target = destination.join(name);
+            std::fs::write(&source, format!("new-{name}")).expect("source");
+            std::fs::write(&target, format!("old-{name}")).expect("target");
+            let id = submit_copy_job(&app, &source, &destination);
+            wait_for_job(&app, id, |state| state == JobState::AwaitingDecision);
+            open_panel_on(&mut app, id);
+
+            assert_eq!(
+                app.handle_key(KeyEvent::from(KeyCode::Char(key))),
+                FeedOutcome::Executed {
+                    id: "job.resolve_conflict".to_string()
+                },
+                "decision key {key} must use the panel production handler"
+            );
+            let resolved = wait_for_job(&app, id, JobState::is_terminal);
+            match key {
+                'o' => {
+                    assert_eq!(resolved.state, JobState::Completed);
+                    assert_eq!(
+                        std::fs::read(&target).expect("overwritten"),
+                        b"new-overwrite.txt"
+                    );
+                }
+                's' => {
+                    assert_eq!(resolved.state, JobState::CompletedWithErrors);
+                    assert_eq!(std::fs::read(&target).expect("skipped"), b"old-skip.txt");
+                }
+                'r' => {
+                    assert_eq!(resolved.state, JobState::Completed);
+                    assert_eq!(std::fs::read(&target).expect("original"), b"old-rename.txt");
+                    assert_eq!(
+                        std::fs::read(destination.join("rename (2).txt")).expect("renamed copy"),
+                        b"new-rename.txt"
+                    );
+                }
+                'f' => {
+                    assert!(resolved.failure_count > 0);
+                    assert_eq!(
+                        std::fs::read(&target).expect("failed target"),
+                        b"old-fail.txt"
+                    );
+                }
+                _ => unreachable!(),
+            }
+        }
+
+        let source = root.path().join("escape.txt");
+        let target = destination.join("escape.txt");
+        std::fs::write(&source, b"new-escape").expect("source");
+        std::fs::write(&target, b"old-escape").expect("target");
+        let id = submit_copy_job(&app, &source, &destination);
+        wait_for_job(&app, id, |state| state == JobState::AwaitingDecision);
+        open_panel_on(&mut app, id);
+        assert_eq!(
+            app.handle_key(KeyEvent::from(KeyCode::Esc)),
+            FeedOutcome::Ignored
+        );
+        assert_eq!(queried_job(&app, id).state, JobState::AwaitingDecision);
+        assert_eq!(std::fs::read(target).expect("parked target"), b"old-escape");
+    }
+
+    #[test]
+    fn job_panel_recovered_resume_dispatches_through_handler_and_restarts_work() {
+        use crossterm::event::{KeyCode, KeyEvent};
+
+        let root = tempfile::tempdir().expect("root");
+        let source = root.path().join("recovered.txt");
+        let destination = root.path().join("destination");
+        let queue = root.path().join("queue");
+        std::fs::create_dir_all(&destination).expect("destination");
+        std::fs::create_dir_all(&queue).expect("queue");
+        std::fs::write(&source, b"new").expect("source");
+        std::fs::write(destination.join("recovered.txt"), b"existing").expect("target");
+
+        let id = {
+            let app = crate::test_support::open_isolated_app_with_queue(root.path(), &queue);
+            let id = submit_copy_job(&app, &source, &destination);
+            wait_for_job(&app, id, |state| state == JobState::AwaitingDecision);
+            id
+        };
+
+        let mut app = crate::test_support::open_isolated_app_with_queue(root.path(), &queue);
+        let recovered = queried_job(&app, id);
+        assert_eq!(recovered.state, JobState::Queued);
+        assert!(recovered.awaiting_resume);
+        open_panel_on(&mut app, id);
+        assert_eq!(
+            app.handle_key(KeyEvent::from(KeyCode::Char('p'))),
+            FeedOutcome::Executed {
+                id: "job.control".to_string()
+            }
+        );
+        let restarted = wait_for_job(&app, id, |state| state == JobState::AwaitingDecision);
+        assert!(!restarted.awaiting_resume);
     }
 
     #[test]

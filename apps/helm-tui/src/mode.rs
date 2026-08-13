@@ -23,6 +23,20 @@ pub enum UiMode {
         draft: String,
         committed: String,
     },
+    /// Full-screen bounded job queue, opened by resolved `queue.panel_open`.
+    Jobs {
+        selected: Option<JobId>,
+        scroll: u64,
+        view: JobPanelView,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum JobPanelView {
+    List,
+    Actions,
+    Errors { offset: u64 },
+    ConfirmCancel,
 }
 
 /// Commands whose chord bindings omit `{ name }` — prompt first, never fake success.
