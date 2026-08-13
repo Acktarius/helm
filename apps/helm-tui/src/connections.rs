@@ -149,6 +149,7 @@ pub(crate) struct ConnectionManagerState {
     action_error: Option<String>,
     pub(crate) form: Option<ConnectionForm>,
     form_focus: Option<ConnectionField>,
+    form_is_new: bool,
     pub(crate) prompt: Option<NestedPrompt>,
     pending_connect: Option<PendingConnect>,
 }
@@ -167,6 +168,7 @@ impl fmt::Debug for ConnectionManagerState {
             .field("action_error", &self.action_error)
             .field("form", &self.form)
             .field("form_focus", &self.form_focus)
+            .field("form_is_new", &self.form_is_new)
             .field("prompt", &self.prompt)
             .field("pending_connect", &pending_connect)
             .finish()
@@ -269,6 +271,7 @@ impl ConnectionManagerState {
         self.action_error = None;
         self.form = Some(ConnectionForm::default());
         self.form_focus = Some(ConnectionField::Nickname);
+        self.form_is_new = true;
     }
 
     pub(crate) fn begin_edit_selected(&mut self) {
@@ -280,12 +283,18 @@ impl ConnectionManagerState {
             self.action_error = None;
             self.form = Some(ConnectionForm::from_connection(&connection));
             self.form_focus = Some(ConnectionField::Nickname);
+            self.form_is_new = false;
         }
     }
 
     pub(crate) fn cancel_form(&mut self) {
         self.form = None;
         self.form_focus = None;
+        self.form_is_new = false;
+    }
+
+    pub(crate) fn form_is_new(&self) -> bool {
+        self.form_is_new
     }
 
     pub(crate) fn form_focus(&self) -> Option<ConnectionField> {
@@ -427,6 +436,10 @@ impl ConnectionLayout {
             Self::Ready { visible_rows } => Some(visible_rows),
             Self::Minimum => None,
         }
+    }
+
+    pub(crate) fn for_visible_rows(rows: u16) -> Self {
+        NonZeroU16::new(rows).map_or(Self::Minimum, |visible_rows| Self::Ready { visible_rows })
     }
 }
 

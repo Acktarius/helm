@@ -144,20 +144,25 @@ D5): viewer, search UI, connection manager, quick filter, theming within termina
 constraints, job panel / progress strip. Single static binary packaging
 (`cargo install helm-tui`, scp-able to a NAS).
 
-**Foundation, viewer, and search complete (2026-08-13).** The shipped shell now has four semantic themes,
-responsive dual-pane (≥80 columns), active-only (<80), and minimum-safe layouts; live Ctrl+F
-filtering; an honest queue strip; and an F2 full-screen Jobs panel with bounded errors and typed
-pause/resume/recovery/cancel/conflict controls. A committed dependency-free PTY loop drives the
-real release binary through filter, resize, F5 copy, F2, and a parked conflict decision, then
-checks exact destination bytes and the durable terminal job state. F3 now owns a bounded
-text/hex/image-metadata viewer with scroll, clipping, mode, goto, and close controls. Ctrl+Q adds
-cursor-following quick view in the inactive pane at wide widths and replaces the full list below
-80 columns; toggle-off restores the panes underneath. A second PTY loop proves those paths through
-the release binary with distinct text and binary fixtures. Alt+F7 now owns a full-screen bounded
-search form and results workspace with paging, hide/resume, core jump, feed-to-listbox, resize, and
-cancel controls. A third isolated PTY loop proves those paths through the release binary against a
-distinct nested corpus. Connections, static packaging, and the final plain-SSH acceptance remain
-open; this does not mark V2-c complete.
+**Foundation, viewer, search, palette, and connections complete (2026-08-13).** The shipped shell
+now has four semantic themes, responsive dual-pane (≥80 columns), active-only (<80), and
+minimum-safe layouts; live Ctrl+F filtering; an honest queue strip; and an F2 full-screen Jobs
+panel with bounded errors and typed pause/resume/recovery/cancel/conflict controls. A committed
+dependency-free PTY loop drives the real release binary through filter, resize, F5 copy, F2, and
+a parked conflict decision, then checks exact destination bytes and the durable terminal job
+state. F3 owns a bounded text/hex/image-metadata viewer, while Ctrl+Q adds cursor-following quick
+view. Alt+F7 owns a full-screen bounded search form and results workspace.
+
+Ctrl+P now opens the live command palette, including **Open Connection Manager**. The manager
+lists saved SFTP entries with connected and credential state, provides keyboard-only create,
+edit, connect, open, disconnect, refresh, and confirmed delete, and uses a secret-free form.
+Stored credentials connect without a prompt; first-time passwords are saved to the keychain only
+after success. First-seen host keys require typed acceptance, while changed keys have no accept
+route. A successful connection opens its remote root in the active pane. The connection view
+falls back to a resize message below 30×6. An isolated release-binary PTY loop proves palette
+entry, save, password and TOFU prompts, remote-pane open, disconnect, mismatch refusal, delete,
+and secret-free TOML persistence against an embedded SFTP fixture. Static packaging and the final
+plain-SSH acceptance remain open, so this does not mark V2-c complete.
 
 **Exit:** full daily workflow over plain ssh; every capability exercised through the
 same core code paths as desktop; terminal keymap variant honored.

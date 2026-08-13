@@ -14,7 +14,9 @@ use ratatui::Frame;
 
 use std::collections::HashSet;
 
-use crate::connections::ConnectionManagerState;
+use crate::connections::{
+    project_connections, ConnectionField, ConnectionLayout, ConnectionManagerState, NestedPrompt,
+};
 use crate::layout::{
     calculate_layout, calculate_search_layout, calculate_viewer_layout, ShellContent, ShellSurface,
     ViewerContent, ViewerSurface,
@@ -2434,7 +2436,7 @@ impl App {
         }
 
         if matches!(self.mode, UiMode::Connections) {
-            frame.render_widget(Paragraph::new("Connections").style(theme.primary), area);
+            self.draw_connections_shell(frame, area, &theme);
             return;
         }
 
@@ -2805,6 +2807,242 @@ impl App {
             "[↑↓] Move [Enter] Run [Esc] Close"
         };
         frame.render_widget(Paragraph::new(hints).style(theme.muted), hints_area);
+    }
+
+    fn draw_connections_shell(&self, frame: &mut Frame, area: Rect, theme: &TuiTheme) {
+        let Some(connections) = self.connections.as_ref() else {
+            self.draw_connections_minimum_size(frame, area, theme);
+            return;
+        };
+        let projection = project_connections(
+            connections,
+            ConnectionLayout::for_size(area.width, area.height),
+        );
+        if projection.minimum_size {
+            self.draw_connections_minimum_size(frame, area, theme);
+            return;
+        }
+
+        let title = if connections.form_is_new() {
+            " New Connection "
+        } else if connections.form.is_some() {
+            " Edit Connection "
+        } else {
+            " Saved Connections "
+        };
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .border_style(theme.border)
+            .title(title);
+        let inner = block.inner(area);
+        frame.render_widget(block, area);
+
+        let hints_area = Rect::new(
+            inner.x,
+            inner.bottom().saturating_sub(1),
+            inner.width,
+            inner.height.min(1),
+        );
+        let body = Rect::new(
+            inner.x,
+            inner.y,
+            inner.width,
+            inner.height.saturating_sub(1),
+        );
+
+        if let Some(prompt) = connections.prompt.as_ref() {
+            let (body_text, hints, style) = match prompt {
+                NestedPrompt::Password { nickname, input } => (
+                    format!(
+                        "Password for {nickname}: {}",
+                        "•".repeat(input.chars().count())
+                    ),
+                    "Enter Connect  Esc Cancel",
+                    theme.warning,
+                ),
+                NestedPrompt::HostKeyUntrusted { host, port } => (
+                    format!("First-seen host key for {host}:{port}"),
+                    "Y Accept and retry  Esc Cancel",
+                    theme.warning,
+                ),
+                NestedPrompt::HostKeyMismatch { host, port } => (
+                    format!("Host key mismatch for {host}:{port}"),
+                    "No accept action  Esc Cancel",
+                    theme.failure,
+                ),
+                NestedPrompt::Delete { nickname } => (
+                    format!("Delete {nickname}?"),
+                    "Y Delete  Esc Cancel",
+                    theme.warning,
+                ),
+            };
+            let error = projection
+                .error
+                .as_deref()
+                .map(|error| format!("\n{error}"))
+                .unwrap_or_default();
+            frame.render_widget(
+                Paragraph::new(format!("{body_text}{error}")).style(style),
+                body,
+            );
+            frame.render_widget(Paragraph::new(hints).style(theme.muted), hints_area);
+            return;
+        }
+
+        if let Some(form) = connections.form.as_ref() {
+            let focus = connections.form_focus();
+            let field = |which, label: &str, value: String| {
+                let selected = focus == Some(which);
+                Line::styled(
+                    format!("{} {label}: {value}", if selected { "[>]" } else { "[ ]" }),
+                    if selected {
+                        theme.active_border
+                    } else {
+                        theme.primary
+                    },
+                )
+            };
+            let lines = vec![
+                field(ConnectionField::Nickname, "Nickname", form.nickname.clone()),
+                field(ConnectionField::Host, "Host", form.host.clone()),
+                field(ConnectionField::Port, "Port", form.port.to_string()),
+                field(ConnectionField::Username, "Username", form.username.clone()),
+                field(
+                    ConnectionField::RemoteRoot,
+                    "Remote root",
+                    form.remote_root.clone().unwrap_or_default(),
+                ),
+                field(
+                    ConnectionField::AutoReconnect,
+                    "Auto reconnect",
+                    if form.auto_reconnect { "yes" } else { "no" }.into(),
+                ),
+            ];
+            let error_height = if projection.error.is_some() {
+                body.height.min(2)
+            } else {
+                0
+            };
+            if let Some(error) = projection.error.as_deref() {
+                frame.render_widget(
+                    Paragraph::new(format!("[ERROR] {error}")).style(theme.failure),
+                    Rect::new(body.x, body.y, body.width, error_height),
+                );
+            }
+            let fields_area = Rect::new(
+                body.x,
+                body.y.saturating_add(error_height),
+                body.width,
+                body.height.saturating_sub(error_height),
+            );
+            let focus_index: usize = match focus.unwrap_or(ConnectionField::Nickname) {
+                ConnectionField::Nickname => 0,
+                ConnectionField::Host => 1,
+                ConnectionField::Port => 2,
+                ConnectionField::Username => 3,
+                ConnectionField::RemoteRoot => 4,
+                ConnectionField::AutoReconnect => 5,
+            };
+            let visible = usize::from(fields_area.height);
+            let start = focus_index
+                .saturating_sub(visible.saturating_sub(1))
+                .min(lines.len().saturating_sub(visible));
+            frame.render_widget(
+                Paragraph::new(
+                    lines
+                        .into_iter()
+                        .skip(start)
+                        .take(visible)
+                        .collect::<Vec<_>>(),
+                ),
+                fields_area,
+            );
+            frame.render_widget(
+                Paragraph::new("Tab/Shift+Tab Fields  Enter Save  Esc Cancel").style(theme.muted),
+                hints_area,
+            );
+            return;
+        }
+
+        let error_height = if projection.error.is_some() {
+            body.height.min(2)
+        } else {
+            0
+        };
+        let projection = project_connections(
+            connections,
+            ConnectionLayout::for_visible_rows(body.height.saturating_sub(error_height)),
+        );
+        if let Some(error) = projection.error.as_deref() {
+            let marker = if projection.stale {
+                "[STALE]"
+            } else {
+                "[ERROR]"
+            };
+            frame.render_widget(
+                Paragraph::new(format!("{marker} {error}")).style(if projection.stale {
+                    theme.warning
+                } else {
+                    theme.failure
+                }),
+                Rect::new(body.x, body.y, body.width, error_height),
+            );
+        }
+        let rows_area = Rect::new(
+            body.x,
+            body.y.saturating_add(error_height),
+            body.width,
+            body.height.saturating_sub(error_height),
+        );
+        if projection.rows.is_empty() && projection.error.is_none() {
+            frame.render_widget(
+                Paragraph::new("No saved connections. Press n to create one.").style(theme.muted),
+                rows_area,
+            );
+        } else {
+            frame.render_widget(
+                List::new(projection.rows.into_iter().map(|row| {
+                    let marker = if row.selected { ">" } else { " " };
+                    let connected = if row.connected {
+                        "connected"
+                    } else {
+                        "disconnected"
+                    };
+                    let credential = if row.credential_present {
+                        "credential"
+                    } else {
+                        "no credential"
+                    };
+                    let auto = if row.auto_reconnect { " [auto]" } else { "" };
+                    ListItem::new(Line::styled(
+                        format!(
+                            "{marker} {} [{}] {} {} [{connected}] [{credential}]{auto} {}",
+                            row.nickname, row.kind, row.endpoint, row.root, row.availability
+                        ),
+                        if row.selected {
+                            theme.cursor
+                        } else {
+                            theme.primary
+                        },
+                    ))
+                })),
+                rows_area,
+            );
+        }
+        let hints = if area.width >= 80 {
+            "[n] New [e] Edit [c] Connect [x] Disconnect [o] Open [d] Delete [r] Refresh [Esc] Close"
+        } else {
+            "[n] New [c] Connect [Esc] Close"
+        };
+        frame.render_widget(Paragraph::new(hints).style(theme.muted), hints_area);
+    }
+
+    fn draw_connections_minimum_size(&self, frame: &mut Frame, area: Rect, theme: &TuiTheme) {
+        frame.render_widget(
+            Paragraph::new("Terminal too small\nConnections\nresize to at least 30×6")
+                .style(theme.warning),
+            area,
+        );
     }
 
     fn draw_quick_view_shell(
@@ -5521,6 +5759,326 @@ auto_reconnect = true
         assert_eq!(store_after, store_before);
         assert!(!store_after.contains(FIXTURE_PASS));
         assert!(!store_after.contains("task-4-4-mismatch-bytes"));
+    }
+
+    fn task_5_1_connection(
+        nickname: &str,
+        connected: bool,
+        credential_present: bool,
+    ) -> helm_api::ConnectionInfo {
+        helm_api::ConnectionInfo {
+            nickname: nickname.into(),
+            kind: helm_api::ConnectionKind::Sftp,
+            host: format!("{nickname}.example"),
+            port: 2222,
+            username: "alice".into(),
+            remote_root: Some("/srv/files".into()),
+            auto_reconnect: true,
+            location_id: format!("sftp:{nickname}"),
+            connected,
+            availability: if connected {
+                helm_api::LocationAvailability::Available
+            } else {
+                helm_api::LocationAvailability::Unknown
+            },
+            credential_present,
+        }
+    }
+
+    #[test]
+    fn task_5_1_connection_list_and_form_render_full_state() {
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        let mut manager = ConnectionManagerState::default();
+        manager.apply_result(vec![
+            task_5_1_connection("production", true, true),
+            task_5_1_connection("backup", false, false),
+        ]);
+        app.connections = Some(manager);
+        app.mode = UiMode::Connections;
+
+        let list = buffer_text(&render_buffer(&mut app, 120, 14));
+        for expected in [
+            "Saved Connections",
+            "production",
+            "SFTP",
+            "alice@production.example:2222",
+            "/srv/files",
+            "connected",
+            "credential",
+            "auto",
+            "New",
+            "Edit",
+            "Connect",
+            "Disconnect",
+            "Open",
+            "Delete",
+            "Refresh",
+            "Close",
+        ] {
+            assert!(list.contains(expected), "missing {expected:?} in {list:?}");
+        }
+
+        app.connections
+            .as_mut()
+            .expect("manager")
+            .begin_edit_selected();
+        let form = buffer_text(&render_buffer(&mut app, 80, 14));
+        for expected in [
+            "Edit Connection",
+            "Nickname: production",
+            "Host: production.example",
+            "Port: 2222",
+            "Username: alice",
+            "Remote root: /srv/files",
+            "Auto reconnect: yes",
+            "Tab/Shift+Tab",
+            "Enter Save",
+            "Esc Cancel",
+        ] {
+            assert!(form.contains(expected), "missing {expected:?} in {form:?}");
+        }
+    }
+
+    #[test]
+    fn task_5_1_empty_connection_list_is_fresh_and_actionable() {
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        app.connections = Some(ConnectionManagerState::default());
+        app.mode = UiMode::Connections;
+
+        let rendered = buffer_text(&render_buffer(&mut app, 60, 10));
+        assert!(rendered.contains("No saved connections"));
+        assert!(rendered.contains("[n] New"));
+        assert!(!rendered.contains("STALE"));
+        assert!(!rendered.contains("ERROR"));
+    }
+
+    #[test]
+    fn task_5_1_nested_prompts_render_and_exclusively_own_input() {
+        use crate::connections::NestedPrompt;
+        use crossterm::event::{KeyCode, KeyEvent};
+
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        let mut manager = ConnectionManagerState::default();
+        manager.apply_result(vec![task_5_1_connection("production", false, false)]);
+        manager.prompt = Some(NestedPrompt::password(
+            "production".into(),
+            "do-not-render-this".into(),
+        ));
+        app.connections = Some(manager);
+        app.mode = UiMode::Connections;
+
+        let panes_before = app.workspace_snapshot().expect("workspace");
+        assert_eq!(
+            app.handle_key(KeyEvent::from(KeyCode::Char('n'))),
+            FeedOutcome::Ignored
+        );
+        assert_eq!(
+            app.handle_chord(Chord::from_str("Tab").expect("Tab")),
+            FeedOutcome::Ignored
+        );
+        assert_eq!(
+            app.workspace_snapshot().expect("unchanged panes"),
+            panes_before
+        );
+        assert!(app.connections.as_ref().expect("manager").form.is_none());
+
+        let password = buffer_text(&render_buffer(&mut app, 80, 12));
+        assert!(password.contains("Password for production"));
+        assert!(password.contains("Enter Connect"));
+        assert!(password.contains("Esc Cancel"));
+        assert!(!password.contains("do-not-render-this"));
+
+        let prompt_cases = [
+            (
+                NestedPrompt::HostKeyUntrusted {
+                    host: "new.example".into(),
+                    port: 2222,
+                },
+                "First-seen host key for new.example:2222",
+                Some("Y Accept and retry"),
+            ),
+            (
+                NestedPrompt::HostKeyMismatch {
+                    host: "changed.example".into(),
+                    port: 2200,
+                },
+                "Host key mismatch for changed.example:2200",
+                None,
+            ),
+            (
+                NestedPrompt::Delete {
+                    nickname: "production".into(),
+                },
+                "Delete production?",
+                Some("Y Delete"),
+            ),
+        ];
+        for (prompt, expected, accept_hint) in prompt_cases {
+            let expected_prompt = prompt.clone();
+            app.connections.as_mut().expect("manager").prompt = Some(prompt);
+            assert_eq!(
+                app.handle_key(KeyEvent::from(KeyCode::F(7))),
+                FeedOutcome::Ignored,
+                "unrelated manager/pane input must be blocked"
+            );
+            assert_eq!(
+                app.connections.as_ref().expect("manager").prompt.as_ref(),
+                Some(&expected_prompt),
+                "nested prompt must keep input ownership"
+            );
+            let rendered = buffer_text(&render_buffer(&mut app, 80, 12));
+            assert!(rendered.contains(expected), "missing {expected:?}");
+            assert!(rendered.contains("Esc Cancel"));
+            if let Some(accept_hint) = accept_hint {
+                assert!(rendered.contains(accept_hint));
+            } else {
+                assert!(!rendered.contains("Accept"));
+                assert!(rendered.contains("No accept action"));
+            }
+        }
+    }
+
+    #[test]
+    fn task_5_1_connection_renderer_marks_stale_errors_resize_and_minimum() {
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        let mut manager = ConnectionManagerState::default();
+        manager.apply_result(vec![task_5_1_connection("last-good", true, true)]);
+        manager.apply_action_error("open failed".into());
+        manager.apply_error("connections file malformed".into());
+        app.connections = Some(manager);
+        app.mode = UiMode::Connections;
+
+        let wide = buffer_text(&render_buffer(&mut app, 100, 12));
+        assert!(wide.contains("STALE"));
+        assert!(wide.contains("connections file malformed"));
+        assert!(wide.contains("Previous action also failed: open failed"));
+        assert!(wide.contains("last-good"));
+
+        let narrow = buffer_text(&render_buffer(&mut app, 40, 8));
+        assert!(narrow.contains("last-good"));
+        assert!(narrow.contains("[c] Connect"));
+        assert!(narrow.contains("[Esc] Close"));
+
+        let minimum = buffer_text(&render_buffer(&mut app, 29, 5));
+        assert!(minimum.contains("Terminal too small"));
+        assert!(minimum.contains("resize to at least 30×6"));
+        assert!(minimum.contains("Connections"));
+    }
+
+    #[test]
+    fn task_5_1_form_validation_error_stays_visible_with_focused_field() {
+        use crossterm::event::{KeyCode, KeyEvent};
+
+        let validation_fixture = fixture();
+        let mut app = open_app(validation_fixture.path());
+        app.connections = Some(ConnectionManagerState::default());
+        app.mode = UiMode::Connections;
+        app.handle_key(KeyEvent::from(KeyCode::Char('n')));
+
+        assert!(matches!(
+            app.handle_key(KeyEvent::from(KeyCode::Enter)),
+            FeedOutcome::Failed { ref message } if message.contains("nickname is required")
+        ));
+        let rendered = buffer_text(&render_buffer(&mut app, 40, 8));
+        assert!(rendered.contains("nickname is required"));
+        assert!(rendered.contains("[>] Nickname:"));
+
+        let saved_fixture = fixture();
+        let mut save_failure = open_app(saved_fixture.path());
+        save_connection_fixture(&mut save_failure, "truth", "truth.example");
+        save_failure.execute_or_confirm("connections.manager_open", serde_json::Value::Null);
+        std::fs::write(connections_path(&save_failure), "broken = [")
+            .expect("break connection store");
+        save_failure.handle_key(KeyEvent::from(KeyCode::Char('e')));
+        assert!(matches!(
+            save_failure.handle_key(KeyEvent::from(KeyCode::Enter)),
+            FeedOutcome::Failed { .. }
+        ));
+        let rendered = buffer_text(&render_buffer(&mut save_failure, 80, 10));
+        assert!(rendered.contains("Connections"));
+        assert!(rendered.contains("[>] Nickname: truth"));
+    }
+
+    #[test]
+    fn task_5_1_minimum_form_viewport_keeps_every_focused_value_visible() {
+        use crossterm::event::{KeyCode, KeyEvent};
+
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        let mut manager = ConnectionManagerState::default();
+        manager.apply_result(vec![task_5_1_connection("production", true, true)]);
+        manager.begin_edit_selected();
+        app.connections = Some(manager);
+        app.mode = UiMode::Connections;
+
+        for expected in [
+            "[>] Nickname: production",
+            "[>] Host: production.example",
+            "[>] Port: 2222",
+            "[>] Username: alice",
+            "[>] Remote root: /srv/files",
+            "[>] Auto reconnect: yes",
+        ] {
+            let rendered = buffer_text(&render_buffer(&mut app, 30, 6));
+            assert!(
+                rendered.contains(expected),
+                "missing {expected:?} in {rendered:?}"
+            );
+            app.handle_key(KeyEvent::from(KeyCode::Tab));
+        }
+    }
+
+    #[test]
+    fn task_5_1_stale_chrome_keeps_boundary_selection_visible() {
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        let mut manager = ConnectionManagerState::default();
+        manager.apply_result(vec![
+            task_5_1_connection("first", false, false),
+            task_5_1_connection("second", false, false),
+            task_5_1_connection("third", false, false),
+            task_5_1_connection("fourth", false, false),
+        ]);
+        manager.row_down();
+        manager.row_down();
+        manager.row_down();
+        manager.apply_error("refresh failed".into());
+        app.connections = Some(manager);
+        app.mode = UiMode::Connections;
+
+        let rendered = buffer_text(&render_buffer(&mut app, 50, 8));
+        assert!(rendered.contains("[STALE] refresh failed"));
+        assert!(
+            rendered.contains("> fourth"),
+            "selected row clipped: {rendered:?}"
+        );
+    }
+
+    #[test]
+    fn task_5_1_new_and_edit_forms_have_truthful_titles() {
+        use crossterm::event::{KeyCode, KeyEvent};
+
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        let mut manager = ConnectionManagerState::default();
+        manager.apply_result(vec![task_5_1_connection("production", false, false)]);
+        app.connections = Some(manager);
+        app.mode = UiMode::Connections;
+
+        app.handle_key(KeyEvent::from(KeyCode::Char('n')));
+        let new_form = buffer_text(&render_buffer(&mut app, 60, 10));
+        assert!(new_form.contains("New Connection"));
+        assert!(!new_form.contains("Edit Connection"));
+
+        app.handle_key(KeyEvent::from(KeyCode::Esc));
+        app.handle_key(KeyEvent::from(KeyCode::Char('e')));
+        let edit_form = buffer_text(&render_buffer(&mut app, 60, 10));
+        assert!(edit_form.contains("Edit Connection"));
+        assert!(!edit_form.contains("New Connection"));
     }
 
     #[test]

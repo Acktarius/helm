@@ -17,10 +17,11 @@
 > **Alt+F5** packs the selection (or cursor entry) into a new `.zip` / `.tar` /
 > `.tar.gz` / `.tgz` in the other pane (`file.pack`). Archives enter like directories
 > (`.zip` / `.tar` / `.tar.gz` / `.tgz` / `.7z`; `.rar` with `--features unrar`).
-> **`helm-tui`** now has its V2-c shell foundation plus the shared viewer: responsive
-> dual/active-pane browse, four semantic themes, live Ctrl+F filtering, F5–F8 file ops,
-> an always-visible queue strip, an F2 full-screen job panel, F3 full-screen viewing, and
-> Ctrl+Q quick view — all through the same core paths as desktop.
+> **`helm-tui`** now has its V2-c shell foundation plus the shared viewer and connection
+> tools: responsive dual/active-pane browse, four semantic themes, live Ctrl+F filtering,
+> F5–F8 file ops, an always-visible queue strip, an F2 full-screen job panel, F3 full-screen
+> viewing, Ctrl+Q quick view, a Ctrl+P command palette, and a saved-connections manager — all
+> through the same core paths as desktop.
 >
 > **`helm-cli` remains the complete headless client** for scripting and the product loop
 > without a display. The desktop is no longer navigator-only.
@@ -616,7 +617,25 @@ Command ids `connections.list` / `connections.save` / `connections.delete` /
 connection manager overlay opens from the palette via `connections.manager_open`
 (no default chord) — list with connected/credential badges, save/edit/delete,
 connect with keychain or first-time password, structural TOFU accept / host-key
-mismatch refusal. TUI chrome remains deferred.
+mismatch refusal. **TUI chrome (V2-c):** press `Ctrl+P`, type **Open Connection
+Manager**, and press Enter. The palette queries the live command registry, so a
+keymap override of `palette.open` replaces the shipped `Ctrl+P` binding.
+
+The TUI manager shows connected and credential status for each saved entry. Its list
+keys are Up/Down to select, `n` new, `e` edit, `c` connect, `x` disconnect, `o` open,
+`d` delete, `r` refresh, and Esc close. In the new/edit form, Tab and Shift+Tab move
+between fields, typing and Backspace edit the focused value, Space toggles auto-reconnect,
+Enter saves, and Esc cancels. The manager needs a terminal of at least 30 columns by 6
+rows; below that it keeps the mode open and asks for a resize.
+
+Connecting with a stored credential does not ask for a password. A first-time connect
+asks for the password, stores it only after a successful connection, and never writes it
+to `connections.toml`. A first-seen host key shows its host and port; `y` accepts that
+specific key and retries. A changed key is a mismatch with no accept action. After a
+successful connect Helm closes the manager and opens the remote root in the active pane.
+Disconnect keeps the saved entry; confirmed delete removes it. Passwords stay in the OS
+keychain, while nicknames, endpoints, roots, and auto-reconnect settings stay in the TOML
+store described below.
 
 **Store path:** default `data_dir()/connections.toml`. Override with
 `--store` on `helm-cli connections …`, or `--connections-store` on
@@ -674,7 +693,8 @@ Product loop:
 
 Status: **shipped** (TOML store + commands + CLI + auto-reconnect + fixture e2e).
 **Desktop connection manager (Phase 7-iii):** see the chrome note at the top of
-this section; TUI chrome remains deferred.
+this section. **TUI connection manager (V2-c):** shipped through the same commands,
+with its release-binary PTY loop documented in §7.
 
 ### Find files (Phase 6 slice 6a — CLI/core)
 
@@ -1548,6 +1568,13 @@ cargo run --release -p helm-tui -- /some/directory   # defaults to the working d
   highlight; Enter jumps through core and `f` feeds compatible same-directory hits into the
   active list. `Alt+F7` hides a live search without cancelling it and resumes it later; Esc
   cancels the core session and returns to the panes.
+- `Ctrl+P` opens the full-screen command palette. Type to filter the live command catalog;
+  Up/Down, PgUp/PgDn, Home, and End move the selection; Enter runs it through the same route
+  as its key binding; Esc closes. Choose **Open Connection Manager** for saved SFTP remotes.
+- In the connection manager, Up/Down selects a row; `n`/`e` opens the secret-free form;
+  `c` connects, `x` disconnects, `o` opens an already connected root, `d` asks before delete,
+  and `r` refreshes. Forms use Tab/Shift+Tab, Space for auto-reconnect, Enter to save, and Esc
+  to cancel. Connection screens need at least 30×6.
 - `q` or `Ctrl+C` quits
 
 The release-shaped PTY acceptance loop is dependency-free beyond Python 3 and the repo toolchain:
@@ -1581,13 +1608,25 @@ It drives the real release binary through form editing, bounded fixture hits, pa
 hide/resume, jump, rerun/feed, narrow/wide resize, Esc cleanup, and clean exit. It prints
 `TUI_SEARCH_OK` only after the fixture-specific pane and selection effects pass.
 
+The saved-connections loop starts an embedded SFTP server and gives the TUI isolated
+connection, known-hosts, credential, settings, keymap, queue, and home paths:
+
+```bash
+cargo build --release -p helm-tui
+bash openspec/changes/v2-c-tui-connection-manager/scripts/e2e-tui-connections.sh
+```
+
+It drives the release binary through Ctrl+P, create, password entry, typed first-seen-key
+acceptance, automatic remote-pane open, viewer proof, disconnect, changed-key refusal, and
+delete. It also checks that the TOML store contains no password and prints
+`TUI_CONNECTIONS_OK` only after every checkpoint passes.
+
 ### What does not
 
-- Command palette, hotlist, and history UI remain outside this V2-c slice. F4 / `file.edit`
-  is already shipped at CLI/core; see § External editor.
-- Connection-manager TUI chrome, static-binary packaging, and final plain-SSH acceptance remain
-  V2-c work. The committed shell, viewer, and search loops are local PTY proofs, not that final
-  SSH gate.
+- Hotlist and history UI remain outside this V2-c slice. F4 / `file.edit` is already shipped
+  at CLI/core; see § External editor.
+- Static-binary packaging and final plain-SSH acceptance remain V2-c work. The committed PTY
+  loops prove the local product paths, not that final SSH gate.
 
 Browse-only when the queue journal cannot open: navigation stays up, status reports writes
 unavailable (same policy as desktop).

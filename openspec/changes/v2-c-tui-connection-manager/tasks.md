@@ -28,7 +28,7 @@
 
 ## 5. Terminal surface and product proof
 
-- [ ] 5.1 Add render-buffer and input-ownership tests for connection list/form, connected and credential badges, password/TOFU/mismatch/delete prompts, error/stale states, key hints, resize, and minimum-size output; complete the full-screen renderer.
-- [ ] 5.2 Extend the dependency-free PTY harness with an embedded SFTP connection-manager fixture, isolated files, and the existing fake-credential switch; add observable release-binary checkpoints for palette, manager, trust prompts, remote pane, and lifecycle state.
-- [ ] 5.3 Update the TUI user/developer guide and V2-c progress text, then run format, scoped tests, and scoped Clippy for every touched crate without changing existing API snapshots.
-- [ ] 5.4 Run the planned Forge product loop through the release-shaped binary, assert remote bytes/listing and secret-free TOML plus mismatch refusal, and record a current green `forge e2e run` before verify.
+- [x] 5.1 Add render-buffer and input-ownership tests for connection list/form, connected and credential badges, password/TOFU/mismatch/delete prompts, error/stale states, key hints, resize, and minimum-size output; complete the full-screen renderer.
+- [x] 5.2 Extend the dependency-free PTY harness with an embedded SFTP connection-manager fixture, isolated files, and the existing fake-credential switch; add observable release-binary checkpoints for palette, manager, trust prompts, remote pane, and lifecycle state.
+- [x] 5.3 Update the TUI user/developer guide and V2-c progress text, then run format, scoped tests, and scoped Clippy for every touched crate without changing existing API snapshots.
+- [x] 5.4 Run the planned Forge product loop through the release-shaped binary, assert remote bytes/listing and secret-free TOML plus mismatch refusal, and record a current green `forge e2e run` before verify.
