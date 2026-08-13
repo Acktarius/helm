@@ -8,6 +8,7 @@ mod chord;
 mod error;
 mod layout;
 mod mode;
+mod queue;
 pub mod queue_dir;
 pub mod settings_file;
 mod state;

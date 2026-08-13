@@ -46,7 +46,8 @@ fn run_tui(state: ShellState) -> io::Result<()> {
     stdout().execute(EnterAlternateScreen)?;
 
     let mut terminal = setup_terminal()?;
-    let result = run_loop(&mut terminal, App::new(state));
+    let events = state.subscribe();
+    let result = run_loop(&mut terminal, App::new(state), events);
 
     disable_raw_mode()?;
     stdout().execute(LeaveAlternateScreen)?;
@@ -61,8 +62,17 @@ fn setup_terminal() -> io::Result<TuiTerminal> {
     Ok(terminal)
 }
 
-fn run_loop(terminal: &mut TuiTerminal, mut app: App) -> io::Result<()> {
+fn run_loop(
+    terminal: &mut TuiTerminal,
+    mut app: App,
+    events: helm_core::EventSubscription,
+) -> io::Result<()> {
     loop {
+        for tagged in events.drain() {
+            if let Some(event) = helm_core::to_api_event(tagged) {
+                app.handle_event(event);
+            }
+        }
         terminal.draw(|frame| app.draw(frame))?;
 
         if app.should_quit {

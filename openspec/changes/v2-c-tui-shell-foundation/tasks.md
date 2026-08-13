@@ -18,9 +18,9 @@
 
 ## 4. Queue progress strip and invalidation
 
-- [ ] 4.1 Add failing pure tests and implement bounded queue aggregation: awaiting-decision, failure, active byte/item progress, indeterminate totals, idle, and writes-unavailable priority
-- [ ] 4.2 Render the always-visible themed progress strip in dual- and single-pane layouts without reducing listing windows to zero; add aggregate and unavailable-state snapshots
-- [ ] 4.3 Wire `JobUpdated` to refresh bounded Jobs/affected Job state, refresh JobErrors only while visible, coalesce redundant presentation refreshes, and prove job events alone never query list windows
+- [x] 4.1 Add failing pure tests and implement bounded queue aggregation: awaiting-decision, failure, active byte/item progress, indeterminate totals, idle, and writes-unavailable priority
+- [x] 4.2 Render the always-visible themed progress strip in dual- and single-pane layouts without reducing listing windows to zero; add aggregate and unavailable-state snapshots
+- [x] 4.3 Wire `JobUpdated` to refresh bounded Jobs/affected Job state, refresh JobErrors only while visible, coalesce redundant presentation refreshes, and prove job events alone never query list windows
 
 ## 5. Full job panel and control wiring
 

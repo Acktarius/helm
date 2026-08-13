@@ -1,8 +1,9 @@
 //! Dual-pane TUI: draw loop state and key/command dispatch.
 
 use helm_api::{
-    ApiError, ChordResolution, Command, ConflictDecision, JobId, JobInfo, JobState, PaneSide,
-    Query, QueryResult, Row, TabSnapshot, ThemeChoice, WindowResult, WorkspaceSnapshot,
+    ApiError, ChordResolution, Command, ConflictDecision, Event as ApiEvent, JobErrorWindow, JobId,
+    JobInfo, JobState, PaneSide, Query, QueryResult, Row, TabSnapshot, ThemeChoice, WindowResult,
+    WorkspaceSnapshot,
 };
 use helm_core::{handle_command, handle_query, Chord};
 use ratatui::layout::Rect;
@@ -18,6 +19,7 @@ use crate::mode::{
     confirm_delete_prompt, confirmed_name_args, conflict_key_hints, format_conflict_body,
     name_prompt_label, requires_name_prompt, UiMode,
 };
+use crate::queue::{aggregate_queue, QueueKind, QueueSummary};
 use crate::state::ShellState;
 use crate::theme::TuiTheme;
 use crate::window::{scroll_to_show_cursor, window_for, Viewport, WindowRequest};
@@ -80,6 +82,23 @@ pub struct App {
     page_rows: std::cell::Cell<u32>,
     pub should_quit: bool,
     last_error: Option<String>,
+    queue_jobs: Vec<JobInfo>,
+    job_cache: std::collections::HashMap<JobId, JobInfo>,
+    job_generations: std::collections::HashMap<JobId, u64>,
+    visible_job_errors: Option<JobId>,
+    job_error_cache: std::collections::HashMap<JobId, JobErrorWindow>,
+    #[cfg(test)]
+    query_counts: std::cell::Cell<QueryCounts>,
+}
+
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct QueryCounts {
+    jobs: u32,
+    job: u32,
+    job_errors: u32,
+    workspace: u32,
+    list_window: u32,
 }
 
 /// Fetched pane data for one draw pass.
@@ -107,6 +126,13 @@ impl App {
             page_rows: std::cell::Cell::new(1),
             should_quit: false,
             last_error: None,
+            queue_jobs: Vec::new(),
+            job_cache: std::collections::HashMap::new(),
+            job_generations: std::collections::HashMap::new(),
+            visible_job_errors: None,
+            job_error_cache: std::collections::HashMap::new(),
+            #[cfg(test)]
+            query_counts: std::cell::Cell::new(QueryCounts::default()),
         }
     }
 
@@ -116,12 +142,73 @@ impl App {
 
     /// Workspace snapshot — test helper.
     pub fn workspace_snapshot(&self) -> Result<WorkspaceSnapshot, ApiError> {
+        #[cfg(test)]
+        self.bump_query_count(|counts| counts.workspace += 1);
         self.shell.with_workspace(|ws, reg, km| {
             match handle_query(Some(ws), reg, km, Query::Workspace)? {
                 QueryResult::Workspace(snapshot) => Ok(snapshot),
                 other => Err(api_internal(format!("expected Workspace, got {other:?}"))),
             }
         })
+    }
+
+    /// Apply a wire event as invalidation. Job payloads are never treated as data.
+    pub fn handle_event(&mut self, event: ApiEvent) -> bool {
+        let ApiEvent::JobUpdated { job, generation } = event else {
+            return false;
+        };
+        if self
+            .job_generations
+            .get(&job)
+            .is_some_and(|seen| generation <= *seen)
+        {
+            return false;
+        }
+
+        let refreshed = (|| -> Result<(), ApiError> {
+            self.queue_jobs = self.query_jobs()?;
+            match self.query_job(job)? {
+                Some(info) => {
+                    self.job_cache.insert(job, info);
+                }
+                None => {
+                    self.job_cache.remove(&job);
+                }
+            }
+            if self.visible_job_errors == Some(job) {
+                let errors = self.query_job_errors(job)?;
+                self.job_error_cache.insert(job, errors);
+            }
+            Ok(())
+        })();
+
+        match refreshed {
+            Ok(()) => {
+                self.job_generations.insert(job, generation);
+                true
+            }
+            Err(err) => {
+                self.last_error = Some(format_api_error(&err));
+                false
+            }
+        }
+    }
+
+    #[cfg(test)]
+    fn bump_query_count(&self, update: impl FnOnce(&mut QueryCounts)) {
+        let mut counts = self.query_counts.get();
+        update(&mut counts);
+        self.query_counts.set(counts);
+    }
+
+    #[cfg(test)]
+    fn reset_query_counts(&self) {
+        self.query_counts.set(QueryCounts::default());
+    }
+
+    #[cfg(test)]
+    fn query_counts(&self) -> QueryCounts {
+        self.query_counts.get()
     }
 
     /// Dispatch a registered command by id (test helper and prompt confirm in 2.3).
@@ -403,6 +490,10 @@ impl App {
         } else {
             self.right_scroll.top
         };
+        #[cfg(test)]
+        self.bump_query_count(|counts| counts.workspace += 2);
+        #[cfg(test)]
+        self.bump_query_count(|counts| counts.list_window += 1);
         self.shell.with_workspace(|ws, reg, km| {
             let before = query_workspace(ws, reg, km)?;
             let pane = pane_snapshot(&before, side);
@@ -622,7 +713,21 @@ impl App {
         };
         let filter_pane = addressed_filter_pane.as_ref().unwrap_or(active_filter_pane);
         self.draw_quick_filter(frame, layout.quick_filter, filter_pane, &theme);
-        self.draw_reserved_row(frame, layout.progress, &theme, true);
+        let queue = match self.query_jobs() {
+            Ok(jobs) => {
+                self.queue_jobs = jobs;
+                aggregate_queue(
+                    self.shell.writes_available(),
+                    self.shell.queue_error(),
+                    &self.queue_jobs,
+                )
+            }
+            Err(err) => QueueSummary {
+                kind: QueueKind::Unavailable,
+                text: format!("[UNAVAILABLE] queue status: {}", format_api_error(&err)),
+            },
+        };
+        self.draw_queue_strip(frame, layout.progress, &theme, &queue);
         self.draw_status(frame, layout.status, &theme, settings_error.as_deref());
 
         if active == PaneSide::Left {
@@ -636,6 +741,8 @@ impl App {
         &mut self,
         pane_body_hint: u16,
     ) -> Result<(PaneRender, PaneRender, PaneSide), ApiError> {
+        #[cfg(test)]
+        self.bump_query_count(|counts| counts.workspace += 1);
         self.shell.with_workspace(|ws, reg, km| {
             let snapshot = match handle_query(Some(ws), reg, km, Query::Workspace)? {
                 QueryResult::Workspace(s) => s,
@@ -730,6 +837,8 @@ impl App {
             },
             tab.total,
         );
+        #[cfg(test)]
+        self.bump_query_count(|counts| counts.list_window += 1);
         let mut window = query_list_window(ws, reg, km, tab_id, &request)?;
 
         if let Some(cursor) = window.cursor_index {
@@ -749,6 +858,8 @@ impl App {
                     },
                     tab.total,
                 );
+                #[cfg(test)]
+                self.bump_query_count(|counts| counts.list_window += 1);
                 window = query_list_window(ws, reg, km, tab_id, &request)?;
             }
         }
@@ -809,13 +920,20 @@ impl App {
         frame.render_widget(list, list_rect);
     }
 
-    fn draw_reserved_row(&self, frame: &mut Frame, area: Rect, theme: &TuiTheme, progress: bool) {
-        let style = if progress {
-            theme.progress
-        } else {
-            theme.muted
+    fn draw_queue_strip(
+        &self,
+        frame: &mut Frame,
+        area: Rect,
+        theme: &TuiTheme,
+        summary: &QueueSummary,
+    ) {
+        let style = match summary.kind {
+            QueueKind::Unavailable | QueueKind::Failure => theme.failure,
+            QueueKind::Waiting => theme.warning,
+            QueueKind::Active => theme.progress,
+            QueueKind::Idle => theme.success,
         };
-        frame.render_widget(Paragraph::new("").style(style), area);
+        frame.render_widget(Paragraph::new(summary.text.as_str()).style(style), area);
     }
 
     fn draw_quick_filter(
@@ -964,6 +1082,8 @@ impl App {
     }
 
     fn query_jobs(&self) -> Result<Vec<JobInfo>, ApiError> {
+        #[cfg(test)]
+        self.bump_query_count(|counts| counts.jobs += 1);
         self.shell.with_workspace(|ws, reg, km| {
             match handle_query(Some(ws), reg, km, Query::Jobs)? {
                 QueryResult::Jobs(jobs) => Ok(jobs),
@@ -973,10 +1093,32 @@ impl App {
     }
 
     fn query_job(&self, job: JobId) -> Result<Option<JobInfo>, ApiError> {
+        #[cfg(test)]
+        self.bump_query_count(|counts| counts.job += 1);
         self.shell.with_workspace(|ws, reg, km| {
             match handle_query(Some(ws), reg, km, Query::Job { job })? {
                 QueryResult::Job(info) => Ok(info),
                 other => Err(api_internal(format!("expected Job, got {other:?}"))),
+            }
+        })
+    }
+
+    fn query_job_errors(&self, job: JobId) -> Result<JobErrorWindow, ApiError> {
+        #[cfg(test)]
+        self.bump_query_count(|counts| counts.job_errors += 1);
+        self.shell.with_workspace(|ws, reg, km| {
+            match handle_query(
+                Some(ws),
+                reg,
+                km,
+                Query::JobErrors {
+                    job,
+                    offset: 0,
+                    len: 100,
+                },
+            )? {
+                QueryResult::JobErrors(errors) => Ok(errors),
+                other => Err(api_internal(format!("expected JobErrors, got {other:?}"))),
             }
         })
     }
@@ -1495,6 +1637,61 @@ mod tests {
             Some("a"),
             "Enter after a rejection must keep the last successful core filter"
         );
+    }
+
+    #[test]
+    fn queue_progress_render_is_visible_in_dual_narrow_and_unavailable_states() {
+        let fixture = fixture();
+        let mut idle = open_app(fixture.path());
+        let dual = buffer_text(&render_buffer(&mut idle, 80, 24));
+        assert!(dual.contains("[IDLE] Queue is clear"));
+        let narrow = buffer_text(&render_buffer(&mut idle, 60, 20));
+        assert!(narrow.contains("[IDLE] Queue is clear"));
+
+        let _guard = helm_testkit::env::env_lock();
+        let queue = tempfile::tempdir().expect("queue");
+        let blocking = queue.path().join("queue.jsonl");
+        std::fs::create_dir_all(&blocking).expect("block journal path");
+        let mut unavailable =
+            crate::test_support::open_isolated_app_with_queue(fixture.path(), queue.path());
+        let text = buffer_text(&render_buffer(&mut unavailable, 80, 24));
+        assert!(text.contains("[UNAVAILABLE]"));
+        assert!(text.contains("queue.jsonl") || text.contains("queue journal"));
+        assert!(!text.contains("[IDLE]"));
+    }
+
+    #[test]
+    fn job_event_invalidation_refreshes_only_bounded_job_queries_and_coalesces() {
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        app.reset_query_counts();
+
+        let event = helm_api::Event::JobUpdated {
+            job: JobId::new(9_999),
+            generation: 7,
+        };
+        assert!(app.handle_event(event.clone()));
+        assert_eq!(
+            app.query_counts(),
+            QueryCounts {
+                jobs: 1,
+                job: 1,
+                job_errors: 0,
+                workspace: 0,
+                list_window: 0,
+            },
+            "a job event refreshes bounded job summaries only"
+        );
+
+        assert!(!app.handle_event(event), "same generation must coalesce");
+        assert!(!app.handle_event(helm_api::Event::JobUpdated {
+            job: JobId::new(9_999),
+            generation: 6,
+        }));
+        assert_eq!(app.query_counts().jobs, 1);
+        assert_eq!(app.query_counts().job, 1);
+        assert_eq!(app.query_counts().workspace, 0);
+        assert_eq!(app.query_counts().list_window, 0);
     }
 
     #[test]
