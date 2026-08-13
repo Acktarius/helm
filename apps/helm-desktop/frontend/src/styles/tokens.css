@@ -136,6 +136,24 @@
 }
 
 /**
+ * Row density modes (ADR-0072). `ui.density` sets `data-density` on the root
+ * (absent means the default 22px grid in the base block); each mode re-picks
+ * the same two row-grid tokens, and the virtualized panel re-reads
+ * `--row-height` when the attribute changes — the token stays the one
+ * definition of row geometry. Orthogonal to the theme attribute: any theme
+ * composes with any density.
+ */
+:root[data-density="compact"] {
+  --row-height: 18px;
+  --row-icon: 12px;
+}
+
+:root[data-density="comfortable"] {
+  --row-height: 26px;
+  --row-icon: 16px;
+}
+
+/**
  * Light theme — "day watch", Night Helm Mk II's light face (ADR-0072,
  * `design/identity/DECISION.md`, values from
  * `design/identity/candidates.mjs` `night-helm-mk2`/light).

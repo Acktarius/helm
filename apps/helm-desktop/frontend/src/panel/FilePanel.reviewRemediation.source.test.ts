@@ -9,7 +9,7 @@ describe("FilePanel reviewed exact-window and virtual-list wiring", () => {
     expect(source).toContain("needsRefetch(viewport, listingTotal(), held())");
     expect(source).toContain("windowFor(viewport, listingTotal())");
     expect(source).toContain("scrollTopToRevealCursor(cursorIndex, viewport, listingTotal())");
-    expect(source).toContain("height: `${listingTotal() * ROW_HEIGHT}px`");
+    expect(source).toContain("height: `${listingTotal() * rowHeight()}px`");
   });
 
   it("ties filtered empty copy to the committed chrome filter", () => {

@@ -264,4 +264,79 @@ test.describe("Config UI keyboard-only path", () => {
       }).toPass({ timeout: 15_000 });
     });
   });
+
+  test("density pick from the Appearance section changes data-density and the --row-height token", async ({
+    tauriPage,
+  }) => {
+    test.setTimeout(90_000);
+
+    if (!desktop) {
+      throw new Error("helm-desktop did not start (beforeAll failed)");
+    }
+
+    const page = await tauriPage.waitForWindow(
+      (w) => w.label === "main" || w.visible,
+      { timeout: 30_000 },
+    );
+    await page.waitForSelector('[data-testid="pane-left"]', 30_000);
+
+    // Baseline: the fixture does not pin ui.density, so the shipped default
+    // grid applies — no data-density attribute, --row-height at 22px.
+    const densityBefore = await page.getAttribute("html", "data-density");
+    const rowHeightBefore = await page.evaluate(
+      `getComputedStyle(document.documentElement).getPropertyValue("--row-height").trim()`,
+    );
+
+    await test.step("open Settings via Ctrl+P -> 'Open Settings'", async () => {
+      await page.keyboard.press("Control+P");
+      const palette = page.locator('dialog[aria-label="Command palette"]');
+      await expect(palette).toBeVisible({ timeout: 15_000 });
+      await page.keyboard.type("Open Settings");
+      await page.keyboard.press("Enter");
+      await expect(page.locator('[data-testid="settings-overlay"]')).toBeVisible({
+        timeout: 15_000,
+      });
+    });
+
+    const densityList = page.locator('[data-testid="appearance-density-list"]');
+    await expect(
+      densityList,
+      "Appearance density list never rendered (loadDensity() query stuck?)",
+    ).toBeVisible({ timeout: 15_000 });
+
+    await test.step("the density list is a real Tab stop; focus it explicitly (same harness limitation as the theme list — see file header)", async () => {
+      await expect(densityList).toHaveAttribute("tabindex", "0");
+      await page.evaluate(
+        `(function(){ document.querySelector('[data-testid="appearance-density-list"]').focus(); })()`,
+      );
+      await expect(densityList).toBeFocused({ timeout: 5_000 });
+    });
+
+    await test.step("ArrowDown+Enter picks compact: data-density set, --row-height re-picked", async () => {
+      // DENSITY_OPTIONS order is [default, compact, comfortable]
+      // (appearance.ts, derived from theme.ts EXPLICIT_DENSITIES). The
+      // fixture holds the default, so ArrowDown highlights `compact` — a
+      // density with a concrete data-density value, avoiding the ambiguous
+      // "default means no attribute" case for the change assertion.
+      await page.keyboard.press("ArrowDown");
+      await page.keyboard.press("Enter");
+
+      await expect(async () => {
+        const densityAfter = await page.getAttribute("html", "data-density");
+        expect(
+          densityAfter,
+          `data-density is "${densityAfter}" — it should have changed from ` +
+            `"${densityBefore}" after ArrowDown+Enter picked compact`,
+        ).toBe("compact");
+        const rowHeightAfter = await page.evaluate(
+          `getComputedStyle(document.documentElement).getPropertyValue("--row-height").trim()`,
+        );
+        expect(
+          rowHeightAfter,
+          `--row-height is "${rowHeightAfter}" (was "${rowHeightBefore}") — the compact ` +
+            `density must re-pick the token the virtualizer reads`,
+        ).toBe("18px");
+      }).toPass({ timeout: 15_000 });
+    });
+  });
 });

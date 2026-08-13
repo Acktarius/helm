@@ -40,18 +40,34 @@
  */
 import { createSignal, For, onMount, Show } from "solid-js";
 
-import type { ThemeChoice } from "../generated/api";
-import { loadTheme, THEME_OPTIONS, ThemeListController } from "./appearance";
+import type { DensityChoice, ThemeChoice } from "../generated/api";
+import {
+  DENSITY_OPTIONS,
+  DensityListController,
+  loadDensity,
+  loadTheme,
+  THEME_OPTIONS,
+  ThemeListController,
+} from "./appearance";
 
 export function AppearanceSection() {
   const [theme, setTheme] = createSignal<ThemeChoice | null>(null);
   const [highlightIndex, setHighlightIndex] = createSignal(0);
   const [error, setError] = createSignal<string | null>(null);
+  const [density, setDensity] = createSignal<DensityChoice | null>(null);
+  const [densityHighlightIndex, setDensityHighlightIndex] = createSignal(0);
+  const [densityError, setDensityError] = createSignal<string | null>(null);
 
   const controller = new ThemeListController({
     onHighlightChange: setHighlightIndex,
     onThemeApplied: setTheme,
     onError: setError,
+  });
+
+  const densityController = new DensityListController({
+    onHighlightChange: setDensityHighlightIndex,
+    onDensityApplied: setDensity,
+    onError: setDensityError,
   });
 
   onMount(() => {
@@ -68,25 +84,39 @@ export function AppearanceSection() {
       .catch((err: unknown) => {
         setError(err instanceof Error ? err.message : String(err));
       });
+    // Same mount-time rule for the density picker (ADR-0072).
+    loadDensity()
+      .then((current) => {
+        setDensity(current);
+        densityController.initialize(current);
+      })
+      .catch((err: unknown) => {
+        setDensityError(err instanceof Error ? err.message : String(err));
+      });
   });
 
-  function onListKeyDown(event: KeyboardEvent) {
-    if (event.key === "ArrowDown") {
-      event.preventDefault();
-      controller.move(1);
-      return;
-    }
-    if (event.key === "ArrowUp") {
-      event.preventDefault();
-      controller.move(-1);
-      return;
-    }
-    if (event.key === "Enter") {
-      event.preventDefault();
-      event.stopPropagation();
-      controller.confirmHighlighted();
-    }
+  function listKeyDownFor(target: ThemeListController | DensityListController) {
+    return (event: KeyboardEvent) => {
+      if (event.key === "ArrowDown") {
+        event.preventDefault();
+        target.move(1);
+        return;
+      }
+      if (event.key === "ArrowUp") {
+        event.preventDefault();
+        target.move(-1);
+        return;
+      }
+      if (event.key === "Enter") {
+        event.preventDefault();
+        event.stopPropagation();
+        void target.confirmHighlighted();
+      }
+    };
   }
+
+  const onListKeyDown = listKeyDownFor(controller);
+  const onDensityListKeyDown = listKeyDownFor(densityController);
 
   return (
     <>
@@ -121,6 +151,37 @@ export function AppearanceSection() {
         </ul>
       </Show>
       <Show when={error()}>{(text) => <p class="shell-overlay__error">{text()}</p>}</Show>
+      <h3 class="settings-overlay__panel-title">Density</h3>
+      <Show when={density()} fallback={<p class="shell-overlay__loading">Loading…</p>}>
+        <ul
+          class="shell-overlay__list"
+          role="listbox"
+          aria-label="Density"
+          data-testid="appearance-density-list"
+          tabIndex={0}
+          aria-activedescendant={`appearance-density-option-${DENSITY_OPTIONS[densityHighlightIndex()]?.id}`}
+          onKeyDown={onDensityListKeyDown}
+        >
+          <For each={DENSITY_OPTIONS}>
+            {(option, index) => (
+              <li
+                id={`appearance-density-option-${option.id}`}
+                class="shell-overlay__row"
+                classList={{ "shell-overlay__row--active": index() === densityHighlightIndex() }}
+                role="option"
+                aria-selected={index() === densityHighlightIndex()}
+                data-testid={`appearance-density-${option.id}`}
+                onClick={() => densityController.select(index())}
+              >
+                <span class="shell-overlay__row-main">
+                  <span class="shell-overlay__row-title">{option.label}</span>
+                </span>
+              </li>
+            )}
+          </For>
+        </ul>
+      </Show>
+      <Show when={densityError()}>{(text) => <p class="shell-overlay__error">{text()}</p>}</Show>
     </>
   );
 }

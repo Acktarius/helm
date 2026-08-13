@@ -47,8 +47,18 @@ import {
   windowFor,
 } from "./window";
 
-/** Row height in CSS pixels — must match the `--row-height` token. */
-const ROW_HEIGHT = 22;
+/**
+ * The `--row-height` token in CSS pixels — the one definition of row
+ * geometry (`tokens.css` re-picks it per `data-density`). Read from the
+ * root's computed style rather than duplicated as a literal; the panel
+ * re-reads it when the density attribute changes. The fallback only matters
+ * in unit tests whose DOM has no stylesheet.
+ */
+function readRowHeightToken(): number {
+  const raw = getComputedStyle(document.documentElement).getPropertyValue("--row-height");
+  const parsed = Number.parseFloat(raw);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 22;
+}
 
 /**
  * Format a byte count for the size column.
@@ -181,11 +191,16 @@ export function FilePanel(props: FilePanelProps) {
   // Registration is a no-op unless the run turned instrumentation on.
   const publish = () => registerPanel(() => scroller, () => rows().length);
 
+  // Row geometry follows the `--row-height` token (re-picked per
+  // `data-density`); the signal keeps the spacer/translate arithmetic and
+  // the window fetches in step when density changes at runtime.
+  const [rowHeight, setRowHeight] = createSignal(readRowHeightToken());
+
   function currentViewport() {
     return {
       heightPx: scroller?.clientHeight ?? 0,
       scrollTopPx: scroller?.scrollTop ?? 0,
-      rowHeightPx: ROW_HEIGHT,
+      rowHeightPx: rowHeight(),
     };
   }
 
@@ -255,6 +270,24 @@ export function FilePanel(props: FilePanelProps) {
     // signal.
     onCleanup(registerPageRows(props.side, () => pageRowCount(currentViewport())));
     onCleanup(registerQuickFilter(props.side, () => filterInput));
+    // A density change re-picks the `--row-height` token; re-read it, keep
+    // the cursor row on screen at the new geometry, and re-fetch the window
+    // the new row count implies.
+    const densityObserver = new MutationObserver(() => {
+      const next = readRowHeightToken();
+      if (next === rowHeight()) return;
+      setRowHeight(next);
+      const cursorIndex = window_()?.cursor_index;
+      if (cursorIndex != null && scroller != null) {
+        scroller.scrollTop = scrollTopToRevealCursor(cursorIndex, currentViewport(), listingTotal());
+      }
+      void fetchWindow(true);
+    });
+    densityObserver.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["data-density"],
+    });
+    onCleanup(() => densityObserver.disconnect());
   });
 
   const failureMessage = () => {
@@ -448,10 +481,10 @@ export function FilePanel(props: FilePanelProps) {
           fallback={
             /* Full-height spacer: the scrollbar reflects the whole directory
                while only a window of rows exists in the DOM. */
-            <div class="panel__spacer" style={{ height: `${listingTotal() * ROW_HEIGHT}px` }}>
+            <div class="panel__spacer" style={{ height: `${listingTotal() * rowHeight()}px` }}>
               <div
                 class="panel__rows"
-                style={{ transform: `translateY(${(held()?.offset ?? 0) * ROW_HEIGHT}px)` }}
+                style={{ transform: `translateY(${(held()?.offset ?? 0) * rowHeight()}px)` }}
               >
                 {/* `<Index>`, not `<For>`: row identity is positional here,
                     so the DOM nodes survive a re-fetch and only their
@@ -473,7 +506,7 @@ export function FilePanel(props: FilePanelProps) {
                         "row--cursor": entry().isCursor,
                         "row--hidden": entry().row.is_hidden,
                       }}
-                      style={{ height: `${ROW_HEIGHT}px` }}
+                      style={{ height: `${rowHeight()}px` }}
                       onDragStart={(event) => {
                         const generation = window_()?.generation;
                         if (generation == null || event.dataTransfer == null) {

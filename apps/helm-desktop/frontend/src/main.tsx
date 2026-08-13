@@ -119,7 +119,7 @@ import { ConflictCard } from "./queue/ConflictCard";
 import { JobPanel } from "./queue/JobPanel";
 import { ProgressStrip } from "./queue/ProgressStrip";
 import { createQueueStore } from "./queue/store";
-import { applyTheme } from "./theme";
+import { applyDensity, applyTheme } from "./theme";
 import {
   activePanePath,
   pickLocationDifferingFrom,
@@ -253,6 +253,7 @@ async function loadAndApplyTheme(): Promise<SettingsSnapshot | null> {
     const result: QueryResult = await query("Settings");
     if ("Settings" in result) {
       applyTheme(result.Settings.ui.theme);
+      applyDensity(result.Settings.ui.density ?? "default");
       return result.Settings;
     }
     // The bridge answered a different query than the one asked (see

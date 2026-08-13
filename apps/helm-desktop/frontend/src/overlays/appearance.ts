@@ -10,9 +10,9 @@
  */
 import { query } from "../api";
 import { dispatch } from "../coreCommandGateway";
-import { applyTheme, EXPLICIT_THEMES } from "../theme";
+import { applyDensity, applyTheme, EXPLICIT_DENSITIES, EXPLICIT_THEMES } from "../theme";
 import { SettingChoiceController } from "./setting-controls";
-import type { QueryResult, ThemeChoice } from "../generated/api";
+import type { DensityChoice, QueryResult, ThemeChoice } from "../generated/api";
 
 export interface ThemeOption {
   id: ThemeChoice;
@@ -193,6 +193,112 @@ export class ThemeListController {
   /** Enter: re-affirm whatever is currently highlighted — no index change,
    *  same "reaffirm rather than ignore" idiom as `SettingsOverlay.tsx`'s
    *  section nav. */
+  confirmHighlighted(): Promise<void> {
+    return this.#choice.confirmHighlighted();
+  }
+}
+
+// --------------------------------------------------------------- density ---
+// The density picker is the theme picker's twin (ADR-0072 row-density
+// modes): same wire path (`Query::Settings` in, `Command::UpdateSettings`
+// out), same "show what the store actually holds" rule, same
+// `SettingChoiceController` state machine — a second, different affordance
+// would be a bug, not a design choice.
+
+export interface DensityOption {
+  id: DensityChoice;
+  label: string;
+}
+
+/** Display label per explicit density id — "default" is handled separately
+ *  below since it is not in `theme.ts`'s `EXPLICIT_DENSITIES` set. */
+const EXPLICIT_DENSITY_LABELS: Record<string, string> = {
+  compact: "Compact",
+  comfortable: "Comfortable",
+};
+
+/**
+ * The picker's option list: "Default" first, then every density `theme.ts`
+ * recognizes as explicit — same derivation rule as `THEME_OPTIONS`, so a
+ * density core adds cannot silently go missing here.
+ */
+export const DENSITY_OPTIONS: readonly DensityOption[] = [
+  { id: "default", label: "Default" },
+  ...Array.from(EXPLICIT_DENSITIES, (id) => ({
+    id,
+    label: EXPLICIT_DENSITY_LABELS[id] ?? id,
+  })),
+];
+
+/** Read the persisted density fresh from core — same mount-time rule as
+ *  `loadTheme` above. */
+export async function loadDensity(): Promise<DensityChoice> {
+  const result: QueryResult = await query("Settings");
+  if (!("Settings" in result)) {
+    throw new Error(`expected a Settings result, got ${Object.keys(result)[0]}`);
+  }
+  // Optional on the wire (serde-defaulted additive field): absent means the
+  // shipped default grid, same as the settings store's own rule.
+  return result.Settings.ui.density ?? "default";
+}
+
+/**
+ * Persist a density pick and apply it live — `applyDensity` flips the
+ * root's `data-density` attribute, the tokens re-pick the row grid, and the
+ * virtualized panel re-reads `--row-height` from its density observer; no
+ * restart, same as a theme pick.
+ */
+export async function selectDensity(density: DensityChoice): Promise<DensityChoice> {
+  await dispatch({ UpdateSettings: { density } });
+  const persisted = await loadDensity();
+  applyDensity(persisted);
+  return persisted;
+}
+
+/** Index of `density` within `DENSITY_OPTIONS`, or `0` if absent/`null` —
+ *  `themeOptionIndex`'s twin, and like it used by tests, not the shipped
+ *  path. */
+export function densityOptionIndex(density: DensityChoice | null): number {
+  const found = DENSITY_OPTIONS.findIndex((option) => option.id === density);
+  return found === -1 ? 0 : found;
+}
+
+/** `ThemeListCallbacks`' density twin. */
+export interface DensityListCallbacks {
+  onHighlightChange: (index: number) => void;
+  onDensityApplied: (density: DensityChoice) => void;
+  onError: (message: string | null) => void;
+}
+
+/** `ThemeListController`'s density twin — a thin adapter over
+ *  `SettingChoiceController`, so the two pickers cannot drift apart. */
+export class DensityListController {
+  readonly #choice: SettingChoiceController<DensityChoice>;
+
+  constructor(callbacks: DensityListCallbacks) {
+    this.#choice = new SettingChoiceController<DensityChoice>(DENSITY_OPTIONS, selectDensity, {
+      onHighlightChange: (index) => callbacks.onHighlightChange(index),
+      onApplied: (density) => callbacks.onDensityApplied(density),
+      onError: (message) => callbacks.onError(message),
+    });
+  }
+
+  initialize(density: DensityChoice): void {
+    this.#choice.initialize(density);
+  }
+
+  highlightIndex(): number {
+    return this.#choice.highlightIndex();
+  }
+
+  move(delta: number): void {
+    this.#choice.move(delta);
+  }
+
+  select(index: number): Promise<void> {
+    return this.#choice.select(index);
+  }
+
   confirmHighlighted(): Promise<void> {
     return this.#choice.confirmHighlighted();
   }
