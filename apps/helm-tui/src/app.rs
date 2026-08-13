@@ -306,12 +306,23 @@ impl App {
                     }),
                 };
             }
+            UiMode::ViewerGoto => {
+                let sequence = vec![chord.to_string()];
+                return match self.resolve_sequence(&sequence) {
+                    Ok(ChordResolution::Command { id, .. }) if id == "view.open" => {
+                        self.close_full_view()
+                    }
+                    Ok(_) => FeedOutcome::Ignored,
+                    Err(err) => self.record_outcome(FeedOutcome::Failed {
+                        message: format_api_error(&err),
+                    }),
+                };
+            }
             UiMode::NamePrompt { .. }
             | UiMode::Conflict { .. }
             | UiMode::ConfirmDelete { .. }
             | UiMode::QuickFilter { .. }
-            | UiMode::Jobs { .. }
-            | UiMode::ViewerGoto => return FeedOutcome::Ignored,
+            | UiMode::Jobs { .. } => return FeedOutcome::Ignored,
             UiMode::Normal => {}
         }
 
@@ -2615,6 +2626,44 @@ mod tests {
         crate::test_support::open_isolated_app(root)
     }
 
+    /// Wait for the asynchronous listing to expose `name`, then select it
+    /// through the same core `cursor.to` command the live App uses.
+    fn move_active_cursor_to_name(app: &mut App, name: &str) -> u64 {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let snapshot = app.workspace_snapshot().expect("workspace");
+            let pane = pane_snapshot(&snapshot, snapshot.active_side);
+            let tab = pane
+                .tabs
+                .iter()
+                .find(|tab| tab.tab == pane.active_tab)
+                .expect("active tab");
+            let len = u32::try_from(tab.total)
+                .expect("test listing fits u32")
+                .max(1);
+            let window = app
+                .shell
+                .with_workspace(|ws, reg, km| {
+                    query_list_window(
+                        ws,
+                        reg,
+                        km,
+                        pane.active_tab,
+                        &WindowRequest { offset: 0, len },
+                    )
+                })
+                .expect("list window");
+            if let Some(index) = window.rows.iter().position(|row| row.name == name) {
+                let index = index as u64;
+                app.execute_command("cursor.to", serde_json::json!({ "index": index }))
+                    .expect("move cursor by real row index");
+                return index;
+            }
+            assert!(std::time::Instant::now() < deadline, "named row {name}");
+            std::thread::yield_now();
+        }
+    }
+
     fn submit_copy_job(app: &App, source: &Path, destination: &Path) -> JobId {
         use helm_api::{ConflictPolicy, ErrorPolicy, JobSubmission, VPathRepr};
         use helm_vfs::VPath;
@@ -3301,43 +3350,6 @@ mod tests {
 
     #[test]
     fn quick_view_follows_every_active_tab_change() {
-        fn move_cursor_to(app: &mut App, name: &str) {
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-            let index = loop {
-                let snapshot = app.workspace_snapshot().expect("workspace");
-                let pane = pane_snapshot(&snapshot, snapshot.active_side);
-                let window = app
-                    .shell
-                    .with_workspace(|ws, reg, km| {
-                        query_list_window(
-                            ws,
-                            reg,
-                            km,
-                            pane.active_tab,
-                            &WindowRequest {
-                                offset: 0,
-                                len: u32::try_from(
-                                    pane.tabs
-                                        .iter()
-                                        .find(|tab| tab.tab == pane.active_tab)
-                                        .expect("active tab")
-                                        .total,
-                                )
-                                .expect("test listing fits u32"),
-                            },
-                        )
-                    })
-                    .expect("list window");
-                if let Some(index) = window.rows.iter().position(|row| row.name == name) {
-                    break index as u64;
-                }
-                assert!(std::time::Instant::now() < deadline, "named row {name}");
-                std::thread::yield_now();
-            };
-            app.execute_command("cursor.to", serde_json::json!({ "index": index }))
-                .expect("move cursor by real row index");
-        }
-
         fn preview_path(app: &App) -> &str {
             let QuickViewContent::Preview(result) =
                 &app.quick_view.as_ref().expect("quick view").content
@@ -3356,7 +3368,7 @@ mod tests {
         let mut app = open_app(root.path());
         render_buffer(&mut app, 100, 12);
 
-        move_cursor_to(&mut app, "root.txt");
+        move_active_cursor_to_name(&mut app, "root.txt");
         let root_tab = app
             .workspace_snapshot()
             .expect("root snapshot")
@@ -3365,10 +3377,10 @@ mod tests {
 
         app.execute_command("tab.new", serde_json::Value::Null)
             .expect("new one tab");
-        move_cursor_to(&mut app, "one");
+        move_active_cursor_to_name(&mut app, "one");
         app.execute_command("nav.enter", serde_json::Value::Null)
             .expect("enter one");
-        move_cursor_to(&mut app, "one.txt");
+        move_active_cursor_to_name(&mut app, "one.txt");
         let one_tab = app
             .workspace_snapshot()
             .expect("one snapshot")
@@ -3379,10 +3391,10 @@ mod tests {
             .expect("new two tab");
         app.execute_command("nav.parent", serde_json::Value::Null)
             .expect("return to root");
-        move_cursor_to(&mut app, "two");
+        move_active_cursor_to_name(&mut app, "two");
         app.execute_command("nav.enter", serde_json::Value::Null)
             .expect("enter two");
-        move_cursor_to(&mut app, "two.txt");
+        move_active_cursor_to_name(&mut app, "two.txt");
         let two_tab = app
             .workspace_snapshot()
             .expect("two snapshot")
@@ -3425,7 +3437,7 @@ mod tests {
     }
 
     #[test]
-    fn quick_view_keys_page_and_clip_preview_without_moving_panes() {
+    fn group4_task_4_3_deterministic_quick_view_keys_page_and_clip_preview() {
         use crossterm::event::{KeyCode, KeyEvent};
 
         let root = tempfile::tempdir().expect("tempdir");
@@ -3438,13 +3450,9 @@ mod tests {
         let mut app = open_app(root.path());
         let terminal = Rect::new(0, 0, 100, 12);
         render_buffer(&mut app, terminal.width, terminal.height);
-        app.execute_command("cursor.down", serde_json::Value::Null)
-            .expect("left cursor on alpha");
+        move_active_cursor_to_name(&mut app, "alpha.txt");
         app.handle_chord(Chord::from_str("Tab").expect("Tab"));
-        app.execute_command("cursor.down", serde_json::Value::Null)
-            .expect("right cursor on alpha");
-        app.execute_command("cursor.down", serde_json::Value::Null)
-            .expect("right cursor on beta");
+        move_active_cursor_to_name(&mut app, "beta.txt");
         app.handle_chord(Chord::from_str("Tab").expect("Tab"));
         app.handle_chord(Chord::from_str("Ctrl+Q").expect("Ctrl+Q"));
         render_buffer(&mut app, terminal.width, terminal.height);
@@ -3835,7 +3843,7 @@ mod tests {
         assert!(!app.should_quit);
         app.handle_key(KeyEvent::from(KeyCode::Char('g')));
         assert_eq!(format!("{:?}", app.mode()), "ViewerGoto");
-        for chord in ["Tab", "F5", "F7", "F2", "Ctrl+F", "Ctrl+Q", "F3"] {
+        for chord in ["Tab", "F5", "F7", "F2", "Ctrl+F", "Ctrl+Q"] {
             assert_eq!(
                 app.handle_chord(Chord::from_str(chord).expect("valid chord")),
                 FeedOutcome::Ignored,
@@ -3844,6 +3852,19 @@ mod tests {
         }
         app.handle_key(KeyEvent::from(KeyCode::Esc));
         assert_eq!(app.mode(), &UiMode::Viewer, "Esc cancels only goto first");
+
+        app.handle_key(KeyEvent::from(KeyCode::Char('g')));
+        assert_eq!(app.mode(), &UiMode::ViewerGoto);
+        assert_eq!(
+            app.handle_chord(Chord::from_str("F3").expect("F3")),
+            FeedOutcome::Executed {
+                id: "view.close".to_string()
+            }
+        );
+        assert_eq!(app.mode(), &UiMode::Normal);
+        assert!(app.viewer.is_none());
+
+        app.handle_chord(Chord::from_str("F3").expect("reopen F3"));
 
         assert_eq!(
             app.handle_chord(Chord::from_str("F3").expect("F3")),
@@ -3885,6 +3906,21 @@ mod tests {
             .stale_error
             .as_deref()
             .is_some_and(|error| error.contains("NoViewerSession")));
+
+        let mut goto_failure = open_app(root.path());
+        render_buffer(&mut goto_failure, 80, 10);
+        move_active_cursor_to_name(&mut goto_failure, "alpha.txt");
+        goto_failure.handle_chord(Chord::from_str("F3").expect("open viewer"));
+        goto_failure.handle_key(KeyEvent::from(KeyCode::Char('g')));
+        goto_failure
+            .execute_command("view.close", serde_json::Value::Null)
+            .expect("remove core session behind goto UI");
+        assert!(matches!(
+            goto_failure.handle_chord(Chord::from_str("F3").expect("close from goto")),
+            FeedOutcome::Failed { .. }
+        ));
+        assert_eq!(goto_failure.mode(), &UiMode::ViewerGoto);
+        assert!(goto_failure.viewer.is_some());
     }
 
     fn cell_at_text<'a>(
@@ -4862,7 +4898,7 @@ mod tests {
     /// PageUp/PageDown moved exactly one row ("doesn't work"). The page size
     /// is the last rendered pane's visible row count.
     #[test]
-    fn page_down_moves_cursor_by_the_rendered_page_size() {
+    fn group4_task_4_3_deterministic_page_down_uses_rendered_page_size() {
         let dir = tempfile::tempdir().expect("tempdir");
         for i in 0..60 {
             std::fs::write(dir.path().join(format!("file-{i:02}.txt")), b"x").expect("write");
@@ -4872,8 +4908,7 @@ mod tests {
         let page = app.page_rows.get();
         assert!(page > 1, "a 24-row terminal must yield a real page size");
 
-        app.execute_command("cursor.down", serde_json::Value::Null)
-            .expect("land cursor on row 0");
+        assert_eq!(move_active_cursor_to_name(&mut app, "file-00.txt"), 0);
         let outcome = app.handle_chord(Chord::from_str("PgDn").expect("PgDn"));
         assert_eq!(
             outcome,
