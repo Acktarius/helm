@@ -302,6 +302,12 @@ test.describe("Config UI keyboard-only path", () => {
       const palette = page.locator('dialog[aria-label="Command palette"]');
       await expect(palette).toBeVisible({ timeout: 15_000 });
       await page.keyboard.type("Open Settings");
+      // Wait for the filter to settle on the row before confirming —
+      // Enter fired against an unfiltered list confirms whatever was
+      // highlighted then (same wait the theme test above uses).
+      const settingsRow = palette.locator(".shell-overlay__row", { hasText: "Open Settings" });
+      await expect(settingsRow).toBeVisible({ timeout: 15_000 });
+      await expect(settingsRow).toHaveClass(/shell-overlay__row--active/);
       await page.keyboard.press("Enter");
       await expect(page.locator('[data-testid="settings-overlay"]')).toBeVisible({
         timeout: 15_000,
