@@ -15,6 +15,9 @@ mod state;
 #[cfg(test)]
 mod test_support;
 mod theme;
+// Pure viewer pieces are wired into the input/draw loop in the next work groups.
+#[allow(dead_code)]
+mod viewer;
 mod window;
 
 pub use app::{App, FeedOutcome};

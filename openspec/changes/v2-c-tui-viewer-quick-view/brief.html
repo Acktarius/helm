@@ -1,0 +1,82 @@
+<!-- forge-brief-specs-hash:54a969ddcf7ed837 -->
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>V2-c TUI viewer and quick view</title>
+  <style>
+    :root { color-scheme: light; font-family: system-ui, sans-serif; color: #172033; background: #f6f7f9; }
+    body { margin: 0; }
+    main { max-width: 48rem; margin: 0 auto; padding: 2.5rem 1.25rem 4rem; line-height: 1.55; }
+    h1 { font-size: 2rem; line-height: 1.15; margin: 0 0 1.5rem; }
+    h2 { font-size: 1.25rem; margin: 2rem 0 0.6rem; }
+    p, ul { margin: 0.6rem 0; }
+    li + li { margin-top: 0.35rem; }
+    code { font-family: ui-monospace, monospace; background: #e9edf3; padding: 0.08rem 0.3rem; border-radius: 4px; }
+    .summary { font-size: 1.08rem; border: 1px solid #cbd4e1; padding: 1rem; border-radius: 10px; background: #fff; }
+    .mermaid { background: #fff; border: 1px solid #d7dde7; padding: 1rem; border-radius: 10px; overflow: auto; }
+  </style>
+  <script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+  <script>mermaid.initialize({ startOnLoad: true });</script>
+</head>
+<body>
+<main>
+  <h1>V2-c TUI viewer and quick view</h1>
+
+  <h2>TL;DR</h2>
+  <p class="summary">F3 will open a complete keyboard-driven file viewer inside the terminal, and Ctrl+Q will preview files while you move through a pane. Both surfaces use Helm's existing bounded core viewer, work at narrow SSH widths, and restore the file panes exactly when closed.</p>
+
+  <h2>What you'll get</h2>
+  <ul>
+    <li>Full-screen F3 viewing for text, hex, and portable image metadata.</li>
+    <li>Row and page scrolling, horizontal movement, mode switching, goto, and clean close.</li>
+    <li>Ctrl+Q preview in the inactive pane on wide terminals.</li>
+    <li>A full-width preview below 80 columns, with Up/Down still choosing files.</li>
+    <li>Clear directory, unreadable-file, stale-content, and too-small-terminal states.</li>
+    <li>A real release-binary terminal test covering open, content changes, resize, restore, and exit.</li>
+  </ul>
+
+  <h2>How it works</h2>
+  <p>The TUI continues to forward keys to core and dispatch registered commands. It asks core only for the bounded window that fits the current terminal, then projects that result into terminal lines. The frontend keeps focus and scroll positions, but core remains the source of truth for files, modes, sessions, and cursor selection.</p>
+  <pre class="mermaid">
+flowchart LR
+  K[Terminal key] --> R[Core keymap resolution]
+  R --> C[Existing view command]
+  C --> S[Core ViewerSession]
+  S --> Q[Bounded View query]
+  Q --> T[TUI projection]
+  T --> W[Wide, narrow, or full-screen render]
+  </pre>
+
+  <h2>What changes for you</h2>
+  <ul>
+    <li><code>F3</code> opens the viewer; <code>F3</code> or <code>Esc</code> closes it.</li>
+    <li>In full view, arrows scroll, PgUp/PgDn move by a page, Home resets, and <code>t/h/i/a</code> choose the display mode.</li>
+    <li><code>g</code> opens a numeric offset prompt.</li>
+    <li><code>Ctrl+Q</code> toggles preview. Up/Down keeps selecting files; PgUp/PgDn scrolls only the preview.</li>
+    <li>Below 80 columns, preview temporarily replaces the visible file list instead of becoming cramped or disappearing.</li>
+  </ul>
+
+  <h2>Risks and open questions</h2>
+  <ul>
+    <li>A command can succeed while its next query fails. The last good bounded content stays visible but is clearly marked stale.</li>
+    <li>Terminal resize can happen between input and draw. Query sizes come from the latest useful rectangle and never use zero rows.</li>
+    <li>Image rendering is deliberately portable metadata only; terminal-specific pixels remain deferred.</li>
+    <li>There are no open design questions for this slice.</li>
+  </ul>
+
+  <h2>Out of scope</h2>
+  <p>Search UI, connections, multi-rename, image protocols, find inside the viewer, editing, generic overlay infrastructure, static packaging, and final real-SSH acceptance are separate work.</p>
+
+  <h2>Work overview</h2>
+  <ul>
+    <li>Viewer projection and geometry — 3 tasks.</li>
+    <li>Full-screen viewer lifecycle — 4 tasks.</li>
+    <li>Cursor-following quick view — 4 tasks.</li>
+    <li>Rendering and regression coverage — 3 tasks.</li>
+    <li>Release-binary product proof and docs — 3 tasks.</li>
+  </ul>
+</main>
+</body>
+</html>
