@@ -2,22 +2,24 @@
 
 use helm_api::{
     ApiError, ChordResolution, Command, ConflictDecision, JobId, JobInfo, JobState, PaneSide,
-    Query, QueryResult, Row, TabSnapshot, WindowResult, WorkspaceSnapshot,
+    Query, QueryResult, Row, TabSnapshot, ThemeChoice, WindowResult, WorkspaceSnapshot,
 };
 use helm_core::{handle_command, handle_query, Chord};
-use ratatui::layout::{Constraint, Layout, Rect};
-use ratatui::style::{Color, Modifier, Style, Stylize};
+use ratatui::layout::Rect;
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, List, ListItem, Paragraph};
 use ratatui::Frame;
 
 use std::collections::HashSet;
 
+use crate::layout::{calculate_layout, ShellContent, ShellSurface};
 use crate::mode::{
     confirm_delete_prompt, confirmed_name_args, conflict_key_hints, format_conflict_body,
     name_prompt_label, requires_name_prompt, UiMode,
 };
 use crate::state::ShellState;
+use crate::theme::TuiTheme;
 use crate::window::{scroll_to_show_cursor, window_for, Viewport, WindowRequest};
 
 /// Outcome of feeding one chord — surfaced for tests and the live loop.
@@ -377,34 +379,77 @@ impl App {
         }
     }
 
-    /// Draw both panes into `frame`.
+    /// Draw the responsive shell into `frame`.
     pub fn draw(&mut self, frame: &mut Frame) {
         self.sync_conflict_mode();
 
         let area = frame.area();
-        let status_h = if self.needs_status_line() { 1 } else { 0 };
-        let main = if status_h > 0 {
-            let chunks =
-                Layout::vertical([Constraint::Min(1), Constraint::Length(status_h)]).split(area);
-            self.draw_status(frame, chunks[1]);
-            chunks[0]
-        } else {
-            area
+        let (theme, settings_error) = match self.query_theme() {
+            Ok(choice) => (TuiTheme::from_choice(choice), None),
+            Err(err) => {
+                let reason = self
+                    .shell
+                    .settings_error()
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| format_api_error(&err));
+                (
+                    TuiTheme::from_choice(ThemeChoice::System),
+                    Some(format!("Settings: using System theme — {reason}")),
+                )
+            }
         };
+        frame.render_widget(Block::default().style(theme.surface), area);
 
-        let panes = Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)])
-            .split(main);
+        let active = match self.workspace_snapshot() {
+            Ok(snapshot) => snapshot.active_side,
+            Err(err) => {
+                self.last_error = Some(format_api_error(&err));
+                PaneSide::Left
+            }
+        };
+        let layout = calculate_layout(area, ShellSurface::Browse(active));
 
-        let (left, right, active) = match self.fetch_workspace_layout(main.height) {
+        if let ShellContent::Minimum { area } = layout.content {
+            self.draw_minimum_size(frame, area, &theme);
+            return;
+        }
+
+        let pane_height = layout
+            .listing_areas()
+            .next()
+            .map(|pane| pane.height)
+            .unwrap_or(0);
+        let (left, right, active) = match self.fetch_workspace_layout(pane_height) {
             Ok(data) => data,
             Err(err) => {
                 self.last_error = Some(format_api_error(&err));
+                self.draw_status(frame, layout.status, &theme, settings_error.as_deref());
                 return;
             }
         };
 
-        self.draw_pane(frame, panes[0], &left);
-        self.draw_pane(frame, panes[1], &right);
+        match layout.content {
+            ShellContent::Dual {
+                left: left_area,
+                right: right_area,
+            } => {
+                self.draw_pane(frame, left_area, PaneSide::Left, &left, &theme);
+                self.draw_pane(frame, right_area, PaneSide::Right, &right, &theme);
+            }
+            ShellContent::Single { pane, side } => {
+                let rendered = if side == PaneSide::Left {
+                    &left
+                } else {
+                    &right
+                };
+                self.draw_pane(frame, pane, side, rendered, &theme);
+            }
+            ShellContent::Jobs { .. } | ShellContent::Minimum { .. } => {}
+        }
+
+        self.draw_reserved_row(frame, layout.quick_filter, &theme, false);
+        self.draw_reserved_row(frame, layout.progress, &theme, true);
+        self.draw_status(frame, layout.status, &theme, settings_error.as_deref());
 
         if active == PaneSide::Left {
             self.left_scroll.top = left.scroll_top;
@@ -425,7 +470,7 @@ impl App {
                 }
             };
 
-            let body_height = pane_body_hint.saturating_sub(3).max(1);
+            let body_height = pane_body_hint.saturating_sub(2).max(1);
             let left_tab =
                 find_tab(&snapshot.left.tabs, snapshot.left.active_tab).ok_or_else(|| {
                     api_internal("active left tab missing from workspace snapshot".to_string())
@@ -470,7 +515,7 @@ impl App {
         reg: &helm_core::Registry<helm_core::Workspace>,
         km: &helm_core::Keymap,
     ) -> Result<PaneRender, ApiError> {
-        let visible_rows = u32::from(body_height.saturating_sub(1));
+        let visible_rows = u32::from(body_height);
         self.page_rows.set(visible_rows.max(1));
         let mut scroll_top = scroll_top;
         let mut request = window_for(
@@ -513,30 +558,39 @@ impl App {
         })
     }
 
-    fn draw_pane(&self, frame: &mut Frame, area: Rect, pane: &PaneRender) {
+    fn draw_pane(
+        &self,
+        frame: &mut Frame,
+        area: Rect,
+        side: PaneSide,
+        pane: &PaneRender,
+        theme: &TuiTheme,
+    ) {
         let border_style = if pane.active {
-            Style::default()
-                .fg(Color::Cyan)
-                .add_modifier(Modifier::BOLD)
+            theme.active_border
         } else {
-            Style::default().fg(Color::DarkGray)
+            theme.border
         };
 
+        let side_label = match (side, pane.active) {
+            (PaneSide::Left, true) => "[L active]",
+            (PaneSide::Right, true) => "[R active]",
+            (PaneSide::Left, false) => "[L]",
+            (PaneSide::Right, false) => "[R]",
+        };
         let title = format!(" {} ", pane.path);
         let block = Block::default()
             .borders(Borders::ALL)
+            .style(theme.surface)
             .border_style(border_style)
-            .title(title);
+            .title(title)
+            .title_bottom(format!(" {side_label} "));
 
         let inner = block.inner(area);
         frame.render_widget(block, area);
 
-        let items = pane_rows(pane);
-        let list = List::new(items).highlight_style(
-            Style::default()
-                .bg(Color::DarkGray)
-                .add_modifier(Modifier::BOLD),
-        );
+        let items = pane_rows(pane, theme);
+        let list = List::new(items).style(theme.primary);
 
         let list_area = inner.height.min(pane.body_height);
         let list_rect = Rect {
@@ -548,16 +602,32 @@ impl App {
         frame.render_widget(list, list_rect);
     }
 
-    fn draw_status(&self, frame: &mut Frame, area: Rect) {
-        let text = match &self.mode {
-            UiMode::NamePrompt { command_id } => {
+    fn draw_reserved_row(&self, frame: &mut Frame, area: Rect, theme: &TuiTheme, progress: bool) {
+        let style = if progress {
+            theme.progress
+        } else {
+            theme.muted
+        };
+        frame.render_widget(Paragraph::new("").style(style), area);
+    }
+
+    fn draw_status(
+        &self,
+        frame: &mut Frame,
+        area: Rect,
+        theme: &TuiTheme,
+        settings_error: Option<&str>,
+    ) {
+        let (text, style) = match &self.mode {
+            UiMode::NamePrompt { command_id } => (
                 format!(
-                    "{}: {}{}",
+                    "Prompt: {}: {}{}",
                     name_prompt_label(command_id),
                     self.name_prompt_input,
                     "█"
-                )
-            }
+                ),
+                theme.warning,
+            ),
             UiMode::Conflict { job } => {
                 let body = self
                     .query_job(*job)
@@ -567,19 +637,37 @@ impl App {
                     .as_ref()
                     .map(|c| format_conflict_body(Some(c)))
                     .unwrap_or_else(|| format_conflict_body(None));
-                format!("Conflict #{job} — {body} — {}", conflict_key_hints())
+                (
+                    format!("Conflict: #{job} — {body} — {}", conflict_key_hints()),
+                    theme.failure,
+                )
             }
-            UiMode::Normal => self.normal_status_text(),
-            UiMode::ConfirmDelete { target } => confirm_delete_prompt(target),
+            UiMode::Normal => {
+                if let Some(error) = settings_error {
+                    (error.to_string(), theme.failure)
+                } else if let Some(error) = self.normal_status_text(theme) {
+                    error
+                } else {
+                    (String::new(), theme.primary)
+                }
+            }
+            UiMode::ConfirmDelete { target } => (
+                format!("Confirm: {}", confirm_delete_prompt(target)),
+                theme.warning,
+            ),
         };
         if text.is_empty() {
             return;
         }
-        let paragraph = Paragraph::new(Line::from(Span::styled(
-            text,
-            Style::default().fg(Color::Yellow),
-        )));
+        let paragraph = Paragraph::new(Line::from(Span::styled(text, style)));
         frame.render_widget(paragraph, area);
+    }
+
+    fn draw_minimum_size(&self, frame: &mut Frame, area: Rect, theme: &TuiTheme) {
+        frame.render_widget(
+            Paragraph::new("Terminal too small — resize to at least 24×6.").style(theme.warning),
+            area,
+        );
     }
 
     fn sync_conflict_mode(&mut self) {
@@ -638,6 +726,15 @@ impl App {
         })
     }
 
+    fn query_theme(&self) -> Result<ThemeChoice, ApiError> {
+        self.shell.with_workspace(|ws, reg, km| {
+            match handle_query(Some(ws), reg, km, Query::Settings)? {
+                QueryResult::Settings(settings) => Ok(settings.ui.theme),
+                other => Err(api_internal(format!("expected Settings, got {other:?}"))),
+            }
+        })
+    }
+
     fn resolve_sequence(&self, sequence: &[String]) -> Result<ChordResolution, ApiError> {
         self.shell.with_workspace(|ws, reg, km| {
             match handle_query(
@@ -671,22 +768,19 @@ impl App {
             })
     }
 
-    fn needs_status_line(&self) -> bool {
-        self.last_error.is_some() || self.mode != UiMode::Normal || !self.shell.writes_available()
-    }
-
-    fn normal_status_text(&self) -> String {
+    fn normal_status_text(&self, theme: &TuiTheme) -> Option<(String, Style)> {
         if let Some(err) = &self.last_error {
-            return err.clone();
+            return Some((format!("Error: {err}"), theme.failure));
         }
         if !self.shell.writes_available() {
-            return self
+            let message = self
                 .shell
                 .queue_error()
                 .map(str::to_owned)
                 .unwrap_or_else(|| "writes unavailable".to_string());
+            return Some((format!("Warning: {message}"), theme.warning));
         }
-        String::new()
+        None
     }
 
     fn record_outcome(&mut self, outcome: FeedOutcome) -> FeedOutcome {
@@ -744,7 +838,7 @@ fn display_path(path: &helm_api::VPathRepr) -> String {
     path.as_str().to_string()
 }
 
-fn pane_rows(pane: &PaneRender) -> Vec<ListItem<'static>> {
+fn pane_rows(pane: &PaneRender, theme: &TuiTheme) -> Vec<ListItem<'static>> {
     let offset = pane.request.offset;
     let cursor = pane.window.cursor_index;
     pane.window
@@ -754,36 +848,36 @@ fn pane_rows(pane: &PaneRender) -> Vec<ListItem<'static>> {
         .map(|(i, row)| {
             let index = offset + u64::try_from(i).unwrap_or(0);
             let is_cursor = cursor == Some(index);
-            ListItem::new(format_row(row, is_cursor))
+            ListItem::new(format_row(row, is_cursor, theme))
         })
         .collect()
 }
 
-fn format_row(row: &Row, is_cursor: bool) -> Line<'static> {
+fn format_row(row: &Row, is_cursor: bool, theme: &TuiTheme) -> Line<'static> {
     let mark = if row.selected {
-        Span::styled("* ", Style::default().fg(Color::Yellow))
+        Span::styled("* ", theme.selection)
     } else {
-        Span::raw("  ")
+        Span::styled("  ", theme.primary)
     };
-    let name_style = row_style(row, is_cursor);
+    let name_style = row_style(row, is_cursor, theme);
     let name = Span::styled(row.name.clone(), name_style);
-    let size = Span::raw(format_size(row));
-    Line::from(vec![mark, name, Span::raw(" "), size])
+    let size = Span::styled(format_size(row), theme.muted);
+    Line::from(vec![mark, name, Span::styled(" ", theme.primary), size])
 }
 
-fn row_style(row: &Row, is_cursor: bool) -> Style {
+fn row_style(row: &Row, is_cursor: bool, theme: &TuiTheme) -> Style {
     let mut style = if row.is_dir {
-        Style::default().fg(Color::Blue)
+        theme.directory
     } else if row.is_symlink {
-        Style::default().fg(Color::Magenta)
+        theme.symlink
     } else {
-        Style::default()
+        theme.primary
     };
     if row.is_hidden {
-        style = style.dim();
+        style = style.add_modifier(Modifier::DIM);
     }
     if is_cursor {
-        style = style.add_modifier(Modifier::REVERSED);
+        style = style.patch(theme.cursor);
     }
     style
 }
@@ -816,6 +910,7 @@ fn format_bytes(bytes: u64) -> String {
 #[cfg(test)]
 mod tests {
     use ratatui::backend::TestBackend;
+    use ratatui::style::Color;
     use ratatui::Terminal;
     use std::path::Path;
     use std::str::FromStr;
@@ -851,6 +946,104 @@ mod tests {
 
     fn buffer_text(buffer: &ratatui::buffer::Buffer) -> String {
         buffer.content().iter().map(|c| c.symbol()).collect()
+    }
+
+    fn cell_at_text<'a>(
+        buffer: &'a ratatui::buffer::Buffer,
+        needle: &str,
+    ) -> &'a ratatui::buffer::Cell {
+        for y in buffer.area.y..buffer.area.bottom() {
+            let row: String = (buffer.area.x..buffer.area.right())
+                .map(|x| buffer.cell((x, y)).expect("cell in buffer").symbol())
+                .collect();
+            if let Some(x) = row.find(needle) {
+                return buffer
+                    .cell((
+                        buffer.area.x + u16::try_from(x).expect("ASCII test text"),
+                        y,
+                    ))
+                    .expect("matched cell in buffer");
+            }
+        }
+        panic!("{needle:?} not found in rendered buffer");
+    }
+
+    fn assert_cell_style(cell: &ratatui::buffer::Cell, expected: Style, message: &str) {
+        assert_eq!(cell.fg, expected.fg.unwrap_or(Color::Reset), "{message}");
+        assert_eq!(cell.bg, expected.bg.unwrap_or(Color::Reset), "{message}");
+        assert_eq!(cell.modifier, expected.add_modifier, "{message}");
+    }
+
+    #[test]
+    fn themed_responsive_render_uses_settings_roles_and_safe_shapes() {
+        use helm_api::ThemeChoice;
+        use ratatui::style::Modifier;
+
+        let fixture = tempfile::tempdir().expect("fixture");
+        std::fs::write(fixture.path().join("alpha.txt"), b"a").expect("file");
+        std::fs::create_dir(fixture.path().join("docs")).expect("directory");
+        let path = fixture
+            .path()
+            .canonicalize()
+            .expect("path")
+            .display()
+            .to_string();
+
+        for (name, choice) in [
+            ("system", ThemeChoice::System),
+            ("dark", ThemeChoice::Dark),
+            ("light", ThemeChoice::Light),
+            ("night-helm", ThemeChoice::NightHelm),
+        ] {
+            let settings = format!("version = 1\n[ui]\ntheme = \"{name}\"\n");
+            let mut app =
+                crate::test_support::open_isolated_app_with_settings(fixture.path(), &settings);
+            let theme = crate::theme::TuiTheme::from_choice(choice);
+            let buffer = render_buffer(&mut app, 80, 24);
+            assert_cell_style(
+                buffer.cell((0, 0)).expect("active border"),
+                theme.active_border,
+                &format!("{name} must style the active pane through its semantic role"),
+            );
+            assert_cell_style(
+                cell_at_text(&buffer, "docs"),
+                theme.directory,
+                &format!("{name} must style directories through the directory role"),
+            );
+            assert_eq!(buffer_text(&buffer).matches(&path).count(), 2);
+        }
+
+        let mut narrow = crate::test_support::open_isolated_app_with_settings(
+            fixture.path(),
+            "version = 1\n[ui]\ntheme = \"dark\"\n",
+        );
+        let narrow_left = buffer_text(&render_buffer(&mut narrow, 60, 20));
+        assert!(narrow_left.contains("[L active]"));
+        assert_eq!(narrow_left.matches(&path).count(), 1);
+        narrow.handle_chord(Chord::from_str("Tab").expect("Tab"));
+        let narrow_right = buffer_text(&render_buffer(&mut narrow, 60, 20));
+        assert!(narrow_right.contains("[R active]"));
+        assert_eq!(narrow_right.matches(&path).count(), 1);
+
+        let minimum = buffer_text(&render_buffer(&mut narrow, 20, 5));
+        assert!(minimum.contains("Terminal too small"));
+
+        narrow.handle_chord(Chord::from_str("F7").expect("F7"));
+        let prompt = render_buffer(&mut narrow, 80, 24);
+        let prompt_cell = cell_at_text(&prompt, "Prompt:");
+        assert_eq!(prompt_cell.fg, Color::Yellow);
+        assert!(prompt_cell.modifier.contains(Modifier::BOLD));
+
+        let mut broken = crate::test_support::open_isolated_app_with_settings(
+            fixture.path(),
+            "version = 1\n[ui]\ntheme = \"ultraviolet\"\n",
+        );
+        let fallback = render_buffer(&mut broken, 80, 24);
+        let fallback_text = buffer_text(&fallback);
+        assert!(fallback_text.contains("Settings:"));
+        assert!(fallback_text.contains("using System theme"));
+        assert!(fallback_text.contains("alpha.txt"));
+        assert_eq!(fallback.cell((0, 0)).expect("border").bg, Color::Reset);
     }
 
     #[test]

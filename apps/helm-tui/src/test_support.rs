@@ -66,7 +66,7 @@ impl DerefMut for IsolatedApp {
 
 /// Open an app on `root` with a private queue directory and settings file.
 pub(crate) fn open_isolated_app(root: &Path) -> IsolatedApp {
-    open_inner(root, None)
+    open_inner(root, None, None)
 }
 
 /// Open an app on `root` against a caller-supplied queue directory.
@@ -74,13 +74,21 @@ pub(crate) fn open_isolated_app(root: &Path) -> IsolatedApp {
 /// For the tests that seed a journal, break one on purpose, or read jobs back
 /// out of it. The settings file is still private.
 pub(crate) fn open_isolated_app_with_queue(root: &Path, queue: &Path) -> IsolatedApp {
-    open_inner(root, Some(queue))
+    open_inner(root, Some(queue), None)
 }
 
-fn open_inner(root: &Path, queue: Option<&Path>) -> IsolatedApp {
+/// Open an app with exact settings text at its private settings path.
+pub(crate) fn open_isolated_app_with_settings(root: &Path, settings_source: &str) -> IsolatedApp {
+    open_inner(root, None, Some(settings_source))
+}
+
+fn open_inner(root: &Path, queue: Option<&Path>, settings_source: Option<&str>) -> IsolatedApp {
     let stores = tempfile::tempdir().expect("store tempdir");
     let private_queue = stores.path().join("queue");
     let settings = stores.path().join("settings.toml");
+    if let Some(source) = settings_source {
+        std::fs::write(&settings, source).expect("write isolated settings fixture");
+    }
 
     let guard = env_lock();
     let _queue_var = scoped_var(

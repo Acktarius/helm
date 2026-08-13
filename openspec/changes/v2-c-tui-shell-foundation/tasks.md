@@ -6,9 +6,9 @@
 
 ## 2. Theme and responsive shell frame
 
-- [ ] 2.1 Add failing pure tests and implement `TuiTheme` role maps for system, dark, light, and Night Helm, including monochrome-distinct state markers and system fallback on settings failure
-- [ ] 2.2 Add failing pure tests and implement responsive layout calculation for 120×36, 80×24, narrow active-pane-only, full-screen jobs, and minimum-size fallback with no zero-row window
-- [ ] 2.3 Wire the queried persisted theme and responsive geometry into every existing pane, row, prompt, status, and error renderer; add stable render snapshots for the required sizes/themes
+- [x] 2.1 Add failing pure tests and implement `TuiTheme` role maps for system, dark, light, and Night Helm, including monochrome-distinct state markers and system fallback on settings failure
+- [x] 2.2 Add failing pure tests and implement responsive layout calculation for 120×36, 80×24, narrow active-pane-only, full-screen jobs, and minimum-size fallback with no zero-row window
+- [x] 2.3 Wire the queried persisted theme and responsive geometry into every existing pane, row, prompt, status, and error renderer; add stable render snapshots for the required sizes/themes
 
 ## 3. Live quick filter
 
