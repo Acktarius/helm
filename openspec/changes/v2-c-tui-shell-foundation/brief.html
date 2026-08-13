@@ -1,0 +1,89 @@
+<!-- forge-brief-specs-hash:bbcafb7c5aa36f2a -->
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>V2-c TUI shell foundation</title>
+  <style>
+    :root { color-scheme: light; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; color: #18212b; background: #f7f8fa; }
+    body { margin: 0; }
+    main { max-width: 48rem; margin: 0 auto; padding: 2.5rem 1.25rem 4rem; }
+    h1 { font-size: 2rem; line-height: 1.15; margin: 0 0 1.5rem; }
+    h2 { font-size: 1.2rem; margin: 2rem 0 0.65rem; }
+    p, li { line-height: 1.55; }
+    ul, ol { padding-left: 1.4rem; }
+    li + li { margin-top: 0.35rem; }
+    code { font-family: ui-monospace, "Cascadia Code", monospace; background: #e9edf2; padding: 0.1rem 0.3rem; border-radius: 4px; }
+    .summary { font-size: 1.08rem; color: #334155; }
+    .note { background: #eef5ff; padding: 0.85rem 1rem; border-radius: 8px; }
+    .mermaid { overflow-x: auto; }
+  </style>
+  <script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+  <script>mermaid.initialize({ startOnLoad: true, theme: "neutral" });</script>
+</head>
+<body>
+<main>
+  <h1>V2-c TUI shell foundation</h1>
+
+  <h2>TL;DR</h2>
+  <p class="summary">The terminal UI will gain a live quick filter, terminal-aware Helm themes, responsive panes, an always-visible progress strip, and a full job panel with real controls. This turns the existing browse-and-copy skeleton into the stable shell that later V2-c viewer, search, and connection screens will share.</p>
+
+  <h2>What you’ll get</h2>
+  <ul>
+    <li><strong>Ctrl+F filtering:</strong> type against the active pane, press Enter to keep it, or Esc to clear it.</li>
+    <li><strong>Terminal-safe themes:</strong> system mode respects the user’s terminal palette; dark, light, and Night Helm use clear semantic colors with non-color backup cues.</li>
+    <li><strong>Useful small-terminal behavior:</strong> dual panes at 80 columns and wider; one complete active pane below 80; a clear size message at unusable dimensions.</li>
+    <li><strong>Persistent queue feedback:</strong> the bottom strip highlights conflicts and failures before ordinary progress.</li>
+    <li><strong>Full job control on F2:</strong> inspect jobs and errors, pause, resume, resume recovered work, cancel, and resolve conflicts without leaving Helm.</li>
+    <li><strong>Real product proof:</strong> a pseudo-terminal test drives the release binary and checks filtered rows, job states, and copied bytes.</li>
+  </ul>
+
+  <h2>How it works</h2>
+  <p>The TUI remains a thin in-process frontend. Keys resolve through the live core keymap, commands mutate the existing workspace and operation engine, and bounded queries return current rows, settings, jobs, and errors. The shell owns only focus, input text, viewport geometry, and presentation.</p>
+
+  <pre class="mermaid">
+flowchart LR
+  K[Terminal key] --> R[Core keymap resolution]
+  R --> M[TUI focus mode]
+  M --> C[Existing core command]
+  C --> W[Workspace / operation engine]
+  W --> E[Invalidation event]
+  E --> Q[Bounded current-state query]
+  Q --> U[Panes, filter, progress, jobs]
+  </pre>
+
+  <p class="note">Job events remain hints that something changed. The TUI re-queries current state instead of trusting event payloads, so missed events can recover cleanly.</p>
+
+  <h2>What changes for you</h2>
+  <ul>
+    <li>Ctrl+F becomes usable inside the TUI instead of resolving to a surface that does not exist.</li>
+    <li>F2 opens the job panel in the terminal keymap only. User keymap overrides can move or remove it.</li>
+    <li>The saved <code>ui.theme</code> choice now affects the TUI as well as desktop.</li>
+    <li>Narrow SSH windows show one usable pane; Tab switches which pane is visible.</li>
+    <li>Queue failures no longer require a separate CLI session to inspect or control.</li>
+  </ul>
+
+  <h2>Risks and open questions</h2>
+  <ul>
+    <li>Terminal color support varies. System mode uses terminal defaults, explicit themes use conservative indexed colors, and every important state also has a text or shape cue.</li>
+    <li>Fast queue updates could cause excess queries. Refreshes will be coalesced while the queried state remains authoritative.</li>
+    <li>Pseudo-terminal tests can become timing-sensitive. The harness waits for observable work and state rather than sleeping for fixed periods.</li>
+    <li>There are no open design questions for this slice.</li>
+  </ul>
+
+  <h2>Out of scope</h2>
+  <p>This change does not add viewer or quick-view rendering, find results, connection management, the command palette, final static packaging, terminal image protocols, or the full V2-c SSH release gate. Those remain separate V2-c changes.</p>
+
+  <h2>Work overview</h2>
+  <ol>
+    <li><strong>Terminal command contract</strong> — registry entry, F2 terminal binding, snapshots, and docs (3 tasks).</li>
+    <li><strong>Theme and responsive frame</strong> — semantic roles, layout rules, integration, and render snapshots (3 tasks).</li>
+    <li><strong>Live quick filter</strong> — focus/input rules, core wiring, and integration proof (3 tasks).</li>
+    <li><strong>Progress and invalidation</strong> — aggregate rules, strip rendering, and event-driven re-query (3 tasks).</li>
+    <li><strong>Full job panel</strong> — bounded inspection plus every control and conflict path (4 tasks).</li>
+    <li><strong>Product proof and handoff</strong> — committed pseudo-terminal harness, closed product loop, and shipped-behavior docs (3 tasks).</li>
+  </ol>
+</main>
+</body>
+</html>

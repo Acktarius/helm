@@ -1,0 +1,42 @@
+{
+  "change": "v2-c-tui-shell-foundation",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "helm-tui live quick filter",
+      "library": "apps/helm-tui quick-filter mode + helm-core Command::SetFilter/ListWindow",
+      "runtimeOwner": "helm-tui binary crossterm key loop after ResolveChord returns ui.quick_filter_open",
+      "writes": "active Workspace tab filter through Command::SetFilter",
+      "reads": "WorkspaceSnapshot filter and bounded Query::ListWindow rows",
+      "uiConsumer": "ratatui filter line and active pane rows",
+      "evidence": "apps/helm-tui filter integration/render tests; scripts/e2e-tui-shell.sh filtered-row assertion; green forge e2e run"
+    },
+    {
+      "capability": "helm-tui semantic theming and responsive shell layout",
+      "library": "apps/helm-tui TuiTheme projection + pure responsive layout calculator",
+      "runtimeOwner": "helm-tui binary draw loop",
+      "writes": "presentation-only terminal cells and viewport geometry",
+      "reads": "Query::Settings ui.theme, terminal dimensions, Workspace active pane",
+      "uiConsumer": "all ratatui panes, prompts, filter, progress, jobs, status, and minimum-size surface",
+      "evidence": "apps/helm-tui theme/layout unit tests and render snapshots; scripts/e2e-tui-shell.sh resize/theme assertions; green forge e2e run"
+    },
+    {
+      "capability": "helm-tui queue progress and full job control",
+      "library": "apps/helm-tui queue aggregation/panel/action rules + existing helm-api job commands and queries",
+      "runtimeOwner": "helm-tui binary event, draw, and job-panel input loops attached to Workspace operation engine",
+      "writes": "real operation-engine state transitions and destination filesystem bytes",
+      "reads": "bounded Query::Jobs/Job/JobErrors and JobUpdated invalidations",
+      "uiConsumer": "always-visible progress strip and full-screen job panel",
+      "evidence": "apps/helm-tui job-control/invalidation integration tests; scripts/e2e-tui-shell.sh queue-state and exact-byte assertions; green forge e2e run"
+    },
+    {
+      "capability": "queue.panel_open registry entry and terminal F2 binding",
+      "library": "helm-core command catalog/handler + keymap/terminal.toml layered data",
+      "runtimeOwner": "helm-core handle_command/handle_query invoked by helm-tui key loop",
+      "writes": "N/A (UI entry point deliberately mutates no queue state)",
+      "reads": "command registry and composed default/terminal/user keymap",
+      "uiConsumer": "helm-tui full-screen job panel",
+      "evidence": "helm-core registry/keymap tests and snapshots; scripts/e2e-tui-shell.sh F2 panel assertion; green forge e2e run"
+    }
+  ]
+}

@@ -455,6 +455,14 @@ pub fn phase2a_commands() -> Vec<CommandMeta> {
             Category::File,
             None,
         ),
+        // Frontend-owned job panel entry point. Core resolves the command;
+        // the caller opens its local presentation after successful dispatch.
+        CommandMeta::new::<NoArgs>(
+            CommandId::new("queue.panel_open"),
+            "Open Job Panel",
+            Category::Ui,
+            None,
+        ),
         // Queue control reachable through the registry (job panel / palette).
         // Unbound by default: the job panel supplies the job-specific
         // control. `Category::File` keeps it behind the same "goes through
@@ -1058,6 +1066,22 @@ mod tests {
             .find(|m| m.id.as_str() == "queue.resume_recovered")
             .expect("queue.resume_recovered missing from the catalog");
         assert_eq!(meta.default_binding, None);
+    }
+
+    #[test]
+    fn queue_panel_open_is_enumerable_with_no_args_and_ui_category() {
+        let registry = build_registry();
+        let meta = registry
+            .enumerate()
+            .into_iter()
+            .find(|meta| meta.id.as_str() == "queue.panel_open")
+            .expect("queue.panel_open must be registered");
+        assert_eq!(meta.title, "Open Job Panel");
+        assert_eq!(meta.category, Category::Ui);
+        assert_eq!(meta.default_binding, None);
+        let no_args_schema =
+            schemars::gen::SchemaGenerator::default().into_root_schema_for::<NoArgs>();
+        assert_eq!(meta.args_schema, no_args_schema);
     }
 
     /// Phase 5: `locations.list` / `locations.open` / `locations.connect` /

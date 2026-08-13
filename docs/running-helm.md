@@ -1186,7 +1186,7 @@ printf 'exec file.copy\n' | ./target/release/helm-cli workspace --root /tmp/helm
 
 ## 4. Every command available today
 
-69 commands. `helm-cli commands list` prints this live; the bindings come from the shipped
+77 commands. `helm-cli commands list` prints this live; the bindings come from the shipped
 Total Commander keymap and are snapshot-guarded in CI (ADR-0009).
 
 | Command | Binding(s) | Notes |
@@ -1234,6 +1234,7 @@ Total Commander keymap and are snapshot-guarded in CI (ADR-0009).
 | `file.delete_permanent` | `Shift+Delete` | Recursive and unrecoverable, which is why the id says so; refuses an unconfirmed call with a typed error naming the target(s) while `[safety] confirm_permanent_delete` is on (the default) — see the settings row above and ADR-0058 |
 | `hotlist.add` / `hotlist.go` | — / `Ctrl+D` | In-memory only; not persisted yet. Desktop: `Ctrl+D` opens the hotlist picker (add current / go by name) |
 | `palette.open` | `Ctrl+P` | UI entry-point no-op; desktop opens the command palette (`Query::Commands`, fuzzy filter, execute on confirm) |
+| `queue.panel_open` | — (terminal variant: `F2`) | UI entry-point no-op reserved for the TUI job panel; core resolution is shipped, but the panel presentation is not yet implemented |
 | `find.start` | `Alt+F7` | `{"name":"…","content":"…"?,"root":"…"?}` — recursive find; results via `query find` |
 | `find.cancel` | — | Cancel the active find session |
 | `find.jump` | — | `{"index":N}?` — open hit parent in active pane and place cursor |
@@ -1507,8 +1508,9 @@ cargo run --release -p helm-tui -- /some/directory   # defaults to the working d
 ### What works
 
 - Two panes over real directories; windowed rows, cursor, selection
-- Terminal keymap variant layered on the TC map (`helm-core` `terminal.toml` — F5–F8, Tab,
-  Enter, Backspace unchanged; `Num +`/`Num −` also bound to `+`/`-`)
+- Terminal keymap variant layered on the TC map (`helm-core` `terminal.toml` — F2 resolves to
+  the planned `queue.panel_open` entry point; F3–F8, Tab, Enter, and Backspace stay unchanged;
+  `Num +`/`Num −` are also bound to `+`/`-`)
 - `Tab` switches panes; `F5`/`F6`/`F7`/`F8` submit copy/move/mkdir/trash through the attached
   engine (`ConflictPolicy::Ask`)
 - `F7` and `Shift+F6` open an inline **name prompt** on the status line (Enter confirms, Esc

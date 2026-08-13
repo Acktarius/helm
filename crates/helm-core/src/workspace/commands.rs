@@ -17,8 +17,8 @@
 //! `nav.history_forward`, `nav.history_list`, `hotlist.add`, `hotlist.go`,
 //! `select.toggle`, `select.toggle_size`, `select.pattern`,
 //! `select.pattern_deselect`, `select.invert`, `select.all`,
-//! `palette.open`, `panel.drive_menu` — 34 ids (including UI entry-point
-//! no-ops). `panel.toggle_hidden` is a 35th, added below alongside the
+//! `palette.open`, `panel.drive_menu`, `queue.panel_open` — 35 ids (including UI entry-point
+//! no-ops). `panel.toggle_hidden` is a 36th, added below alongside the
 //! others.
 //!
 //! Phase 3A-ii added the file operations, wired by [`attach_file_handlers`]
@@ -65,6 +65,8 @@
 //!   this id for the reasoning.
 //! - `ui.help_open` — opens Keyboard Help after successful execution; F1
 //!   resolves through the live keymap rather than frontend policy.
+//! - `queue.panel_open` — confirms the frontend-owned job panel entry point;
+//!   queue submission and control remain separate commands.
 //!
 //! # `file.copy_path` (ADR-0051 shape, but NOT a no-op — task 4.1)
 //! Unlike the entries above, `file.copy_path`'s handler can fail: it owns the
@@ -82,7 +84,7 @@
 //! 33 + 8 file + 1 queue-control + 5 locations + 4 connections + 4 find +
 //! 5 view + 1 file.edit + 1 shell.open_terminal + 1 ui.theme_cycle +
 //! 1 file.copy_path + 1 ui.settings_open + 1 ui.help_open +
-//! 1 connections.manager_open
+//! 1 queue.panel_open + 1 connections.manager_open
 //! wired accounts for the catalog.
 //!
 //! # `view.sort`'s direction (Task 5.10 follow-up)
@@ -555,6 +557,10 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
         .attach_handler::<NoArgs, _>(CommandId::new("ui.settings_open"), |_ws, NoArgs| Ok(()))?;
     // UI entry-point: frontend opens keyboard Help after Ok.
     registry.attach_handler::<NoArgs, _>(CommandId::new("ui.help_open"), |_ws, NoArgs| Ok(()))?;
+    // UI entry-point: frontend opens its local job panel after Ok. Queue
+    // submission and control remain separate commands.
+    registry
+        .attach_handler::<NoArgs, _>(CommandId::new("queue.panel_open"), |_ws, NoArgs| Ok(()))?;
     // UI entry-point: frontend opens the connection manager after Ok
     // (phase-7-iii-deferred-chrome task 6.3).
     registry.attach_handler::<NoArgs, _>(
@@ -1605,6 +1611,73 @@ mod tests {
             ws.hotlist().entries(),
             expected_hotlist.as_slice(),
             "connections.manager_open must not mutate the hotlist"
+        );
+    }
+
+    #[test]
+    fn dispatching_queue_panel_open_succeeds_and_rejects_args_without_mutation() {
+        let registry = build_registry().expect("registry must build");
+        let vfs = FakeVfs::builder().dir("/a").dir("/a/b").build();
+        let mut ws = workspace(vfs, "/a/b", "/a");
+
+        registry
+            .dispatch(&mut ws, "hotlist.add", serde_json::Value::Null)
+            .expect("seed hotlist at /a/b");
+        registry
+            .dispatch(&mut ws, "nav.parent", serde_json::Value::Null)
+            .expect("move to /a so another hotlist entry would differ");
+        registry
+            .dispatch(&mut ws, "tab.new", serde_json::Value::Null)
+            .expect("seed second tab");
+
+        let engine = Arc::new(helm_ops::Engine::new(
+            ws.vfs_provider(),
+            ws.job_event_sink(),
+        ));
+        ws.attach_engine(Arc::clone(&engine));
+
+        let expected_path = ws.column(PaneSide::Left).active().path().clone();
+        let expected_tab_count = ws.column(PaneSide::Left).tabs().len();
+        let expected_hotlist: Vec<_> = ws.hotlist().entries().to_vec();
+        let expected_job_count = engine.jobs().len();
+        assert_eq!(
+            expected_hotlist.len(),
+            1,
+            "fixture must seed one hotlist entry"
+        );
+        assert!(expected_tab_count >= 2, "fixture must seed a second tab");
+
+        registry
+            .dispatch(&mut ws, "queue.panel_open", serde_json::Value::Null)
+            .expect("queue.panel_open must succeed as a UI entry-point no-op");
+
+        let err = registry
+            .dispatch(&mut ws, "queue.panel_open", json!({"job": 1}))
+            .expect_err("queue.panel_open must reject a non-null payload");
+        assert!(
+            matches!(&err, CoreError::InvalidArguments { id, .. } if id == "queue.panel_open"),
+            "non-null payload must fail typed validation, got {err:?}"
+        );
+
+        assert_eq!(
+            ws.column(PaneSide::Left).active().path(),
+            &expected_path,
+            "queue.panel_open must not change the active path"
+        );
+        assert_eq!(
+            ws.column(PaneSide::Left).tabs().len(),
+            expected_tab_count,
+            "queue.panel_open must not change tab count"
+        );
+        assert_eq!(
+            ws.hotlist().entries(),
+            expected_hotlist.as_slice(),
+            "queue.panel_open must not mutate the hotlist"
+        );
+        assert_eq!(
+            engine.jobs().len(),
+            expected_job_count,
+            "queue.panel_open must not submit or control a job"
         );
     }
 
