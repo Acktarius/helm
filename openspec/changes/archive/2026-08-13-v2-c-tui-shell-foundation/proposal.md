@@ -45,3 +45,8 @@ addition in the core command catalog and terminal keymap data. Existing
 schema or dependency change is planned. Tests, snapshots, TUI operating docs,
 and the OpenSpec `helm-tui`, `keymap`, and `command-registry` capabilities change
 with the code. Desktop behavior and base keybindings remain unchanged.
+
+## Decision record
+
+This change is recorded as ADR-0071
+(`docs/adr/0071-tui-shell-state-is-query-backed-presentation.md`).

@@ -74,3 +74,4 @@ Canonical index of ADRs for this project. See [decisions.md](../decisions.md) fo
 | 0068 | One desktop gateway owns core command dispatch | Accepted | 2026-08-12 |
 | 0069 | Discoverability chrome projects the command registry | Accepted | 2026-08-12 |
 | 0070 | View-index mutations carry listing generation | Accepted | 2026-08-12 |
+| 0071 | TUI shell state is query-backed presentation | Accepted | 2026-08-13 |
