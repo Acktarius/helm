@@ -1,0 +1,87 @@
+<!-- forge-brief-specs-hash:56c4e0885f16ee88 -->
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Helm TUI Search — Operator Brief</title>
+  <style>
+    :root { color-scheme: light; font-family: system-ui, sans-serif; color: #172033; background: #f7f8fa; }
+    body { margin: 0; }
+    main { max-width: 48rem; margin: 0 auto; padding: 2rem 1.25rem 4rem; }
+    h1 { font-size: 2rem; margin: 0 0 .5rem; }
+    h2 { margin-top: 2rem; font-size: 1.2rem; }
+    p, li { line-height: 1.55; }
+    .lede { font-size: 1.1rem; color: #3d4960; }
+    code { background: #e9edf3; padding: .1rem .3rem; border-radius: .25rem; }
+    .note { border: 1px solid #cbd3df; padding: 1rem; border-radius: .5rem; background: #fff; }
+    pre.mermaid { overflow-x: auto; background: #fff; padding: 1rem; border: 1px solid #d8dee8; border-radius: .5rem; }
+  </style>
+  <script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+  <script>mermaid.initialize({ startOnLoad: true });</script>
+</head>
+<body>
+<main>
+  <h1>Helm TUI Search</h1>
+
+  <h2>TL;DR</h2>
+  <p class="lede">Alt+F7 will open a complete terminal search workspace with name,
+  content, and root fields plus keyboard-driven results. Searches can keep running
+  while hidden, and the same core search used by the CLI and desktop remains the
+  source of truth.</p>
+
+  <h2>What you'll get</h2>
+  <ul>
+    <li>A full-screen search form and bounded result list that works over SSH.</li>
+    <li>Clear Searching, Slow, Complete, Failed, empty, stale, and error states.</li>
+    <li>Keyboard paging plus Enter to jump and <code>f</code> to feed matching files into the pane selection.</li>
+    <li>Alt+F7 to hide and resume live work; Esc to cancel and remove the search session.</li>
+    <li>The same controls at wide and narrow terminal sizes in all four themes.</li>
+    <li>A release-binary terminal test that proves real file, cursor, selection, and cleanup effects.</li>
+  </ul>
+
+  <h2>How it works</h2>
+  <p>The TUI owns only field drafts, focus, a highlighted result, and one visible
+  result window. Core owns the recursive walk and all hits. Every screen refresh asks
+  core for only the rows that fit; jump, feed, and cancel remain ordinary core commands.</p>
+  <pre class="mermaid">
+flowchart LR
+  K[Alt+F7 / keys] --> A[TUI Search mode]
+  A -->|find.start / jump / feed / cancel| C[Core FindSession]
+  C -->|bounded Query::Find| A
+  A --> R[Terminal form and results]
+  A -->|jump/feed success| P[Core-owned panes]
+  </pre>
+
+  <h2>What changes for you</h2>
+  <ul>
+    <li>Press Alt+F7, edit Name, Content, or Root, then Enter to search.</li>
+    <li>Use Tab and Shift+Tab to move between fields and results.</li>
+    <li>Use arrows, page keys, Home, and End to move through hits.</li>
+    <li>Press Alt+F7 again to browse while the search continues; press it later to resume.</li>
+    <li>Press Esc when you want to cancel the search rather than merely hide it.</li>
+  </ul>
+
+  <h2>Risks and open questions</h2>
+  <div class="note">
+    <p>Recursive remote searches can be slow, so refreshes must be bounded and older
+    results must never overwrite newer ones. Terminal tests will wait for observable
+    work instead of fixed delays. There are no open product decisions: hide/resume and
+    Esc cancellation were explicitly approved.</p>
+  </div>
+
+  <h2>Out of scope</h2>
+  <p>This does not add global indexing, regex, saved searches, new API shapes,
+  connection management, static packaging, or the final real-SSH release check.</p>
+
+  <h2>Work overview</h2>
+  <ul>
+    <li>Search projection and geometry — 3 tasks.</li>
+    <li>Open, form, and bounded refresh lifecycle — 4 tasks.</li>
+    <li>Results and core actions — 4 tasks.</li>
+    <li>Hide, resume, cancel, and rendering hardening — 4 tasks.</li>
+    <li>Release product proof and documentation — 3 tasks.</li>
+  </ul>
+</main>
+</body>
+</html>

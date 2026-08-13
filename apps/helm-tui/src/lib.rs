@@ -10,6 +10,9 @@ mod layout;
 mod mode;
 mod queue;
 pub mod queue_dir;
+// Pure search pieces are wired into the input/draw loop in later work groups.
+#[allow(dead_code)]
+mod search;
 pub mod settings_file;
 mod state;
 #[cfg(test)]

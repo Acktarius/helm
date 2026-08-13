@@ -5,6 +5,8 @@ const DUAL_PANE_MIN_WIDTH: u16 = 80;
 const USEFUL_PANE_MIN_WIDTH: u16 = 24;
 const SHELL_ROWS: u16 = 3;
 const USEFUL_CONTENT_MIN_HEIGHT: u16 = 3;
+const SEARCH_FORM_ROWS: u16 = 3;
+const SEARCH_SHELL_ROWS: u16 = 2;
 
 /// Which shell surface owns the main content rectangle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -31,6 +33,45 @@ pub(crate) struct ShellLayout {
     pub quick_filter: Rect,
     pub progress: Rect,
     pub status: Rect,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code)]
+pub(crate) enum SearchWidth {
+    Wide,
+    Narrow,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code)]
+pub(crate) enum SearchContent {
+    Workspace {
+        width: SearchWidth,
+        form: Rect,
+        results: Rect,
+    },
+    Minimum {
+        area: Rect,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code)]
+pub(crate) struct SearchLayout {
+    pub content: SearchContent,
+    pub progress: Rect,
+    pub status: Rect,
+}
+
+#[allow(dead_code)]
+impl SearchLayout {
+    /// The only rectangle allowed to determine a bounded find-query length.
+    pub(crate) fn result_area(self) -> Option<Rect> {
+        match self.content {
+            SearchContent::Workspace { results, .. } => Some(results),
+            SearchContent::Minimum { .. } => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -145,6 +186,38 @@ pub(crate) fn calculate_layout(area: Rect, surface: ShellSurface) -> ShellLayout
     }
 }
 
+/// Full-screen search geometry. Minimum geometry exposes no queryable rows.
+#[allow(dead_code)]
+pub(crate) fn calculate_search_layout(area: Rect) -> SearchLayout {
+    let reserved_height = SEARCH_FORM_ROWS.saturating_add(SEARCH_SHELL_ROWS);
+    let results_height = area.height.saturating_sub(reserved_height);
+    if area.width < USEFUL_PANE_MIN_WIDTH || results_height == 0 {
+        return SearchLayout {
+            content: SearchContent::Minimum { area },
+            progress: Rect::default(),
+            status: Rect::default(),
+        };
+    }
+
+    let form = Rect::new(area.x, area.y, area.width, SEARCH_FORM_ROWS);
+    let results = Rect::new(area.x, form.bottom(), area.width, results_height);
+    let progress = Rect::new(area.x, results.bottom(), area.width, 1);
+    let status = Rect::new(area.x, progress.bottom(), area.width, 1);
+    SearchLayout {
+        content: SearchContent::Workspace {
+            width: if area.width < DUAL_PANE_MIN_WIDTH {
+                SearchWidth::Narrow
+            } else {
+                SearchWidth::Wide
+            },
+            form,
+            results,
+        },
+        progress,
+        status,
+    }
+}
+
 /// Geometry reserved for the viewer input/draw wiring in the next work groups.
 #[allow(dead_code)]
 pub(crate) fn calculate_viewer_layout(area: Rect, surface: ViewerSurface) -> ViewerLayout {
@@ -199,11 +272,14 @@ pub(crate) fn calculate_viewer_layout(area: Rect, surface: ViewerSurface) -> Vie
 #[cfg(test)]
 mod tests {
     use helm_api::PaneSide;
+    use helm_api::ThemeChoice;
     use ratatui::layout::Rect;
 
+    use crate::theme::TuiTheme;
+
     use super::{
-        calculate_layout, calculate_viewer_layout, ShellContent, ShellSurface, ViewerContent,
-        ViewerSurface,
+        calculate_layout, calculate_search_layout, calculate_viewer_layout, SearchContent,
+        SearchWidth, ShellContent, ShellSurface, ViewerContent, ViewerSurface,
     };
 
     #[test]
@@ -342,6 +418,67 @@ mod tests {
                 assert!(layout.listing_areas().next().is_none());
                 assert_eq!(layout.view_area(), None);
             }
+        }
+    }
+
+    #[test]
+    fn search_geometry_reserves_form_results_progress_and_status_at_wide_and_narrow_sizes() {
+        let wide = Rect::new(3, 2, 100, 30);
+        let narrow = Rect::new(4, 1, 79, 22);
+        let themes = [
+            ThemeChoice::System,
+            ThemeChoice::Dark,
+            ThemeChoice::Light,
+            ThemeChoice::NightHelm,
+        ];
+
+        for choice in themes {
+            let theme = TuiTheme::from_choice(choice);
+            assert_ne!(theme.cursor, theme.failure);
+            assert_ne!(theme.warning, theme.success);
+
+            for (area, expected_width) in [(wide, SearchWidth::Wide), (narrow, SearchWidth::Narrow)]
+            {
+                let layout = calculate_search_layout(area);
+                let SearchContent::Workspace {
+                    width,
+                    form,
+                    results,
+                } = layout.content
+                else {
+                    panic!("fixture must form a search workspace");
+                };
+                assert_eq!(width, expected_width);
+                assert_eq!(form.x, area.x);
+                assert_eq!(form.y, area.y);
+                assert_eq!(form.width, area.width);
+                assert_eq!(results.x, area.x);
+                assert_eq!(results.y, form.bottom());
+                assert_eq!(results.width, area.width);
+                assert!(results.height > 0);
+                assert_eq!(layout.progress.y, results.bottom());
+                assert_eq!(layout.status.y, layout.progress.bottom());
+                assert_eq!(layout.status.bottom(), area.bottom());
+                assert_eq!(layout.result_area(), Some(results));
+            }
+        }
+    }
+
+    #[test]
+    fn search_minimum_geometry_has_no_queryable_result_area() {
+        let usable = Rect::new(0, 0, 80, 20);
+        let too_narrow = Rect::new(0, 0, 23, usable.height);
+        let form_and_shell_rows = usable.height
+            - calculate_search_layout(usable)
+                .result_area()
+                .expect("usable fixture has results")
+                .height;
+        let too_short = Rect::new(0, 0, usable.width, form_and_shell_rows);
+
+        for area in [too_narrow, too_short] {
+            let layout = calculate_search_layout(area);
+            assert_eq!(layout.content, SearchContent::Minimum { area });
+            assert_eq!(layout.result_area(), None);
         }
     }
 }

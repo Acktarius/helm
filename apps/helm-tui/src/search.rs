@@ -1,0 +1,465 @@
+use std::num::NonZeroU16;
+
+use helm_api::{ApiError, EnumerationPhase, FindResult};
+use ratatui::{style::Style, text::Line};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SearchFocus {
+    Name,
+    Content,
+    Root,
+    Results,
+}
+
+impl SearchFocus {
+    pub(crate) fn next(self) -> Self {
+        match self {
+            Self::Name => Self::Content,
+            Self::Content => Self::Root,
+            Self::Root => Self::Results,
+            Self::Results => Self::Name,
+        }
+    }
+
+    pub(crate) fn previous(self) -> Self {
+        match self {
+            Self::Name => Self::Results,
+            Self::Content => Self::Name,
+            Self::Root => Self::Content,
+            Self::Results => Self::Root,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct SearchDrafts {
+    pub(crate) name: String,
+    pub(crate) content: String,
+    pub(crate) root: String,
+}
+
+impl SearchDrafts {
+    pub(crate) fn push(&mut self, focus: SearchFocus, character: char) {
+        if let Some(field) = self.field_mut(focus) {
+            field.push(character);
+        }
+    }
+
+    pub(crate) fn backspace(&mut self, focus: SearchFocus) {
+        if let Some(field) = self.field_mut(focus) {
+            field.pop();
+        }
+    }
+
+    fn field_mut(&mut self, focus: SearchFocus) -> Option<&mut String> {
+        match focus {
+            SearchFocus::Name => Some(&mut self.name),
+            SearchFocus::Content => Some(&mut self.content),
+            SearchFocus::Root => Some(&mut self.root),
+            SearchFocus::Results => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct SearchSelection {
+    highlighted: Option<u64>,
+}
+
+impl SearchSelection {
+    pub(crate) fn new(total: u64) -> Self {
+        let mut selection = Self::default();
+        selection.reconcile(total);
+        selection
+    }
+
+    pub(crate) fn highlighted(self) -> Option<u64> {
+        self.highlighted
+    }
+
+    pub(crate) fn reconcile(&mut self, total: u64) {
+        self.highlighted = match (self.highlighted, total) {
+            (_, 0) => None,
+            (Some(index), _) => Some(index.min(total - 1)),
+            (None, _) => Some(0),
+        };
+    }
+
+    pub(crate) fn row_up(&mut self, total: u64) {
+        self.reconcile(total);
+        self.highlighted = self.highlighted.map(|index| index.saturating_sub(1));
+    }
+
+    pub(crate) fn row_down(&mut self, total: u64) {
+        self.reconcile(total);
+        self.highlighted = self
+            .highlighted
+            .map(|index| index.saturating_add(1).min(total.saturating_sub(1)));
+    }
+
+    pub(crate) fn page_up(&mut self, rows: NonZeroU16, total: u64) {
+        self.reconcile(total);
+        self.highlighted = self
+            .highlighted
+            .map(|index| index.saturating_sub(u64::from(rows.get())));
+    }
+
+    pub(crate) fn page_down(&mut self, rows: NonZeroU16, total: u64) {
+        self.reconcile(total);
+        self.highlighted = self.highlighted.map(|index| {
+            index
+                .saturating_add(u64::from(rows.get()))
+                .min(total.saturating_sub(1))
+        });
+    }
+
+    pub(crate) fn home(&mut self, total: u64) {
+        self.highlighted = (total != 0).then_some(0);
+    }
+
+    pub(crate) fn end(&mut self, total: u64) {
+        self.highlighted = total.checked_sub(1);
+    }
+}
+
+pub(crate) enum SearchProjectionState<'a> {
+    Starting,
+    Fresh(&'a FindResult),
+    Stale {
+        last_good: &'a FindResult,
+        error: &'a ApiError,
+    },
+    Error(&'a ApiError),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SearchProjection {
+    pub(crate) rows: Vec<String>,
+    pub(crate) status: String,
+}
+
+pub(crate) fn project_search(
+    state: SearchProjectionState<'_>,
+    width: u16,
+    height: u16,
+) -> SearchProjection {
+    if width == 0 {
+        return SearchProjection {
+            rows: Vec::new(),
+            status: String::new(),
+        };
+    }
+
+    let (result, status) = match state {
+        SearchProjectionState::Starting => (None, "Starting".into()),
+        SearchProjectionState::Fresh(result) => (Some(result), fresh_status(result)),
+        SearchProjectionState::Stale { last_good, error } => {
+            (Some(last_good), format!("Stale · {}", typed_error(error)))
+        }
+        SearchProjectionState::Error(error) => (None, typed_error(error)),
+    };
+    let mut rows = result
+        .into_iter()
+        .flat_map(|result| result.window.rows.iter())
+        .take(usize::from(height))
+        .map(|row| display_columns(&row.name, u64::from(width)))
+        .collect::<Vec<_>>();
+    rows.truncate(usize::from(height));
+
+    SearchProjection {
+        rows,
+        status: display_columns(&status, u64::from(width)),
+    }
+}
+
+fn fresh_status(result: &FindResult) -> String {
+    let total = result.window.total;
+    match result.window.enumeration_phase {
+        EnumerationPhase::Streaming => format!("Searching · {total} hits"),
+        EnumerationPhase::Slow => format!("Slow · {total} hits"),
+        EnumerationPhase::Complete if total == 0 => "Complete · No matches".into(),
+        EnumerationPhase::Complete => format!("Complete · {total} hits"),
+        EnumerationPhase::Failed => match result.window.listing_error.as_ref() {
+            Some(error) => format!("Failed · {}", typed_error(error)),
+            None => "Failed".into(),
+        },
+    }
+}
+
+fn typed_error(error: &ApiError) -> String {
+    format!("{:?}: {}", error.kind, error.reason)
+}
+
+fn display_columns(text: &str, width: u64) -> String {
+    let line = Line::from(text);
+    let mut used = 0_u64;
+    let mut visible = String::new();
+
+    for grapheme in line.styled_graphemes(Style::default()) {
+        let grapheme_width = Line::from(grapheme.symbol).width() as u64;
+        if grapheme_width == 0 {
+            visible.push_str(grapheme.symbol);
+            continue;
+        }
+        if used.saturating_add(grapheme_width) > width {
+            break;
+        }
+        visible.push_str(grapheme.symbol);
+        used = used.saturating_add(grapheme_width);
+    }
+    visible
+}
+
+#[cfg(test)]
+mod tests {
+    use std::num::NonZeroU16;
+
+    use helm_api::{ApiError, ApiErrorKind, EnumerationPhase, FindResult, Row, WindowResult};
+    use ratatui::text::Line;
+
+    use super::{
+        project_search, SearchDrafts, SearchFocus, SearchProjectionState, SearchSelection,
+    };
+
+    #[test]
+    fn focus_cycles_fields_and_results_in_both_directions() {
+        let order = [
+            SearchFocus::Name,
+            SearchFocus::Content,
+            SearchFocus::Root,
+            SearchFocus::Results,
+        ];
+        let mut focus = order[0];
+
+        for expected in order.iter().copied().cycle().skip(1).take(order.len()) {
+            focus = focus.next();
+            assert_eq!(focus, expected);
+        }
+        for expected in order.iter().copied().rev().cycle().take(order.len()) {
+            focus = focus.previous();
+            assert_eq!(focus, expected);
+        }
+    }
+
+    #[test]
+    fn draft_editing_changes_only_the_focused_field_and_preserves_unicode() {
+        let mut drafts = SearchDrafts {
+            name: "*.rs".into(),
+            content: "needle".into(),
+            root: "/work".into(),
+        };
+
+        drafts.push(SearchFocus::Name, '🦀');
+        drafts.backspace(SearchFocus::Content);
+        drafts.push(SearchFocus::Root, '窗');
+        drafts.push(SearchFocus::Results, 'x');
+        drafts.backspace(SearchFocus::Results);
+
+        assert_eq!(drafts.name, "*.rs🦀");
+        assert_eq!(drafts.content, "needl");
+        assert_eq!(drafts.root, "/work窗");
+    }
+
+    #[test]
+    fn result_selection_uses_absolute_saturating_row_page_home_and_end_movement() {
+        let hits = ["a", "b", "c", "d", "e"];
+        let total = hits.len() as u64;
+        let visible = &hits[..3];
+        let page = NonZeroU16::new(visible.len() as u16).expect("fixture page is non-zero");
+        let mut selection = SearchSelection::new(total);
+
+        assert_eq!(selection.highlighted(), Some(0));
+        selection.row_up(total);
+        assert_eq!(selection.highlighted(), Some(0));
+        selection.page_down(page, total);
+        assert_eq!(selection.highlighted(), Some(visible.len() as u64));
+        selection.page_down(page, total);
+        assert_eq!(selection.highlighted(), Some(total - 1));
+        selection.row_down(total);
+        assert_eq!(selection.highlighted(), Some(total - 1));
+        selection.page_up(page, total);
+        assert_eq!(
+            selection.highlighted(),
+            Some(total - 1 - visible.len() as u64)
+        );
+        selection.home(total);
+        assert_eq!(selection.highlighted(), Some(0));
+        selection.end(total);
+        assert_eq!(selection.highlighted(), Some(total - 1));
+
+        selection.reconcile(0);
+        assert_eq!(selection.highlighted(), None);
+        selection.row_down(0);
+        assert_eq!(selection.highlighted(), None);
+    }
+
+    fn row(name: &str) -> Row {
+        Row {
+            name: name.into(),
+            size: 0,
+            is_dir: false,
+            is_symlink: false,
+            is_hidden: false,
+            mtime: None,
+            selected: false,
+        }
+    }
+
+    fn find_result(
+        rows: Vec<Row>,
+        total: u64,
+        phase: EnumerationPhase,
+        error: Option<ApiError>,
+    ) -> FindResult {
+        FindResult {
+            window: WindowResult {
+                rows,
+                total,
+                generation: 1,
+                cursor_index: None,
+                complete: matches!(phase, EnumerationPhase::Complete | EnumerationPhase::Failed),
+                enumeration_phase: phase,
+                listing_error: error,
+            },
+            find_cursor: 0,
+        }
+    }
+
+    fn typed_error(reason: &str) -> ApiError {
+        ApiError {
+            kind: ApiErrorKind::Ops,
+            target: Some("fixture".into()),
+            reason: reason.into(),
+            action: Some("retry".into()),
+        }
+    }
+
+    #[test]
+    fn projection_distinguishes_every_lifecycle_empty_stale_and_typed_error_state() {
+        let fixture_rows = vec![row("/tmp/alpha.rs")];
+        let total = fixture_rows.len() as u64;
+        let width = 80;
+        let height = 4;
+        let cases = [
+            ("starting", SearchProjectionState::Starting, "Starting"),
+            (
+                "searching",
+                SearchProjectionState::Fresh(&find_result(
+                    fixture_rows.clone(),
+                    total,
+                    EnumerationPhase::Streaming,
+                    None,
+                )),
+                "Searching",
+            ),
+            (
+                "slow",
+                SearchProjectionState::Fresh(&find_result(
+                    Vec::new(),
+                    0,
+                    EnumerationPhase::Slow,
+                    None,
+                )),
+                "Slow",
+            ),
+            (
+                "complete",
+                SearchProjectionState::Fresh(&find_result(
+                    fixture_rows.clone(),
+                    total,
+                    EnumerationPhase::Complete,
+                    None,
+                )),
+                "Complete",
+            ),
+            (
+                "empty",
+                SearchProjectionState::Fresh(&find_result(
+                    Vec::new(),
+                    0,
+                    EnumerationPhase::Complete,
+                    None,
+                )),
+                "No matches",
+            ),
+            (
+                "failed",
+                SearchProjectionState::Fresh(&find_result(
+                    Vec::new(),
+                    0,
+                    EnumerationPhase::Failed,
+                    Some(typed_error("walk denied")),
+                )),
+                "Failed",
+            ),
+            (
+                "stale",
+                SearchProjectionState::Stale {
+                    last_good: &find_result(
+                        fixture_rows.clone(),
+                        total,
+                        EnumerationPhase::Streaming,
+                        None,
+                    ),
+                    error: &typed_error("refresh denied"),
+                },
+                "Stale",
+            ),
+            (
+                "typed error",
+                SearchProjectionState::Error(&typed_error("query denied")),
+                "Ops: query denied",
+            ),
+        ];
+
+        for (name, state, expected) in cases {
+            let projection = project_search(state, width, height);
+            assert!(
+                projection.status.contains(expected),
+                "{name} status {:?} must contain {expected:?}",
+                projection.status
+            );
+            assert!(projection.rows.len() <= usize::from(height));
+        }
+
+        let failed = project_search(
+            SearchProjectionState::Fresh(&find_result(
+                Vec::new(),
+                0,
+                EnumerationPhase::Failed,
+                Some(typed_error("walk denied")),
+            )),
+            width,
+            height,
+        );
+        assert!(!failed.status.contains("Complete"));
+        assert!(!failed.status.contains("No matches"));
+    }
+
+    #[test]
+    fn projection_clips_paths_by_display_columns_and_keeps_graphemes_whole() {
+        let paths = [
+            "/界/alpha.rs",
+            "e\u{301}/very-long-name.rs",
+            "\u{200b}/zero-width.rs",
+        ];
+        let rows = paths.iter().map(|path| row(path)).collect::<Vec<_>>();
+        let width = Line::from("/界/al").width() as u16;
+        let result = find_result(rows, paths.len() as u64, EnumerationPhase::Complete, None);
+
+        let projection = project_search(
+            SearchProjectionState::Fresh(&result),
+            width,
+            paths.len() as u16,
+        );
+
+        assert_eq!(projection.rows.len(), paths.len());
+        assert_eq!(projection.rows[0], "/界/al");
+        assert!(projection.rows[1].starts_with("e\u{301}"));
+        assert!(projection.rows[2].starts_with('\u{200b}'));
+        assert!(projection
+            .rows
+            .iter()
+            .all(|path| Line::from(path.as_str()).width() <= usize::from(width)));
+    }
+}
