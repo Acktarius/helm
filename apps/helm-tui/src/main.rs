@@ -68,11 +68,12 @@ fn run_loop(
     events: helm_core::EventSubscription,
 ) -> io::Result<()> {
     loop {
-        for tagged in events.drain() {
-            if let Some(event) = helm_core::to_api_event(tagged) {
-                app.handle_event(event);
-            }
-        }
+        app.handle_events(
+            events
+                .drain()
+                .into_iter()
+                .filter_map(helm_core::to_api_event),
+        );
         terminal.draw(|frame| app.draw(frame))?;
 
         if app.should_quit {

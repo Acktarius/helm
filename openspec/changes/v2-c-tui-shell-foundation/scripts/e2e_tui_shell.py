@@ -160,6 +160,18 @@ class TuiProcess:
     def send(self, data: bytes) -> None:
         os.write(self.master, data)
 
+    def send_and_wait_for_output(self, data: bytes, description: str, timeout: float = 3.0) -> None:
+        before = len(self.raw)
+        self.send(data)
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            self.drain()
+            if len(self.raw) > before:
+                return
+            if self.proc.poll() is not None:
+                break
+        self.fail(f"no terminal output after {description}")
+
     def drain(self, timeout: float = 0.05) -> None:
         ready, _, _ = select.select([self.master], [], [], timeout)
         if not ready:
@@ -191,19 +203,24 @@ class TuiProcess:
         tail = bytes(self.raw[-4000:]).decode("utf-8", errors="replace")
         raise AssertionError(f"{message}\n--- normalized screen ---\n{text}\n--- raw tail ---\n{tail}")
 
-    def close(self) -> None:
+    def quit_cleanly(self) -> None:
+        self.send(b"q")
+        deadline = time.monotonic() + 3.0
+        while time.monotonic() < deadline and self.proc.poll() is None:
+            self.drain()
+        if self.proc.poll() != 0:
+            self.fail(f"quit returned {self.proc.poll()}")
+
+    def cleanup_after_failure(self) -> None:
         if self.proc.poll() is None:
-            self.send(b"q")
-            deadline = time.monotonic() + 3.0
-            while time.monotonic() < deadline and self.proc.poll() is None:
-                self.drain()
-            if self.proc.poll() is None:
-                os.killpg(self.proc.pid, signal.SIGTERM)
-                try:
-                    self.proc.wait(timeout=2)
-                except subprocess.TimeoutExpired:
-                    os.killpg(self.proc.pid, signal.SIGKILL)
-                    self.proc.wait(timeout=2)
+            os.killpg(self.proc.pid, signal.SIGTERM)
+            try:
+                self.proc.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                os.killpg(self.proc.pid, signal.SIGKILL)
+                self.proc.wait(timeout=2)
+
+    def close_fd(self) -> None:
         os.close(self.master)
 
 
@@ -268,18 +285,17 @@ def probe(binary: Path) -> None:
         (root / "probe-alpha.txt").write_text("alpha", encoding="utf-8")
         (root / "probe-beta.log").write_text("beta", encoding="utf-8")
         tui = TuiProcess(binary, root, queue, base / "settings.toml")
+        succeeded = False
         try:
             tui.wait_screen("initial real-directory render", lambda s: "probe-alpha.txt" in s and "probe-beta.log" in s)
             tui.resize(20, 60)
             tui.wait_screen("narrow active-pane render", lambda s: "[L active]" in s and "[R]" not in s)
-            tui.send(b"q")
-            deadline = time.monotonic() + 3.0
-            while time.monotonic() < deadline and tui.proc.poll() is None:
-                tui.drain()
-            if tui.proc.poll() != 0:
-                tui.fail(f"quit returned {tui.proc.poll()}")
+            tui.quit_cleanly()
+            succeeded = True
         finally:
-            tui.close()
+            if not succeeded:
+                tui.cleanup_after_failure()
+            tui.close_fd()
     print(PROBE_OK)
 
 
@@ -298,6 +314,7 @@ def full(binary: Path) -> None:
         (root / "filter-miss.log").write_text("miss", encoding="utf-8")
 
         tui = TuiProcess(binary, root, queue, base / "settings.toml")
+        succeeded = False
         try:
             tui.wait_screen("wide dual-pane fixture", lambda s: "[L active]" in s and "[R]" in s and "filter-match.txt" in s)
 
@@ -334,7 +351,8 @@ def full(binary: Path) -> None:
                 lambda s: "/src-zone" in s and "payload.bin" in s,
             )
 
-            tui.send(b"\x1b[2~\x1b[15~")
+            tui.send_and_wait_for_output(b"\x1b[2~", "Insert selected the source")
+            tui.send(b"\x1b[15~")
             tui.wait_screen(
                 "automatic parked conflict prompt",
                 lambda s: "Conflict:" in s and "payload.bin" in s and "[WAITING]" in s,
@@ -354,8 +372,12 @@ def full(binary: Path) -> None:
             if job != 1 or state != "Completed":
                 tui.fail(f"unexpected durable terminal record: job={job}, state={state}")
             tui.wait_screen("completed job panel", lambda s: "#job 1 copy [DONE]" in s)
+            tui.quit_cleanly()
+            succeeded = True
         finally:
-            tui.close()
+            if not succeeded:
+                tui.cleanup_after_failure()
+            tui.close_fd()
     print(SHELL_OK)
 
 

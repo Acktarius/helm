@@ -171,4 +171,3 @@ and workspace data remain compatible because their formats do not change.
 
 None. Viewer/search/connection layout details are intentionally decided in their
 own later V2-c changes after this shell foundation is in use.
-

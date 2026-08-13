@@ -157,42 +157,56 @@ impl App {
         })
     }
 
-    /// Apply a wire event as invalidation. Job payloads are never treated as data.
-    pub fn handle_event(&mut self, event: ApiEvent) -> bool {
-        let ApiEvent::JobUpdated { job, generation } = event else {
-            return false;
-        };
-        if self
-            .job_generations
-            .get(&job)
-            .is_some_and(|seen| generation <= *seen)
-        {
-            return false;
+    /// Apply a drained batch, refreshing each changed job at most once.
+    pub fn handle_events(&mut self, events: impl IntoIterator<Item = ApiEvent>) -> bool {
+        let mut jobs = std::collections::HashMap::<JobId, u64>::new();
+        let mut saw_listing = false;
+        for event in events {
+            match event {
+                ApiEvent::JobUpdated { job, generation } => {
+                    jobs.entry(job)
+                        .and_modify(|seen| *seen = (*seen).max(generation))
+                        .or_insert(generation);
+                }
+                ApiEvent::ListingInvalidated { .. } | ApiEvent::ListingUpdated { .. } => {
+                    saw_listing = true;
+                }
+            }
+        }
+        jobs.retain(|job, generation| {
+            self.job_generations
+                .get(job)
+                .is_none_or(|seen| *generation > *seen)
+        });
+        if jobs.is_empty() {
+            return saw_listing;
         }
 
         let refreshed = (|| -> Result<(), ApiError> {
             self.queue_jobs = self.query_jobs()?;
-            match self.query_job(job)? {
-                Some(info) => {
-                    self.job_cache.insert(job, info);
-                }
-                None => {
-                    self.job_cache.remove(&job);
+            for job in jobs.keys().copied() {
+                match self.query_job(job)? {
+                    Some(info) => {
+                        self.job_cache.insert(job, info);
+                    }
+                    None => {
+                        self.job_cache.remove(&job);
+                    }
                 }
             }
             if let Some((visible, offset)) = self.sync_visible_job_errors() {
-                if visible != job {
-                    return Ok(());
+                if jobs.contains_key(&visible) {
+                    let errors =
+                        self.query_job_errors_window(visible, offset, JOB_ERRORS_PAGE_LEN)?;
+                    self.job_error_cache.insert(visible, errors);
                 }
-                let errors = self.query_job_errors_window(job, offset, JOB_ERRORS_PAGE_LEN)?;
-                self.job_error_cache.insert(job, errors);
             }
             Ok(())
         })();
 
         match refreshed {
             Ok(()) => {
-                self.job_generations.insert(job, generation);
+                self.job_generations.extend(jobs);
                 true
             }
             Err(err) => {
@@ -200,6 +214,10 @@ impl App {
                 false
             }
         }
+    }
+
+    pub fn handle_event(&mut self, event: ApiEvent) -> bool {
+        self.handle_events(std::iter::once(event))
     }
 
     #[cfg(test)]
@@ -353,6 +371,19 @@ impl App {
             return self.handle_quick_filter_key(event);
         }
         if matches!(self.mode, UiMode::Jobs { .. }) {
+            if event.code == KeyCode::Char('q')
+                && event.modifiers.is_empty()
+                && !matches!(
+                    self.mode,
+                    UiMode::Jobs {
+                        view: JobPanelView::ConfirmCancel,
+                        ..
+                    }
+                )
+            {
+                self.should_quit = true;
+                return FeedOutcome::Quit;
+            }
             return self.handle_jobs_key(event);
         }
         if event.code == KeyCode::Char('q') && event.modifiers.is_empty() {
@@ -471,6 +502,33 @@ impl App {
     fn handle_jobs_key(&mut self, event: crossterm::event::KeyEvent) -> FeedOutcome {
         use crossterm::event::KeyCode;
 
+        if matches!(
+            self.mode,
+            UiMode::Jobs {
+                view: JobPanelView::ConfirmCancel,
+                ..
+            }
+        ) {
+            return match event.code {
+                KeyCode::Char('y') | KeyCode::Char('Y') => {
+                    let selected = match self.mode {
+                        UiMode::Jobs { selected, .. } => selected,
+                        _ => None,
+                    };
+                    selected.map_or(FeedOutcome::Ignored, |job| {
+                        self.run_job_command(Command::CancelJob { job }, "job.cancel")
+                    })
+                }
+                KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => {
+                    if let UiMode::Jobs { view, .. } = &mut self.mode {
+                        *view = JobPanelView::List;
+                    }
+                    FeedOutcome::Ignored
+                }
+                _ => FeedOutcome::Ignored,
+            };
+        }
+
         if let UiMode::Jobs {
             view: JobPanelView::Errors { offset },
             ..
@@ -520,9 +578,7 @@ impl App {
             let nested = matches!(
                 self.mode,
                 UiMode::Jobs {
-                    view: JobPanelView::Actions
-                        | JobPanelView::Errors { .. }
-                        | JobPanelView::ConfirmCancel,
+                    view: JobPanelView::Actions | JobPanelView::Errors { .. },
                     ..
                 }
             );
@@ -582,32 +638,6 @@ impl App {
                 self.visible_job_errors = None;
             }
             return FeedOutcome::Ignored;
-        }
-        if matches!(
-            self.mode,
-            UiMode::Jobs {
-                view: JobPanelView::ConfirmCancel,
-                ..
-            }
-        ) {
-            match event.code {
-                KeyCode::Char('y') | KeyCode::Char('Y') => {
-                    let selected = match self.mode {
-                        UiMode::Jobs { selected, .. } => selected,
-                        _ => None,
-                    };
-                    return selected.map_or(FeedOutcome::Ignored, |job| {
-                        self.run_job_command(Command::CancelJob { job }, "job.cancel")
-                    });
-                }
-                KeyCode::Char('n') | KeyCode::Char('N') => {
-                    if let UiMode::Jobs { view, .. } = &mut self.mode {
-                        *view = JobPanelView::List;
-                    }
-                    return FeedOutcome::Ignored;
-                }
-                _ => {}
-            }
         }
         FeedOutcome::Ignored
     }
@@ -1302,7 +1332,9 @@ impl App {
             if selected.is_none_or(|id| !ids.contains(&id)) {
                 *selected = ids.first().copied();
             }
-            *scroll = (*scroll).min(ids.len().saturating_sub(1) as u64);
+            *scroll = selected
+                .and_then(|id| ids.iter().position(|candidate| *candidate == id))
+                .unwrap_or(0) as u64;
             if *selected != before {
                 *view = JobPanelView::List;
                 self.visible_job_errors = None;
@@ -2355,6 +2387,116 @@ mod tests {
     }
 
     #[test]
+    fn job_event_batch_keeps_max_generation_and_queries_each_job_once() {
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        app.reset_query_counts();
+        let first = JobId::new(8_001);
+        let second = JobId::new(8_002);
+        assert!(app.handle_events([
+            ApiEvent::JobUpdated {
+                job: first,
+                generation: 1,
+            },
+            ApiEvent::JobUpdated {
+                job: first,
+                generation: 2,
+            },
+            ApiEvent::JobUpdated {
+                job: first,
+                generation: 3,
+            },
+            ApiEvent::JobUpdated {
+                job: second,
+                generation: 4,
+            },
+        ]));
+        assert_eq!(app.query_counts().jobs, 1);
+        assert_eq!(app.query_counts().job, 2);
+        assert_eq!(app.query_counts().job_errors, 0);
+        assert_eq!(app.job_generations.get(&first), Some(&3));
+        assert_eq!(app.job_generations.get(&second), Some(&4));
+
+        app.reset_query_counts();
+        assert!(!app.handle_events([
+            ApiEvent::JobUpdated {
+                job: first,
+                generation: 2,
+            },
+            ApiEvent::JobUpdated {
+                job: first,
+                generation: 3,
+            },
+        ]));
+        assert_eq!(app.query_counts(), QueryCounts::default());
+
+        let snapshot = app.workspace_snapshot().expect("workspace");
+        app.reset_query_counts();
+        assert!(app.handle_events([ApiEvent::ListingInvalidated {
+            pane: PaneSide::Left,
+            tab: snapshot.left.active_tab,
+        }]));
+        assert_eq!(app.query_counts(), QueryCounts::default());
+    }
+
+    #[test]
+    fn job_event_batch_refreshes_visible_errors_once_for_ascending_generations() {
+        let root = tempfile::tempdir().expect("root");
+        let destination = root.path().join("destination");
+        let queue = root.path().join("queue");
+        let source = root.path().join("failed.txt");
+        std::fs::create_dir_all(&destination).expect("destination");
+        std::fs::create_dir_all(&queue).expect("queue");
+        std::fs::write(&source, b"new").expect("source");
+        std::fs::write(destination.join("failed.txt"), b"old").expect("target");
+        let mut app = crate::test_support::open_isolated_app_with_queue(root.path(), &queue);
+        let id = submit_copy_job(&app, &source, &destination);
+        wait_for_job(&app, id, |state| state == JobState::AwaitingDecision);
+        app.shell
+            .with_workspace_mut(|ws, reg| {
+                handle_command(
+                    ws,
+                    reg,
+                    Command::ResolveConflict {
+                        job: id,
+                        decision: ConflictDecision::Fail,
+                        apply_to_all: false,
+                    },
+                )
+            })
+            .expect("fail decision");
+        let failed = wait_for_job(&app, id, JobState::is_terminal);
+        assert!(job_errors_eligible(&failed));
+        app.queue_jobs = vec![failed.clone()];
+        app.job_cache.insert(id, failed.clone());
+        app.mode = UiMode::Jobs {
+            selected: Some(id),
+            scroll: 0,
+            view: JobPanelView::Errors { offset: 0 },
+        };
+        app.visible_job_errors = Some(id);
+        app.reset_query_counts();
+
+        assert!(app.handle_events([
+            ApiEvent::JobUpdated {
+                job: id,
+                generation: failed.generation + 1,
+            },
+            ApiEvent::JobUpdated {
+                job: id,
+                generation: failed.generation + 2,
+            },
+            ApiEvent::JobUpdated {
+                job: id,
+                generation: failed.generation + 3,
+            },
+        ]));
+        assert_eq!(app.query_counts().jobs, 1);
+        assert_eq!(app.query_counts().job, 1);
+        assert_eq!(app.query_counts().job_errors, 1);
+    }
+
+    #[test]
     fn job_panel_state_opens_only_through_f2_command_and_closes_to_browse() {
         use crossterm::event::{KeyCode, KeyEvent};
 
@@ -2518,6 +2660,101 @@ mod tests {
                 view: JobPanelView::List,
                 ..
             }
+        ));
+    }
+
+    #[test]
+    fn job_panel_confirm_cancel_owns_input_and_jobs_q_quits() {
+        use crossterm::event::{KeyCode, KeyEvent};
+        use helm_api::JobProgress;
+
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        let first = JobInfo {
+            id: JobId::new(91),
+            verb: "copy".to_string(),
+            state: JobState::Running,
+            progress: JobProgress::default(),
+            generation: 1,
+            failure_count: 0,
+            skipped: 0,
+            parked_on: None,
+            awaiting_resume: false,
+        };
+        let second = JobInfo {
+            id: JobId::new(92),
+            ..first.clone()
+        };
+        app.queue_jobs = vec![first.clone(), second];
+        app.mode = UiMode::Jobs {
+            selected: Some(first.id),
+            scroll: 0,
+            view: JobPanelView::ConfirmCancel,
+        };
+        for key in [
+            KeyCode::Char('p'),
+            KeyCode::Char('o'),
+            KeyCode::Char('c'),
+            KeyCode::Char('q'),
+            KeyCode::Down,
+        ] {
+            assert_eq!(app.handle_key(KeyEvent::from(key)), FeedOutcome::Ignored);
+            assert!(matches!(
+                app.mode(),
+                UiMode::Jobs {
+                    selected: Some(selected),
+                    scroll: 0,
+                    view: JobPanelView::ConfirmCancel,
+                } if *selected == first.id
+            ));
+            assert!(!app.should_quit);
+        }
+        app.handle_key(KeyEvent::from(KeyCode::Esc));
+        assert!(matches!(
+            app.mode(),
+            UiMode::Jobs {
+                view: JobPanelView::List,
+                ..
+            }
+        ));
+        assert_eq!(
+            app.handle_key(KeyEvent::from(KeyCode::Char('q'))),
+            FeedOutcome::Quit
+        );
+        assert!(app.should_quit);
+    }
+
+    #[test]
+    fn job_panel_vanished_selection_resets_scroll_to_visible_replacement() {
+        use helm_api::JobProgress;
+
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        let replacement = JobInfo {
+            id: JobId::new(102),
+            verb: "copy".to_string(),
+            state: JobState::Completed,
+            progress: JobProgress::default(),
+            generation: 1,
+            failure_count: 0,
+            skipped: 0,
+            parked_on: None,
+            awaiting_resume: false,
+        };
+        app.queue_jobs = vec![replacement.clone()];
+        app.mode = UiMode::Jobs {
+            selected: Some(JobId::new(999)),
+            scroll: 77,
+            view: JobPanelView::Actions,
+        };
+        app.reconcile_job_selection();
+        assert!(matches!(
+            app.mode(),
+            UiMode::Jobs {
+                selected: Some(selected),
+                scroll: 0,
+                view: JobPanelView::List,
+            } if *selected == replacement.id
         ));
     }
 

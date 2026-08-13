@@ -126,4 +126,3 @@ The change SHALL include an executable pseudo-terminal product loop through the 
 #### Scenario: Product loop proves domain effects
 - **WHEN** the V2-c shell acceptance loop runs against isolated fixture, queue, and settings paths
 - **THEN** the real binary filters visible rows, performs and controls or resolves queued work, and leaves the expected destination bytes with a matching terminal job state
-

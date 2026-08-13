@@ -22,4 +22,3 @@
 #### Scenario: User override can replace the terminal binding
 - **WHEN** a user keymap layer rebinds or masks F2 after the terminal variant
 - **THEN** the composed map follows the user layer and the TUI does not intercept F2 locally
-
