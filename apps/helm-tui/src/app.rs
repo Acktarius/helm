@@ -571,6 +571,7 @@ impl App {
         } else {
             self.palette_needs_initial_refresh = true;
         }
+        self.close_connection_manager();
         self.palette = Some(palette);
         self.mode = UiMode::Palette;
         Ok(())
@@ -750,6 +751,7 @@ impl App {
             return self.handle_palette_key(event);
         }
         if event.code == KeyCode::Char('c') && event.modifiers.contains(KeyModifiers::CONTROL) {
+            self.clear_pending_connect();
             self.should_quit = true;
             return FeedOutcome::Quit;
         }
@@ -782,6 +784,7 @@ impl App {
             return self.handle_jobs_key(event);
         }
         if event.code == KeyCode::Char('q') && event.modifiers.is_empty() {
+            self.clear_pending_connect();
             self.should_quit = true;
             return FeedOutcome::Quit;
         }
@@ -862,8 +865,64 @@ impl App {
     fn handle_connections_key(&mut self, event: crossterm::event::KeyEvent) -> FeedOutcome {
         use crossterm::event::{KeyCode, KeyModifiers};
 
-        if matches!(event.code, KeyCode::Char(_)) && event.modifiers != KeyModifiers::NONE {
+        let password_prompt = self.connections.as_ref().is_some_and(|connections| {
+            matches!(
+                connections.prompt.as_ref(),
+                Some(crate::connections::NestedPrompt::Password { .. })
+            )
+        });
+        let allowed_character_modifiers =
+            password_prompt && matches!(event.modifiers, KeyModifiers::NONE | KeyModifiers::SHIFT);
+        if matches!(event.code, KeyCode::Char(_))
+            && event.modifiers != KeyModifiers::NONE
+            && !allowed_character_modifiers
+        {
             return FeedOutcome::Ignored;
+        }
+
+        if password_prompt {
+            return match event.code {
+                KeyCode::Enter => {
+                    let prompt = self
+                        .connections
+                        .as_mut()
+                        .and_then(|connections| connections.prompt.take());
+                    match prompt {
+                        Some(crate::connections::NestedPrompt::Password { nickname, input }) => {
+                            self.connect_selected_with_password(nickname, input)
+                        }
+                        _ => FeedOutcome::Ignored,
+                    }
+                }
+                KeyCode::Esc => {
+                    if let Some(connections) = self.connections.as_mut() {
+                        connections.prompt = None;
+                        connections.clear_pending_connect();
+                    }
+                    FeedOutcome::Ignored
+                }
+                KeyCode::Backspace => {
+                    if let Some(crate::connections::NestedPrompt::Password { input, .. }) = self
+                        .connections
+                        .as_mut()
+                        .and_then(|connections| connections.prompt.as_mut())
+                    {
+                        input.pop();
+                    }
+                    FeedOutcome::Ignored
+                }
+                KeyCode::Char(character) => {
+                    if let Some(crate::connections::NestedPrompt::Password { input, .. }) = self
+                        .connections
+                        .as_mut()
+                        .and_then(|connections| connections.prompt.as_mut())
+                    {
+                        input.push(character);
+                    }
+                    FeedOutcome::Ignored
+                }
+                _ => FeedOutcome::Ignored,
+            };
         }
 
         if let Some(prompt) = self
@@ -884,6 +943,23 @@ impl App {
                 ) => {
                     if let Some(connections) = self.connections.as_mut() {
                         connections.prompt = None;
+                    }
+                    FeedOutcome::Ignored
+                }
+                (crate::connections::NestedPrompt::HostKeyUntrusted { .. }, KeyCode::Char('y')) => {
+                    if let Some(connections) = self.connections.as_mut() {
+                        connections.prompt = None;
+                    }
+                    self.retry_pending_connection(true)
+                }
+                (
+                    crate::connections::NestedPrompt::HostKeyUntrusted { .. }
+                    | crate::connections::NestedPrompt::HostKeyMismatch { .. },
+                    KeyCode::Esc,
+                ) => {
+                    if let Some(connections) = self.connections.as_mut() {
+                        connections.prompt = None;
+                        connections.clear_pending_connect();
                     }
                     FeedOutcome::Ignored
                 }
@@ -937,6 +1013,7 @@ impl App {
                 FeedOutcome::Ignored
             }
             KeyCode::Char('r') => self.refresh_connections(),
+            KeyCode::Char('c') => self.connect_selected_connection(),
             KeyCode::Char('x') => self.disconnect_selected_connection(),
             KeyCode::Char('o') => self.open_selected_connection(),
             KeyCode::Char('d') => {
@@ -952,7 +1029,7 @@ impl App {
                 FeedOutcome::Ignored
             }
             KeyCode::Esc => {
-                self.connections = None;
+                self.close_connection_manager();
                 self.mode = UiMode::Normal;
                 FeedOutcome::Ignored
             }
@@ -1030,6 +1107,135 @@ impl App {
         self.refresh_connections_after_mutation("locations.disconnect")
     }
 
+    fn connect_selected_connection(&mut self) -> FeedOutcome {
+        self.clear_pending_connect();
+        let Some(connection) = self
+            .connections
+            .as_ref()
+            .and_then(ConnectionManagerState::selected_connection)
+            .cloned()
+        else {
+            return FeedOutcome::Ignored;
+        };
+        if !connection.credential_present {
+            if let Some(connections) = self.connections.as_mut() {
+                connections.prompt = Some(crate::connections::NestedPrompt::password(
+                    connection.nickname,
+                    String::new(),
+                ));
+            }
+            return FeedOutcome::Ignored;
+        }
+        let known_hosts_path = self
+            .shell
+            .known_hosts_path()
+            .map(|path| path.display().to_string());
+        if let Some(connections) = self.connections.as_mut() {
+            connections.retain_keychain_connect(connection.nickname);
+        }
+        self.retry_pending_connection_with_path(false, known_hosts_path)
+    }
+
+    fn connect_selected_with_password(
+        &mut self,
+        nickname: String,
+        password: String,
+    ) -> FeedOutcome {
+        let Some(connection) = self
+            .connections
+            .as_ref()
+            .and_then(|connections| {
+                connections
+                    .connections()
+                    .iter()
+                    .find(|connection| connection.nickname == nickname)
+            })
+            .cloned()
+        else {
+            return FeedOutcome::Ignored;
+        };
+        if let Some(connections) = self.connections.as_mut() {
+            connections.retain_password_connect(&connection, password);
+        }
+        self.retry_pending_connection(false)
+    }
+
+    fn retry_pending_connection(&mut self, accept_new_host_key: bool) -> FeedOutcome {
+        let known_hosts_path = self
+            .shell
+            .known_hosts_path()
+            .map(|path| path.display().to_string());
+        self.retry_pending_connection_with_path(accept_new_host_key, known_hosts_path)
+    }
+
+    fn retry_pending_connection_with_path(
+        &mut self,
+        accept_new_host_key: bool,
+        known_hosts_path: Option<String>,
+    ) -> FeedOutcome {
+        let command = self
+            .connections
+            .as_ref()
+            .and_then(ConnectionManagerState::pending_connect)
+            .map(|pending| match pending {
+                crate::connections::PendingConnect::Keychain { nickname } => (
+                    "connections.connect",
+                    serde_json::json!({
+                        "nickname": nickname,
+                        "insecure_accept_any_host_key": false,
+                        "accept_new_host_key": accept_new_host_key,
+                        "known_hosts_path": known_hosts_path,
+                    }),
+                ),
+                crate::connections::PendingConnect::Password {
+                    host,
+                    port,
+                    username,
+                    remote_root,
+                    password,
+                    ..
+                } => (
+                    "locations.connect",
+                    serde_json::json!({
+                        "host": host,
+                        "port": port,
+                        "username": username,
+                        "password": password,
+                        "remote_root": remote_root,
+                        "insecure_accept_any_host_key": false,
+                        "accept_new_host_key": accept_new_host_key,
+                        "store_password": true,
+                        "known_hosts_path": known_hosts_path,
+                    }),
+                ),
+            });
+        let Some((id, args)) = command else {
+            return self.record_outcome(FeedOutcome::Failed {
+                message: "no pending connection to retry".into(),
+            });
+        };
+        if let Err(error) = self.dispatch_execute(id, args) {
+            match self.query_connections() {
+                Ok(rows) => {
+                    if let Some(connections) = self.connections.as_mut() {
+                        connections.apply_result(rows);
+                    }
+                }
+                Err(query_error) => {
+                    let message = format_typed_api_error(&query_error);
+                    if let Some(connections) = self.connections.as_mut() {
+                        connections.apply_error(message);
+                    }
+                }
+            }
+            return self.record_connection_failure(error);
+        }
+        match self.refresh_connections_after_mutation(id) {
+            FeedOutcome::Executed { .. } => self.open_selected_connection(),
+            failed => failed,
+        }
+    }
+
     fn open_selected_connection(&mut self) -> FeedOutcome {
         let Some(location_id) = self
             .connections
@@ -1048,7 +1254,7 @@ impl App {
             serde_json::json!({ "id": location_id, "pane": pane }),
         ) {
             Ok(()) => {
-                self.connections = None;
+                self.close_connection_manager();
                 self.mode = UiMode::Normal;
                 self.record_outcome(FeedOutcome::Executed {
                     id: "locations.open".into(),
@@ -1074,6 +1280,7 @@ impl App {
     }
 
     fn refresh_connections_after_mutation(&mut self, id: &str) -> FeedOutcome {
+        self.clear_pending_connect();
         match self.query_connections() {
             Ok(rows) => {
                 if let Some(connections) = self.connections.as_mut() {
@@ -1093,10 +1300,51 @@ impl App {
 
     fn record_connection_failure(&mut self, error: ApiError) -> FeedOutcome {
         let message = format_typed_api_error(&error);
+        match &error.kind {
+            helm_api::ApiErrorKind::HostKeyUntrusted { host, port }
+                if self
+                    .connections
+                    .as_ref()
+                    .is_some_and(|connections| connections.pending_connect().is_some()) =>
+            {
+                if let Some(connections) = self.connections.as_mut() {
+                    connections.prompt = Some(crate::connections::NestedPrompt::HostKeyUntrusted {
+                        host: host.clone(),
+                        port: *port,
+                    });
+                }
+                return self.record_outcome(FeedOutcome::Failed { message });
+            }
+            helm_api::ApiErrorKind::HostKeyMismatch { host, port } => {
+                self.clear_pending_connect();
+                if let Some(connections) = self.connections.as_mut() {
+                    connections.prompt = Some(crate::connections::NestedPrompt::HostKeyMismatch {
+                        host: host.clone(),
+                        port: *port,
+                    });
+                    connections.apply_action_error(message.clone());
+                }
+                return self.record_outcome(FeedOutcome::Failed { message });
+            }
+            _ => {}
+        }
+        self.clear_pending_connect();
         if let Some(connections) = self.connections.as_mut() {
+            connections.prompt = None;
             connections.apply_action_error(message.clone());
         }
         self.record_outcome(FeedOutcome::Failed { message })
+    }
+
+    fn clear_pending_connect(&mut self) {
+        if let Some(connections) = self.connections.as_mut() {
+            connections.clear_pending_connect();
+        }
+    }
+
+    fn close_connection_manager(&mut self) {
+        self.clear_pending_connect();
+        self.connections = None;
     }
 
     fn execute_palette_selection(&mut self) -> FeedOutcome {
@@ -4352,6 +4600,1153 @@ mod tests {
         let error = projection.error.expect("both failures visible");
         assert!(error.contains("Connections") && error.contains("TOML"));
         assert!(error.contains("fixture open denied"));
+    }
+
+    #[test]
+    fn task_4_1_credential_present_connect_uses_saved_credential_and_refreshes() {
+        use crossterm::event::{KeyCode, KeyEvent};
+        use helm_platform::credentials::{sftp_account, CredentialStore, SFTP_SERVICE};
+        use helm_vfs::sftp_fixture::{FixtureNode, FixtureServer, FIXTURE_PASS, FIXTURE_USER};
+
+        let server = FixtureServer::start(&[("stored-credential.txt", FixtureNode::File(b"ok"))]);
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        let host = server.addr().ip().to_string();
+        let port = server.addr().port();
+        server.write_known_hosts(
+            app.shell
+                .known_hosts_path()
+                .expect("isolated known_hosts path"),
+        );
+        app.execute_command(
+            "connections.save",
+            serde_json::json!({
+                "nickname": "stored-route",
+                "kind": "sftp",
+                "host": host,
+                "port": port,
+                "username": FIXTURE_USER,
+                "remote_root": "/",
+                "auto_reconnect": false
+            }),
+        )
+        .expect("save connection fixture");
+        let account = sftp_account(FIXTURE_USER, &host, port);
+        app.shell
+            .fake_credentials()
+            .expect("fake credential store")
+            .set(SFTP_SERVICE, &account, FIXTURE_PASS)
+            .expect("seed saved credential");
+        app.execute_or_confirm("connections.manager_open", serde_json::Value::Null);
+        assert!(app.connections.as_ref().expect("manager").connections()[0].credential_present);
+
+        assert_eq!(
+            app.handle_key(KeyEvent::from(KeyCode::Char('c'))),
+            FeedOutcome::Executed {
+                id: "locations.open".into()
+            }
+        );
+
+        assert_eq!(app.mode(), &UiMode::Normal);
+        let refreshed = app
+            .query_connections()
+            .expect("fresh query after auto-open");
+        let refreshed = &refreshed[0];
+        assert!(refreshed.connected);
+        assert!(refreshed.credential_present);
+        assert!(app.shell.with_workspace(|ws, _, _| ws
+            .list_locations(false)
+            .iter()
+            .any(|location| location.id == refreshed.location_id)));
+        let saved = std::fs::read_to_string(connections_path(&app)).expect("saved connections");
+        assert!(!saved.contains(FIXTURE_PASS));
+        assert!(!saved.to_ascii_lowercase().contains("password"));
+    }
+
+    #[test]
+    fn task_4_1_first_time_connect_waits_for_password_then_stores_and_refreshes() {
+        use crossterm::event::{KeyCode, KeyEvent};
+        use helm_platform::credentials::{sftp_account, CredentialStore, SFTP_SERVICE};
+        use helm_vfs::sftp_fixture::{FixtureNode, FixtureServer, FIXTURE_PASS, FIXTURE_USER};
+
+        let server = FixtureServer::start(&[("first-time.txt", FixtureNode::File(b"ok"))]);
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        let host = server.addr().ip().to_string();
+        let port = server.addr().port();
+        server.write_known_hosts(
+            app.shell
+                .known_hosts_path()
+                .expect("isolated known_hosts path"),
+        );
+        app.execute_command(
+            "connections.save",
+            serde_json::json!({
+                "nickname": "first-time-route",
+                "kind": "sftp",
+                "host": host,
+                "port": port,
+                "username": FIXTURE_USER,
+                "remote_root": "/",
+                "auto_reconnect": false
+            }),
+        )
+        .expect("save connection fixture");
+        let account = sftp_account(FIXTURE_USER, &host, port);
+        assert!(!app
+            .shell
+            .fake_credentials()
+            .expect("fake credential store")
+            .has(SFTP_SERVICE, &account)
+            .expect("credential starts absent"));
+        app.execute_or_confirm("connections.manager_open", serde_json::Value::Null);
+
+        assert_eq!(
+            app.handle_key(KeyEvent::from(KeyCode::Char('c'))),
+            FeedOutcome::Ignored
+        );
+        assert!(matches!(
+            app.connections.as_ref().and_then(|manager| manager.prompt.as_ref()),
+            Some(crate::connections::NestedPrompt::Password { nickname, input })
+                if nickname == "first-time-route" && input.is_empty()
+        ));
+        assert!(!app.connections.as_ref().expect("manager").connections()[0].connected);
+        assert!(!app
+            .shell
+            .fake_credentials()
+            .expect("fake credential store")
+            .has(SFTP_SERVICE, &account)
+            .expect("prompt must not dispatch"));
+
+        for character in FIXTURE_PASS.chars() {
+            app.handle_key(KeyEvent::from(KeyCode::Char(character)));
+        }
+        assert_eq!(
+            app.handle_key(KeyEvent::from(KeyCode::Enter)),
+            FeedOutcome::Executed {
+                id: "locations.open".into()
+            }
+        );
+
+        assert_eq!(app.mode(), &UiMode::Normal);
+        let refreshed = app
+            .query_connections()
+            .expect("fresh query after auto-open");
+        let refreshed = &refreshed[0];
+        assert!(refreshed.connected);
+        assert!(refreshed.credential_present);
+        assert_eq!(
+            app.shell
+                .fake_credentials()
+                .expect("fake credential store")
+                .get(SFTP_SERVICE, &account)
+                .expect("submitted password stored through credential port"),
+            FIXTURE_PASS
+        );
+        let saved = std::fs::read_to_string(connections_path(&app)).expect("saved connections");
+        assert!(!saved.contains(FIXTURE_PASS));
+        assert!(!saved.to_ascii_lowercase().contains("password"));
+    }
+
+    #[test]
+    fn task_4_1_password_prompt_accepts_shifted_text_rejects_commands_and_aborts() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        save_connection_fixture(&mut app, "password-input", "unused.example");
+        app.execute_or_confirm("connections.manager_open", serde_json::Value::Null);
+        app.handle_key(KeyEvent::from(KeyCode::Char('c')));
+
+        for event in [
+            KeyEvent::new(KeyCode::Char('A'), KeyModifiers::SHIFT),
+            KeyEvent::new(KeyCode::Char('!'), KeyModifiers::SHIFT),
+            KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE),
+            KeyEvent::new(KeyCode::Char('z'), KeyModifiers::CONTROL),
+            KeyEvent::new(KeyCode::Char('q'), KeyModifiers::ALT),
+            KeyEvent::new(KeyCode::Char('s'), KeyModifiers::SUPER),
+        ] {
+            app.handle_key(event);
+        }
+        assert!(matches!(
+            app.connections.as_ref().and_then(|manager| manager.prompt.as_ref()),
+            Some(crate::connections::NestedPrompt::Password { input, .. }) if input == "A!x"
+        ));
+
+        assert_eq!(
+            app.handle_key(KeyEvent::from(KeyCode::Esc)),
+            FeedOutcome::Ignored
+        );
+        assert!(app
+            .connections
+            .as_ref()
+            .expect("manager remains open")
+            .prompt
+            .is_none());
+        assert_eq!(app.mode(), &UiMode::Connections);
+    }
+
+    #[test]
+    fn task_4_1_storage_failure_refreshes_live_mount_before_showing_error() {
+        use std::sync::Arc;
+
+        use crossterm::event::{KeyCode, KeyEvent};
+        use helm_platform::credentials::{CredentialError, CredentialStore, FakeCredentialStore};
+        use helm_vfs::sftp_fixture::{FixtureNode, FixtureServer, FIXTURE_PASS, FIXTURE_USER};
+
+        struct StoreThenFail {
+            inner: FakeCredentialStore,
+        }
+
+        impl CredentialStore for StoreThenFail {
+            fn get(
+                &self,
+                service: &str,
+                account: &str,
+            ) -> helm_platform::credentials::Result<String> {
+                self.inner.get(service, account)
+            }
+
+            fn set(
+                &self,
+                service: &str,
+                account: &str,
+                secret: &str,
+            ) -> helm_platform::credentials::Result<()> {
+                self.inner.set(service, account, secret)?;
+                Err(CredentialError::Backend {
+                    service: service.into(),
+                    account: account.into(),
+                    reason: "fixture store refused after write".into(),
+                })
+            }
+
+            fn delete(
+                &self,
+                service: &str,
+                account: &str,
+            ) -> helm_platform::credentials::Result<()> {
+                self.inner.delete(service, account)
+            }
+
+            fn has(
+                &self,
+                service: &str,
+                account: &str,
+            ) -> helm_platform::credentials::Result<bool> {
+                self.inner.has(service, account)
+            }
+        }
+
+        let server =
+            FixtureServer::start(&[("mounted-before-store-error.txt", FixtureNode::File(b"ok"))]);
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        let host = server.addr().ip().to_string();
+        let port = server.addr().port();
+        server.write_known_hosts(
+            app.shell
+                .known_hosts_path()
+                .expect("isolated known_hosts path"),
+        );
+        app.execute_command(
+            "connections.save",
+            serde_json::json!({
+                "nickname": "store-fails-after-mount",
+                "kind": "sftp",
+                "host": host,
+                "port": port,
+                "username": FIXTURE_USER,
+                "remote_root": "/",
+                "auto_reconnect": false
+            }),
+        )
+        .expect("save connection fixture");
+        app.shell.with_workspace_mut(|ws, _| {
+            ws.set_credential_store(Arc::new(StoreThenFail {
+                inner: FakeCredentialStore::new(),
+            }));
+        });
+        app.execute_or_confirm("connections.manager_open", serde_json::Value::Null);
+        app.handle_key(KeyEvent::from(KeyCode::Char('c')));
+        for character in FIXTURE_PASS.chars() {
+            app.handle_key(KeyEvent::from(KeyCode::Char(character)));
+        }
+
+        let failed = app.handle_key(KeyEvent::from(KeyCode::Enter));
+
+        assert!(matches!(
+            failed,
+            FeedOutcome::Failed { ref message }
+                if message.contains("fixture store refused after write")
+        ));
+        let manager = app.connections.as_ref().expect("manager remains open");
+        assert!(manager.prompt.is_none(), "submitted secret must be dropped");
+        assert!(manager.connections()[0].connected);
+        assert!(manager.connections()[0].credential_present);
+        let location_id = manager.connections()[0].location_id.clone();
+        assert!(app.shell.with_workspace(|ws, _, _| ws
+            .list_locations(false)
+            .iter()
+            .any(|location| location.id == location_id)));
+        let projection = crate::connections::project_connections(
+            manager,
+            crate::connections::ConnectionLayout::for_size(100, 16),
+        );
+        assert!(!projection.stale);
+        assert!(projection
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains("fixture store refused after write")));
+    }
+
+    fn retain_task_4_2_password_retry(app: &mut App, secret: &str) {
+        let connection = app
+            .connections
+            .as_ref()
+            .and_then(ConnectionManagerState::selected_connection)
+            .expect("selected connection")
+            .clone();
+        let manager = app.connections.as_mut().expect("manager");
+        manager.retain_password_connect(&connection, secret.to_string());
+        manager.prompt = Some(crate::connections::NestedPrompt::HostKeyUntrusted {
+            host: connection.host,
+            port: connection.port,
+        });
+    }
+
+    fn task_4_2_app_with_pending(
+        secret: &str,
+    ) -> (tempfile::TempDir, crate::test_support::IsolatedApp) {
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        save_connection_fixture(&mut app, "task-4-2", "pending.example");
+        app.execute_or_confirm("connections.manager_open", serde_json::Value::Null);
+        retain_task_4_2_password_retry(&mut app, secret);
+        (fixture, app)
+    }
+
+    #[test]
+    fn task_4_2_submit_clears_visible_secret_and_terminal_results_clear_pending_retry() {
+        use crossterm::event::{KeyCode, KeyEvent};
+
+        let secret = "task-4-2-submit-secret";
+        let fixture = fixture();
+        let mut submitted = open_app(fixture.path());
+        save_connection_fixture(&mut submitted, "submit-clears", "unused.example");
+        submitted.execute_or_confirm("connections.manager_open", serde_json::Value::Null);
+        submitted.handle_key(KeyEvent::from(KeyCode::Char('c')));
+        for character in secret.chars() {
+            submitted.handle_key(KeyEvent::from(KeyCode::Char(character)));
+        }
+        let failed = submitted.handle_key(KeyEvent::from(KeyCode::Enter));
+        let manager = submitted
+            .connections
+            .as_ref()
+            .expect("manager remains open");
+        assert!(
+            manager.prompt.is_none(),
+            "visible password clears before dispatch"
+        );
+        assert!(manager.pending_connect().is_none());
+        assert!(!format!("{failed:?}").contains(secret));
+        assert!(!format!("{manager:?}").contains(secret));
+        assert!(!format!(
+            "{:?}",
+            crate::connections::project_connections(
+                manager,
+                crate::connections::ConnectionLayout::for_size(100, 16),
+            )
+        )
+        .contains(secret));
+        assert!(!std::fs::read_to_string(connections_path(&submitted))
+            .expect("saved connections")
+            .contains(secret));
+
+        let (_fixture, mut success) = task_4_2_app_with_pending(secret);
+        success.refresh_connections_after_mutation("locations.connect");
+        assert!(success
+            .connections
+            .as_ref()
+            .expect("manager")
+            .pending_connect()
+            .is_none());
+
+        for kind in [
+            helm_api::ApiErrorKind::HostKeyMismatch {
+                host: "pending.example".into(),
+                port: 22,
+            },
+            helm_api::ApiErrorKind::Vfs,
+        ] {
+            let (_fixture, mut failed_app) = task_4_2_app_with_pending(secret);
+            failed_app.record_connection_failure(ApiError {
+                kind,
+                target: Some("pending.example:22".into()),
+                reason: "connection refused".into(),
+                action: None,
+            });
+            let manager = failed_app.connections.as_ref().expect("manager");
+            assert!(manager.pending_connect().is_none());
+            let projection = crate::connections::project_connections(
+                manager,
+                crate::connections::ConnectionLayout::for_size(100, 16),
+            );
+            assert!(!format!("{projection:?}").contains(secret));
+        }
+    }
+
+    #[test]
+    fn task_4_2_aborts_close_palette_quit_and_replacement_clear_pending_retry() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+        let secret = "task-4-2-terminal-secret";
+
+        let (_fixture, mut host_abort) = task_4_2_app_with_pending(secret);
+        host_abort.handle_key(KeyEvent::from(KeyCode::Esc));
+        let manager = host_abort.connections.as_ref().expect("manager stays open");
+        assert!(manager.prompt.is_none());
+        assert!(manager.pending_connect().is_none());
+
+        let (_fixture, mut password_abort) = task_4_2_app_with_pending(secret);
+        password_abort.connections.as_mut().expect("manager").prompt = Some(
+            crate::connections::NestedPrompt::password("task-4-2".into(), secret.into()),
+        );
+        password_abort.handle_key(KeyEvent::from(KeyCode::Esc));
+        let manager = password_abort
+            .connections
+            .as_ref()
+            .expect("manager stays open");
+        assert!(manager.prompt.is_none());
+        assert!(manager.pending_connect().is_none());
+
+        let (_fixture, mut close) = task_4_2_app_with_pending(secret);
+        close.connections.as_mut().expect("manager").prompt = None;
+        close.handle_key(KeyEvent::from(KeyCode::Esc));
+        assert!(close.connections.is_none());
+        assert_eq!(close.mode(), &UiMode::Normal);
+
+        let (_fixture, mut palette) = task_4_2_app_with_pending(secret);
+        palette
+            .open_palette()
+            .expect("palette transition closes manager");
+        assert!(palette.connections.is_none());
+        assert_eq!(palette.mode(), &UiMode::Palette);
+
+        let (_fixture, mut quit) = task_4_2_app_with_pending(secret);
+        assert_eq!(
+            quit.handle_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL)),
+            FeedOutcome::Quit
+        );
+        assert!(quit.should_quit);
+        assert!(quit
+            .connections
+            .as_ref()
+            .expect("manager retained until app teardown")
+            .pending_connect()
+            .is_none());
+
+        let (_fixture, mut quit_with_q) = task_4_2_app_with_pending(secret);
+        quit_with_q.mode = UiMode::Normal;
+        assert_eq!(
+            quit_with_q.handle_key(KeyEvent::from(KeyCode::Char('q'))),
+            FeedOutcome::Quit
+        );
+        assert!(quit_with_q.should_quit);
+        assert!(quit_with_q
+            .connections
+            .as_ref()
+            .expect("manager retained until app teardown")
+            .pending_connect()
+            .is_none());
+
+        let (_fixture, mut replacement) = task_4_2_app_with_pending(secret);
+        let first = replacement
+            .connections
+            .as_ref()
+            .expect("manager")
+            .selected_connection()
+            .expect("first attempt")
+            .clone();
+        let mut different = first.clone();
+        different.nickname = "task-4-2-different".into();
+        different.host = "different.example".into();
+        let manager = replacement.connections.as_mut().expect("manager");
+        manager.apply_result(vec![first.clone(), different]);
+        manager.retain_password_connect(&first, secret.into());
+        manager.prompt = None;
+        manager.row_down();
+        replacement.handle_key(KeyEvent::from(KeyCode::Char('c')));
+        let manager = replacement.connections.as_ref().expect("manager");
+        assert!(matches!(
+            manager.prompt.as_ref(),
+            Some(crate::connections::NestedPrompt::Password { nickname, input })
+                if nickname == "task-4-2-different" && input.is_empty()
+        ));
+        assert!(manager.pending_connect().is_none());
+        assert!(!format!("{manager:?}").contains(secret));
+    }
+
+    fn save_task_4_3_sftp(app: &mut App, nickname: &str, host: &str, port: u16, username: &str) {
+        app.execute_command(
+            "connections.save",
+            serde_json::json!({
+                "nickname": nickname,
+                "kind": "sftp",
+                "host": host,
+                "port": port,
+                "username": username,
+                "remote_root": "/",
+                "auto_reconnect": false
+            }),
+        )
+        .expect("save task 4.3 connection");
+    }
+
+    fn submit_task_4_3_password(app: &mut App, password: &str) -> FeedOutcome {
+        use crossterm::event::{KeyCode, KeyEvent};
+
+        assert_eq!(
+            app.handle_key(KeyEvent::from(KeyCode::Char('c'))),
+            FeedOutcome::Ignored
+        );
+        for character in password.chars() {
+            app.handle_key(KeyEvent::from(KeyCode::Char(character)));
+        }
+        app.handle_key(KeyEvent::from(KeyCode::Enter))
+    }
+
+    fn write_foreign_task_4_3_key(
+        server: &helm_vfs::sftp_fixture::FixtureServer,
+        foreign: &helm_vfs::sftp_fixture::FixtureServer,
+        known_hosts: &std::path::Path,
+    ) {
+        let foreign_file = tempfile::NamedTempFile::new().expect("foreign known-hosts fixture");
+        foreign.write_known_hosts(foreign_file.path());
+        let foreign_line = std::fs::read_to_string(foreign_file.path()).expect("foreign key line");
+        let mut fields = foreign_line.split_whitespace();
+        let _foreign_endpoint = fields.next().expect("foreign endpoint");
+        let algorithm = fields.next().expect("foreign key algorithm");
+        let key = fields.next().expect("foreign public key");
+        let host = server.addr().ip();
+        let port = server.addr().port();
+        let endpoint = if port == 22 {
+            host.to_string()
+        } else {
+            format!("[{host}]:{port}")
+        };
+        std::fs::write(known_hosts, format!("{endpoint} {algorithm} {key}\n"))
+            .expect("write mismatched key");
+    }
+
+    fn task_4_4_saved_connection(nickname: &str, host: &str, port: u16, username: &str) -> String {
+        format!(
+            r#"[[connection]]
+nickname = "{nickname}"
+kind = "sftp"
+host = "{host}"
+port = {port}
+username = "{username}"
+remote_root = "/"
+auto_reconnect = true
+"#
+        )
+    }
+
+    fn task_4_4_query_window(app: &App, tab: helm_api::TabId) -> helm_api::WindowResult {
+        for _ in 0..1_000 {
+            let result = app.shell.with_workspace(|ws, registry, keymap| {
+                handle_query(
+                    Some(ws),
+                    registry,
+                    keymap,
+                    Query::ListWindow {
+                        tab,
+                        offset: 0,
+                        len: 16,
+                    },
+                )
+            });
+            let QueryResult::Window(window) = result.expect("bounded pane query") else {
+                panic!("expected bounded pane window");
+            };
+            if window.complete {
+                return window;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        panic!("remote listing did not complete within bounded work steps");
+    }
+
+    #[test]
+    fn task_4_4_auto_open_first_time_connect_disconnect_and_delete_round_trip() {
+        use crossterm::event::{KeyCode, KeyEvent};
+        use helm_platform::credentials::{sftp_account, CredentialStore, SFTP_SERVICE};
+        use helm_vfs::sftp_fixture::{FixtureNode, FixtureServer, FIXTURE_PASS, FIXTURE_USER};
+
+        let marker = "task-4-4-remote-marker.txt";
+        let marker_bytes = b"task-4-4-unique-remote-bytes";
+        let server = FixtureServer::start(&[(marker, FixtureNode::File(marker_bytes))]);
+        let root = fixture();
+        let host = server.addr().ip().to_string();
+        let port = server.addr().port();
+        let source = task_4_4_saved_connection("integration", &host, port, FIXTURE_USER);
+        let mut app =
+            crate::test_support::open_isolated_app_with_connections(root.path(), Some(&source));
+        let store_path = connections_path(&app);
+        let known_hosts = app
+            .shell
+            .known_hosts_path()
+            .expect("isolated known-hosts path")
+            .to_path_buf();
+        let account = sftp_account(FIXTURE_USER, &host, port);
+        assert!(!app
+            .shell
+            .fake_credentials()
+            .expect("retained fake credential store")
+            .has(SFTP_SERVICE, &account)
+            .expect("empty fake credential store"));
+
+        app.execute_or_confirm("connections.manager_open", serde_json::Value::Null);
+        assert_eq!(
+            app.handle_key(KeyEvent::from(KeyCode::Char('c'))),
+            FeedOutcome::Ignored
+        );
+        for character in FIXTURE_PASS.chars() {
+            app.handle_key(KeyEvent::from(KeyCode::Char(character)));
+        }
+        assert!(matches!(
+            app.handle_key(KeyEvent::from(KeyCode::Enter)),
+            FeedOutcome::Failed { .. }
+        ));
+        assert!(format!(
+            "{:?}",
+            app.connections
+                .as_ref()
+                .and_then(|manager| manager.prompt.as_ref())
+        )
+        .contains("HostKeyUntrusted"));
+        assert_eq!(
+            app.handle_key(KeyEvent::from(KeyCode::Char('y'))),
+            FeedOutcome::Executed {
+                id: "locations.open".into()
+            }
+        );
+        assert_eq!(app.mode(), &UiMode::Normal);
+
+        let connected = app.query_connections().expect("fresh connected query");
+        let connected = connected.first().expect("saved connection after connect");
+        assert!(connected.connected);
+        assert!(connected.credential_present);
+        let location_id = connected.location_id.clone();
+        let location_root = app.shell.with_workspace(|ws, _, _| {
+            ws.list_locations(false)
+                .into_iter()
+                .find(|location| location.id == location_id)
+                .expect("queried remote location")
+                .root
+        });
+        assert!(std::fs::read_to_string(&known_hosts)
+            .expect("learned known-hosts")
+            .contains(&host));
+
+        let persisted = std::fs::read_to_string(&store_path).expect("connections.toml");
+        for field in [
+            "integration",
+            &host,
+            FIXTURE_USER,
+            "remote_root",
+            "auto_reconnect",
+        ] {
+            assert!(persisted.contains(field), "missing persisted field {field}");
+        }
+        assert!(!persisted.contains(FIXTURE_PASS));
+        assert!(!persisted.contains(std::str::from_utf8(marker_bytes).expect("fixture bytes utf8")));
+        assert_eq!(
+            app.shell
+                .fake_credentials()
+                .expect("retained fake credential store")
+                .get(SFTP_SERVICE, &account)
+                .expect("stored password"),
+            FIXTURE_PASS
+        );
+
+        let snapshot = app
+            .workspace_snapshot()
+            .expect("workspace after remote open");
+        let pane = pane_snapshot(&snapshot, snapshot.active_side);
+        let tab = pane.active_tab;
+        let active = find_tab(&pane.tabs, tab).expect("active remote tab");
+        assert_eq!(
+            active.path.as_str(),
+            helm_vfs::VPath::from_os_path(&location_root)
+                .expect("queried remote root is a VPath")
+                .to_string()
+        );
+        let window = task_4_4_query_window(&app, tab);
+        assert!(window.rows.iter().any(|row| row.name == marker));
+
+        app.execute_or_confirm("connections.manager_open", serde_json::Value::Null);
+        assert_eq!(
+            app.handle_key(KeyEvent::from(KeyCode::Char('x'))),
+            FeedOutcome::Executed {
+                id: "locations.disconnect".into()
+            }
+        );
+        let disconnected = app.query_connections().expect("fresh disconnected query");
+        assert!(!disconnected[0].connected);
+        assert!(app.shell.with_workspace(|ws, _, _| ws
+            .list_locations(false)
+            .iter()
+            .all(|location| location.id != location_id)));
+
+        app.handle_key(KeyEvent::from(KeyCode::Char('d')));
+        assert_eq!(
+            app.handle_key(KeyEvent::from(KeyCode::Char('y'))),
+            FeedOutcome::Executed {
+                id: "connections.delete".into()
+            }
+        );
+        assert!(app
+            .query_connections()
+            .expect("query after delete")
+            .is_empty());
+        assert!(!std::fs::read_to_string(store_path)
+            .expect("persisted delete")
+            .contains("integration"));
+    }
+
+    #[test]
+    fn task_4_4_auto_open_stored_credential_uses_real_registry_and_listing() {
+        use crossterm::event::{KeyCode, KeyEvent};
+        use helm_platform::credentials::{sftp_account, CredentialStore, SFTP_SERVICE};
+        use helm_vfs::sftp_fixture::{FixtureNode, FixtureServer, FIXTURE_PASS, FIXTURE_USER};
+
+        let marker = "task-4-4-stored-credential-marker.txt";
+        let server = FixtureServer::start(&[(marker, FixtureNode::File(b"stored-route"))]);
+        let root = fixture();
+        let host = server.addr().ip().to_string();
+        let port = server.addr().port();
+        let source = task_4_4_saved_connection("stored-integration", &host, port, FIXTURE_USER);
+        let mut app =
+            crate::test_support::open_isolated_app_with_connections(root.path(), Some(&source));
+        server.write_known_hosts(
+            app.shell
+                .known_hosts_path()
+                .expect("isolated known-hosts path"),
+        );
+        app.shell
+            .fake_credentials()
+            .expect("retained fake credential store")
+            .set(
+                SFTP_SERVICE,
+                &sftp_account(FIXTURE_USER, &host, port),
+                FIXTURE_PASS,
+            )
+            .expect("seed stored credential");
+        app.execute_or_confirm("connections.manager_open", serde_json::Value::Null);
+        assert!(app.connections.as_ref().expect("manager").connections()[0].credential_present);
+
+        assert_eq!(
+            app.handle_key(KeyEvent::from(KeyCode::Char('c'))),
+            FeedOutcome::Executed {
+                id: "locations.open".into()
+            }
+        );
+        assert_eq!(app.mode(), &UiMode::Normal);
+
+        let queried = app.query_connections().expect("fresh query after connect");
+        assert!(queried[0].connected);
+        assert!(queried[0].credential_present);
+        let snapshot = app.workspace_snapshot().expect("workspace after auto-open");
+        let pane = pane_snapshot(&snapshot, snapshot.active_side);
+        let window = task_4_4_query_window(&app, pane.active_tab);
+        assert!(window.rows.iter().any(|row| row.name == marker));
+    }
+
+    #[test]
+    fn task_4_4_auto_open_failure_keeps_connected_manager_truth_and_error() {
+        use crossterm::event::{KeyCode, KeyEvent};
+        use helm_platform::credentials::{sftp_account, CredentialStore, SFTP_SERVICE};
+        use helm_vfs::sftp_fixture::{FixtureServer, FIXTURE_PASS, FIXTURE_USER};
+
+        let server = FixtureServer::start(&[]);
+        let root = fixture();
+        let host = server.addr().ip().to_string();
+        let port = server.addr().port();
+        let source = task_4_4_saved_connection("open-fails", &host, port, FIXTURE_USER)
+            .replace("remote_root = \"/\"", "remote_root = \"/missing\"");
+        let mut app =
+            crate::test_support::open_isolated_app_with_connections(root.path(), Some(&source));
+        server.write_known_hosts(
+            app.shell
+                .known_hosts_path()
+                .expect("isolated known-hosts path"),
+        );
+        app.shell
+            .fake_credentials()
+            .expect("retained fake credential store")
+            .set(
+                SFTP_SERVICE,
+                &sftp_account(FIXTURE_USER, &host, port),
+                FIXTURE_PASS,
+            )
+            .expect("seed stored credential");
+        app.execute_or_confirm("connections.manager_open", serde_json::Value::Null);
+
+        let failed = app.handle_key(KeyEvent::from(KeyCode::Char('c')));
+
+        assert!(
+            matches!(
+                failed,
+                FeedOutcome::Failed { ref message } if message.contains("path not found")
+            ),
+            "unexpected open failure: {failed:?}"
+        );
+        assert_eq!(app.mode(), &UiMode::Connections);
+        let manager = app.connections.as_ref().expect("manager remains visible");
+        assert!(manager.connections()[0].connected);
+        let projection = crate::connections::project_connections(
+            manager,
+            crate::connections::ConnectionLayout::for_size(100, 16),
+        );
+        assert!(projection
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains("path not found")));
+        assert!(app.query_connections().expect("fresh connected truth")[0].connected);
+    }
+
+    #[test]
+    fn task_4_4_malformed_store_keeps_browse_and_refresh_recovers() {
+        use crossterm::event::{KeyCode, KeyEvent};
+
+        let root = fixture();
+        let mut app = crate::test_support::open_isolated_app_with_connections(
+            root.path(),
+            Some("malformed = ["),
+        );
+        let before = app
+            .workspace_snapshot()
+            .expect("browse survives malformed store");
+
+        app.execute_or_confirm("connections.manager_open", serde_json::Value::Null);
+        let manager = app.connections.as_ref().expect("manager opens");
+        let projection = crate::connections::project_connections(
+            manager,
+            crate::connections::ConnectionLayout::for_size(100, 16),
+        );
+        assert!(
+            projection.stale,
+            "malformed data is never a fresh empty list"
+        );
+        assert!(projection
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains("Connections") && error.contains("TOML")));
+        assert_eq!(
+            app.workspace_snapshot().expect("browse remains usable"),
+            before
+        );
+
+        let repaired = task_4_4_saved_connection("repaired", "fixed.example", 2222, "alice");
+        std::fs::write(connections_path(&app), repaired).expect("repair connections.toml");
+        assert_eq!(
+            app.handle_key(KeyEvent::from(KeyCode::Char('r'))),
+            FeedOutcome::Ignored
+        );
+        let manager = app.connections.as_ref().expect("manager after refresh");
+        assert_eq!(manager.connections()[0].nickname, "repaired");
+        let projection = crate::connections::project_connections(
+            manager,
+            crate::connections::ConnectionLayout::for_size(100, 16),
+        );
+        assert!(!projection.stale);
+        assert!(projection.error.is_none());
+    }
+
+    #[test]
+    fn task_4_4_known_host_mismatch_mounts_and_stores_nothing() {
+        use crossterm::event::{KeyCode, KeyEvent};
+        use helm_platform::credentials::{sftp_account, CredentialStore, SFTP_SERVICE};
+        use helm_vfs::sftp_fixture::{FixtureNode, FixtureServer, FIXTURE_PASS, FIXTURE_USER};
+
+        let server = FixtureServer::start(&[(
+            "task-4-4-must-not-mount.txt",
+            FixtureNode::File(b"task-4-4-mismatch-bytes"),
+        )]);
+        let foreign = FixtureServer::start(&[]);
+        let root = fixture();
+        let host = server.addr().ip().to_string();
+        let port = server.addr().port();
+        let source = task_4_4_saved_connection("mismatch-integration", &host, port, FIXTURE_USER);
+        let mut app =
+            crate::test_support::open_isolated_app_with_connections(root.path(), Some(&source));
+        let known_hosts = app
+            .shell
+            .known_hosts_path()
+            .expect("isolated known-hosts path")
+            .to_path_buf();
+        write_foreign_task_4_3_key(&server, &foreign, &known_hosts);
+        let known_before = std::fs::read_to_string(&known_hosts).expect("foreign key");
+        let store_before = std::fs::read_to_string(connections_path(&app)).expect("saved row");
+
+        app.execute_or_confirm("connections.manager_open", serde_json::Value::Null);
+        submit_task_4_3_password(&mut app, FIXTURE_PASS);
+        let manager = app.connections.as_ref().expect("manager after mismatch");
+        assert!(format!("{:?}", manager.prompt.as_ref()).contains("HostKeyMismatch"));
+        assert!(manager.pending_connect().is_none());
+        assert_eq!(
+            app.handle_key(KeyEvent::from(KeyCode::Char('y'))),
+            FeedOutcome::Ignored,
+            "mismatch must offer no acceptance route"
+        );
+        assert!(!app.shell.with_workspace(|ws, _, _| ws
+            .list_locations(false)
+            .iter()
+            .any(|location| location.id.starts_with("loc:sftp:"))));
+        let account = sftp_account(FIXTURE_USER, &host, port);
+        assert!(!app
+            .shell
+            .fake_credentials()
+            .expect("retained fake credential store")
+            .has(SFTP_SERVICE, &account)
+            .expect("credential absence"));
+        assert_eq!(
+            std::fs::read_to_string(&known_hosts).expect("known-hosts after mismatch"),
+            known_before
+        );
+        let store_after =
+            std::fs::read_to_string(connections_path(&app)).expect("store after mismatch");
+        assert_eq!(store_after, store_before);
+        assert!(!store_after.contains(FIXTURE_PASS));
+        assert!(!store_after.contains("task-4-4-mismatch-bytes"));
+    }
+
+    #[test]
+    fn task_4_3_typed_untrusted_password_accepts_exact_retry_and_mounts_real_sftp() {
+        use crossterm::event::{KeyCode, KeyEvent};
+        use helm_vfs::sftp_fixture::{FixtureNode, FixtureServer, FIXTURE_PASS, FIXTURE_USER};
+
+        let server = FixtureServer::start(&[("tofu-mounted.txt", FixtureNode::File(b"ok"))]);
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        let host = server.addr().ip().to_string();
+        let port = server.addr().port();
+        let known_hosts = app
+            .shell
+            .known_hosts_path()
+            .expect("isolated known-hosts path")
+            .to_path_buf();
+        assert!(std::fs::read_to_string(&known_hosts)
+            .expect("empty known-hosts fixture")
+            .is_empty());
+        save_task_4_3_sftp(&mut app, "tofu-password", &host, port, FIXTURE_USER);
+        app.execute_or_confirm("connections.manager_open", serde_json::Value::Null);
+
+        let first = submit_task_4_3_password(&mut app, FIXTURE_PASS);
+
+        assert!(matches!(first, FeedOutcome::Failed { .. }));
+        let manager = app.connections.as_ref().expect("manager remains open");
+        let prompt = format!("{:?}", manager.prompt.as_ref().expect("TOFU prompt"));
+        assert!(prompt.contains("HostKeyUntrusted"));
+        assert!(prompt.contains(&host));
+        assert!(prompt.contains(&port.to_string()));
+        assert!(matches!(
+            manager.pending_connect(),
+            Some(crate::connections::PendingConnect::Password {
+                host: pending_host,
+                port: pending_port,
+                username,
+                remote_root,
+                password,
+                ..
+            }) if pending_host == &host
+                && *pending_port == port
+                && username == FIXTURE_USER
+                && remote_root == "/"
+                && password == FIXTURE_PASS
+        ));
+        assert!(std::fs::read_to_string(&known_hosts)
+            .expect("known-hosts before accept")
+            .is_empty());
+
+        assert_eq!(
+            app.handle_key(KeyEvent::from(KeyCode::Char('y'))),
+            FeedOutcome::Executed {
+                id: "locations.open".into()
+            }
+        );
+
+        let learned = std::fs::read_to_string(&known_hosts).expect("learned known-hosts");
+        assert!(!learned.is_empty());
+        assert!(learned.contains(&host));
+        assert_eq!(app.mode(), &UiMode::Normal);
+        let connected = app
+            .query_connections()
+            .expect("fresh query after auto-open")
+            .into_iter()
+            .find(|connection| connection.nickname == "tofu-password")
+            .expect("refreshed connection");
+        assert!(connected.connected);
+        assert!(app.shell.with_workspace(|ws, _, _| ws
+            .list_locations(false)
+            .iter()
+            .any(|location| location.id == connected.location_id)));
+    }
+
+    #[test]
+    fn task_4_3_typed_mismatch_refuses_retry_and_clears_password() {
+        use crossterm::event::{KeyCode, KeyEvent};
+        use helm_vfs::sftp_fixture::{FixtureNode, FixtureServer, FIXTURE_PASS, FIXTURE_USER};
+
+        let server = FixtureServer::start(&[("must-not-mount.txt", FixtureNode::File(b"no"))]);
+        let foreign = FixtureServer::start(&[]);
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        let host = server.addr().ip().to_string();
+        let port = server.addr().port();
+        let known_hosts = app
+            .shell
+            .known_hosts_path()
+            .expect("isolated known-hosts path")
+            .to_path_buf();
+        write_foreign_task_4_3_key(&server, &foreign, &known_hosts);
+        let before = std::fs::read_to_string(&known_hosts).expect("mismatched known-hosts");
+        save_task_4_3_sftp(&mut app, "mismatch", &host, port, FIXTURE_USER);
+        app.execute_or_confirm("connections.manager_open", serde_json::Value::Null);
+
+        let failed = submit_task_4_3_password(&mut app, FIXTURE_PASS);
+
+        assert!(matches!(failed, FeedOutcome::Failed { .. }));
+        let manager = app.connections.as_ref().expect("manager remains open");
+        let prompt = format!("{:?}", manager.prompt.as_ref().expect("mismatch refusal"));
+        assert!(prompt.contains("HostKeyMismatch"));
+        assert!(prompt.contains(&host));
+        assert!(prompt.contains(&port.to_string()));
+        assert!(manager.pending_connect().is_none());
+        assert!(!format!("{manager:?}").contains(FIXTURE_PASS));
+
+        for code in [KeyCode::Char('y'), KeyCode::Enter, KeyCode::Char('c')] {
+            assert_eq!(app.handle_key(KeyEvent::from(code)), FeedOutcome::Ignored);
+        }
+        assert_eq!(
+            std::fs::read_to_string(&known_hosts).expect("known-hosts after refused input"),
+            before
+        );
+        assert!(!app.shell.with_workspace(|ws, _, _| ws
+            .list_locations(false)
+            .iter()
+            .any(|location| location.id.starts_with("loc:sftp:"))));
+        assert!(app.connections.as_ref().expect("manager").prompt.is_some());
+        app.handle_key(KeyEvent::from(KeyCode::Esc));
+        assert!(app.connections.as_ref().expect("manager").prompt.is_none());
+    }
+
+    #[test]
+    fn task_4_3_keychain_tofu_retry_retains_only_nickname() {
+        use crossterm::event::{KeyCode, KeyEvent};
+        use helm_platform::credentials::{sftp_account, CredentialStore, SFTP_SERVICE};
+        use helm_vfs::sftp_fixture::{FixtureServer, FIXTURE_PASS, FIXTURE_USER};
+
+        let server = FixtureServer::start(&[]);
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        let host = server.addr().ip().to_string();
+        let port = server.addr().port();
+        save_task_4_3_sftp(&mut app, "tofu-keychain", &host, port, FIXTURE_USER);
+        app.shell
+            .fake_credentials()
+            .expect("fake credential store")
+            .set(
+                SFTP_SERVICE,
+                &sftp_account(FIXTURE_USER, &host, port),
+                FIXTURE_PASS,
+            )
+            .expect("seed keychain password");
+        app.execute_or_confirm("connections.manager_open", serde_json::Value::Null);
+
+        let first = app.handle_key(KeyEvent::from(KeyCode::Char('c')));
+
+        assert!(matches!(first, FeedOutcome::Failed { .. }));
+        let manager = app.connections.as_ref().expect("manager");
+        assert!(matches!(
+            manager.pending_connect(),
+            Some(crate::connections::PendingConnect::Keychain { nickname })
+                if nickname == "tofu-keychain"
+        ));
+        assert!(!format!("{manager:?}").contains(FIXTURE_PASS));
+        assert_eq!(
+            app.handle_key(KeyEvent::from(KeyCode::Char('y'))),
+            FeedOutcome::Executed {
+                id: "locations.open".into()
+            }
+        );
+        assert_eq!(app.mode(), &UiMode::Normal);
+        assert!(app.query_connections().expect("fresh query")[0].connected);
+    }
+
+    #[test]
+    fn task_4_3_second_terminal_error_and_message_text_counter_clear_retry() {
+        use crossterm::event::{KeyCode, KeyEvent};
+        use helm_vfs::sftp_fixture::{FixtureServer, FIXTURE_PASS, FIXTURE_USER};
+
+        let server = FixtureServer::start(&[]);
+        let foreign = FixtureServer::start(&[]);
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        let host = server.addr().ip().to_string();
+        let port = server.addr().port();
+        let known_hosts = app
+            .shell
+            .known_hosts_path()
+            .expect("isolated known-hosts path")
+            .to_path_buf();
+        save_task_4_3_sftp(&mut app, "second-error", &host, port, FIXTURE_USER);
+        app.execute_or_confirm("connections.manager_open", serde_json::Value::Null);
+        submit_task_4_3_password(&mut app, FIXTURE_PASS);
+        assert!(app
+            .connections
+            .as_ref()
+            .expect("manager")
+            .pending_connect()
+            .is_some());
+
+        write_foreign_task_4_3_key(&server, &foreign, &known_hosts);
+        let retry = app.handle_key(KeyEvent::from(KeyCode::Char('y')));
+
+        assert!(matches!(retry, FeedOutcome::Failed { .. }));
+        let manager = app.connections.as_ref().expect("manager");
+        assert!(manager.pending_connect().is_none());
+        assert!(
+            format!("{:?}", manager.prompt.as_ref().expect("mismatch refusal"))
+                .contains("HostKeyMismatch")
+        );
+        let connection = manager.selected_connection().expect("selected").clone();
+        assert_eq!(
+            app.handle_key(KeyEvent::from(KeyCode::Char('y'))),
+            FeedOutcome::Ignored,
+            "a mismatch has no retry route"
+        );
+
+        let manager = app.connections.as_mut().expect("manager");
+        manager.prompt = None;
+        manager.retain_password_connect(&connection, "message-counter-secret".into());
+        let ordinary = app.record_connection_failure(ApiError {
+            kind: helm_api::ApiErrorKind::Vfs,
+            target: Some(format!("{host}:{port}")),
+            reason: "HostKeyUntrusted HostKeyMismatch accept-new".into(),
+            action: None,
+        });
+        assert!(matches!(ordinary, FeedOutcome::Failed { .. }));
+        let manager = app.connections.as_ref().expect("manager");
+        assert!(manager.prompt.is_none());
+        assert!(manager.pending_connect().is_none());
+        assert!(!format!("{manager:?}").contains("message-counter-secret"));
+        assert!(matches!(
+            app.retry_pending_connection(true),
+            FeedOutcome::Failed { ref message } if message == "no pending connection to retry"
+        ));
     }
 
     #[test]

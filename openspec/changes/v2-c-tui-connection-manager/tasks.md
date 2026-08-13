@@ -21,10 +21,10 @@
 
 ## 4. Credentials and host-key trust
 
-- [ ] 4.1 Write failing branch tests, then route credential-present connect through password-free `connections.connect` and first-time connect through password-prompted `locations.connect` with credential storage enabled.
-- [ ] 4.2 Add failed-first lifetime tests, then clear the visible password after submit and clear private pending secret state on success, mismatch, failure, abort, and manager close.
-- [ ] 4.3 Add failed-first typed-error tests, then implement first-seen TOFU accept-and-retry and host-key-mismatch refusal without parsing message text or exposing an accept route for mismatch.
-- [ ] 4.4 Add integration tests against isolated store, existing fake credential, known-hosts, and SFTP paths for connect-refresh-open, secret-free persistence, malformed-store diagnostics, disconnect, and delete.
+- [x] 4.1 Write failing branch tests, then route credential-present connect through password-free `connections.connect` and first-time connect through password-prompted `locations.connect` with credential storage enabled.
+- [x] 4.2 Add failed-first lifetime tests, then clear the visible password after submit and clear private pending secret state on success, mismatch, failure, abort, and manager close.
+- [x] 4.3 Add failed-first typed-error tests, then implement first-seen TOFU accept-and-retry and host-key-mismatch refusal without parsing message text or exposing an accept route for mismatch.
+- [x] 4.4 Add integration tests against isolated store, existing fake credential, known-hosts, and SFTP paths for connect-refresh-open, secret-free persistence, malformed-store diagnostics, disconnect, and delete.
 
 ## 5. Terminal surface and product proof
 

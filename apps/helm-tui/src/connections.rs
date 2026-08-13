@@ -81,17 +81,10 @@ impl ConnectionField {
 
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) enum NestedPrompt {
-    Password {
-        nickname: String,
-        input: String,
-    },
-    HostKey {
-        nickname: String,
-        fingerprint: String,
-    },
-    Delete {
-        nickname: String,
-    },
+    Password { nickname: String, input: String },
+    HostKeyUntrusted { host: String, port: u16 },
+    HostKeyMismatch { host: String, port: u16 },
+    Delete { nickname: String },
 }
 
 impl NestedPrompt {
@@ -108,13 +101,15 @@ impl fmt::Debug for NestedPrompt {
                 .field("nickname", nickname)
                 .field("input", &"<redacted>")
                 .finish(),
-            Self::HostKey {
-                nickname,
-                fingerprint,
-            } => formatter
-                .debug_struct("HostKey")
-                .field("nickname", nickname)
-                .field("fingerprint", fingerprint)
+            Self::HostKeyUntrusted { host, port } => formatter
+                .debug_struct("HostKeyUntrusted")
+                .field("host", host)
+                .field("port", port)
+                .finish(),
+            Self::HostKeyMismatch { host, port } => formatter
+                .debug_struct("HostKeyMismatch")
+                .field("host", host)
+                .field("port", port)
                 .finish(),
             Self::Delete { nickname } => formatter
                 .debug_struct("Delete")
@@ -124,7 +119,29 @@ impl fmt::Debug for NestedPrompt {
     }
 }
 
-#[derive(Debug, Clone, Default)]
+pub(crate) enum PendingConnect {
+    Keychain {
+        nickname: String,
+    },
+    Password {
+        nickname: String,
+        host: String,
+        port: u16,
+        username: String,
+        remote_root: String,
+        password: String,
+    },
+}
+
+impl Drop for PendingConnect {
+    fn drop(&mut self) {
+        if let Self::Password { password, .. } = self {
+            password.clear();
+        }
+    }
+}
+
+#[derive(Default)]
 pub(crate) struct ConnectionManagerState {
     connections: Vec<ConnectionInfo>,
     selected: Option<usize>,
@@ -133,6 +150,27 @@ pub(crate) struct ConnectionManagerState {
     pub(crate) form: Option<ConnectionForm>,
     form_focus: Option<ConnectionField>,
     pub(crate) prompt: Option<NestedPrompt>,
+    pending_connect: Option<PendingConnect>,
+}
+
+impl fmt::Debug for ConnectionManagerState {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let pending_connect = self.pending_connect.as_ref().map(|pending| match pending {
+            PendingConnect::Keychain { .. } => "keychain",
+            PendingConnect::Password { .. } => "password-redacted",
+        });
+        formatter
+            .debug_struct("ConnectionManagerState")
+            .field("connections", &self.connections)
+            .field("selected", &self.selected)
+            .field("stale_error", &self.stale_error)
+            .field("action_error", &self.action_error)
+            .field("form", &self.form)
+            .field("form_focus", &self.form_focus)
+            .field("prompt", &self.prompt)
+            .field("pending_connect", &pending_connect)
+            .finish()
+    }
 }
 
 impl ConnectionManagerState {
@@ -182,6 +220,37 @@ impl ConnectionManagerState {
 
     pub(crate) fn selected_connection(&self) -> Option<&ConnectionInfo> {
         self.selected.and_then(|index| self.connections.get(index))
+    }
+
+    pub(crate) fn retain_keychain_connect(&mut self, nickname: String) {
+        self.pending_connect = Some(PendingConnect::Keychain { nickname });
+    }
+
+    pub(crate) fn retain_password_connect(
+        &mut self,
+        connection: &ConnectionInfo,
+        password: String,
+    ) {
+        self.pending_connect = Some(PendingConnect::Password {
+            nickname: connection.nickname.clone(),
+            host: connection.host.clone(),
+            port: connection.port,
+            username: connection.username.clone(),
+            remote_root: connection.remote_root.clone().unwrap_or_else(|| "/".into()),
+            password,
+        });
+    }
+
+    pub(crate) fn pending_connect(&self) -> Option<&PendingConnect> {
+        self.pending_connect.as_ref()
+    }
+
+    pub(crate) fn take_pending_connect(&mut self) -> Option<PendingConnect> {
+        self.pending_connect.take()
+    }
+
+    pub(crate) fn clear_pending_connect(&mut self) {
+        drop(self.take_pending_connect());
     }
 
     pub(crate) fn row_up(&mut self) {
@@ -450,7 +519,7 @@ mod tests {
 
     use super::{
         project_connections, ConnectionForm, ConnectionLayout, ConnectionManagerState,
-        NestedPrompt, MAX_RETAINED_CONNECTIONS,
+        NestedPrompt, PendingConnect, MAX_RETAINED_CONNECTIONS,
     };
 
     fn connection(nickname: &str, host: &str, connected: bool) -> ConnectionInfo {
@@ -540,20 +609,60 @@ mod tests {
     #[test]
     fn task_1_4_nested_prompts_are_explicit_and_password_debug_is_redacted() {
         let password = NestedPrompt::password("bravo-selected".into(), "fixture-secret".into());
-        let host_key = NestedPrompt::HostKey {
-            nickname: "bravo-selected".into(),
-            fingerprint: "SHA256:fixture".into(),
+        let host_key = NestedPrompt::HostKeyUntrusted {
+            host: "bravo.example".into(),
+            port: 22,
         };
         let delete = NestedPrompt::Delete {
             nickname: "bravo-selected".into(),
         };
 
         assert!(matches!(password, NestedPrompt::Password { .. }));
-        assert!(matches!(host_key, NestedPrompt::HostKey { .. }));
+        assert!(matches!(host_key, NestedPrompt::HostKeyUntrusted { .. }));
         assert!(matches!(delete, NestedPrompt::Delete { .. }));
         let rendered = format!("{password:?}");
         assert!(rendered.contains("<redacted>"));
         assert!(!rendered.contains("fixture-secret"));
+    }
+
+    #[test]
+    fn task_4_2_pending_retry_is_typed_private_and_secret_free_in_debug_and_projection() {
+        let secret = "task-4-2-unique-secret";
+        let rows = fixture();
+        let mut state = ConnectionManagerState::default();
+        state.apply_result(rows.clone());
+
+        state.retain_password_connect(&rows[0], secret.to_string());
+        let Some(PendingConnect::Password {
+            nickname,
+            host,
+            port,
+            username,
+            remote_root,
+            password,
+        }) = state.pending_connect()
+        else {
+            panic!("password retry must be retained while TOFU is open");
+        };
+        assert_eq!(nickname, &rows[0].nickname);
+        assert_eq!(host, &rows[0].host);
+        assert_eq!(*port, rows[0].port);
+        assert_eq!(username, &rows[0].username);
+        assert_eq!(remote_root, "/");
+        assert_eq!(password, secret);
+        assert!(!format!("{state:?}").contains(secret));
+        let projection = project_connections(&state, ConnectionLayout::for_size(100, 16));
+        assert!(!format!("{projection:?}").contains(secret));
+
+        state.retain_keychain_connect("bravo-selected".into());
+        assert!(matches!(
+            state.pending_connect(),
+            Some(PendingConnect::Keychain { nickname }) if nickname == "bravo-selected"
+        ));
+        assert!(!format!("{state:?}").contains(secret));
+
+        state.clear_pending_connect();
+        assert!(state.pending_connect().is_none());
     }
 
     #[test]

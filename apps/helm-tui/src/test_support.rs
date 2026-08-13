@@ -108,7 +108,7 @@ pub(crate) fn open_isolated_app_with_settings(root: &Path, settings_source: &str
     open_inner(root, None, Some(settings_source), None, None)
 }
 
-fn open_isolated_app_with_connections(
+pub(crate) fn open_isolated_app_with_connections(
     root: &Path,
     connections_source: Option<&str>,
 ) -> IsolatedApp {
