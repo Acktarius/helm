@@ -39,3 +39,7 @@ and PTY acceptance updates. Existing `helm-api` view query shapes, core viewer
 sessions, command ids, settings, and default keybindings are reused unchanged.
 No dependency, public API schema, persistence format, desktop behavior, or
 base/terminal keymap data change is planned.
+
+## Decision record
+
+No ADR — non-architectural change
