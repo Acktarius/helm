@@ -31,6 +31,6 @@
 
 ## 6. Product proof and handoff
 
-- [ ] 6.1 Build the approved committed pseudo-terminal acceptance harness with isolated root/queue/settings, work-based waits, terminal resize coverage, and a probe command; record it with `forge e2e harness`
-- [ ] 6.2 Author the V2-c shell product loop to drive the real binary through browse→filter→copy→F2 jobs→control/conflict and assert filtered render state, queried terminal job state, and exact destination bytes
-- [ ] 6.3 Run the product-loop acceptance with a green `forge e2e run`, then update `docs/running-helm.md` and V2 progress notes to describe only the shipped shell-foundation behavior
+- [x] 6.1 Build the approved committed pseudo-terminal acceptance harness with isolated root/queue/settings, work-based waits, terminal resize coverage, and a probe command; record it with `forge e2e harness`
+- [x] 6.2 Author the V2-c shell product loop to drive the real binary through browse→filter→copy→F2 jobs→control/conflict and assert filtered render state, queried terminal job state, and exact destination bytes
+- [x] 6.3 Run the product-loop acceptance with a green `forge e2e run`, then update `docs/running-helm.md` and V2 progress notes to describe only the shipped shell-foundation behavior

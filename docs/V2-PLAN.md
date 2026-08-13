@@ -144,6 +144,14 @@ D5): viewer, search UI, connection manager, quick filter, theming within termina
 constraints, job panel / progress strip. Single static binary packaging
 (`cargo install helm-tui`, scp-able to a NAS).
 
+**Foundation complete (2026-08-13).** The shipped shell now has four semantic themes,
+responsive dual-pane (≥80 columns), active-only (<80), and minimum-safe layouts; live Ctrl+F
+filtering; an honest queue strip; and an F2 full-screen Jobs panel with bounded errors and typed
+pause/resume/recovery/cancel/conflict controls. A committed dependency-free PTY loop drives the
+real release binary through filter, resize, F5 copy, F2, and a parked conflict decision, then
+checks exact destination bytes and the durable terminal job state. Viewer, search, connections,
+static packaging, and the final plain-SSH acceptance remain open; this does not mark V2-c complete.
+
 **Exit:** full daily workflow over plain ssh; every capability exercised through the
 same core code paths as desktop; terminal keymap variant honored.
 

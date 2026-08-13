@@ -17,8 +17,9 @@
 > **Alt+F5** packs the selection (or cursor entry) into a new `.zip` / `.tar` /
 > `.tar.gz` / `.tgz` in the other pane (`file.pack`). Archives enter like directories
 > (`.zip` / `.tar` / `.tar.gz` / `.tgz` / `.7z`; `.rar` with `--features unrar`).
-> **`helm-tui`** is a working ratatui skeleton: dual-pane browse, terminal keymap variant,
-> F5–F8 file ops, name prompt, and conflict banner — same core paths as desktop.
+> **`helm-tui`** now has its V2-c shell foundation: responsive dual/active-pane browse,
+> four semantic themes, live Ctrl+F filtering, F5–F8 file ops, an always-visible queue strip,
+> and an F2 full-screen job panel with real controls — all through the same core paths as desktop.
 >
 > **`helm-cli` remains the complete headless client** for scripting and the product loop
 > without a display. The desktop is no longer navigator-only.
@@ -1490,7 +1491,8 @@ undecidable on the wire, and that core's event stream cannot be subscribed to wi
 `Workspace` exclusively. Finding those against a renderer cost days; finding them after a shipped
 contract would have cost a rework.
 
-The TUI (`apps/helm-tui`) ships as a Phase 3½ skeleton — see [§7](#7-the-terminal-shell-helm-tui).
+The TUI (`apps/helm-tui`) now includes its V2-c shell foundation — see
+[§7](#7-the-terminal-shell-helm-tui).
 
 ---
 
@@ -1507,9 +1509,15 @@ cargo run --release -p helm-tui -- /some/directory   # defaults to the working d
 
 ### What works
 
-- Two panes over real directories; windowed rows, cursor, selection
+- Two panes over real directories with bounded rows, cursor, and selection. At 80 columns and
+  wider both panes render; below 80 only the active pane renders; below 24×6 a safe resize message
+  replaces the shell.
+- Four semantic terminal themes: System, Dark, Light, and Night Helm. Theme colors supplement
+  textual state markers; they are never the only state signal.
+- `Ctrl+F` opens a live filter for the exact active tab. Typing immediately applies the core
+  filter and updates its bounded rows/count; Enter keeps it, while Esc clears it.
 - Terminal keymap variant layered on the TC map (`helm-core` `terminal.toml` — F2 resolves to
-  the planned `queue.panel_open` entry point; F3–F8, Tab, Enter, and Backspace stay unchanged;
+  the `queue.panel_open` entry point; F3–F8, Tab, Enter, and Backspace stay unchanged;
   `Num +`/`Num −` are also bound to `+`/`-`)
 - `Tab` switches panes; `F5`/`F6`/`F7`/`F8` submit copy/move/mkdir/trash through the attached
   engine (`ConflictPolicy::Ask`)
@@ -1517,15 +1525,32 @@ cargo run --release -p helm-tui -- /some/directory   # defaults to the working d
   cancels)
 - Parked conflicts show a **conflict banner** (`o`/`s`/`r`/`f` or `1`–`4` to resolve, Esc to
   dismiss without resolving)
+- The queue strip is always visible and distinguishes unavailable, waiting, failed, active, and
+  idle states without pretending unknown progress is zero percent.
+- `F2` opens the full-screen Jobs panel after core resolves and executes `queue.panel_open`.
+  Arrow/Page/Home/End keys navigate by stable job id; `p` pauses, resumes, or resumes recovered
+  work as valid; `c` asks before cancellation; parked conflicts retain `o/s/r/f` and `1`–`4`.
+  Failed-job details are fetched only when opened, in bounded 20-row pages.
 - `q` or `Ctrl+C` quits
+
+The release-shaped PTY acceptance loop is dependency-free beyond Python 3 and the repo toolchain:
+
+```bash
+cargo build --release -p helm-tui
+bash openspec/changes/v2-c-tui-shell-foundation/scripts/e2e-tui-shell.sh
+```
+
+It drives real terminal bytes through Ctrl+F, resize, navigation, F5, Esc, F2, and a parked
+Overwrite decision. It checks the filtered active pane, responsive shape, Jobs presentation,
+exact copied bytes, and the durable terminal job record before printing `TUI_SHELL_OK`.
 
 ### What does not
 
-- Command palette, hotlist, history UI, internal viewer / quick-view chrome —
-  deferred to post-MVP TUI v1 (viewer engine + `helm-cli view` / F3,
-  Ctrl+Q / `view.quick_toggle`, and F4 / `file.edit` are shipped at
-  CLI/core; see § Internal viewer, § Quick view, and § External editor)
-- No progress strip or job panel yet (conflicts surface via the banner only)
+- Command palette, hotlist, history UI, internal viewer / quick-view chrome remain V2-c work.
+  The viewer engine, `helm-cli view` / F3, Ctrl+Q / `view.quick_toggle`, and F4 / `file.edit`
+  are already shipped at CLI/core; see § Internal viewer, § Quick view, and § External editor.
+- Viewer, search, and connection-manager TUI chrome, static-binary packaging, and final plain-SSH
+  acceptance remain V2-c work; this shell acceptance is a local PTY proof, not that final SSH gate.
 
 Browse-only when the queue journal cannot open: navigation stays up, status reports writes
 unavailable (same policy as desktop).

@@ -18,7 +18,7 @@
       "writes": "presentation-only terminal cells and viewport geometry",
       "reads": "Query::Settings ui.theme, terminal dimensions, Workspace active pane",
       "uiConsumer": "all ratatui panes, prompts, filter, progress, jobs, status, and minimum-size surface",
-      "evidence": "apps/helm-tui theme/layout unit tests and render snapshots; scripts/e2e-tui-shell.sh resize/theme assertions; green forge e2e run"
+      "evidence": "apps/helm-tui theme/layout unit tests and render snapshots; scripts/e2e-tui-shell.sh real-PTY wide/narrow resize assertions; green forge e2e run"
     },
     {
       "capability": "helm-tui queue progress and full job control",
