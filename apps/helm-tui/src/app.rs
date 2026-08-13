@@ -2,8 +2,8 @@
 
 use helm_api::{
     ApiError, ChordResolution, Command, ConflictDecision, Event as ApiEvent, JobErrorWindow, JobId,
-    JobInfo, JobState, PaneSide, Query, QueryResult, Row, TabSnapshot, ThemeChoice, WindowResult,
-    WorkspaceSnapshot,
+    JobInfo, JobState, PaneSide, Query, QueryResult, Row, TabSnapshot, ThemeChoice, ViewResult,
+    WindowResult, WorkspaceSnapshot,
 };
 use helm_core::{handle_command, handle_query, Chord};
 use ratatui::layout::Rect;
@@ -14,7 +14,10 @@ use ratatui::Frame;
 
 use std::collections::HashSet;
 
-use crate::layout::{calculate_layout, ShellContent, ShellSurface};
+use crate::layout::{
+    calculate_layout, calculate_viewer_layout, ShellContent, ShellSurface, ViewerContent,
+    ViewerSurface,
+};
 use crate::mode::{
     confirm_delete_prompt, confirmed_name_args, conflict_key_hints, format_conflict_body,
     name_prompt_label, requires_name_prompt, JobPanelView, UiMode,
@@ -25,6 +28,9 @@ use crate::queue::{
 };
 use crate::state::ShellState;
 use crate::theme::TuiTheme;
+use crate::viewer::{
+    parse_goto_offset, project_view, GotoOffsetError, ProjectionState, ViewerOffsets,
+};
 use crate::window::{scroll_to_show_cursor, window_for, Viewport, WindowRequest};
 
 const JOB_ERRORS_PAGE_LEN: u32 = 20;
@@ -69,6 +75,15 @@ struct PaneScroll {
     top: u64,
 }
 
+#[derive(Debug, Clone)]
+struct FullViewerState {
+    offsets: ViewerOffsets,
+    last_good: Option<ViewResult>,
+    stale_error: Option<String>,
+    goto_input: String,
+    goto_error: Option<String>,
+}
+
 /// The TUI application shell: owns [`ShellState`], mode, and viewport scroll.
 pub struct App {
     shell: ShellState,
@@ -85,6 +100,9 @@ pub struct App {
     /// on the `&mut self` key path. `1` before the first draw: the same
     /// degenerate step `PageArgs` itself defaults to.
     page_rows: std::cell::Cell<u32>,
+    /// Useful viewer content rows from the latest terminal geometry.
+    viewer_rows: std::cell::Cell<u32>,
+    viewer: Option<FullViewerState>,
     pub should_quit: bool,
     last_error: Option<String>,
     queue_jobs: Vec<JobInfo>,
@@ -104,6 +122,7 @@ struct QueryCounts {
     job_errors: u32,
     workspace: u32,
     list_window: u32,
+    view: u32,
 }
 
 /// Fetched pane data for one draw pass.
@@ -129,6 +148,8 @@ impl App {
             left_scroll: PaneScroll::default(),
             right_scroll: PaneScroll::default(),
             page_rows: std::cell::Cell::new(1),
+            viewer_rows: std::cell::Cell::new(1),
+            viewer: None,
             should_quit: false,
             last_error: None,
             queue_jobs: Vec::new(),
@@ -256,11 +277,24 @@ impl App {
     /// Feed one core chord through the keymap resolver.
     pub fn handle_chord(&mut self, chord: Chord) -> FeedOutcome {
         match &self.mode {
+            UiMode::Viewer => {
+                let sequence = vec![chord.to_string()];
+                return match self.resolve_sequence(&sequence) {
+                    Ok(ChordResolution::Command { id, .. }) if id == "view.open" => {
+                        self.close_full_view()
+                    }
+                    Ok(_) => FeedOutcome::Ignored,
+                    Err(err) => self.record_outcome(FeedOutcome::Failed {
+                        message: format_api_error(&err),
+                    }),
+                };
+            }
             UiMode::NamePrompt { .. }
             | UiMode::Conflict { .. }
             | UiMode::ConfirmDelete { .. }
             | UiMode::QuickFilter { .. }
-            | UiMode::Jobs { .. } => return FeedOutcome::Ignored,
+            | UiMode::Jobs { .. }
+            | UiMode::ViewerGoto => return FeedOutcome::Ignored,
             UiMode::Normal => {}
         }
 
@@ -320,6 +354,9 @@ impl App {
     fn execute_or_confirm(&mut self, id: &str, args: serde_json::Value) -> FeedOutcome {
         match self.dispatch_execute(id, args) {
             Ok(()) => {
+                if id == "view.open" {
+                    self.enter_full_view();
+                }
                 if id == "queue.panel_open" {
                     if let Err(err) = self.open_jobs_panel() {
                         return self.record_outcome(FeedOutcome::Failed {
@@ -359,6 +396,28 @@ impl App {
         serde_json::json!({ "rows": self.page_rows.get() })
     }
 
+    fn enter_full_view(&mut self) {
+        let offsets = ViewerOffsets::default();
+        let query = self.query_view(offsets.domain);
+        self.viewer = Some(match query {
+            Ok(result) => FullViewerState {
+                offsets,
+                last_good: Some(result),
+                stale_error: None,
+                goto_input: String::new(),
+                goto_error: None,
+            },
+            Err(err) => FullViewerState {
+                offsets,
+                last_good: None,
+                stale_error: Some(format_typed_api_error(&err)),
+                goto_input: String::new(),
+                goto_error: None,
+            },
+        });
+        self.mode = UiMode::Viewer;
+    }
+
     /// Handle a crossterm key: local quit keys, then mode-specific input.
     pub fn handle_key(&mut self, event: crossterm::event::KeyEvent) -> FeedOutcome {
         use crossterm::event::{KeyCode, KeyModifiers};
@@ -366,6 +425,9 @@ impl App {
         if event.code == KeyCode::Char('c') && event.modifiers.contains(KeyModifiers::CONTROL) {
             self.should_quit = true;
             return FeedOutcome::Quit;
+        }
+        if matches!(self.mode, UiMode::Viewer | UiMode::ViewerGoto) {
+            return self.handle_viewer_key(event);
         }
         if matches!(self.mode, UiMode::QuickFilter { .. }) {
             return self.handle_quick_filter_key(event);
@@ -397,12 +459,214 @@ impl App {
             UiMode::ConfirmDelete { .. } => return self.handle_confirm_delete_key(event),
             UiMode::QuickFilter { .. } => unreachable!("quick filter returned above"),
             UiMode::Jobs { .. } => unreachable!("jobs returned above"),
+            UiMode::Viewer => return FeedOutcome::Ignored,
+            UiMode::ViewerGoto => return FeedOutcome::Ignored,
             UiMode::Normal => {}
         }
 
         match crate::chord::chord_from_key(event) {
             Some(chord) => self.handle_chord(chord),
             None => FeedOutcome::Ignored,
+        }
+    }
+
+    fn handle_viewer_key(&mut self, event: crossterm::event::KeyEvent) -> FeedOutcome {
+        use crossterm::event::KeyCode;
+
+        if matches!(self.mode, UiMode::ViewerGoto) {
+            return self.handle_viewer_goto_key(event);
+        }
+
+        if !event.modifiers.is_empty() {
+            return FeedOutcome::Ignored;
+        }
+        if event.code == KeyCode::Esc {
+            return self.close_full_view();
+        }
+        if event.code == KeyCode::F(3) {
+            return crate::chord::chord_from_key(event)
+                .map_or(FeedOutcome::Ignored, |chord| self.handle_chord(chord));
+        }
+        if let KeyCode::Char(key @ ('t' | 'h' | 'i' | 'a')) = event.code {
+            let mode = match key {
+                't' => "text",
+                'h' => "hex",
+                'i' => "image",
+                'a' => "auto",
+                _ => unreachable!("matched viewer mode key"),
+            };
+            return self.set_full_view_mode(mode);
+        }
+        if event.code == KeyCode::Char('g') {
+            if let Some(viewer) = self.viewer.as_mut() {
+                viewer.goto_input.clear();
+                viewer.goto_error = None;
+            }
+            self.mode = UiMode::ViewerGoto;
+            return FeedOutcome::Ignored;
+        }
+        let Some(current) = self.viewer.as_ref().map(|viewer| viewer.offsets) else {
+            return FeedOutcome::Ignored;
+        };
+        let mut proposed = current;
+        match event.code {
+            KeyCode::Up => proposed.row_up(),
+            KeyCode::Down => proposed.row_down(),
+            KeyCode::PageUp => proposed.page_up(u64::from(self.viewer_rows.get().max(1))),
+            KeyCode::PageDown => proposed.page_down(u64::from(self.viewer_rows.get().max(1))),
+            KeyCode::Left => {
+                if let Some(viewer) = self.viewer.as_mut() {
+                    viewer.offsets.horizontal_left();
+                }
+                return FeedOutcome::Ignored;
+            }
+            KeyCode::Right => {
+                if let Some(viewer) = self.viewer.as_mut() {
+                    viewer.offsets.horizontal_right();
+                }
+                return FeedOutcome::Ignored;
+            }
+            KeyCode::Home => proposed.reset(),
+            _ => return FeedOutcome::Ignored,
+        }
+        self.refresh_full_view(proposed)
+    }
+
+    fn close_full_view(&mut self) -> FeedOutcome {
+        match self.dispatch_execute("view.close", serde_json::Value::Null) {
+            Ok(()) => {
+                self.viewer = None;
+                self.mode = UiMode::Normal;
+                self.record_outcome(FeedOutcome::Executed {
+                    id: "view.close".to_string(),
+                })
+            }
+            Err(err) => self.record_viewer_failure(err),
+        }
+    }
+
+    fn handle_viewer_goto_key(&mut self, event: crossterm::event::KeyEvent) -> FeedOutcome {
+        use crossterm::event::{KeyCode, KeyModifiers};
+
+        match event.code {
+            KeyCode::Esc => {
+                if let Some(viewer) = self.viewer.as_mut() {
+                    viewer.goto_input.clear();
+                    viewer.goto_error = None;
+                }
+                self.mode = UiMode::Viewer;
+                FeedOutcome::Ignored
+            }
+            KeyCode::Backspace => {
+                if let Some(viewer) = self.viewer.as_mut() {
+                    viewer.goto_input.pop();
+                    viewer.goto_error = None;
+                }
+                FeedOutcome::Ignored
+            }
+            KeyCode::Char(c)
+                if event.modifiers.is_empty() || event.modifiers == KeyModifiers::SHIFT =>
+            {
+                if let Some(viewer) = self.viewer.as_mut() {
+                    viewer.goto_input.push(c);
+                    viewer.goto_error = None;
+                }
+                FeedOutcome::Ignored
+            }
+            KeyCode::Enter => {
+                let input = self
+                    .viewer
+                    .as_ref()
+                    .map(|viewer| viewer.goto_input.as_str())
+                    .unwrap_or_default();
+                let offset = match parse_goto_offset(input) {
+                    Ok(offset) => offset,
+                    Err(error) => {
+                        if let Some(viewer) = self.viewer.as_mut() {
+                            viewer.goto_error = Some(goto_error_text(error).to_string());
+                        }
+                        return FeedOutcome::Ignored;
+                    }
+                };
+                let mut proposed = self
+                    .viewer
+                    .as_ref()
+                    .map(|viewer| viewer.offsets)
+                    .unwrap_or_default();
+                proposed.domain = offset;
+                match self.dispatch_and_refresh_view(
+                    "view.goto",
+                    serde_json::json!({ "offset": offset }),
+                    proposed,
+                ) {
+                    outcome @ FeedOutcome::Executed { .. } => {
+                        if let Some(viewer) = self.viewer.as_mut() {
+                            viewer.goto_input.clear();
+                            viewer.goto_error = None;
+                        }
+                        self.mode = UiMode::Viewer;
+                        outcome
+                    }
+                    failed => failed,
+                }
+            }
+            _ => FeedOutcome::Ignored,
+        }
+    }
+
+    fn set_full_view_mode(&mut self, mode: &str) -> FeedOutcome {
+        self.dispatch_and_refresh_view(
+            "view.set_mode",
+            serde_json::json!({ "mode": mode }),
+            ViewerOffsets::default(),
+        )
+    }
+
+    fn dispatch_and_refresh_view(
+        &mut self,
+        id: &str,
+        args: serde_json::Value,
+        proposed: ViewerOffsets,
+    ) -> FeedOutcome {
+        if let Err(err) = self.dispatch_execute(id, args) {
+            return self.record_viewer_failure(err);
+        }
+        match self.query_view(proposed.domain) {
+            Ok(result) => {
+                if let Some(viewer) = self.viewer.as_mut() {
+                    viewer.offsets = proposed;
+                    viewer.last_good = Some(result);
+                    viewer.stale_error = None;
+                }
+                self.record_outcome(FeedOutcome::Executed { id: id.to_string() })
+            }
+            Err(err) => self.record_viewer_failure(err),
+        }
+    }
+
+    fn record_viewer_failure(&mut self, err: ApiError) -> FeedOutcome {
+        let message = format_typed_api_error(&err);
+        if let Some(viewer) = self.viewer.as_mut() {
+            viewer.stale_error = Some(message.clone());
+            if matches!(self.mode, UiMode::ViewerGoto) {
+                viewer.goto_error = Some(message.clone());
+            }
+        }
+        self.record_outcome(FeedOutcome::Failed { message })
+    }
+
+    fn refresh_full_view(&mut self, proposed: ViewerOffsets) -> FeedOutcome {
+        match self.query_view(proposed.domain) {
+            Ok(result) => {
+                if let Some(viewer) = self.viewer.as_mut() {
+                    viewer.offsets = proposed;
+                    viewer.last_good = Some(result);
+                    viewer.stale_error = None;
+                }
+                self.last_error = None;
+                FeedOutcome::Ignored
+            }
+            Err(err) => self.record_viewer_failure(err),
         }
     }
 
@@ -924,6 +1188,21 @@ impl App {
         };
         frame.render_widget(Block::default().style(theme.surface), area);
 
+        let viewer_layout = calculate_viewer_layout(area, ViewerSurface::Full);
+        let viewer_rows = viewer_layout
+            .view_area()
+            // Two border rows plus the projected metadata header are not
+            // file payload. Page movement and Query::View must use the rows
+            // that can actually show payload, or each page skips one line.
+            .map(|view| u32::from(view.height.saturating_sub(3)).max(1))
+            .unwrap_or(1);
+        self.viewer_rows.set(viewer_rows);
+
+        if matches!(self.mode, UiMode::Viewer | UiMode::ViewerGoto) {
+            self.draw_viewer_shell(frame, area, &theme, settings_error.as_deref());
+            return;
+        }
+
         if matches!(self.mode, UiMode::Jobs { .. }) {
             self.draw_jobs_shell(frame, area, &theme, settings_error.as_deref());
             return;
@@ -1028,6 +1307,53 @@ impl App {
         } else {
             self.right_scroll.top = right.scroll_top;
         }
+    }
+
+    fn draw_viewer_shell(
+        &self,
+        frame: &mut Frame,
+        area: Rect,
+        theme: &TuiTheme,
+        settings_error: Option<&str>,
+    ) {
+        let layout = calculate_viewer_layout(area, ViewerSurface::Full);
+        let ViewerContent::Full { view } = layout.content else {
+            self.draw_minimum_size(frame, area, theme);
+            return;
+        };
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .border_style(theme.border)
+            .title(" Viewer ");
+        let inner = block.inner(view);
+        frame.render_widget(block, view);
+
+        let lines = match self.viewer.as_ref() {
+            Some(state) => match (&state.last_good, &state.stale_error) {
+                (Some(result), Some(error)) => project_view(
+                    ProjectionState::Stale {
+                        last_good: result,
+                        error,
+                    },
+                    state.offsets.horizontal,
+                    inner.width,
+                    inner.height,
+                ),
+                (Some(result), None) => project_view(
+                    ProjectionState::Fresh(result),
+                    state.offsets.horizontal,
+                    inner.width,
+                    inner.height,
+                ),
+                (None, Some(error)) => {
+                    project_view(ProjectionState::Error(error), 0, inner.width, inner.height)
+                }
+                (None, None) => Vec::new(),
+            },
+            None => Vec::new(),
+        };
+        frame.render_widget(Paragraph::new(lines.join("\n")).style(theme.primary), inner);
+        self.draw_status(frame, layout.status, theme, settings_error);
     }
 
     fn fetch_workspace_layout(
@@ -1579,6 +1905,18 @@ impl App {
             UiMode::Jobs { .. } => self
                 .normal_status_text(theme)
                 .unwrap_or_else(|| (String::new(), theme.primary)),
+            UiMode::Viewer => self
+                .normal_status_text(theme)
+                .unwrap_or_else(|| ("Viewer: Esc/F3 close".to_string(), theme.muted)),
+            UiMode::ViewerGoto => {
+                let (input, error) = self
+                    .viewer
+                    .as_ref()
+                    .map(|viewer| (viewer.goto_input.as_str(), viewer.goto_error.as_deref()))
+                    .unwrap_or_default();
+                let suffix = error.map(|error| format!(" — {error}")).unwrap_or_default();
+                (format!("Goto offset: {input}█{suffix}"), theme.warning)
+            }
         };
         if text.is_empty() {
             return;
@@ -1601,6 +1939,8 @@ impl App {
                 | UiMode::ConfirmDelete { .. }
                 | UiMode::QuickFilter { .. }
                 | UiMode::Jobs { .. }
+                | UiMode::Viewer
+                | UiMode::ViewerGoto
         ) {
             return;
         }
@@ -1678,6 +2018,18 @@ impl App {
             match handle_query(Some(ws), reg, km, Query::Settings)? {
                 QueryResult::Settings(settings) => Ok(settings.ui.theme),
                 other => Err(api_internal(format!("expected Settings, got {other:?}"))),
+            }
+        })
+    }
+
+    fn query_view(&self, offset: u64) -> Result<ViewResult, ApiError> {
+        #[cfg(test)]
+        self.bump_query_count(|counts| counts.view += 1);
+        let len = self.viewer_rows.get().max(1);
+        self.shell.with_workspace(|ws, reg, km| {
+            match handle_query(Some(ws), reg, km, Query::View { offset, len })? {
+                QueryResult::View(view) => Ok(view),
+                other => Err(api_internal(format!("expected View, got {other:?}"))),
             }
         })
     }
@@ -1766,6 +2118,18 @@ fn query_list_window(
 
 fn format_api_error(err: &ApiError) -> String {
     err.reason.clone()
+}
+
+fn format_typed_api_error(err: &ApiError) -> String {
+    format!("{:?}: {}", err.kind, err.reason)
+}
+
+fn goto_error_text(error: GotoOffsetError) -> &'static str {
+    match error {
+        GotoOffsetError::Empty => "Invalid offset: enter a whole number",
+        GotoOffsetError::Invalid => "Invalid offset: use decimal digits only",
+        GotoOffsetError::Overflow => "Invalid offset: number is too large",
+    }
 }
 
 fn api_internal(message: String) -> ApiError {
@@ -2054,6 +2418,373 @@ mod tests {
 
     fn buffer_text(buffer: &ratatui::buffer::Buffer) -> String {
         buffer.content().iter().map(|c| c.symbol()).collect()
+    }
+
+    #[test]
+    fn full_view_open_owns_input_and_failed_open_preserves_browse() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let contents = (0..12)
+            .map(|line| format!("line {line}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        std::fs::write(root.path().join("alpha.txt"), contents).expect("write viewer fixture");
+        let mut app = open_app(root.path());
+
+        render_buffer(&mut app, 80, 10);
+        app.execute_command("cursor.down", serde_json::Value::Null)
+            .expect("place cursor on viewer fixture");
+        assert_eq!(
+            app.handle_chord(Chord::from_str("F3").expect("F3")),
+            FeedOutcome::Executed {
+                id: "view.open".to_string()
+            }
+        );
+        assert!(
+            format!("{:?}", app.mode()).starts_with("Viewer"),
+            "successful resolved view.open must transfer input ownership"
+        );
+        let viewer = app.viewer.as_ref().expect("viewer state");
+        let helm_api::ViewPayload::Text(window) = &viewer
+            .last_good
+            .as_ref()
+            .expect("initial bounded result")
+            .payload
+        else {
+            panic!("text fixture must produce a text window");
+        };
+        assert_eq!(
+            window.lines.len(),
+            usize::try_from(app.viewer_rows.get()).expect("viewer rows fit usize"),
+            "initial Query::View length must match useful content height"
+        );
+        let rendered = buffer_text(&render_buffer(&mut app, 80, 10));
+        assert!(rendered.contains("text / utf-8"));
+
+        let empty = tempfile::tempdir().expect("empty tempdir");
+        let mut refused = open_app(empty.path());
+        let before = refused.workspace_snapshot().expect("workspace before F3");
+        let outcome = refused.handle_chord(Chord::from_str("F3").expect("F3"));
+        assert!(matches!(outcome, FeedOutcome::Failed { .. }));
+        assert_eq!(refused.mode(), &UiMode::Normal);
+        assert_eq!(
+            refused.workspace_snapshot().expect("workspace after F3"),
+            before,
+            "a refused view.open must not disturb panes"
+        );
+    }
+
+    #[test]
+    fn full_view_controls_refresh_without_pane_navigation_and_rollback_on_failure() {
+        use crossterm::event::{KeyCode, KeyEvent};
+
+        let root = tempfile::tempdir().expect("tempdir");
+        let contents = (0..30)
+            .map(|line| format!("line {line}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        std::fs::write(root.path().join("alpha.txt"), contents).expect("write viewer fixture");
+        let mut app = open_app(root.path());
+        render_buffer(&mut app, 80, 10);
+        app.execute_command("cursor.down", serde_json::Value::Null)
+            .expect("place cursor");
+        app.handle_chord(Chord::from_str("F3").expect("F3"));
+        let panes_before = app.workspace_snapshot().expect("workspace before movement");
+
+        assert_eq!(
+            app.handle_key(KeyEvent::from(KeyCode::Down)),
+            FeedOutcome::Ignored
+        );
+        assert_eq!(app.viewer.as_ref().expect("viewer").offsets.domain, 1);
+        assert_eq!(
+            app.handle_key(KeyEvent::from(KeyCode::PageDown)),
+            FeedOutcome::Ignored
+        );
+        assert_eq!(
+            app.viewer.as_ref().expect("viewer").offsets.domain,
+            1 + u64::from(app.viewer_rows.get())
+        );
+        app.handle_key(KeyEvent::from(KeyCode::Right));
+        assert_eq!(app.viewer.as_ref().expect("viewer").offsets.horizontal, 1);
+        app.handle_key(KeyEvent::from(KeyCode::Left));
+        assert_eq!(app.viewer.as_ref().expect("viewer").offsets.horizontal, 0);
+        app.handle_key(KeyEvent::from(KeyCode::Home));
+        assert_eq!(
+            app.viewer.as_ref().expect("viewer").offsets,
+            ViewerOffsets::default()
+        );
+        assert_eq!(
+            app.workspace_snapshot().expect("workspace after movement"),
+            panes_before
+        );
+
+        let last_good = app
+            .viewer
+            .as_ref()
+            .and_then(|viewer| viewer.last_good.clone())
+            .expect("last good viewer payload");
+        app.execute_command("view.close", serde_json::Value::Null)
+            .expect("force query failure");
+        assert!(matches!(
+            app.handle_key(KeyEvent::from(KeyCode::Down)),
+            FeedOutcome::Failed { .. }
+        ));
+        let viewer = app.viewer.as_ref().expect("viewer remains");
+        assert_eq!(viewer.offsets, ViewerOffsets::default());
+        assert_eq!(viewer.last_good.as_ref(), Some(&last_good));
+        assert!(viewer
+            .stale_error
+            .as_deref()
+            .is_some_and(|error| error.contains("NoViewerSession")));
+        assert!(buffer_text(&render_buffer(&mut app, 80, 10)).contains("STALE:"));
+    }
+
+    #[test]
+    fn full_view_page_step_matches_visible_payload_rows_without_gaps() {
+        use crossterm::event::{KeyCode, KeyEvent};
+
+        let root = tempfile::tempdir().expect("tempdir");
+        let contents = (0..20)
+            .map(|line| format!("payload-{line}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        std::fs::write(root.path().join("alpha.txt"), contents).expect("write viewer fixture");
+        let mut app = open_app(root.path());
+        let terminal = Rect::new(0, 0, 80, 10);
+        let view = calculate_viewer_layout(terminal, ViewerSurface::Full)
+            .view_area()
+            .expect("useful viewer area");
+        let expected_payload_rows = u64::from(view.height.saturating_sub(3).max(1));
+
+        render_buffer(&mut app, terminal.width, terminal.height);
+        app.execute_command("cursor.down", serde_json::Value::Null)
+            .expect("place cursor");
+        app.handle_chord(Chord::from_str("F3").expect("F3"));
+        let first_page = buffer_text(&render_buffer(&mut app, terminal.width, terminal.height));
+        assert!(first_page.contains(&format!(
+            "payload-{}",
+            expected_payload_rows.saturating_sub(1)
+        )));
+
+        app.handle_key(KeyEvent::from(KeyCode::PageDown));
+        assert_eq!(
+            app.viewer.as_ref().expect("viewer").offsets.domain,
+            expected_payload_rows,
+            "page movement must advance by visible payload rows, excluding border and metadata"
+        );
+        let second_page = buffer_text(&render_buffer(&mut app, terminal.width, terminal.height));
+        assert!(
+            second_page.contains(&format!("payload-{expected_payload_rows}")),
+            "the first unseen payload row must become the next page's first row"
+        );
+    }
+
+    #[test]
+    fn full_view_horizontal_scroll_is_presentation_only_without_view_query() {
+        use crossterm::event::{KeyCode, KeyEvent};
+
+        let root = tempfile::tempdir().expect("tempdir");
+        std::fs::write(root.path().join("alpha.txt"), b"abcdefghij\n")
+            .expect("write viewer fixture");
+        let mut app = open_app(root.path());
+        render_buffer(&mut app, 40, 10);
+        app.execute_command("cursor.down", serde_json::Value::Null)
+            .expect("place cursor");
+        app.handle_chord(Chord::from_str("F3").expect("F3"));
+        let before = buffer_text(&render_buffer(&mut app, 40, 10));
+        assert!(before.contains("1: abcdefghij"));
+        app.reset_query_counts();
+
+        app.handle_key(KeyEvent::from(KeyCode::Right));
+        let shifted = buffer_text(&render_buffer(&mut app, 40, 10));
+        assert!(shifted.contains("1: bcdefghij"));
+        assert!(!shifted.contains("1: abcdefghij"));
+        assert_eq!(
+            app.query_counts().view,
+            0,
+            "horizontal clipping must not issue Query::View"
+        );
+        assert!(app.viewer.as_ref().expect("viewer").stale_error.is_none());
+
+        app.handle_key(KeyEvent::from(KeyCode::Left));
+        let restored = buffer_text(&render_buffer(&mut app, 40, 10));
+        assert!(restored.contains("1: abcdefghij"));
+        assert_eq!(app.query_counts().view, 0);
+    }
+
+    #[test]
+    fn full_view_mode_keys_and_goto_use_registered_commands_success_only() {
+        use crossterm::event::{KeyCode, KeyEvent};
+        use helm_api::ResolvedViewerMode;
+
+        let root = tempfile::tempdir().expect("tempdir");
+        let png = [
+            0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n', 0, 0, 0, 13, b'I', b'H', b'D', b'R',
+            0, 0, 0, 2, 0, 0, 0, 3,
+        ];
+        std::fs::write(root.path().join("alpha.png"), png).expect("write png");
+        let mut app = open_app(root.path());
+        render_buffer(&mut app, 80, 10);
+        app.execute_command("cursor.down", serde_json::Value::Null)
+            .expect("place cursor");
+        app.handle_chord(Chord::from_str("F3").expect("F3"));
+
+        app.handle_key(KeyEvent::from(KeyCode::Down));
+        app.handle_key(KeyEvent::from(KeyCode::Right));
+        for (key, expected) in [
+            ('h', ResolvedViewerMode::Hex),
+            ('t', ResolvedViewerMode::Text),
+            ('i', ResolvedViewerMode::Image),
+            ('h', ResolvedViewerMode::Hex),
+            ('a', ResolvedViewerMode::Image),
+        ] {
+            assert_eq!(
+                app.handle_key(KeyEvent::from(KeyCode::Char(key))),
+                FeedOutcome::Executed {
+                    id: "view.set_mode".to_string()
+                }
+            );
+            let viewer = app.viewer.as_ref().expect("viewer");
+            assert_eq!(viewer.offsets, ViewerOffsets::default());
+            assert_eq!(
+                viewer.last_good.as_ref().expect("fresh mode result").mode,
+                expected
+            );
+        }
+
+        app.handle_key(KeyEvent::from(KeyCode::Char('g')));
+        assert_eq!(format!("{:?}", app.mode()), "ViewerGoto");
+        app.handle_key(KeyEvent::from(KeyCode::Char('1')));
+        app.handle_key(KeyEvent::from(KeyCode::Char('x')));
+        assert_eq!(
+            app.handle_key(KeyEvent::from(KeyCode::Enter)),
+            FeedOutcome::Ignored
+        );
+        assert_eq!(format!("{:?}", app.mode()), "ViewerGoto");
+        assert_eq!(
+            app.shell.with_workspace(|ws, _, _| ws.viewer_offset()),
+            0,
+            "invalid input must not dispatch view.goto"
+        );
+        assert!(buffer_text(&render_buffer(&mut app, 80, 10)).contains("Invalid"));
+        app.handle_key(KeyEvent::from(KeyCode::Backspace));
+        assert_eq!(
+            app.handle_key(KeyEvent::from(KeyCode::Enter)),
+            FeedOutcome::Executed {
+                id: "view.goto".to_string()
+            }
+        );
+        assert_eq!(app.mode(), &UiMode::Viewer);
+        assert_eq!(app.viewer.as_ref().expect("viewer").offsets.domain, 1);
+        assert_eq!(app.shell.with_workspace(|ws, _, _| ws.viewer_offset()), 1);
+
+        app.handle_key(KeyEvent::from(KeyCode::Char('g')));
+        app.handle_key(KeyEvent::from(KeyCode::Char('9')));
+        assert_eq!(
+            app.handle_key(KeyEvent::from(KeyCode::Esc)),
+            FeedOutcome::Ignored
+        );
+        assert_eq!(app.mode(), &UiMode::Viewer);
+        assert_eq!(app.viewer.as_ref().expect("viewer").offsets.domain, 1);
+
+        let before_failure = app
+            .viewer
+            .as_ref()
+            .and_then(|viewer| viewer.last_good.clone())
+            .expect("last good");
+        app.execute_command("view.close", serde_json::Value::Null)
+            .expect("force mode refusal");
+        assert!(matches!(
+            app.handle_key(KeyEvent::from(KeyCode::Char('h'))),
+            FeedOutcome::Failed { .. }
+        ));
+        let viewer = app.viewer.as_ref().expect("viewer retained");
+        assert_eq!(viewer.offsets.domain, 1);
+        assert_eq!(viewer.last_good.as_ref(), Some(&before_failure));
+        assert!(viewer
+            .stale_error
+            .as_deref()
+            .is_some_and(|error| error.contains("NoViewerSession")));
+    }
+
+    #[test]
+    fn full_view_close_dispatches_core_and_exclusively_owns_input() {
+        use crossterm::event::{KeyCode, KeyEvent};
+
+        let root = tempfile::tempdir().expect("tempdir");
+        std::fs::write(root.path().join("alpha.txt"), b"one\ntwo\nthree\n")
+            .expect("write viewer fixture");
+        let mut app = open_app(root.path());
+        render_buffer(&mut app, 80, 10);
+        app.execute_command("cursor.down", serde_json::Value::Null)
+            .expect("place cursor");
+        app.handle_chord(Chord::from_str("F3").expect("F3"));
+
+        let panes = app.workspace_snapshot().expect("viewer panes");
+        for chord in ["Tab", "F5", "F7", "F2", "Ctrl+F", "Ctrl+Q"] {
+            assert_eq!(
+                app.handle_chord(Chord::from_str(chord).expect("valid chord")),
+                FeedOutcome::Ignored,
+                "{chord} must be suppressed while viewer owns input"
+            );
+        }
+        assert_eq!(app.workspace_snapshot().expect("unchanged panes"), panes);
+        assert_eq!(
+            app.handle_key(KeyEvent::from(KeyCode::Char('q'))),
+            FeedOutcome::Ignored
+        );
+        assert!(!app.should_quit);
+        app.handle_key(KeyEvent::from(KeyCode::Char('g')));
+        assert_eq!(format!("{:?}", app.mode()), "ViewerGoto");
+        for chord in ["Tab", "F5", "F7", "F2", "Ctrl+F", "Ctrl+Q", "F3"] {
+            assert_eq!(
+                app.handle_chord(Chord::from_str(chord).expect("valid chord")),
+                FeedOutcome::Ignored,
+                "{chord} must be suppressed while goto owns input"
+            );
+        }
+        app.handle_key(KeyEvent::from(KeyCode::Esc));
+        assert_eq!(app.mode(), &UiMode::Viewer, "Esc cancels only goto first");
+
+        assert_eq!(
+            app.handle_chord(Chord::from_str("F3").expect("F3")),
+            FeedOutcome::Executed {
+                id: "view.close".to_string()
+            }
+        );
+        assert_eq!(app.mode(), &UiMode::Normal);
+        assert!(app.viewer.is_none());
+        let no_session = app
+            .shell
+            .with_workspace(|ws, reg, km| {
+                handle_query(Some(ws), reg, km, Query::View { offset: 0, len: 1 })
+            })
+            .expect_err("successful close removes core session");
+        assert_eq!(no_session.kind, helm_api::ApiErrorKind::NoViewerSession);
+
+        app.handle_chord(Chord::from_str("F3").expect("reopen F3"));
+        assert_eq!(
+            app.handle_key(KeyEvent::from(KeyCode::Esc)),
+            FeedOutcome::Executed {
+                id: "view.close".to_string()
+            }
+        );
+        assert_eq!(app.mode(), &UiMode::Normal);
+
+        app.handle_chord(Chord::from_str("F3").expect("reopen F3"));
+        app.execute_command("view.close", serde_json::Value::Null)
+            .expect("remove core session behind UI");
+        assert!(matches!(
+            app.handle_key(KeyEvent::from(KeyCode::Esc)),
+            FeedOutcome::Failed { .. }
+        ));
+        assert_eq!(app.mode(), &UiMode::Viewer);
+        assert!(app
+            .viewer
+            .as_ref()
+            .expect("viewer retained")
+            .stale_error
+            .as_deref()
+            .is_some_and(|error| error.contains("NoViewerSession")));
     }
 
     fn cell_at_text<'a>(
@@ -2371,6 +3102,7 @@ mod tests {
                 job_errors: 0,
                 workspace: 0,
                 list_window: 0,
+                view: 0,
             },
             "a job event refreshes bounded job summaries only"
         );

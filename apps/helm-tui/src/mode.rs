@@ -29,6 +29,10 @@ pub enum UiMode {
         scroll: u64,
         view: JobPanelView,
     },
+    /// Full-screen viewer. The core session is open and this mode owns input.
+    Viewer,
+    /// Exclusive numeric `view.goto` input inside the full-screen viewer.
+    ViewerGoto,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

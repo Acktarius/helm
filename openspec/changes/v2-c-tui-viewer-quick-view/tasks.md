@@ -6,10 +6,10 @@
 
 ## 2. Full-screen viewer lifecycle
 
-- [ ] 2.1 Wire resolved `view.open` success to explicit full-view input ownership and a viewport-bounded `Query::View`; prove failed open leaves browse and pane state intact
-- [ ] 2.2 Wire full-view row/page/horizontal/Home controls to bounded fresh queries without pane navigation, preserving and marking the last-good window on failures
-- [ ] 2.3 Wire `t`/`h`/`i`/`a` through `view.set_mode` and the `g` prompt through `view.goto`, with typed validation, success-only offset changes, and fresh queried results
-- [ ] 2.4 Wire Esc and resolved F3 through `view.close`, proving successful session cleanup and browse restoration, failed-close ownership, and suppression of unrelated browse/queue chords
+- [x] 2.1 Wire resolved `view.open` success to explicit full-view input ownership and a viewport-bounded `Query::View`; prove failed open leaves browse and pane state intact
+- [x] 2.2 Wire full-view row/page/horizontal/Home controls to bounded fresh queries without pane navigation, preserving and marking the last-good window on failures
+- [x] 2.3 Wire `t`/`h`/`i`/`a` through `view.set_mode` and the `g` prompt through `view.goto`, with typed validation, success-only offset changes, and fresh queried results
+- [x] 2.4 Wire Esc and resolved F3 through `view.close`, proving successful session cleanup and browse restoration, failed-close ownership, and suppression of unrelated browse/queue chords
 
 ## 3. Cursor-following quick view
 
