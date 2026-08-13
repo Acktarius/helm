@@ -59,3 +59,7 @@ production code, so the implementation change can start the moment V2-c closes.
   (MIT/ISC licenses recorded in the exploration).
 - **Sequencing:** runs alongside V2-c; the follow-up implementation change is blocked
   on both this pick and V2-c completion.
+
+## Decision record
+
+This change is recorded as ADR-0072 (docs/adr/0072-night-helm-mk2-identity-with-phosphor-icons.md).
