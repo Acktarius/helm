@@ -65,10 +65,10 @@
 
 ## 6. Verification and record
 
-- [ ] 6.1 Full gate run: frontend `npm test` + `check:perf-baseline`,
+- [x] 6.1 Full gate run: frontend `npm test` + `check:perf-baseline`,
       workspace `cargo test` for touched crates; screenshot of the running
       shell in night-helm dark and day-watch light (autorun/e2e harness) to
       satisfy the theming scenario
-- [ ] 6.2 Write `spine.json` with capability→runtime rows (tokens/theme,
+- [x] 6.2 Write `spine.json` with capability→runtime rows (tokens/theme,
       icons, density end-to-end, TUI truecolor); confirm diff touches only
       the surfaces named in the proposal
