@@ -27,6 +27,6 @@
 
 ## 5. Product proof and handoff
 
-- [ ] 5.1 Build the committed dependency-free PTY search harness by reusing the streaming-safe screen model, isolated fixture/settings/queue paths, resize control, work-based waits, self-test, and probe pattern
-- [ ] 5.2 Run the real release binary through form start, fixture-specific results, paging, hide/resume, jump, rerun/feed, narrow/wide resize, Esc cleanup, and clean exit; assert domain effects and a green `forge e2e run`
-- [ ] 5.3 Update TUI operating docs and V2 progress notes to describe only shipped search behavior, then pass focused tests, TUI Clippy/format, strict OpenSpec validation, spine, syntax, and scoped diff checks
+- [x] 5.1 Build the committed dependency-free PTY search harness by reusing the streaming-safe screen model, isolated fixture/settings/queue paths, resize control, work-based waits, self-test, and probe pattern
+- [x] 5.2 Run the real release binary through form start, fixture-specific results, paging, hide/resume, jump, rerun/feed, narrow/wide resize, Esc cleanup, and clean exit; assert domain effects and a green `forge e2e run`
+- [x] 5.3 Update TUI operating docs and V2 progress notes to describe only shipped search behavior, then pass focused tests, TUI Clippy/format, strict OpenSpec validation, spine, syntax, and scoped diff checks

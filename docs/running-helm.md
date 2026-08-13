@@ -1542,6 +1542,12 @@ cargo run --release -p helm-tui -- /some/directory   # defaults to the working d
 - `Ctrl+Q` toggles cursor-following quick view. At 80 columns or wider it replaces the inactive
   pane. Below 80 it replaces the full list. Up/Down still select files; PgUp/PgDn,
   Left/Right, and Home move only the preview. Toggle-off restores the pane state underneath.
+- `Alt+F7` opens the full-screen search workspace with editable Name, Content, and Root fields;
+  Root starts at the active pane. Tab/Shift+Tab move between fields and Results, and Enter starts
+  or restarts the bounded core search. In Results, Up/Down, PgUp/PgDn, Home, and End move the hit
+  highlight; Enter jumps through core and `f` feeds compatible same-directory hits into the
+  active list. `Alt+F7` hides a live search without cancelling it and resumes it later; Esc
+  cancels the core session and returns to the panes.
 - `q` or `Ctrl+C` quits
 
 The release-shaped PTY acceptance loop is dependency-free beyond Python 3 and the repo toolchain:
@@ -1565,13 +1571,23 @@ It drives F3 open, bounded page movement, hex mode, F3 close, Ctrl+Q cursor-foll
 wide resize, toggle-off, and clean exit against the release binary. It checks distinct text
 and binary payloads plus restored panes before printing `TUI_VIEWER_OK`.
 
+The search loop uses the same streaming-safe PTY screen model and isolated local stores:
+
+```bash
+bash openspec/changes/v2-c-tui-search/scripts/e2e-tui-search.sh
+```
+
+It drives the real release binary through form editing, bounded fixture hits, paging,
+hide/resume, jump, rerun/feed, narrow/wide resize, Esc cleanup, and clean exit. It prints
+`TUI_SEARCH_OK` only after the fixture-specific pane and selection effects pass.
+
 ### What does not
 
 - Command palette, hotlist, and history UI remain outside this V2-c slice. F4 / `file.edit`
   is already shipped at CLI/core; see § External editor.
-- Search and connection-manager TUI chrome, static-binary packaging, and final plain-SSH
-  acceptance remain V2-c work. The committed shell and viewer loops are local PTY proofs,
-  not that final SSH gate.
+- Connection-manager TUI chrome, static-binary packaging, and final plain-SSH acceptance remain
+  V2-c work. The committed shell, viewer, and search loops are local PTY proofs, not that final
+  SSH gate.
 
 Browse-only when the queue journal cannot open: navigation stays up, status reports writes
 unavailable (same policy as desktop).
