@@ -13,10 +13,10 @@
 
 ## 3. Cursor-following quick view
 
-- [ ] 3.1 Wire resolved Ctrl+Q through `view.quick_toggle` and distinguish disabled, enabled-with-preview, enabled-with-no-file, and typed-error states from bounded `Query::QuickView`
-- [ ] 3.2 Render wide quick view in the inactive pane and narrow quick view as full-width replacement, proving resize changes presentation without changing either pane's core state
-- [ ] 3.3 Keep ordinary cursor navigation core-driven while refreshing quick view to the new file, and clear stale preview content for directories or unreadable targets
-- [ ] 3.4 Wire PgUp/PgDn/Left/Right/Home to preview-only movement, proving bounded page queries and unchanged active cursor/path while other browse commands retain their normal meaning
+- [x] 3.1 Wire resolved Ctrl+Q through `view.quick_toggle` and distinguish disabled, enabled-with-preview, enabled-with-no-file, and typed-error states from bounded `Query::QuickView`
+- [x] 3.2 Render wide quick view in the inactive pane and narrow quick view as full-width replacement, proving resize changes presentation without changing either pane's core state
+- [x] 3.3 Keep ordinary cursor navigation core-driven while refreshing quick view to the new file, and clear stale preview content for directories or unreadable targets
+- [x] 3.4 Wire PgUp/PgDn/Left/Right/Home to preview-only movement, proving bounded page queries and unchanged active cursor/path while other browse commands retain their normal meaning
 
 ## 4. Rendering, independence, and regression coverage
 

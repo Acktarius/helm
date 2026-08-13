@@ -84,6 +84,19 @@ struct FullViewerState {
     goto_error: Option<String>,
 }
 
+#[derive(Debug, Clone)]
+enum QuickViewContent {
+    Preview(ViewResult),
+    NoPreview,
+    Error(String),
+}
+
+#[derive(Debug, Clone)]
+struct QuickViewerState {
+    offsets: ViewerOffsets,
+    content: QuickViewContent,
+}
+
 /// The TUI application shell: owns [`ShellState`], mode, and viewport scroll.
 pub struct App {
     shell: ShellState,
@@ -103,6 +116,7 @@ pub struct App {
     /// Useful viewer content rows from the latest terminal geometry.
     viewer_rows: std::cell::Cell<u32>,
     viewer: Option<FullViewerState>,
+    quick_view: Option<QuickViewerState>,
     pub should_quit: bool,
     last_error: Option<String>,
     queue_jobs: Vec<JobInfo>,
@@ -123,6 +137,7 @@ struct QueryCounts {
     workspace: u32,
     list_window: u32,
     view: u32,
+    quick_view: u32,
 }
 
 /// Fetched pane data for one draw pass.
@@ -150,6 +165,7 @@ impl App {
             page_rows: std::cell::Cell::new(1),
             viewer_rows: std::cell::Cell::new(1),
             viewer: None,
+            quick_view: None,
             should_quit: false,
             last_error: None,
             queue_jobs: Vec::new(),
@@ -357,6 +373,14 @@ impl App {
                 if id == "view.open" {
                     self.enter_full_view();
                 }
+                if id == "view.quick_toggle" {
+                    self.sync_quick_view(ViewerOffsets::default());
+                } else if self.quick_view.is_some() {
+                    if changes_active_tab_or_pane(id) {
+                        self.shell.with_workspace_mut(|ws, _| ws.sync_quick_view());
+                    }
+                    self.sync_quick_view(ViewerOffsets::default());
+                }
                 if id == "queue.panel_open" {
                     if let Err(err) = self.open_jobs_panel() {
                         return self.record_outcome(FeedOutcome::Failed {
@@ -464,10 +488,51 @@ impl App {
             UiMode::Normal => {}
         }
 
+        if self.quick_view.is_some() && event.modifiers.is_empty() {
+            if let Some(outcome) = self.handle_quick_view_key(event.code) {
+                return outcome;
+            }
+        }
+
         match crate::chord::chord_from_key(event) {
             Some(chord) => self.handle_chord(chord),
             None => FeedOutcome::Ignored,
         }
+    }
+
+    fn handle_quick_view_key(&mut self, code: crossterm::event::KeyCode) -> Option<FeedOutcome> {
+        use crossterm::event::KeyCode;
+
+        let current = self.quick_view.as_ref()?.offsets;
+        let mut proposed = current;
+        match code {
+            KeyCode::PageUp => proposed.page_up(u64::from(self.viewer_rows.get().max(1))),
+            KeyCode::PageDown => proposed.page_down(u64::from(self.viewer_rows.get().max(1))),
+            KeyCode::Left => {
+                if let Some(quick) = self.quick_view.as_mut() {
+                    quick.offsets.horizontal_left();
+                }
+                return Some(FeedOutcome::Ignored);
+            }
+            KeyCode::Right => {
+                if let Some(quick) = self.quick_view.as_mut() {
+                    quick.offsets.horizontal_right();
+                }
+                return Some(FeedOutcome::Ignored);
+            }
+            KeyCode::Home => {
+                proposed.reset();
+                if current.domain == 0 {
+                    if let Some(quick) = self.quick_view.as_mut() {
+                        quick.offsets = proposed;
+                    }
+                    return Some(FeedOutcome::Ignored);
+                }
+            }
+            _ => return None,
+        }
+        self.sync_quick_view(proposed);
+        Some(FeedOutcome::Ignored)
     }
 
     fn handle_viewer_key(&mut self, event: crossterm::event::KeyEvent) -> FeedOutcome {
@@ -1215,6 +1280,10 @@ impl App {
                 PaneSide::Left
             }
         };
+        if self.quick_view.is_some() {
+            self.draw_quick_view_shell(frame, area, active, &theme, settings_error.as_deref());
+            return;
+        }
         let layout = calculate_layout(area, ShellSurface::Browse(active));
 
         if let ShellContent::Minimum { area } = layout.content {
@@ -1356,6 +1425,88 @@ impl App {
         self.draw_status(frame, layout.status, theme, settings_error);
     }
 
+    fn draw_quick_view_shell(
+        &mut self,
+        frame: &mut Frame,
+        area: Rect,
+        active: PaneSide,
+        theme: &TuiTheme,
+        settings_error: Option<&str>,
+    ) {
+        let layout = calculate_viewer_layout(area, ViewerSurface::Quick { active });
+        let Some(view_area) = layout.view_area() else {
+            self.draw_minimum_size(frame, area, theme);
+            return;
+        };
+        self.viewer_rows
+            .set(u32::from(view_area.height.saturating_sub(3)).max(1));
+
+        if let ViewerContent::QuickWide { active_list, .. } = layout.content {
+            let pane = match self.fetch_active_pane(active_list.height, active) {
+                Ok(pane) => pane,
+                Err(err) => {
+                    self.last_error = Some(format_api_error(&err));
+                    self.draw_status(frame, layout.status, theme, settings_error);
+                    return;
+                }
+            };
+            self.draw_pane(frame, active_list, active, &pane, theme);
+            if active == PaneSide::Left {
+                self.left_scroll.top = pane.scroll_top;
+            } else {
+                self.right_scroll.top = pane.scroll_top;
+            }
+        }
+
+        self.draw_quick_preview(frame, view_area, theme);
+        let queue = match self.query_jobs() {
+            Ok(jobs) => {
+                self.queue_jobs = jobs;
+                aggregate_queue(
+                    self.shell.writes_available(),
+                    self.shell.queue_error(),
+                    &self.queue_jobs,
+                )
+            }
+            Err(err) => QueueSummary {
+                kind: QueueKind::Unavailable,
+                text: format!("[UNAVAILABLE] queue status: {}", format_api_error(&err)),
+            },
+        };
+        self.draw_queue_strip(frame, layout.progress, theme, &queue);
+        self.draw_status(frame, layout.status, theme, settings_error);
+    }
+
+    fn draw_quick_preview(&self, frame: &mut Frame, area: Rect, theme: &TuiTheme) {
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .border_style(theme.border)
+            .title(" Quick View ");
+        let inner = block.inner(area);
+        frame.render_widget(block, area);
+        let lines = match self.quick_view.as_ref() {
+            Some(QuickViewerState {
+                offsets,
+                content: QuickViewContent::Preview(result),
+            }) => project_view(
+                ProjectionState::Fresh(result),
+                offsets.horizontal,
+                inner.width,
+                inner.height,
+            ),
+            Some(QuickViewerState {
+                content: QuickViewContent::NoPreview,
+                ..
+            }) => project_view(ProjectionState::NoPreview, 0, inner.width, inner.height),
+            Some(QuickViewerState {
+                content: QuickViewContent::Error(error),
+                ..
+            }) => project_view(ProjectionState::Error(error), 0, inner.width, inner.height),
+            None => Vec::new(),
+        };
+        frame.render_widget(Paragraph::new(lines.join("\n")).style(theme.primary), inner);
+    }
+
     fn fetch_workspace_layout(
         &mut self,
         pane_body_hint: u16,
@@ -1400,6 +1551,38 @@ impl App {
                 km,
             )?;
             Ok((left, right, snapshot.active_side))
+        })
+    }
+
+    fn fetch_active_pane(
+        &self,
+        pane_body_hint: u16,
+        side: PaneSide,
+    ) -> Result<PaneRender, ApiError> {
+        #[cfg(test)]
+        self.bump_query_count(|counts| counts.workspace += 1);
+        let body_height = pane_body_hint.saturating_sub(2).max(1);
+        let scroll_top = if side == PaneSide::Left {
+            self.left_scroll.top
+        } else {
+            self.right_scroll.top
+        };
+        self.shell.with_workspace(|ws, reg, km| {
+            let snapshot = query_workspace(ws, reg, km)?;
+            let pane = pane_snapshot(&snapshot, side);
+            let tab = find_tab(&pane.tabs, pane.active_tab).ok_or_else(|| {
+                api_internal("active quick-view pane tab missing from snapshot".to_string())
+            })?;
+            self.build_pane(
+                tab,
+                true,
+                body_height,
+                scroll_top,
+                pane.active_tab,
+                ws,
+                reg,
+                km,
+            )
         })
     }
 
@@ -2034,6 +2217,51 @@ impl App {
         })
     }
 
+    fn query_quick_view(&self, offset: u64) -> Result<ViewResult, ApiError> {
+        #[cfg(test)]
+        self.bump_query_count(|counts| counts.quick_view += 1);
+        let len = self.viewer_rows.get().max(1);
+        self.shell.with_workspace(|ws, reg, km| {
+            match handle_query(Some(ws), reg, km, Query::QuickView { offset, len })? {
+                QueryResult::View(view) => Ok(view),
+                other => Err(api_internal(format!(
+                    "expected QuickView result, got {other:?}"
+                ))),
+            }
+        })
+    }
+
+    fn sync_quick_view(&mut self, offsets: ViewerOffsets) {
+        match self.query_quick_view(offsets.domain) {
+            Ok(result) => {
+                self.quick_view = Some(QuickViewerState {
+                    offsets,
+                    content: QuickViewContent::Preview(result),
+                });
+                self.last_error = None;
+            }
+            Err(err) if err.kind == helm_api::ApiErrorKind::QuickViewDisabled => {
+                self.quick_view = None;
+                self.last_error = None;
+            }
+            Err(err) if err.kind == helm_api::ApiErrorKind::NoViewerSession => {
+                self.quick_view = Some(QuickViewerState {
+                    offsets,
+                    content: QuickViewContent::NoPreview,
+                });
+                self.last_error = None;
+            }
+            Err(err) => {
+                let message = format_typed_api_error(&err);
+                self.quick_view = Some(QuickViewerState {
+                    offsets,
+                    content: QuickViewContent::Error(message.clone()),
+                });
+                self.last_error = Some(message);
+            }
+        }
+    }
+
     fn resolve_sequence(&self, sequence: &[String]) -> Result<ChordResolution, ApiError> {
         self.shell.with_workspace(|ws, reg, km| {
             match handle_query(
@@ -2092,6 +2320,19 @@ impl App {
         }
         outcome
     }
+}
+
+fn changes_active_tab_or_pane(command_id: &str) -> bool {
+    matches!(
+        command_id,
+        "panel.switch"
+            | "panel.swap"
+            | "tab.next"
+            | "tab.prev"
+            | "tab.new"
+            | "tab.close"
+            | "tab.activate"
+    )
 }
 
 fn query_list_window(
@@ -2418,6 +2659,432 @@ mod tests {
 
     fn buffer_text(buffer: &ratatui::buffer::Buffer) -> String {
         buffer.content().iter().map(|c| c.symbol()).collect()
+    }
+
+    #[test]
+    fn quick_view_toggle_uses_core_resolution_and_tracks_typed_states() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+        let root = tempfile::tempdir().expect("tempdir");
+        std::fs::write(root.path().join("alpha.txt"), b"alpha preview\n")
+            .expect("write quick-view fixture");
+        let mut app = open_app(root.path());
+        render_buffer(&mut app, 80, 10);
+        app.execute_command("cursor.down", serde_json::Value::Null)
+            .expect("place cursor on file");
+        app.reset_query_counts();
+
+        let ctrl_q = KeyEvent::new(KeyCode::Char('q'), KeyModifiers::CONTROL);
+        assert_eq!(
+            app.handle_key(ctrl_q),
+            FeedOutcome::Executed {
+                id: "view.quick_toggle".to_string()
+            }
+        );
+        let quick = app.quick_view.as_ref().expect("enabled quick view");
+        let QuickViewContent::Preview(result) = &quick.content else {
+            panic!("readable cursor must produce a preview");
+        };
+        assert!(result.path.as_str().ends_with("alpha.txt"));
+        assert_eq!(app.query_counts().quick_view, 1);
+
+        assert_eq!(
+            app.handle_key(ctrl_q),
+            FeedOutcome::Executed {
+                id: "view.quick_toggle".to_string()
+            }
+        );
+        assert!(app.quick_view.is_none(), "QuickViewDisabled means off");
+        let disabled = app
+            .shell
+            .with_workspace(|ws, reg, km| {
+                handle_query(Some(ws), reg, km, Query::QuickView { offset: 0, len: 1 })
+            })
+            .expect_err("disabled quick view must remain typed");
+        assert_eq!(disabled.kind, helm_api::ApiErrorKind::QuickViewDisabled);
+
+        let empty = tempfile::tempdir().expect("empty tempdir");
+        let mut no_file = open_app(empty.path());
+        assert_eq!(
+            no_file.handle_key(ctrl_q),
+            FeedOutcome::Executed {
+                id: "view.quick_toggle".to_string()
+            }
+        );
+        assert!(matches!(
+            no_file.quick_view.as_ref().map(|quick| &quick.content),
+            Some(QuickViewContent::NoPreview)
+        ));
+    }
+
+    #[test]
+    fn quick_view_resize_switches_wide_and_narrow_without_changing_panes() {
+        let root = tempfile::tempdir().expect("tempdir");
+        std::fs::write(root.path().join("alpha.txt"), b"distinct-preview-body\n")
+            .expect("write quick-view fixture");
+        let mut app = open_app(root.path());
+        render_buffer(&mut app, 100, 12);
+        app.execute_command("cursor.down", serde_json::Value::Null)
+            .expect("place left cursor on file");
+        app.handle_chord(Chord::from_str("Tab").expect("Tab"));
+        app.execute_command("cursor.down", serde_json::Value::Null)
+            .expect("place right cursor on file");
+        app.handle_chord(Chord::from_str("Ctrl+Q").expect("Ctrl+Q"));
+        let panes_before = app.workspace_snapshot().expect("panes before resize");
+        assert_eq!(panes_before.active_side, PaneSide::Right);
+
+        app.reset_query_counts();
+        let wide = buffer_text(&render_buffer(&mut app, 100, 12));
+        assert!(wide.contains("distinct-preview-body"));
+        assert!(wide.contains("[R active]"));
+        assert!(
+            !wide.contains("[L]"),
+            "preview must replace inactive left pane"
+        );
+        assert_eq!(
+            app.query_counts().list_window,
+            1,
+            "wide quick view queries only its visible active list"
+        );
+
+        app.reset_query_counts();
+        let narrow = buffer_text(&render_buffer(&mut app, 60, 12));
+        assert!(narrow.contains("distinct-preview-body"));
+        assert!(!narrow.contains("[R active]"));
+        assert_eq!(
+            app.query_counts().list_window,
+            0,
+            "narrow quick view must not query a hidden list"
+        );
+        assert_eq!(
+            app.workspace_snapshot().expect("panes after resize"),
+            panes_before,
+            "resize changes presentation only"
+        );
+
+        assert_eq!(
+            app.handle_chord(Chord::from_str("Ctrl+Q").expect("Ctrl+Q")),
+            FeedOutcome::Executed {
+                id: "view.quick_toggle".to_string()
+            }
+        );
+        assert_eq!(
+            app.workspace_snapshot().expect("panes after toggle off"),
+            panes_before,
+            "toggle off restores the exact pane state"
+        );
+        let restored = buffer_text(&render_buffer(&mut app, 100, 12));
+        assert!(restored.contains("[L]"));
+        assert!(restored.contains("[R active]"));
+    }
+
+    #[test]
+    fn quick_view_follows_core_cursor_and_clears_directory_preview() {
+        use crossterm::event::{KeyCode, KeyEvent};
+
+        let root = tempfile::tempdir().expect("tempdir");
+        std::fs::write(root.path().join("alpha.txt"), b"preview-from-alpha\n")
+            .expect("write alpha");
+        std::fs::write(root.path().join("beta.txt"), b"preview-from-beta\n").expect("write beta");
+        std::fs::create_dir(root.path().join("gamma-dir")).expect("create directory");
+        let mut app = open_app(root.path());
+        render_buffer(&mut app, 100, 12);
+        app.execute_command("cursor.down", serde_json::Value::Null)
+            .expect("move past parent");
+        app.execute_command("cursor.down", serde_json::Value::Null)
+            .expect("place cursor on alpha");
+        app.handle_chord(Chord::from_str("Ctrl+Q").expect("Ctrl+Q"));
+        assert!(buffer_text(&render_buffer(&mut app, 100, 12)).contains("preview-from-alpha"));
+
+        app.reset_query_counts();
+        assert_eq!(
+            app.handle_key(KeyEvent::from(KeyCode::Down)),
+            FeedOutcome::Executed {
+                id: "cursor.down".to_string()
+            }
+        );
+        let QuickViewContent::Preview(beta) = &app.quick_view.as_ref().expect("quick view").content
+        else {
+            panic!("beta must have a preview");
+        };
+        assert!(beta.path.as_str().ends_with("beta.txt"));
+        assert_eq!(app.query_counts().quick_view, 1);
+        let beta_frame = buffer_text(&render_buffer(&mut app, 100, 12));
+        assert!(beta_frame.contains("preview-from-beta"));
+        assert!(!beta_frame.contains("preview-from-alpha"));
+
+        assert_eq!(
+            app.handle_key(KeyEvent::from(KeyCode::Up)),
+            FeedOutcome::Executed {
+                id: "cursor.up".to_string()
+            }
+        );
+        assert_eq!(
+            app.handle_key(KeyEvent::from(KeyCode::Up)),
+            FeedOutcome::Executed {
+                id: "cursor.up".to_string()
+            }
+        );
+        assert!(matches!(
+            app.quick_view.as_ref().map(|quick| &quick.content),
+            Some(QuickViewContent::NoPreview)
+        ));
+        let directory_frame = buffer_text(&render_buffer(&mut app, 100, 12));
+        assert!(directory_frame.contains("No preview for selected item"));
+        assert!(!directory_frame.contains("preview-from-beta"));
+    }
+
+    #[test]
+    fn quick_view_typed_query_error_replaces_old_preview() {
+        use crossterm::event::{KeyCode, KeyEvent};
+
+        let root = tempfile::tempdir().expect("tempdir");
+        let original = root.path().join("alpha.txt");
+        let moved = root.path().join("moved.txt");
+        let contents = (0..20_000)
+            .map(|line| format!("old-preview-{line}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        std::fs::write(&original, contents).expect("write large preview fixture");
+        let mut app = open_app(root.path());
+        render_buffer(&mut app, 100, 12);
+        app.execute_command("cursor.down", serde_json::Value::Null)
+            .expect("place cursor on file");
+        app.handle_chord(Chord::from_str("Ctrl+Q").expect("Ctrl+Q"));
+        assert!(buffer_text(&render_buffer(&mut app, 100, 12)).contains("old-preview-0"));
+
+        std::fs::rename(&original, moved).expect("make viewer path unreadable");
+        app.quick_view.as_mut().expect("quick view").offsets.domain = 100_000;
+        app.handle_key(KeyEvent::from(KeyCode::PageDown));
+        let QuickViewContent::Error(error) = &app.quick_view.as_ref().expect("quick view").content
+        else {
+            panic!("fresh typed query error must replace the preview");
+        };
+        assert!(!error.is_empty());
+        let rendered = buffer_text(&render_buffer(&mut app, 100, 12));
+        assert!(rendered.contains("ERROR:"));
+        assert!(!rendered.contains("old-preview-0"));
+    }
+
+    #[test]
+    fn quick_view_follows_every_active_tab_change() {
+        fn move_cursor_to(app: &mut App, name: &str) {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            let index = loop {
+                let snapshot = app.workspace_snapshot().expect("workspace");
+                let pane = pane_snapshot(&snapshot, snapshot.active_side);
+                let window = app
+                    .shell
+                    .with_workspace(|ws, reg, km| {
+                        query_list_window(
+                            ws,
+                            reg,
+                            km,
+                            pane.active_tab,
+                            &WindowRequest {
+                                offset: 0,
+                                len: u32::try_from(
+                                    pane.tabs
+                                        .iter()
+                                        .find(|tab| tab.tab == pane.active_tab)
+                                        .expect("active tab")
+                                        .total,
+                                )
+                                .expect("test listing fits u32"),
+                            },
+                        )
+                    })
+                    .expect("list window");
+                if let Some(index) = window.rows.iter().position(|row| row.name == name) {
+                    break index as u64;
+                }
+                assert!(std::time::Instant::now() < deadline, "named row {name}");
+                std::thread::yield_now();
+            };
+            app.execute_command("cursor.to", serde_json::json!({ "index": index }))
+                .expect("move cursor by real row index");
+        }
+
+        fn preview_path(app: &App) -> &str {
+            let QuickViewContent::Preview(result) =
+                &app.quick_view.as_ref().expect("quick view").content
+            else {
+                panic!("expected file preview");
+            };
+            result.path.as_str()
+        }
+
+        let root = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir(root.path().join("one")).expect("create one");
+        std::fs::create_dir(root.path().join("two")).expect("create two");
+        std::fs::write(root.path().join("root.txt"), b"root-tab\n").expect("write root");
+        std::fs::write(root.path().join("one/one.txt"), b"one-tab\n").expect("write one");
+        std::fs::write(root.path().join("two/two.txt"), b"two-tab\n").expect("write two");
+        let mut app = open_app(root.path());
+        render_buffer(&mut app, 100, 12);
+
+        move_cursor_to(&mut app, "root.txt");
+        let root_tab = app
+            .workspace_snapshot()
+            .expect("root snapshot")
+            .left
+            .active_tab;
+
+        app.execute_command("tab.new", serde_json::Value::Null)
+            .expect("new one tab");
+        move_cursor_to(&mut app, "one");
+        app.execute_command("nav.enter", serde_json::Value::Null)
+            .expect("enter one");
+        move_cursor_to(&mut app, "one.txt");
+        let one_tab = app
+            .workspace_snapshot()
+            .expect("one snapshot")
+            .left
+            .active_tab;
+
+        app.execute_command("tab.new", serde_json::Value::Null)
+            .expect("new two tab");
+        app.execute_command("nav.parent", serde_json::Value::Null)
+            .expect("return to root");
+        move_cursor_to(&mut app, "two");
+        app.execute_command("nav.enter", serde_json::Value::Null)
+            .expect("enter two");
+        move_cursor_to(&mut app, "two.txt");
+        let two_tab = app
+            .workspace_snapshot()
+            .expect("two snapshot")
+            .left
+            .active_tab;
+
+        let cursor_path = app.shell.with_workspace(|ws, reg, km| {
+            match handle_query(Some(ws), reg, km, Query::CursorPath).expect("cursor path query") {
+                QueryResult::CursorPath(Some(path)) => path,
+                other => panic!("expected cursor path, got {other:?}"),
+            }
+        });
+        assert!(cursor_path.as_str().ends_with("two/two.txt"));
+
+        app.handle_chord(Chord::from_str("Ctrl+Q").expect("Ctrl+Q"));
+        assert!(preview_path(&app).ends_with("two/two.txt"));
+
+        app.execute_or_confirm("tab.prev", serde_json::Value::Null);
+        assert!(preview_path(&app).ends_with("one/one.txt"));
+        app.execute_or_confirm("tab.next", serde_json::Value::Null);
+        assert!(preview_path(&app).ends_with("two/two.txt"));
+
+        app.execute_or_confirm("tab.activate", serde_json::json!({ "tab": root_tab.get() }));
+        assert!(preview_path(&app).ends_with("root.txt"));
+        app.execute_or_confirm("tab.activate", serde_json::json!({ "tab": one_tab.get() }));
+        assert!(preview_path(&app).ends_with("one/one.txt"));
+
+        app.execute_or_confirm("tab.new", serde_json::Value::Null);
+        assert!(matches!(
+            app.quick_view.as_ref().map(|quick| &quick.content),
+            Some(QuickViewContent::NoPreview)
+        ));
+        app.execute_or_confirm("tab.close", serde_json::Value::Null);
+        assert!(preview_path(&app).ends_with("two/two.txt"));
+
+        app.execute_or_confirm("tab.activate", serde_json::json!({ "tab": two_tab.get() }));
+        assert!(preview_path(&app).ends_with("two/two.txt"));
+        app.execute_or_confirm("tab.close", serde_json::Value::Null);
+        assert!(preview_path(&app).ends_with("one/one.txt"));
+    }
+
+    #[test]
+    fn quick_view_keys_page_and_clip_preview_without_moving_panes() {
+        use crossterm::event::{KeyCode, KeyEvent};
+
+        let root = tempfile::tempdir().expect("tempdir");
+        let alpha = (0..30)
+            .map(|line| format!("alpha-payload-{line}-abcdefghij"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        std::fs::write(root.path().join("alpha.txt"), alpha).expect("write alpha");
+        std::fs::write(root.path().join("beta.txt"), b"right-pane-beta\n").expect("write beta");
+        let mut app = open_app(root.path());
+        let terminal = Rect::new(0, 0, 100, 12);
+        render_buffer(&mut app, terminal.width, terminal.height);
+        app.execute_command("cursor.down", serde_json::Value::Null)
+            .expect("left cursor on alpha");
+        app.handle_chord(Chord::from_str("Tab").expect("Tab"));
+        app.execute_command("cursor.down", serde_json::Value::Null)
+            .expect("right cursor on alpha");
+        app.execute_command("cursor.down", serde_json::Value::Null)
+            .expect("right cursor on beta");
+        app.handle_chord(Chord::from_str("Tab").expect("Tab"));
+        app.handle_chord(Chord::from_str("Ctrl+Q").expect("Ctrl+Q"));
+        render_buffer(&mut app, terminal.width, terminal.height);
+        let panes_before = app
+            .workspace_snapshot()
+            .expect("panes before preview movement");
+        let view = calculate_viewer_layout(
+            terminal,
+            ViewerSurface::Quick {
+                active: PaneSide::Left,
+            },
+        )
+        .view_area()
+        .expect("quick-view area");
+        let payload_rows = u64::from(view.height.saturating_sub(3).max(1));
+
+        app.reset_query_counts();
+        assert_eq!(
+            app.handle_key(KeyEvent::from(KeyCode::PageDown)),
+            FeedOutcome::Ignored
+        );
+        assert_eq!(
+            app.quick_view.as_ref().expect("quick view").offsets.domain,
+            payload_rows
+        );
+        assert_eq!(app.query_counts().quick_view, 1);
+        assert!(buffer_text(&render_buffer(&mut app, 100, 12))
+            .contains(&format!("alpha-payload-{payload_rows}")));
+
+        app.reset_query_counts();
+        app.handle_key(KeyEvent::from(KeyCode::Right));
+        assert_eq!(
+            app.quick_view
+                .as_ref()
+                .expect("quick view")
+                .offsets
+                .horizontal,
+            1
+        );
+        assert_eq!(app.query_counts().quick_view, 0);
+        assert_eq!(
+            app.workspace_snapshot().expect("panes after local keys"),
+            panes_before
+        );
+
+        app.handle_key(KeyEvent::from(KeyCode::Home));
+        assert_eq!(
+            app.quick_view.as_ref().expect("quick view").offsets,
+            ViewerOffsets::default()
+        );
+        assert_eq!(app.query_counts().quick_view, 1);
+        app.handle_key(KeyEvent::from(KeyCode::Right));
+        app.reset_query_counts();
+        app.handle_key(KeyEvent::from(KeyCode::Home));
+        assert_eq!(
+            app.query_counts().quick_view,
+            0,
+            "domain zero needs no refresh"
+        );
+
+        assert_eq!(
+            app.handle_chord(Chord::from_str("Tab").expect("Tab")),
+            FeedOutcome::Executed {
+                id: "panel.switch".to_string()
+            }
+        );
+        let after_tab = app.workspace_snapshot().expect("panes after Tab");
+        assert_eq!(after_tab.active_side, PaneSide::Right);
+        let QuickViewContent::Preview(beta) = &app.quick_view.as_ref().expect("quick view").content
+        else {
+            panic!("right cursor must preview beta");
+        };
+        assert!(beta.path.as_str().ends_with("beta.txt"));
     }
 
     #[test]
@@ -3103,6 +3770,7 @@ mod tests {
                 workspace: 0,
                 list_window: 0,
                 view: 0,
+                quick_view: 0,
             },
             "a job event refreshes bounded job summaries only"
         );
