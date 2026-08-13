@@ -231,6 +231,10 @@ body {
   font: inherit;
   cursor: pointer;
   white-space: nowrap;
+  /* Steady Helm (ADR-0072): pointer feedback wired to the fast token. */
+  transition:
+    background-color var(--motion-fast) var(--ease-out),
+    color var(--motion-fast) var(--ease-out);
 }
 
 .fnbar__button:hover,
@@ -263,6 +267,10 @@ body {
 .context-menu {
   z-index: 10;
   box-sizing: border-box;
+  /* Steady Helm (ADR-0072): the menu enters like every other overlay —
+     the shared chrome-entrance keyframes at the medium token. Portaled to
+     the body, so this never plays inside the virtualized window. */
+  animation: chrome-entrance var(--motion-med) var(--ease-out);
   width: max-content;
   min-width: min(15rem, calc(100vw - 2 * var(--space-2)));
   max-width: calc(100vw - 2 * var(--space-2));
@@ -449,6 +457,10 @@ body {
   background: transparent;
   font: inherit;
   cursor: pointer;
+  /* Steady Helm (ADR-0072): same fast feedback as the fn-bar. */
+  transition:
+    background-color var(--motion-fast) var(--ease-out),
+    color var(--motion-fast) var(--ease-out);
 }
 
 .panel__drive-menu:hover,
@@ -471,6 +483,10 @@ body {
   color: var(--text-secondary);
   background: transparent;
   font: inherit;
+  /* Steady Helm (ADR-0072): same fast feedback as the fn-bar. */
+  transition:
+    background-color var(--motion-fast) var(--ease-out),
+    color var(--motion-fast) var(--ease-out);
 }
 
 .panel__breadcrumbs button[aria-current="location"] {
@@ -542,6 +558,12 @@ body {
   background: transparent;
   font: inherit;
   text-align: left;
+  /* Steady Helm (ADR-0072): header hover reads at the fast token. The
+     header row sits above the virtualized window, not inside it — the
+     row-motion gate keeps this from ever creeping onto `.row`. */
+  transition:
+    background-color var(--motion-fast) var(--ease-out),
+    color var(--motion-fast) var(--ease-out);
 }
 
 .panel__sort-button[aria-pressed="true"] {
@@ -877,6 +899,11 @@ body {
   color: inherit;
   opacity: 0.55;
   cursor: pointer;
+  /* Steady Helm (ADR-0072): the ✕ brightens at the fast token. */
+  transition:
+    opacity var(--motion-fast) var(--ease-out),
+    background-color var(--motion-fast) var(--ease-out),
+    color var(--motion-fast) var(--ease-out);
 }
 
 .tabstrip__close:hover {
