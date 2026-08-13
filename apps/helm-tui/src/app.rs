@@ -632,6 +632,11 @@ impl App {
     fn handle_viewer_goto_key(&mut self, event: crossterm::event::KeyEvent) -> FeedOutcome {
         use crossterm::event::{KeyCode, KeyModifiers};
 
+        if event.code == KeyCode::F(3) {
+            return crate::chord::chord_from_key(event)
+                .map_or(FeedOutcome::Ignored, |chord| self.handle_chord(chord));
+        }
+
         match event.code {
             KeyCode::Esc => {
                 if let Some(viewer) = self.viewer.as_mut() {
@@ -2910,8 +2915,10 @@ mod tests {
         std::fs::write(root.path().join("beta.txt"), b"beta preview\n").expect("beta");
         let mut app = open_app(root.path());
         render_buffer(&mut app, 100, 12);
-        app.execute_command("cursor.down", serde_json::Value::Null)
-            .expect("cursor on alpha");
+        move_active_cursor_to_name(&mut app, "alpha.txt");
+        app.handle_chord(Chord::from_str("Tab").expect("switch right"));
+        move_active_cursor_to_name(&mut app, "beta.txt");
+        app.handle_chord(Chord::from_str("Tab").expect("switch left"));
         app.execute_command("select.toggle", serde_json::Value::Null)
             .expect("select alpha");
         app.execute_command(
@@ -3593,8 +3600,7 @@ mod tests {
         std::fs::write(root.path().join("alpha.txt"), contents).expect("write viewer fixture");
         let mut app = open_app(root.path());
         render_buffer(&mut app, 80, 10);
-        app.execute_command("cursor.down", serde_json::Value::Null)
-            .expect("place cursor");
+        move_active_cursor_to_name(&mut app, "alpha.txt");
         app.handle_chord(Chord::from_str("F3").expect("F3"));
         let panes_before = app.workspace_snapshot().expect("workspace before movement");
 
@@ -3823,8 +3829,7 @@ mod tests {
             .expect("write viewer fixture");
         let mut app = open_app(root.path());
         render_buffer(&mut app, 80, 10);
-        app.execute_command("cursor.down", serde_json::Value::Null)
-            .expect("place cursor");
+        move_active_cursor_to_name(&mut app, "alpha.txt");
         app.handle_chord(Chord::from_str("F3").expect("F3"));
 
         let panes = app.workspace_snapshot().expect("viewer panes");
@@ -3856,13 +3861,23 @@ mod tests {
         app.handle_key(KeyEvent::from(KeyCode::Char('g')));
         assert_eq!(app.mode(), &UiMode::ViewerGoto);
         assert_eq!(
-            app.handle_chord(Chord::from_str("F3").expect("F3")),
+            app.handle_key(KeyEvent::from(KeyCode::F(3))),
             FeedOutcome::Executed {
                 id: "view.close".to_string()
             }
         );
         assert_eq!(app.mode(), &UiMode::Normal);
         assert!(app.viewer.is_none());
+        let closed_from_goto = app
+            .shell
+            .with_workspace(|ws, reg, km| {
+                handle_query(Some(ws), reg, km, Query::View { offset: 0, len: 1 })
+            })
+            .expect_err("F3 from goto must close the core viewer session");
+        assert_eq!(
+            closed_from_goto.kind,
+            helm_api::ApiErrorKind::NoViewerSession
+        );
 
         app.handle_chord(Chord::from_str("F3").expect("reopen F3"));
 
@@ -3916,7 +3931,7 @@ mod tests {
             .execute_command("view.close", serde_json::Value::Null)
             .expect("remove core session behind goto UI");
         assert!(matches!(
-            goto_failure.handle_chord(Chord::from_str("F3").expect("close from goto")),
+            goto_failure.handle_key(KeyEvent::from(KeyCode::F(3))),
             FeedOutcome::Failed { .. }
         ));
         assert_eq!(goto_failure.mode(), &UiMode::ViewerGoto);
@@ -3973,6 +3988,8 @@ mod tests {
             let settings = format!("version = 1\n[ui]\ntheme = \"{name}\"\n");
             let mut app =
                 crate::test_support::open_isolated_app_with_settings(fixture.path(), &settings);
+            move_active_cursor_to_name(&mut app, "docs");
+            move_active_cursor_to_name(&mut app, "alpha.txt");
             let theme = crate::theme::TuiTheme::from_choice(choice);
             let buffer = render_buffer(&mut app, 80, 24);
             assert_cell_style(
@@ -3992,6 +4009,7 @@ mod tests {
             fixture.path(),
             "version = 1\n[ui]\ntheme = \"dark\"\n",
         );
+        move_active_cursor_to_name(&mut narrow, "alpha.txt");
         let narrow_left = buffer_text(&render_buffer(&mut narrow, 60, 20));
         assert!(narrow_left.contains("[L active]"));
         assert_eq!(narrow_left.matches(&path).count(), 1);
@@ -4013,6 +4031,7 @@ mod tests {
             fixture.path(),
             "version = 1\n[ui]\ntheme = \"ultraviolet\"\n",
         );
+        move_active_cursor_to_name(&mut broken, "alpha.txt");
         let fallback = render_buffer(&mut broken, 80, 24);
         let fallback_text = buffer_text(&fallback);
         assert!(fallback_text.contains("Settings:"));
