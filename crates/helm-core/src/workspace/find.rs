@@ -1,11 +1,12 @@
-//! Active [`FindSession`] on [`Workspace`]: start / cancel / jump /
-//! feed-to-listbox (Phase 6 find-files).
+//! Active [`FindSession`] on [`Workspace`]: start / stop / cancel / jump /
+//! feed-to-listbox (Phase 6 find-files + power-search filters).
 
 use helm_api::WindowResult;
 use helm_vfs::VPath;
 
+use crate::command::{FindStartArgs, FindTargetArg};
 use crate::error::{CoreError, Result};
-use crate::find::{FindQuery, FindSession};
+use crate::find::{FindFilters, FindQuery, FindSession, FindTarget};
 
 use super::history::HistoryMode;
 use super::Workspace;
@@ -21,6 +22,16 @@ fn parent_of(path: &VPath) -> Option<VPath> {
     ))
 }
 
+/// Current unix time in seconds. The workspace [`crate::Clock`] is
+/// `Instant`-based (no wall time), so `modified_within_days` converts
+/// through [`std::time::SystemTime`] here — 0 on a pre-epoch clock.
+fn unix_now_seconds() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
 impl Workspace {
     /// Borrow the active find session, if any.
     pub fn find_session(&self) -> Option<&FindSession> {
@@ -34,6 +45,12 @@ impl Workspace {
             .map(|s| s.query_window(offset, len))
     }
 
+    /// Entries scanned by the active find walk so far (`None` without a
+    /// session) — progress feedback for the `Query::Find` handler.
+    pub fn find_scanned(&self) -> Option<u64> {
+        self.find_session.as_ref().map(FindSession::scanned)
+    }
+
     /// Results-cursor index used when `find.jump` omits `index`.
     pub fn find_cursor(&self) -> usize {
         self.find_cursor
@@ -44,22 +61,54 @@ impl Workspace {
         self.find_cursor = index;
     }
 
-    /// `find.start`: cancel any prior session, then start a new walk.
+    /// `find.start`: start a new walk, replacing any prior session.
     ///
     /// `root` omitted → active pane path. Uses the workspace mounted VFS.
-    pub fn start_find(
-        &mut self,
-        name: impl Into<String>,
-        content: Option<String>,
-        root: Option<VPath>,
-    ) -> Result<()> {
+    /// An invalid regex name pattern fails BEFORE the prior session is
+    /// touched, so a rejected start never destroys running results.
+    pub fn start_find(&mut self, args: FindStartArgs) -> Result<()> {
+        let root = match args.root {
+            Some(raw) => Some(VPath::parse(&raw)?),
+            None => None,
+        };
+        let root = root.unwrap_or_else(|| self.column(self.active_side()).active().path().clone());
+        let filters = FindFilters {
+            case_sensitive: args.match_case,
+            regex: args.regex,
+            whole_words: args.whole_words,
+            target: match args.target {
+                None | Some(FindTargetArg::All) => FindTarget::All,
+                Some(FindTargetArg::Files) => FindTarget::Files,
+                Some(FindTargetArg::Dirs) => FindTarget::Dirs,
+            },
+            size_min: args.size_min,
+            size_max: args.size_max,
+            modified_after: args
+                .modified_within_days
+                .map(|days| unix_now_seconds().saturating_sub(i64::from(days) * 86_400)),
+            modified_before: None,
+            max_depth: args.max_depth,
+        };
+        let query = FindQuery::new(root, args.name, args.content).with_filters(filters);
+        // Validates the name regex (typed error, nothing spawned) before the
+        // prior session is cancelled.
+        let session = FindSession::start(self.vfs_provider(), query)?;
         if let Some(prev) = self.find_session.take() {
             prev.cancel();
         }
-        let root = root.unwrap_or_else(|| self.column(self.active_side()).active().path().clone());
-        let session = FindSession::start(self.vfs_provider(), FindQuery::new(root, name, content))?;
         self.find_session = Some(session);
         self.find_cursor = 0;
+        Ok(())
+    }
+
+    /// `find.stop`: signal the worker to finish (same stop semantics as
+    /// cancel — phase settles Complete) but KEEP the session so its hits
+    /// stay queryable, unlike [`Self::cancel_find`] which drops it.
+    pub fn stop_find(&mut self) -> Result<()> {
+        let Some(session) = self.find_session.as_ref() else {
+            return Err(CoreError::NoFindSession);
+        };
+        session.cancel();
         Ok(())
     }
 
@@ -699,6 +748,135 @@ mod tests {
             .dispatch(&mut ws, "find.cancel", json!(null))
             .expect_err("second cancel");
         assert!(matches!(err, CoreError::NoFindSession));
+    }
+
+    #[test]
+    fn invalid_regex_start_fails_and_keeps_the_prior_session() {
+        let vfs = FakeVfs::builder().dir("/").file("/hit.txt", 1).build();
+        let mut ws = workspace(vfs, "/", "/");
+        let registry = build_registry().expect("registry");
+
+        registry
+            .dispatch(&mut ws, "find.start", json!({ "name": "hit.txt" }))
+            .expect("find.start");
+        wait_find(ws.find_session().expect("session"));
+
+        let err = registry
+            .dispatch(&mut ws, "find.start", json!({ "name": "[", "regex": true }))
+            .expect_err("invalid regex must fail find.start");
+        assert!(
+            matches!(err, CoreError::InvalidNameRegex { .. }),
+            "expected InvalidNameRegex, got {err:?}"
+        );
+
+        let window = ws
+            .query_find_window(0, 10)
+            .expect("the rejected start must not have dropped the prior session");
+        assert_eq!(
+            window
+                .rows
+                .iter()
+                .map(|r| r.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["/hit.txt"],
+            "prior session hits must remain queryable"
+        );
+    }
+
+    /// `find.stop` freezes the walk but keeps the session (Close-without-
+    /// cancel semantics); `find.cancel` still drops it (Esc semantics).
+    #[test]
+    fn stop_keeps_hits_queryable_while_cancel_drops_the_session() {
+        let vfs = FakeVfs::builder().dir("/").file("/hit.txt", 1).build();
+        let mut ws = workspace(vfs, "/", "/");
+        let registry = build_registry().expect("registry");
+
+        registry
+            .dispatch(&mut ws, "find.start", json!({ "name": "hit.txt" }))
+            .expect("find.start");
+        wait_find(ws.find_session().expect("session"));
+
+        registry
+            .dispatch(&mut ws, "find.stop", json!(null))
+            .expect("find.stop");
+        let window = ws
+            .query_find_window(0, 10)
+            .expect("stop must keep the session queryable");
+        assert_eq!(window.total, 1);
+        assert!(window.complete, "stopped walk must settle as complete");
+
+        registry
+            .dispatch(&mut ws, "find.cancel", json!(null))
+            .expect("find.cancel");
+        assert!(
+            ws.find_session().is_none(),
+            "cancel must still drop the session"
+        );
+    }
+
+    #[test]
+    fn stop_without_session_is_a_typed_error() {
+        let vfs = FakeVfs::builder().dir("/").build();
+        let mut ws = workspace(vfs, "/", "/");
+        let registry = build_registry().expect("registry");
+
+        let err = registry
+            .dispatch(&mut ws, "find.stop", json!(null))
+            .expect_err("no session");
+        assert!(matches!(err, CoreError::NoFindSession));
+    }
+
+    #[test]
+    fn power_search_args_reach_the_walk_via_dispatch() {
+        let vfs = FakeVfs::builder()
+            .dir("/")
+            .dir("/sub")
+            .file("/Top.txt", 1)
+            .file("/top.log", 1)
+            .build();
+        let mut ws = workspace(vfs, "/", "/");
+        let registry = build_registry().expect("registry");
+
+        registry
+            .dispatch(
+                &mut ws,
+                "find.start",
+                json!({ "name": "top", "match_case": true, "target": "files" }),
+            )
+            .expect("find.start");
+        wait_find(ws.find_session().expect("session"));
+
+        let window = ws.query_find_window(0, 100).expect("window");
+        let paths: Vec<String> = window.rows.into_iter().map(|r| r.name).collect();
+        assert_eq!(
+            paths,
+            vec!["/top.log".to_owned()],
+            "match_case + target=files must leave only the lowercase file"
+        );
+    }
+
+    #[test]
+    fn modified_within_days_excludes_entries_without_mtime() {
+        // FakeVfs reports no mtimes; any date filter (here derived from
+        // `modified_within_days`) must exclude every entry.
+        let vfs = FakeVfs::builder().dir("/").file("/hit.txt", 1).build();
+        let mut ws = workspace(vfs, "/", "/");
+        let registry = build_registry().expect("registry");
+
+        registry
+            .dispatch(
+                &mut ws,
+                "find.start",
+                json!({ "name": "hit.txt", "modified_within_days": 1 }),
+            )
+            .expect("find.start");
+        wait_find(ws.find_session().expect("session"));
+
+        let window = ws.query_find_window(0, 10).expect("window");
+        assert_eq!(
+            window.total, 0,
+            "entries with no mtime must be excluded once a date filter is set"
+        );
     }
 
     #[test]

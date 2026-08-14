@@ -8,7 +8,7 @@
 mod content;
 mod engine;
 
-pub use engine::{FindHit, FindOptions, FindQuery, FindSession};
+pub use engine::{FindFilters, FindHit, FindOptions, FindQuery, FindSession, FindTarget};
 
 #[cfg(test)]
 mod tests {
@@ -393,6 +393,454 @@ mod tests {
         assert!(
             window.listing_error.is_some(),
             "Failed find must expose listing_error on the window"
+        );
+    }
+
+    // --- power-search filters (Phase 1) -----------------------------------
+
+    fn filters_query(name: &str, filters: super::FindFilters) -> FindQuery {
+        FindQuery::new(root(), name, None).with_filters(filters)
+    }
+
+    #[test]
+    fn case_sensitive_name_match_both_ways() {
+        let vfs = || {
+            FakeVfs::builder()
+                .dir("/")
+                .file("/Report.txt", 1)
+                .file("/report.txt", 1)
+                .file("/REPORT.TXT", 1)
+                .build()
+        };
+
+        let insensitive = FindSession::start(
+            Arc::new(vfs()),
+            filters_query("report", super::FindFilters::default()),
+        )
+        .expect("start");
+        wait_complete(&insensitive);
+        assert_eq!(
+            hit_paths(&insensitive).len(),
+            3,
+            "default must fold case over all three spellings"
+        );
+
+        let sensitive = FindSession::start(
+            Arc::new(vfs()),
+            filters_query(
+                "report",
+                super::FindFilters {
+                    case_sensitive: true,
+                    ..super::FindFilters::default()
+                },
+            ),
+        )
+        .expect("start");
+        wait_complete(&sensitive);
+        assert_eq!(
+            hit_paths(&sensitive),
+            vec!["/report.txt".to_owned()],
+            "case-sensitive substring must match exact casing only"
+        );
+
+        let sensitive_glob = FindSession::start(
+            Arc::new(vfs()),
+            filters_query(
+                "*.TXT",
+                super::FindFilters {
+                    case_sensitive: true,
+                    ..super::FindFilters::default()
+                },
+            ),
+        )
+        .expect("start");
+        wait_complete(&sensitive_glob);
+        assert_eq!(
+            hit_paths(&sensitive_glob),
+            vec!["/REPORT.TXT".to_owned()],
+            "case-sensitive glob must match exact casing only"
+        );
+    }
+
+    #[test]
+    fn regex_name_match_and_invalid_regex_fails_start() {
+        let vfs = || {
+            FakeVfs::builder()
+                .dir("/")
+                .file("/foo1.txt", 1)
+                .file("/foo22.txt", 1)
+                .file("/foobar.txt", 1)
+                .file("/foo1.log", 1)
+                .build()
+        };
+
+        let session = FindSession::start(
+            Arc::new(vfs()),
+            filters_query(
+                r"^foo\d+\.txt$",
+                super::FindFilters {
+                    regex: true,
+                    ..super::FindFilters::default()
+                },
+            ),
+        )
+        .expect("start");
+        wait_complete(&session);
+        let mut paths = hit_paths(&session);
+        paths.sort();
+        assert_eq!(
+            paths,
+            vec!["/foo1.txt".to_owned(), "/foo22.txt".to_owned()],
+            "regex name filter must select exactly the anchored matches"
+        );
+
+        let err = FindSession::start(
+            Arc::new(vfs()),
+            filters_query(
+                "[",
+                super::FindFilters {
+                    regex: true,
+                    ..super::FindFilters::default()
+                },
+            ),
+        )
+        .expect_err("an invalid regex must fail start, not walk");
+        assert!(
+            matches!(err, crate::error::CoreError::InvalidNameRegex { .. }),
+            "expected InvalidNameRegex, got {err:?}"
+        );
+    }
+
+    #[test]
+    fn multi_pattern_semicolon_alternatives() {
+        let vfs = FakeVfs::builder()
+            .dir("/")
+            .file("/main.rs", 1)
+            .file("/lib.rs", 1)
+            .file("/README.md", 1)
+            .file("/README.txt", 1)
+            .file("/notes.txt", 1)
+            .build();
+
+        let session = FindSession::start(
+            Arc::new(vfs),
+            filters_query("*.rs; README*", super::FindFilters::default()),
+        )
+        .expect("start");
+        wait_complete(&session);
+        let mut paths = hit_paths(&session);
+        paths.sort();
+        assert_eq!(
+            paths,
+            vec![
+                "/README.md".to_owned(),
+                "/README.txt".to_owned(),
+                "/lib.rs".to_owned(),
+                "/main.rs".to_owned()
+            ],
+            "`;` parts must act as OR'ed alternatives"
+        );
+    }
+
+    #[test]
+    fn whole_word_and_case_sensitive_content_filters() {
+        let vfs = || {
+            FakeVfs::builder()
+                .dir("/")
+                .file_with_content("/word.txt", "the cat sat")
+                .file_with_content("/embedded.txt", "concatenate")
+                .file_with_content("/shout.txt", "a CAT here")
+                .build()
+        };
+
+        let whole = FindSession::start(
+            Arc::new(vfs()),
+            FindQuery::new(root(), "", Some("cat".into())).with_filters(super::FindFilters {
+                whole_words: true,
+                ..super::FindFilters::default()
+            }),
+        )
+        .expect("start");
+        wait_complete(&whole);
+        let mut paths = hit_paths(&whole);
+        paths.sort();
+        assert_eq!(
+            paths,
+            vec!["/shout.txt".to_owned(), "/word.txt".to_owned()],
+            "whole-word must reject the embedded match and still fold case"
+        );
+
+        let whole_sensitive = FindSession::start(
+            Arc::new(vfs()),
+            FindQuery::new(root(), "", Some("cat".into())).with_filters(super::FindFilters {
+                whole_words: true,
+                case_sensitive: true,
+                ..super::FindFilters::default()
+            }),
+        )
+        .expect("start");
+        wait_complete(&whole_sensitive);
+        assert_eq!(
+            hit_paths(&whole_sensitive),
+            vec!["/word.txt".to_owned()],
+            "case-sensitive whole-word must keep only the exact-case word"
+        );
+    }
+
+    #[test]
+    fn whole_word_content_across_chunk_boundary() {
+        // "ca|t" straddles two 2-byte chunks; the right word boundary lives
+        // in a later chunk.
+        let vfs = FakeVfs::builder()
+            .dir("/")
+            .file_with_content("/span.txt", ".cat.")
+            .file_with_content("/glued.txt", ".cat9")
+            .build();
+
+        let session = FindSession::start_with_options(
+            Arc::new(vfs),
+            FindQuery::new(root(), "", Some("cat".into())).with_filters(super::FindFilters {
+                whole_words: true,
+                ..super::FindFilters::default()
+            }),
+            FindOptions { chunk_size: 2 },
+            Arc::new(LocalTestClock::new()) as Arc<dyn Clock>,
+            ListingDeadlinePolicy::default(),
+        )
+        .expect("start");
+        wait_complete(&session);
+        assert_eq!(
+            hit_paths(&session),
+            vec!["/span.txt".to_owned()],
+            "whole-word matching must stay correct across chunk boundaries"
+        );
+    }
+
+    #[test]
+    fn target_files_and_dirs() {
+        let vfs = || {
+            FakeVfs::builder()
+                .dir("/")
+                .dir("/sub")
+                .file("/sub/file.txt", 1)
+                .file("/top.txt", 1)
+                .build()
+        };
+
+        let files = FindSession::start(
+            Arc::new(vfs()),
+            filters_query(
+                "",
+                super::FindFilters {
+                    target: super::FindTarget::Files,
+                    ..super::FindFilters::default()
+                },
+            ),
+        )
+        .expect("start");
+        wait_complete(&files);
+        let mut paths = hit_paths(&files);
+        paths.sort();
+        assert_eq!(
+            paths,
+            vec!["/sub/file.txt".to_owned(), "/top.txt".to_owned()],
+            "target=files must exclude directories"
+        );
+
+        let dirs = FindSession::start(
+            Arc::new(vfs()),
+            filters_query(
+                "",
+                super::FindFilters {
+                    target: super::FindTarget::Dirs,
+                    ..super::FindFilters::default()
+                },
+            ),
+        )
+        .expect("start");
+        wait_complete(&dirs);
+        assert_eq!(
+            hit_paths(&dirs),
+            vec!["/sub".to_owned()],
+            "target=dirs must return directories only"
+        );
+    }
+
+    #[test]
+    fn size_range_filters_entries() {
+        let provider = Arc::new(StaticTreeProvider::new().children(
+            "/",
+            vec![
+                StaticEntry::file("tiny.txt", 10, None),
+                StaticEntry::file("mid.txt", 100, None),
+                StaticEntry::file("huge.txt", 1000, None),
+            ],
+        ));
+
+        let session = FindSession::start(
+            provider,
+            filters_query(
+                "",
+                super::FindFilters {
+                    size_min: Some(50),
+                    size_max: Some(500),
+                    ..super::FindFilters::default()
+                },
+            ),
+        )
+        .expect("start");
+        wait_complete(&session);
+        assert_eq!(
+            hit_paths(&session),
+            vec!["/mid.txt".to_owned()],
+            "size_min/size_max must bracket the surviving entries"
+        );
+    }
+
+    #[test]
+    fn modified_range_filters_and_missing_mtime_is_excluded() {
+        let provider = Arc::new(StaticTreeProvider::new().children(
+            "/",
+            vec![
+                StaticEntry::file("old.txt", 1, Some(100)),
+                StaticEntry::file("mid.txt", 1, Some(200)),
+                StaticEntry::file("new.txt", 1, Some(300)),
+                StaticEntry::file("unknown.txt", 1, None),
+            ],
+        ));
+
+        let ranged = FindSession::start(
+            Arc::clone(&provider) as Arc<dyn VfsProvider + Send + Sync>,
+            filters_query(
+                "",
+                super::FindFilters {
+                    modified_after: Some(150),
+                    modified_before: Some(250),
+                    ..super::FindFilters::default()
+                },
+            ),
+        )
+        .expect("start");
+        wait_complete(&ranged);
+        assert_eq!(
+            hit_paths(&ranged),
+            vec!["/mid.txt".to_owned()],
+            "only the in-range mtime may survive (bounds inclusive)"
+        );
+
+        let after_only = FindSession::start(
+            provider as Arc<dyn VfsProvider + Send + Sync>,
+            filters_query(
+                "",
+                super::FindFilters {
+                    modified_after: Some(200),
+                    ..super::FindFilters::default()
+                },
+            ),
+        )
+        .expect("start");
+        wait_complete(&after_only);
+        let mut paths = hit_paths(&after_only);
+        paths.sort();
+        assert_eq!(
+            paths,
+            vec!["/mid.txt".to_owned(), "/new.txt".to_owned()],
+            "mtime=None entries must be excluded when a date filter is set"
+        );
+    }
+
+    #[test]
+    fn date_filter_excludes_every_fakevfs_entry() {
+        // FakeVfs reports `mtime: None` for every node — a date filter must
+        // therefore yield zero hits rather than crash or match all.
+        let vfs = FakeVfs::builder().dir("/").file("/hit.txt", 1).build();
+        let session = FindSession::start(
+            Arc::new(vfs),
+            filters_query(
+                "",
+                super::FindFilters {
+                    modified_after: Some(0),
+                    ..super::FindFilters::default()
+                },
+            ),
+        )
+        .expect("start");
+        wait_complete(&session);
+        assert_eq!(hit_paths(&session), Vec::<String>::new());
+    }
+
+    #[test]
+    fn max_depth_limits_the_walk() {
+        let vfs = || {
+            FakeVfs::builder()
+                .dir("/")
+                .dir("/a")
+                .dir("/a/b")
+                .file("/top.txt", 1)
+                .file("/a/inner.txt", 1)
+                .file("/a/b/deep.txt", 1)
+                .build()
+        };
+        let run = |max_depth: Option<u32>| {
+            let session = FindSession::start(
+                Arc::new(vfs()),
+                filters_query(
+                    "*.txt",
+                    super::FindFilters {
+                        max_depth,
+                        ..super::FindFilters::default()
+                    },
+                ),
+            )
+            .expect("start");
+            wait_complete(&session);
+            let mut paths = hit_paths(&session);
+            paths.sort();
+            paths
+        };
+
+        assert_eq!(
+            run(Some(0)),
+            vec!["/top.txt".to_owned()],
+            "depth 0 = root entries only"
+        );
+        assert_eq!(
+            run(Some(1)),
+            vec!["/a/inner.txt".to_owned(), "/top.txt".to_owned()],
+            "depth 1 = one level down"
+        );
+        assert_eq!(
+            run(None),
+            vec![
+                "/a/b/deep.txt".to_owned(),
+                "/a/inner.txt".to_owned(),
+                "/top.txt".to_owned()
+            ],
+            "no cap = unlimited"
+        );
+    }
+
+    #[test]
+    fn scanned_counts_every_visited_entry() {
+        let vfs = FakeVfs::builder()
+            .dir("/")
+            .dir("/a")
+            .dir("/b")
+            .file("/top.txt", 1)
+            .file("/a/x.txt", 1)
+            .file("/a/y.txt", 1)
+            .file("/b/z.txt", 1)
+            .build();
+
+        let session = FindSession::start(Arc::new(vfs), FindQuery::new(root(), "*.txt", None))
+            .expect("start");
+        wait_complete(&session);
+
+        assert_eq!(session.query_window(0, u32::MAX).total, 4);
+        assert_eq!(
+            session.scanned(),
+            6,
+            "scanned must count every visited entry — hits and non-hits alike"
         );
     }
 
@@ -881,6 +1329,79 @@ mod tests {
             // test sends. Either way we return empty after waking.
             let _ = rx.recv();
             Ok(ListingStream::from_entries(vec![]))
+        }
+    }
+
+    /// Static tree with controlled sizes and mtimes — FakeVfs reports
+    /// `mtime: None` for every node, so size/date filter tests need their
+    /// own provider. Children are keyed by the parent path's display form.
+    struct StaticTreeProvider {
+        children: std::collections::BTreeMap<&'static str, Vec<StaticEntry>>,
+    }
+
+    struct StaticEntry {
+        name: &'static str,
+        is_dir: bool,
+        size: u64,
+        mtime: Option<i64>,
+    }
+
+    impl StaticEntry {
+        fn file(name: &'static str, size: u64, mtime: Option<i64>) -> Self {
+            Self {
+                name,
+                is_dir: false,
+                size,
+                mtime,
+            }
+        }
+    }
+
+    impl StaticTreeProvider {
+        fn new() -> Self {
+            Self {
+                children: std::collections::BTreeMap::new(),
+            }
+        }
+
+        fn children(mut self, dir: &'static str, entries: Vec<StaticEntry>) -> Self {
+            self.children.insert(dir, entries);
+            self
+        }
+    }
+
+    impl VfsProvider for StaticTreeProvider {
+        fn capabilities(&self) -> Capabilities {
+            Capabilities {
+                list: true,
+                ..Capabilities::default()
+            }
+        }
+
+        fn list(&self, path: &VPath, _opts: ListOptions) -> helm_vfs::Result<ListingStream> {
+            let entries = self
+                .children
+                .get(path.display().as_str())
+                .map(|entries| {
+                    entries
+                        .iter()
+                        .map(|e| DirEntry {
+                            name: VfsName::from(e.name),
+                            metadata: Metadata {
+                                file_type: if e.is_dir {
+                                    FileType::Dir
+                                } else {
+                                    FileType::File
+                                },
+                                is_hidden: false,
+                                size: e.size,
+                                mtime: e.mtime,
+                            },
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            Ok(ListingStream::from_entries(entries))
         }
     }
 }

@@ -29,17 +29,17 @@ pub use clock::{Clock, SystemClock};
 pub use command::{
     phase2a_commands, CaseArg, Category, CommandId, CommandMeta, ConnectionsConnectArgs,
     ConnectionsDeleteArgs, ConnectionsSaveArgs, CursorToArgs, FileEditArgs, FindJumpArgs,
-    FindStartArgs, HotlistTargetArgs, JobIdArgs, LocationsConnectArgs, LocationsDisconnectArgs,
-    LocationsDiscoverArgs, LocationsListArgs, LocationsOpenArgs, MultiRenameArgs, NameArgs, NoArgs,
-    PageArgs, PaneArgs, PaneSide, PatternArgs, Registry, SortArgs, ViewGotoArgs, ViewModeArg,
-    ViewOpenArgs, ViewSetModeArgs,
+    FindStartArgs, FindTargetArg, HotlistTargetArgs, JobIdArgs, LocationsConnectArgs,
+    LocationsDisconnectArgs, LocationsDiscoverArgs, LocationsListArgs, LocationsOpenArgs,
+    MultiRenameArgs, NameArgs, NoArgs, PageArgs, PaneArgs, PaneSide, PatternArgs, Registry,
+    SortArgs, ViewGotoArgs, ViewModeArg, ViewOpenArgs, ViewSetModeArgs,
 };
 pub use connections::{
     default_path as connections_default_path, ConnectionKind, ConnectionStore, SavedConnection,
 };
 pub use dispatch::{handle_command, handle_query, to_api_event};
 pub use error::{CoreError, Result};
-pub use find::{FindHit, FindOptions, FindQuery, FindSession};
+pub use find::{FindFilters, FindHit, FindOptions, FindQuery, FindSession, FindTarget};
 pub use keymap::{
     compose as compose_keymap, default_keymap, default_keymap_with_terminal,
     default_keymap_with_terminal_and_user_overrides, default_keymap_with_user_overrides,

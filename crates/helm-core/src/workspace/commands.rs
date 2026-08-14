@@ -473,17 +473,13 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
 
     registry.attach_handler::<FindStartArgs, _>(
         CommandId::new("find.start"),
-        |ws, args: FindStartArgs| {
-            let root = match args.root {
-                Some(raw) => Some(VPath::parse(&raw)?),
-                None => None,
-            };
-            ws.start_find(args.name, args.content, root)
-        },
+        |ws, args: FindStartArgs| ws.start_find(args),
     )?;
     registry.attach_handler::<NoArgs, _>(CommandId::new("find.cancel"), |ws, NoArgs| {
         ws.cancel_find()
     })?;
+    registry
+        .attach_handler::<NoArgs, _>(CommandId::new("find.stop"), |ws, NoArgs| ws.stop_find())?;
     registry.attach_handler::<FindJumpArgs, _>(
         CommandId::new("find.jump"),
         |ws, args: FindJumpArgs| ws.jump_find(args.index),

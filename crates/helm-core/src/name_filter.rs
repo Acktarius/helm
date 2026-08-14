@@ -22,6 +22,10 @@ pub(crate) struct NameMatcher {
 impl NameMatcher {
     /// Compile `pattern` (original casing). Casefolding and glob detection
     /// happen here, once.
+    ///
+    /// Test-only since the find engine moved to [`FindNameMatcher`] (the
+    /// listing quick filter builds via [`Self::from_casefolded`]).
+    #[cfg(test)]
     pub(crate) fn new(pattern: &str) -> Self {
         let casefolded_pattern = pattern.to_lowercase();
         let pattern_chars = is_glob_pattern(pattern).then(|| casefolded_pattern.chars().collect());
@@ -82,6 +86,106 @@ pub(crate) fn glob_match(pattern: &[char], name: &[char]) -> bool {
     pattern[pi..].iter().all(|&c| c == '*')
 }
 
+/// One compiled find name-pattern alternative (OR'd with the others).
+enum FindNamePattern {
+    /// Plain substring (stored casefolded when the matcher is insensitive).
+    Substring(String),
+    /// Whole-name glob as `char`s (casefolded when insensitive).
+    Glob(Vec<char>),
+    /// Compiled regex, matched substring-style (`is_match`) against the
+    /// ORIGINAL display name; case handling is baked in at compile time.
+    Regex(regex::Regex),
+}
+
+/// Find name matcher: `;`-separated multi-pattern with OR semantics,
+/// optional case sensitivity, optional regex mode.
+///
+/// Unlike [`NameMatcher`] (which takes a pre-casefolded name from the
+/// listing filter), `matches` takes the ORIGINAL display name and casefolds
+/// internally when the matcher is case-insensitive — regexes must see the
+/// original name.
+pub(crate) struct FindNameMatcher {
+    parts: Vec<FindNamePattern>,
+    case_sensitive: bool,
+    /// Scratch for glob matching so matching does not allocate per entry.
+    name_chars: Vec<char>,
+}
+
+impl FindNameMatcher {
+    /// Compile `pattern` for find. Each non-empty trimmed `;` part is an
+    /// independent alternative; an overall-empty pattern matches everything
+    /// (same as [`NameMatcher`]). With `regex: true` every part compiles as
+    /// a regular expression — an invalid part is a typed
+    /// [`CoreError::InvalidNameRegex`] naming the offending part.
+    pub(crate) fn new(
+        pattern: &str,
+        case_sensitive: bool,
+        regex: bool,
+    ) -> Result<Self, crate::error::CoreError> {
+        let mut parts = Vec::new();
+        for raw in pattern.split(';') {
+            let part = raw.trim();
+            if part.is_empty() {
+                continue;
+            }
+            let compiled = if regex {
+                let re = regex::RegexBuilder::new(part)
+                    .case_insensitive(!case_sensitive)
+                    .build()
+                    .map_err(|err| crate::error::CoreError::InvalidNameRegex {
+                        pattern: part.to_owned(),
+                        reason: err.to_string(),
+                    })?;
+                FindNamePattern::Regex(re)
+            } else {
+                let prepared = if case_sensitive {
+                    part.to_owned()
+                } else {
+                    part.to_lowercase()
+                };
+                if is_glob_pattern(part) {
+                    FindNamePattern::Glob(prepared.chars().collect())
+                } else {
+                    FindNamePattern::Substring(prepared)
+                }
+            };
+            parts.push(compiled);
+        }
+        Ok(Self {
+            parts,
+            case_sensitive,
+            name_chars: Vec::new(),
+        })
+    }
+
+    /// Whether the original `display_name` matches any alternative.
+    pub(crate) fn matches(&mut self, display_name: &str) -> bool {
+        if self.parts.is_empty() {
+            return true;
+        }
+        let folded;
+        let name: &str = if self.case_sensitive {
+            display_name
+        } else {
+            folded = display_name.to_lowercase();
+            &folded
+        };
+        // Disjoint field borrows: glob matching needs `name_chars` mutable
+        // while `parts` stays shared.
+        let parts = &self.parts;
+        let name_chars = &mut self.name_chars;
+        parts.iter().any(|part| match part {
+            FindNamePattern::Substring(needle) => name.contains(needle.as_str()),
+            FindNamePattern::Glob(pattern) => {
+                name_chars.clear();
+                name_chars.extend(name.chars());
+                glob_match(pattern, name_chars)
+            }
+            FindNamePattern::Regex(re) => re.is_match(display_name),
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -106,5 +210,63 @@ mod tests {
         let mut m = NameMatcher::new("");
         assert!(m.matches("anything"));
         assert!(m.matches(""));
+    }
+
+    #[test]
+    fn find_matcher_empty_pattern_matches_everything() {
+        let mut m = FindNameMatcher::new("", false, false).expect("compile");
+        assert!(m.matches("anything"));
+        // Whitespace / empty `;` parts are ignored — still "match all".
+        let mut m = FindNameMatcher::new(" ; ; ", true, false).expect("compile");
+        assert!(m.matches("anything"));
+    }
+
+    #[test]
+    fn find_matcher_multi_pattern_or() {
+        let mut m = FindNameMatcher::new("*.rs; README*", false, false).expect("compile");
+        assert!(m.matches("main.rs"));
+        assert!(m.matches("readme.md"));
+        assert!(!m.matches("notes.txt"));
+    }
+
+    #[test]
+    fn find_matcher_case_sensitivity() {
+        let mut insensitive = FindNameMatcher::new("report", false, false).expect("compile");
+        assert!(insensitive.matches("REPORT.TXT"));
+        let mut sensitive = FindNameMatcher::new("report", true, false).expect("compile");
+        assert!(!sensitive.matches("REPORT.TXT"));
+        assert!(sensitive.matches("report.txt"));
+        let mut sensitive_glob = FindNameMatcher::new("*.TXT", true, false).expect("compile");
+        assert!(sensitive_glob.matches("REPORT.TXT"));
+        assert!(!sensitive_glob.matches("report.txt"));
+    }
+
+    #[test]
+    fn find_matcher_regex_substring_style_and_case() {
+        let mut m = FindNameMatcher::new(r"^foo\d+\.txt$", false, true).expect("compile");
+        assert!(m.matches("FOO12.TXT"), "regex folds case by default");
+        assert!(m.matches("foo1.txt"));
+        assert!(!m.matches("foo1.log"));
+        // No whole-name anchoring: a bare pattern matches as a substring.
+        let mut m = FindNameMatcher::new(r"oo\d", true, true).expect("compile");
+        assert!(m.matches("xfoo1.txt"));
+        let mut m = FindNameMatcher::new(r"^foo\d+\.txt$", true, true).expect("compile");
+        assert!(
+            !m.matches("FOO12.TXT"),
+            "case-sensitive regex must not fold"
+        );
+    }
+
+    #[test]
+    fn find_matcher_invalid_regex_is_a_typed_error_naming_the_part() {
+        let result = FindNameMatcher::new("ok.*; [", false, true);
+        match result {
+            Err(crate::error::CoreError::InvalidNameRegex { pattern, reason }) => {
+                assert_eq!(pattern, "[");
+                assert!(!reason.is_empty());
+            }
+            Err(other) => panic!("expected InvalidNameRegex, got {other:?}"),
+            Ok(_) => panic!("an invalid regex part must fail construction"),
+        }
     }
 }

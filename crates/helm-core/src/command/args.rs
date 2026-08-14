@@ -746,8 +746,10 @@ pub struct ConnectionsConnectArgs {
 
 /// Start a recursive find (`find.start`).
 ///
-/// `name` is the quick-filter name pattern (empty + `content` = scan all
-/// regular files). `root` defaults to the active pane path when omitted.
+/// `name` is the name pattern: substring or `*`/`?` glob (empty + `content`
+/// = scan all regular files), `;`-separated OR'ed alternatives, or — with
+/// `regex: true` — regular expressions. `root` defaults to the active pane
+/// path when omitted.
 ///
 /// Deserializes from JSON `null` as well as `{}` so the Alt+F7 keymap chord
 /// (no fixed args) can dispatch without a dialog — same reason as
@@ -755,6 +757,7 @@ pub struct ConnectionsConnectArgs {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct FindStartArgs {
     /// Name pattern (substring or `*`/`?` glob), same as panel quick filter.
+    /// `;` separates OR'ed alternatives (e.g. `"*.rs; README*"`).
     #[serde(default)]
     pub name: String,
     /// Optional UTF-8 content substring. Empty / omitted disables content search.
@@ -763,6 +766,33 @@ pub struct FindStartArgs {
     /// Optional walk root as a display path. Omitted → active pane path.
     #[serde(default)]
     pub root: Option<String>,
+    /// Case-sensitive name and content matching (default false).
+    #[serde(default)]
+    pub match_case: bool,
+    /// Treat every `;`-separated `name` part as a regular expression
+    /// (substring-style, matched against the display name).
+    #[serde(default)]
+    pub regex: bool,
+    /// Content matches must be whole words (ASCII word bytes).
+    #[serde(default)]
+    pub whole_words: bool,
+    /// Entry-kind restriction. Omitted → all entries.
+    #[serde(default)]
+    pub target: Option<FindTargetArg>,
+    /// Minimum entry size in bytes.
+    #[serde(default)]
+    pub size_min: Option<u64>,
+    /// Maximum entry size in bytes.
+    #[serde(default)]
+    pub size_max: Option<u64>,
+    /// Only entries modified within the last N days (converted to an
+    /// absolute `modified_after` at start).
+    #[serde(default)]
+    pub modified_within_days: Option<u32>,
+    /// Walk depth cap: `0` = root entries only, `1` = one level down,
+    /// omitted = unlimited.
+    #[serde(default)]
+    pub max_depth: Option<u32>,
 }
 
 impl<'de> Deserialize<'de> for FindStartArgs {
@@ -777,6 +807,22 @@ impl<'de> Deserialize<'de> for FindStartArgs {
             content: Option<String>,
             #[serde(default)]
             root: Option<String>,
+            #[serde(default)]
+            match_case: bool,
+            #[serde(default)]
+            regex: bool,
+            #[serde(default)]
+            whole_words: bool,
+            #[serde(default)]
+            target: Option<FindTargetArg>,
+            #[serde(default)]
+            size_min: Option<u64>,
+            #[serde(default)]
+            size_max: Option<u64>,
+            #[serde(default)]
+            modified_within_days: Option<u32>,
+            #[serde(default)]
+            max_depth: Option<u32>,
         }
         let raw = Option::<Raw>::deserialize(deserializer)?;
         Ok(match raw {
@@ -785,9 +831,29 @@ impl<'de> Deserialize<'de> for FindStartArgs {
                 name: r.name,
                 content: r.content,
                 root: r.root,
+                match_case: r.match_case,
+                regex: r.regex,
+                whole_words: r.whole_words,
+                target: r.target,
+                size_min: r.size_min,
+                size_max: r.size_max,
+                modified_within_days: r.modified_within_days,
+                max_depth: r.max_depth,
             },
         })
     }
+}
+
+/// Entry-kind restriction for `find.start` (wire string).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum FindTargetArg {
+    /// Files and directories.
+    All,
+    /// Non-directories only.
+    Files,
+    /// Directories only.
+    Dirs,
 }
 
 /// Jump from a find hit into the active pane (`find.jump`).

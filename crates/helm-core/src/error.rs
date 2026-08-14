@@ -204,6 +204,16 @@ pub enum CoreError {
         /// How many hits the active find session currently has.
         total: u64,
     },
+    /// `find.start` with `regex: true` carried a name pattern part that
+    /// failed to compile as a regular expression. Refused up front so no
+    /// walk worker starts for a search that could never match.
+    #[error("invalid find name regex `{pattern}`: {reason}")]
+    InvalidNameRegex {
+        /// The offending pattern part (split on `;`).
+        pattern: String,
+        /// Human-readable compile error from the regex engine.
+        reason: String,
+    },
     /// `view.close` / `view.set_mode` / `view.goto` / viewer queries with no
     /// active [`crate::ViewerSession`] on the workspace.
     #[error("no viewer session is active")]
@@ -609,6 +619,15 @@ fn classify(err: &CoreError) -> (helm_api::ApiErrorKind, Option<String>, Option<
             Kind::FindHitOutOfRange,
             Some(index.to_string()),
             Some("choose an index within the current find results"),
+        ),
+        // Phase-1 power-search: no dedicated `ApiErrorKind` exists yet and
+        // helm-api is frozen in this phase, so an invalid find name regex
+        // classifies as a bad-argument refusal (which it is — the command
+        // args carried it). A dedicated kind is a helm-api follow-up.
+        CoreError::InvalidNameRegex { pattern, .. } => (
+            Kind::InvalidArguments,
+            Some(pattern.clone()),
+            Some("fix the name regex and retry find.start"),
         ),
         CoreError::NoViewerSession => (
             Kind::NoViewerSession,

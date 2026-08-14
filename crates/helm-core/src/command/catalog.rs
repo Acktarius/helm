@@ -545,6 +545,12 @@ pub fn phase2a_commands() -> Vec<CommandMeta> {
             Category::Navigation,
             None,
         ),
+        CommandMeta::new::<NoArgs>(
+            CommandId::new("find.stop"),
+            "Stop Find Files",
+            Category::Navigation,
+            None,
+        ),
         CommandMeta::new::<FindJumpArgs>(
             CommandId::new("find.jump"),
             "Jump to Find Hit",
@@ -1228,6 +1234,7 @@ mod tests {
         for id in [
             "find.start",
             "find.cancel",
+            "find.stop",
             "find.jump",
             "find.feed_to_listbox",
         ] {
@@ -1236,6 +1243,12 @@ mod tests {
                 "missing `{id}`"
             );
         }
+
+        let stop = enumerated
+            .iter()
+            .find(|m| m.id.as_str() == "find.stop")
+            .expect("find.stop");
+        assert_eq!(stop.default_binding, None, "find.stop has no keybinding");
 
         let start = enumerated
             .iter()
