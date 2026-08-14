@@ -1,12 +1,20 @@
 /**
  * Alt+F7 find panel — modal over an active (or about-to-start) find session.
  *
- * Form (name / content / root) feeds `createFindController.start`; results are
- * a bounded window from `Query::Find` with honest Failed-root footer copy.
- * Enter jumps (`find.jump` + close + focus); feed-to-listbox closes after
- * dispatch; Esc cancels via the parent close path (`dismissFind` with cancel).
+ * The criteria form (name / content / root, match flags, entry target, and a
+ * collapsible Advanced section for size / modified / depth) feeds
+ * `createFindController.start`; results are a bounded window from
+ * `Query::Find` rendered as an icon + name/path + size + modified table with
+ * honest Failed-root footer copy. Enter jumps (`find.jump` + close + focus);
+ * feed-to-listbox closes after dispatch; Esc cancels via the parent close
+ * path (`dismissFind` with cancel). Start becomes Stop while a search runs.
  *
  * Re-Alt+F7 while open closes without cancel so a later reopen can `resume()`.
+ *
+ * Presentation rules: every colour/spacing comes from tokens (guarded by
+ * `src/styles/no-color-literals.test.ts`), and exactly one button carries
+ * `shell-overlay__btn--primary` at a time: Start/Stop before hits exist,
+ * Jump once they do — the action the dialog is currently about.
  */
 import {
   createMemo,
@@ -20,12 +28,16 @@ import {
 
 import { query } from "../api";
 import { dispatch } from "../coreCommandGateway";
+import type { Row } from "../generated/api";
+import { PHOSPHOR_VIEWBOX, phosphorPaths } from "../icons/phosphor";
+import { formatModified, formatSize } from "../panel/format";
 import { closeShellDialog } from "./dialog";
 import {
   createFindController,
   FIND_WINDOW_LEN,
   findFooterLabel,
   type FindController,
+  type FindModifiedChoice,
   type FindSnapshot,
 } from "./find";
 
@@ -46,6 +58,39 @@ export interface FindOverlayProps {
    */
   resumeOnMount?: boolean;
 }
+
+/** A hit's leading glyph: folder, link arrow, or file — same choice and
+ *  token size (`--row-icon`) as the panel rows. */
+function HitIcon(props: { row: Row }) {
+  const kind = (): "dir" | "file" | "symlink" =>
+    props.row.is_symlink ? "symlink" : props.row.is_dir ? "dir" : "file";
+  return (
+    <svg
+      class={`find-overlay__hit-icon find-overlay__hit-icon--${kind()}`}
+      viewBox={PHOSPHOR_VIEWBOX}
+      fill="currentColor"
+      aria-hidden="true"
+    >
+      <path d={phosphorPaths[kind()]} />
+    </svg>
+  );
+}
+
+/** Split a hit's full path into leaf name and parent path for the two-line
+ *  main cell (name primary, parent secondary mono — like TC's result list). */
+function splitHitPath(path: string): { name: string; parent: string } {
+  const cut = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
+  if (cut < 0) return { name: path, parent: "" };
+  return { name: path.slice(cut + 1), parent: path.slice(0, cut) };
+}
+
+const MODIFIED_CHOICES: { value: FindModifiedChoice; label: string }[] = [
+  { value: "", label: "Any time" },
+  { value: "1", label: "Last 24 hours" },
+  { value: "7", label: "Last 7 days" },
+  { value: "30", label: "Last 30 days" },
+  { value: "365", label: "Last 365 days" },
+];
 
 export function FindOverlay(props: FindOverlayProps) {
   const controller =
@@ -122,6 +167,17 @@ export function FindOverlay(props: FindOverlayProps) {
     return snap().offset + local;
   }
 
+  /** A walk the backend still owns: started, not complete, not failed. */
+  function searching(): boolean {
+    const s = snap();
+    return !s.complete && !s.failed && (s.polling || s.loading);
+  }
+
+  /** Hits on screen — drives the one-primary-button rule and Jump/Feed. */
+  function hasHits(): boolean {
+    return !snap().failed && snap().rows.length > 0;
+  }
+
   async function jumpHighlighted() {
     const rows = snap().rows;
     if (rows.length === 0 || snap().failed) return;
@@ -174,14 +230,15 @@ export function FindOverlay(props: FindOverlayProps) {
       closeCancelled = true;
       return;
     }
-    if (event.key === "ArrowDown") {
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      // Inside the Modified select, arrows change the choice, not the hit
+      // highlight — let the native control have them.
+      const target = event.target as HTMLElement | null;
+      if (target?.closest("select")) {
+        return;
+      }
       event.preventDefault();
-      setSelected(highlight() + 1);
-      return;
-    }
-    if (event.key === "ArrowUp") {
-      event.preventDefault();
-      setSelected(highlight() - 1);
+      setSelected(highlight() + (event.key === "ArrowDown" ? 1 : -1));
       return;
     }
     if (event.key === "Enter") {
@@ -201,7 +258,7 @@ export function FindOverlay(props: FindOverlayProps) {
   return (
     <dialog
       ref={dialogRef}
-      class="shell-overlay"
+      class="shell-overlay find-overlay"
       data-testid="find-overlay"
       aria-label="Find files"
       onClose={onDialogClose}
@@ -214,70 +271,304 @@ export function FindOverlay(props: FindOverlayProps) {
       <header class="shell-overlay__header">
         <h2 class="shell-overlay__title">Find Files</h2>
         <p class="shell-overlay__hint">
-          Name and optional content under a root. Enter jumps to a hit.
+          Search by name, content, size, and date. Enter starts the search;
+          Enter on a hit jumps to it.
         </p>
       </header>
 
-      <div class="shell-overlay__body">
+      <div class="shell-overlay__body find-overlay__body">
         <form
-          class="shell-overlay__actions"
+          class="find-overlay__form"
           data-testid="find-form"
           onSubmit={onFormSubmit}
         >
-          <label class="shell-overlay__hint" for="find-name-input">
-            Name
-          </label>
-          <input
-            id="find-name-input"
-            ref={nameInputRef}
-            class="shell-overlay__filter"
-            type="text"
-            value={form().name}
-            data-testid="find-name-input"
-            disabled={busy()}
-            onInput={(e) => {
-              controller.setForm({ name: e.currentTarget.value });
-              setTick((n) => n + 1);
-            }}
-          />
-          <label class="shell-overlay__hint" for="find-content-input">
-            Content
-          </label>
-          <input
-            id="find-content-input"
-            class="shell-overlay__filter"
-            type="text"
-            value={form().content}
-            data-testid="find-content-input"
-            disabled={busy()}
-            onInput={(e) => {
-              controller.setForm({ content: e.currentTarget.value });
-              setTick((n) => n + 1);
-            }}
-          />
-          <label class="shell-overlay__hint" for="find-root-input">
-            Root
-          </label>
-          <input
-            id="find-root-input"
-            class="shell-overlay__filter"
-            type="text"
-            value={form().root}
-            data-testid="find-root-input"
-            disabled={busy()}
-            onInput={(e) => {
-              controller.setForm({ root: e.currentTarget.value });
-              setTick((n) => n + 1);
-            }}
-          />
+          <div class="find-overlay__field">
+            <label class="find-overlay__label" for="find-name-input">
+              Search for
+            </label>
+            <input
+              id="find-name-input"
+              ref={nameInputRef}
+              class="shell-overlay__filter"
+              type="text"
+              placeholder="*.rs; README*"
+              value={form().name}
+              data-testid="find-name-input"
+              disabled={busy()}
+              onInput={(e) => {
+                controller.setForm({ name: e.currentTarget.value });
+                setTick((n) => n + 1);
+              }}
+            />
+          </div>
+
+          <div class="find-overlay__field">
+            <label class="find-overlay__label" for="find-content-input">
+              Containing text
+            </label>
+            <input
+              id="find-content-input"
+              class="shell-overlay__filter"
+              type="text"
+              value={form().content}
+              data-testid="find-content-input"
+              disabled={busy()}
+              onInput={(e) => {
+                controller.setForm({ content: e.currentTarget.value });
+                setTick((n) => n + 1);
+              }}
+            />
+          </div>
+
+          <div class="find-overlay__field">
+            <label class="find-overlay__label" for="find-root-input">
+              Search in
+            </label>
+            <div class="find-overlay__root-row">
+              <input
+                id="find-root-input"
+                class="shell-overlay__filter"
+                type="text"
+                value={form().root}
+                data-testid="find-root-input"
+                disabled={busy()}
+                onInput={(e) => {
+                  controller.setForm({ root: e.currentTarget.value });
+                  setTick((n) => n + 1);
+                }}
+              />
+              <button
+                type="button"
+                class="find-overlay__quiet-btn"
+                data-testid="find-root-current"
+                disabled={busy() || props.activePanePath == null}
+                title="Use the active pane's directory"
+                onClick={() => {
+                  if (props.activePanePath == null) return;
+                  controller.prefillRoot(props.activePanePath);
+                  setTick((n) => n + 1);
+                }}
+              >
+                Current pane
+              </button>
+            </div>
+          </div>
+
+          <div class="find-overlay__field">
+            <span class="find-overlay__label">Options</span>
+            <div class="find-overlay__options">
+              <label class="find-overlay__check">
+                <input
+                  type="checkbox"
+                  data-testid="find-match-case"
+                  checked={form().matchCase}
+                  disabled={busy()}
+                  onChange={(e) => {
+                    controller.setForm({ matchCase: e.currentTarget.checked });
+                    setTick((n) => n + 1);
+                  }}
+                />
+                Match case
+              </label>
+              <label class="find-overlay__check">
+                <input
+                  type="checkbox"
+                  data-testid="find-regex"
+                  checked={form().regex}
+                  disabled={busy()}
+                  onChange={(e) => {
+                    controller.setForm({ regex: e.currentTarget.checked });
+                    setTick((n) => n + 1);
+                  }}
+                />
+                Regex
+              </label>
+              <label class="find-overlay__check">
+                <input
+                  type="checkbox"
+                  data-testid="find-whole-words"
+                  checked={form().wholeWords}
+                  disabled={busy()}
+                  onChange={(e) => {
+                    controller.setForm({ wholeWords: e.currentTarget.checked });
+                    setTick((n) => n + 1);
+                  }}
+                />
+                Whole words
+              </label>
+            </div>
+          </div>
+
+          <div class="find-overlay__field">
+            <span class="find-overlay__label" id="find-target-label">
+              Look at
+            </span>
+            <div
+              class="find-overlay__segmented"
+              role="group"
+              aria-labelledby="find-target-label"
+            >
+              <button
+                type="button"
+                class="find-overlay__segment"
+                classList={{
+                  "find-overlay__segment--active": form().target === "files",
+                }}
+                data-testid="find-target-files"
+                aria-pressed={form().target === "files"}
+                disabled={busy()}
+                onClick={() => {
+                  controller.setForm({ target: "files" });
+                  setTick((n) => n + 1);
+                }}
+              >
+                Files
+              </button>
+              <button
+                type="button"
+                class="find-overlay__segment"
+                classList={{
+                  "find-overlay__segment--active": form().target === "dirs",
+                }}
+                data-testid="find-target-dirs"
+                aria-pressed={form().target === "dirs"}
+                disabled={busy()}
+                onClick={() => {
+                  controller.setForm({ target: "dirs" });
+                  setTick((n) => n + 1);
+                }}
+              >
+                Directories
+              </button>
+              <button
+                type="button"
+                class="find-overlay__segment"
+                classList={{
+                  "find-overlay__segment--active": form().target === "all",
+                }}
+                data-testid="find-target-all"
+                aria-pressed={form().target === "all"}
+                disabled={busy()}
+                onClick={() => {
+                  controller.setForm({ target: "all" });
+                  setTick((n) => n + 1);
+                }}
+              >
+                All
+              </button>
+            </div>
+          </div>
+
           <button
-            type="submit"
-            class="shell-overlay__btn shell-overlay__btn--primary"
-            data-testid="find-start"
-            disabled={busy()}
+            type="button"
+            class="find-overlay__advanced-toggle"
+            data-testid="find-advanced-toggle"
+            aria-expanded={snap().advancedOpen}
+            onClick={() => {
+              controller.setAdvancedOpen(!snap().advancedOpen);
+              setTick((n) => n + 1);
+            }}
           >
-            Start
+            <span class="find-overlay__advanced-chevron" aria-hidden="true">
+              {snap().advancedOpen ? "▾" : "▸"}
+            </span>
+            Advanced
           </button>
+
+          <Show when={snap().advancedOpen}>
+            <div class="find-overlay__advanced">
+              <div class="find-overlay__field">
+                <span class="find-overlay__label" id="find-size-label">
+                  Size
+                </span>
+                <div
+                  class="find-overlay__size-row"
+                  role="group"
+                  aria-labelledby="find-size-label"
+                >
+                  <input
+                    class="shell-overlay__filter"
+                    type="text"
+                    placeholder="min, e.g. 500K"
+                    aria-label="Minimum size"
+                    value={form().sizeMin}
+                    data-testid="find-size-min"
+                    disabled={busy()}
+                    onInput={(e) => {
+                      controller.setForm({ sizeMin: e.currentTarget.value });
+                      setTick((n) => n + 1);
+                    }}
+                  />
+                  <span class="find-overlay__size-sep" aria-hidden="true">
+                    –
+                  </span>
+                  <input
+                    class="shell-overlay__filter"
+                    type="text"
+                    placeholder="max, e.g. 10M"
+                    aria-label="Maximum size"
+                    value={form().sizeMax}
+                    data-testid="find-size-max"
+                    disabled={busy()}
+                    onInput={(e) => {
+                      controller.setForm({ sizeMax: e.currentTarget.value });
+                      setTick((n) => n + 1);
+                    }}
+                  />
+                </div>
+              </div>
+
+              <div class="find-overlay__field">
+                <label class="find-overlay__label" for="find-modified">
+                  Modified
+                </label>
+                <select
+                  id="find-modified"
+                  class="find-overlay__select"
+                  data-testid="find-modified"
+                  value={form().modified}
+                  disabled={busy()}
+                  onChange={(e) => {
+                    controller.setForm({
+                      modified: e.currentTarget.value as FindModifiedChoice,
+                    });
+                    setTick((n) => n + 1);
+                  }}
+                >
+                  <For each={MODIFIED_CHOICES}>
+                    {(choice) => (
+                      <option value={choice.value}>{choice.label}</option>
+                    )}
+                  </For>
+                </select>
+              </div>
+
+              <div class="find-overlay__field">
+                <label class="find-overlay__label" for="find-max-depth">
+                  Max depth
+                </label>
+                <input
+                  id="find-max-depth"
+                  class="shell-overlay__filter"
+                  type="number"
+                  min="0"
+                  placeholder="unlimited"
+                  value={form().maxDepth}
+                  data-testid="find-max-depth"
+                  disabled={busy()}
+                  onInput={(e) => {
+                    controller.setForm({ maxDepth: e.currentTarget.value });
+                    setTick((n) => n + 1);
+                  }}
+                />
+              </div>
+            </div>
+          </Show>
+
+          {/* Enter in any field starts the search: implicit submission needs
+              a submit button in the form; the visible Start/Stop lives in the
+              actions row. */}
+          <button type="submit" class="find-overlay__submit" tabIndex={-1} />
         </form>
 
         <Show when={snap().failed || snap().error}>
@@ -293,35 +584,53 @@ export function FindOverlay(props: FindOverlayProps) {
         </Show>
 
         <Show when={!snap().failed && snap().rows.length > 0}>
-          <ul
-            class="shell-overlay__list"
-            role="listbox"
-            data-testid="find-results"
-            tabIndex={0}
-            onScroll={onScrollerScroll}
-          >
-            <For each={snap().rows}>
-              {(row, index) => (
-                <li
-                  class="shell-overlay__row"
-                  classList={{
-                    "shell-overlay__row--active": index() === highlight(),
-                  }}
-                  role="option"
-                  aria-selected={index() === highlight()}
-                  data-testid={`find-hit-${absoluteIndex(index())}`}
-                  onClick={() => {
-                    setSelected(index());
-                    void jumpHighlighted();
-                  }}
-                >
-                  <span class="shell-overlay__row-main">
-                    <span class="shell-overlay__row-title">{row.name}</span>
-                  </span>
-                </li>
-              )}
-            </For>
-          </ul>
+          <div class="find-overlay__results">
+            <div class="find-overlay__head" aria-hidden="true">
+              <span />
+              <span>Name</span>
+              <span class="find-overlay__head-cell--right">Size</span>
+              <span class="find-overlay__head-cell--right">Modified</span>
+            </div>
+            <ul
+              class="shell-overlay__list find-overlay__list"
+              role="listbox"
+              data-testid="find-results"
+              tabIndex={0}
+              onScroll={onScrollerScroll}
+            >
+              <For each={snap().rows}>
+                {(row, index) => (
+                  <li
+                    class="shell-overlay__row find-overlay__hit"
+                    classList={{
+                      "shell-overlay__row--active": index() === highlight(),
+                    }}
+                    role="option"
+                    aria-selected={index() === highlight()}
+                    data-testid={`find-hit-${absoluteIndex(index())}`}
+                    onClick={() => {
+                      setSelected(index());
+                      void jumpHighlighted();
+                    }}
+                  >
+                    <HitIcon row={row} />
+                    <span class="find-overlay__hit-main">
+                      <span class="find-overlay__hit-name">
+                        {splitHitPath(row.name).name}
+                      </span>
+                      <span class="find-overlay__hit-path">
+                        {splitHitPath(row.name).parent}
+                      </span>
+                    </span>
+                    <span class="find-overlay__hit-size">{formatSize(row)}</span>
+                    <span class="find-overlay__hit-modified">
+                      {formatModified(row.mtime)}
+                    </span>
+                  </li>
+                )}
+              </For>
+            </ul>
+          </div>
         </Show>
 
         <p
@@ -334,6 +643,22 @@ export function FindOverlay(props: FindOverlayProps) {
       </div>
 
       <div class="shell-overlay__actions">
+        <button
+          type="button"
+          class="shell-overlay__btn"
+          classList={{
+            "shell-overlay__btn--primary": !hasHits(),
+          }}
+          data-testid="find-start"
+          disabled={busy()}
+          onClick={() =>
+            searching()
+              ? void run(() => controller.stop())
+              : void run(() => controller.start())
+          }
+        >
+          {searching() ? "Stop" : "Start"}
+        </button>
         <button
           type="button"
           class="shell-overlay__btn"
@@ -354,16 +679,19 @@ export function FindOverlay(props: FindOverlayProps) {
           type="button"
           class="shell-overlay__btn"
           data-testid="find-feed"
-          disabled={busy() || snap().rows.length === 0 || snap().failed}
+          disabled={busy() || !hasHits()}
           onClick={() => void feedHits()}
         >
           Feed to listbox
         </button>
         <button
           type="button"
-          class="shell-overlay__btn shell-overlay__btn--primary"
+          class="shell-overlay__btn"
+          classList={{
+            "shell-overlay__btn--primary": hasHits(),
+          }}
           data-testid="find-jump"
-          disabled={busy() || snap().rows.length === 0 || snap().failed}
+          disabled={busy() || !hasHits()}
           onClick={() => void jumpHighlighted()}
         >
           Jump

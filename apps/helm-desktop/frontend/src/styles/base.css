@@ -1717,6 +1717,310 @@ body {
   }
 }
 
+/* ---- Find Files (Alt+F7) ----
+   Wide shell-overlay chrome with a real criteria form: a two-column field
+   grid (labels left, controls right), a segmented target picker, a
+   collapsible Advanced section, and a table-like hit list. Inputs/buttons/
+   list rows reuse the `.shell-overlay__*` vocabulary; everything colour or
+   spacing here is a token (guarded by `src/styles/no-color-literals.test.ts`). */
+.shell-overlay.find-overlay {
+  width: min(46rem, 94vw);
+}
+
+.find-overlay__body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding-block: var(--space-3);
+}
+
+.find-overlay__form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  margin: 0;
+}
+
+.find-overlay__field {
+  display: grid;
+  grid-template-columns: 9rem minmax(0, 1fr);
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.find-overlay__label {
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+}
+
+.find-overlay__root-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.find-overlay__root-row .shell-overlay__filter {
+  flex: 1;
+  min-width: 0;
+}
+
+.find-overlay__options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-4);
+}
+
+.find-overlay__check {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--text-primary);
+  font-size: var(--text-sm);
+  cursor: pointer;
+}
+
+.find-overlay__check input {
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+/* Segmented Files | Directories | All: one control, one selection — the
+   active segment takes the accent fill, mirroring the primary-button role. */
+.find-overlay__segmented {
+  display: inline-flex;
+  align-self: start;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  overflow: hidden;
+}
+
+.find-overlay__segment {
+  margin: 0;
+  padding: var(--space-1) var(--space-3);
+  border: none;
+  border-right: 1px solid var(--border-subtle);
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: var(--text-sm);
+  cursor: pointer;
+  transition:
+    background-color var(--motion-fast) var(--ease-out),
+    color var(--motion-fast) var(--ease-out);
+}
+
+.find-overlay__segment:last-child {
+  border-right: none;
+}
+
+.find-overlay__segment:hover {
+  background: var(--surface-hover);
+  color: var(--text-primary);
+}
+
+.find-overlay__segment--active,
+.find-overlay__segment--active:hover {
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-weight: 600;
+}
+
+/* Quiet affordances (Current pane, the Advanced toggle): text-level buttons
+   that lift on hover instead of carrying the full button chrome. */
+.find-overlay__quiet-btn,
+.find-overlay__advanced-toggle {
+  margin: 0;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  cursor: pointer;
+  transition:
+    color var(--motion-fast) var(--ease-out),
+    border-color var(--motion-fast) var(--ease-out),
+    background-color var(--motion-fast) var(--ease-out);
+}
+
+.find-overlay__quiet-btn {
+  flex-shrink: 0;
+  padding: var(--space-1) var(--space-2);
+  font-size: var(--text-xs);
+}
+
+.find-overlay__advanced-toggle {
+  align-self: start;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-2);
+  font-size: var(--text-sm);
+}
+
+.find-overlay__quiet-btn:hover,
+.find-overlay__advanced-toggle:hover {
+  color: var(--text-primary);
+  border-color: var(--border-subtle);
+  background: var(--surface-hover);
+}
+
+.find-overlay__quiet-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.find-overlay__advanced-chevron {
+  font-size: var(--text-xs);
+}
+
+.find-overlay__advanced {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-3);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--surface-sunken);
+}
+
+.find-overlay__size-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.find-overlay__size-row .shell-overlay__filter {
+  flex: 1;
+  min-width: 0;
+}
+
+.find-overlay__size-sep {
+  color: var(--text-secondary);
+}
+
+.find-overlay__select {
+  margin: 0;
+  padding: var(--space-2);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--surface-base);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: var(--text-sm);
+  transition:
+    border-color var(--motion-fast) var(--ease-out),
+    box-shadow var(--motion-fast) var(--ease-out);
+}
+
+.find-overlay__select:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--focus-ring);
+}
+
+/* Enter submits the form through this hidden submit button; the visible
+   Start/Stop lives in the actions row. */
+.find-overlay__submit {
+  display: none;
+}
+
+/* Hit list: a bordered, sunken table — one header row, then rows on the
+   same grid so the columns actually line up. Rows keep the shared
+   `.shell-overlay__row` hover/active behaviour (no motion: they are data). */
+.find-overlay__results {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--surface-sunken);
+  overflow: hidden;
+}
+
+.find-overlay__head,
+.find-overlay__hit {
+  display: grid;
+  grid-template-columns: var(--row-icon) minmax(0, 1fr) 5rem 10rem;
+  gap: var(--space-3);
+  align-items: center;
+}
+
+.find-overlay__head {
+  padding: var(--space-1) var(--space-2);
+  border-bottom: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+}
+
+.find-overlay__head-cell--right {
+  text-align: right;
+}
+
+.find-overlay__list {
+  gap: 0;
+  max-height: 16rem;
+  overflow-y: auto;
+  padding: var(--space-1);
+}
+
+.find-overlay__hit-icon {
+  width: var(--row-icon);
+  height: var(--row-icon);
+}
+
+.find-overlay__hit-icon--dir {
+  color: var(--entry-dir);
+}
+
+.find-overlay__hit-icon--file {
+  color: var(--entry-file);
+}
+
+.find-overlay__hit-icon--symlink {
+  color: var(--entry-symlink);
+}
+
+.find-overlay__hit-main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.find-overlay__hit-name {
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.find-overlay__hit-path {
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.find-overlay__hit-size {
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  text-align: right;
+}
+
+.find-overlay__hit-modified {
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  text-align: right;
+}
+
+@media (max-width: 40rem) {
+  .find-overlay__field {
+    grid-template-columns: 1fr;
+    gap: var(--space-1);
+  }
+}
+
 /* ---- Locations drive-menu dropdown ----
    Non-modal and pane-anchored (top/left are set from the invoking pane's
    drive button at open): a menu for one pane, not a workspace-blocking

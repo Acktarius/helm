@@ -46,6 +46,7 @@ import {
   scrollTopToRevealCursor,
   windowFor,
 } from "./window";
+import { formatModified, formatSize } from "./format";
 
 /**
  * The `--row-height` token in CSS pixels — the one definition of row
@@ -58,50 +59,6 @@ function readRowHeightToken(): number {
   const raw = getComputedStyle(document.documentElement).getPropertyValue("--row-height");
   const parsed = Number.parseFloat(raw);
   return Number.isFinite(parsed) && parsed > 0 ? parsed : 22;
-}
-
-/**
- * Format a byte count for the size column.
- *
- * Directories always render as "—", never as a number. See FINDING-1 in this
- * change's `findings.md`: `Row.size` documents a directory as `0` until
- * `select.toggle_size` computes a recursive size, but `LocalProvider` passes
- * the provider's raw metadata through, which on ext4 is the 4096-byte inode
- * size. The wire carries no flag distinguishing the two, so a frontend cannot
- * tell a *computed* directory size from an inode size — and "4.0 KB" beside
- * every folder reads as content size to a user deciding what to copy.
- *
- * Showing nothing is the only honest option until the contract can say which
- * it is. This is deliberately not worked around by guessing (e.g. treating
- * 4096 as "probably an inode"), because that would be the frontend inventing
- * a semantic the API declined to provide.
- */
-function formatSize(row: Row): string {
-  if (row.is_dir) {
-    return "—";
-  }
-  return formatBytes(row.size);
-}
-
-function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  const units = ["KB", "MB", "GB", "TB"];
-  let value = bytes / 1024;
-  let unit = 0;
-  while (value >= 1024 && unit < units.length - 1) {
-    value /= 1024;
-    unit += 1;
-  }
-  return `${value < 10 ? value.toFixed(1) : Math.round(value)} ${units[unit]}`;
-}
-
-/** Format provider mtime from the generated Row DTO; absent metadata stays honest. */
-function formatModified(mtime: number | null | undefined): string {
-  if (mtime == null) return "—";
-  return new Intl.DateTimeFormat(undefined, {
-    dateStyle: "short",
-    timeStyle: "short",
-  }).format(new Date(mtime * 1000));
 }
 
 function roleClass(row: Row): string {
