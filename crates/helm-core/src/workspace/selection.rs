@@ -3,6 +3,14 @@
 //! thing that needs live state — `select.toggle_size`'s cancellable
 //! background directory-size job.
 //!
+//! # Find-results mode
+//! Every command here is a no-op while the active tab is in find-results
+//! mode (`find.feed_to_listbox`'s overlay): find windows carry no
+//! [`crate::listing::EntryId`]s and selection stays empty there (v1), and
+//! silently ticking entries of the listing underneath — which the pane is
+//! not showing — would contaminate exactly what the user returns to when
+//! the overlay exits.
+//!
 //! # Scoped to the active view, always
 //! `select_by_pattern`/`deselect_by_pattern`/`invert_selection`/`select_all`
 //! all read [`crate::session::ListingSession::resolve_view_ids`]/
@@ -108,6 +116,9 @@ impl Workspace {
     /// reuses it rather than re-deriving the same movement. A no-op (no
     /// toggle, no movement) when there is no cursor.
     pub fn toggle_selection(&mut self) -> Result<()> {
+        if self.active_tab_in_find_mode() {
+            return Ok(());
+        }
         let tab = self.active_tab_mut();
         let Some(id) = tab.cursor() else {
             return Ok(());
@@ -124,6 +135,9 @@ impl Workspace {
     /// An out-of-range index is refused before any tab state is borrowed
     /// mutably, so cursor, selection, and cached epoch remain unchanged.
     pub fn toggle_selection_at(&mut self, index: u64) -> Result<()> {
+        if self.active_tab_in_find_mode() {
+            return Ok(());
+        }
         let (id, total, epoch) = self.active_tab().session().resolve_id_at_with_total(index);
         let Some(id) = id else {
             return Err(CoreError::CursorIndexOutOfRange { index, total });
@@ -146,6 +160,9 @@ impl Workspace {
     /// members; replace mode removes only visible outsiders, retaining
     /// selections hidden by the active filter.
     pub fn select_range_to(&mut self, index: u64, additive: bool) -> Result<()> {
+        if self.active_tab_in_find_mode() {
+            return Ok(());
+        }
         let (cursor, cursor_epoch) = self.active_tab().cursor_with_epoch();
         let context = self
             .active_tab()
@@ -180,6 +197,9 @@ impl Workspace {
     /// `nav.quick_filter` uses, so a filtered-out entry is never touched
     /// and the two commands can never disagree about what a pattern means.
     pub fn select_by_pattern(&mut self, pattern: &str) -> Result<()> {
+        if self.active_tab_in_find_mode() {
+            return Ok(());
+        }
         let tab = self.active_tab_mut();
         let (ids, epoch) = tab.session().resolve_matching_view_ids(pattern);
         tab.adopt_epoch_of(epoch);
@@ -199,6 +219,9 @@ impl Workspace {
     /// enumerations under one epoch), and the outcome is the same one the user
     /// would reach by pressing this key again.
     pub fn deselect_by_pattern(&mut self, pattern: &str) -> Result<()> {
+        if self.active_tab_in_find_mode() {
+            return Ok(());
+        }
         let tab = self.active_tab_mut();
         let (ids, epoch) = tab.session().resolve_matching_view_ids(pattern);
         tab.adopt_epoch_of(epoch);
@@ -217,6 +240,9 @@ impl Workspace {
     /// selection being inverted belonged to an enumeration that no longer
     /// exists, and inverting against it would mix two id spaces.
     pub fn invert_selection(&mut self) -> Result<()> {
+        if self.active_tab_in_find_mode() {
+            return Ok(());
+        }
         let tab = self.active_tab_mut();
         let (ids, epoch) = tab.session().resolve_view_ids();
         tab.adopt_epoch_of(epoch);
@@ -230,6 +256,9 @@ impl Workspace {
     /// active filter, even one already selected from before the filter was
     /// applied, is left exactly as it was.
     pub fn select_all(&mut self) -> Result<()> {
+        if self.active_tab_in_find_mode() {
+            return Ok(());
+        }
         let tab = self.active_tab_mut();
         let (ids, epoch) = tab.session().resolve_view_ids();
         tab.adopt_epoch_of(epoch);
@@ -254,6 +283,9 @@ impl Workspace {
     /// result is unobservable to a query-only consumer is not a wired
     /// capability.
     pub fn toggle_selection_and_size(&mut self) -> Result<()> {
+        if self.active_tab_in_find_mode() {
+            return Ok(());
+        }
         let tab_id = self.active_tab().id();
 
         let (id, target) = {

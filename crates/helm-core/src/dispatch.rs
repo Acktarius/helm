@@ -653,18 +653,17 @@ fn handle_query_core(
     match q {
         Query::ListWindow { tab, offset, len } => {
             let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
-            // Apply a settled cursor landing (navigation's parent/enter
-            // placement, or a session-restore rebind) before answering: this
-            // is the query the panels poll, so it is the earliest moment the
-            // landing can become visible — deferring to the next command
-            // would show no cursor until the user touched a key.
-            if let Some(found) = workspace.find_tab_mut(tab) {
-                found.try_rebind_pending();
-            }
-            let found = workspace
-                .find_tab(tab)
-                .ok_or(CoreError::UnknownTab(tab.get()))?;
-            Ok(QueryResult::Window(found.query_window(offset, len)))
+            // `query_list_window` applies a settled cursor landing (navigation's
+            // parent/enter placement, or a session-restore rebind) before
+            // answering: this is the query the panels poll, so it is the
+            // earliest moment the landing can become visible — deferring to
+            // the next command would show no cursor until the user touched a
+            // key. It is also where a tab's find-results overlay is served
+            // (and a stale one cleared). An unknown `tab` is
+            // [`CoreError::UnknownTab`].
+            Ok(QueryResult::Window(
+                workspace.query_list_window(tab, offset, len)?,
+            ))
         }
         Query::PaneChrome { tab } => {
             let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
@@ -771,6 +770,7 @@ fn handle_query_core(
                 window,
                 find_cursor: workspace.find_cursor() as u64,
                 scanned: workspace.find_scanned().unwrap_or(0),
+                current_dir: workspace.find_current_dir(),
             }))
         }
         Query::MultiRenamePreview => {
@@ -1118,23 +1118,40 @@ fn to_api_chord_resolution(resolution: Resolution) -> ApiChordResolution {
 /// onto the wire enums), and the active-view entry count (cheap: `total` is
 /// computed by [`crate::session::ListingSession::query_window`] with `len =
 /// 0`, which short-circuits before materializing any rows).
-fn tab_snapshot(tab: &Tab) -> TabSnapshot {
+fn tab_snapshot(tab: &Tab, find_total: Option<u64>) -> TabSnapshot {
     let (sort_key, sort_direction) = tab.session().sort();
+    // A fed tab's snapshot describes the find overlay: `total` is the find
+    // hit count (keeping the invariant that it matches what `ListWindow`
+    // serves for this tab), not the listing underneath.
+    let find_total = if tab.find_view().is_some() {
+        find_total
+    } else {
+        None
+    };
     TabSnapshot {
         tab: tab.id(),
         path: tab.path().display().into(),
         sort_key: to_api_sort_key(sort_key),
         sort_direction: to_api_sort_direction(sort_direction),
         filter: tab.session().filter(),
-        total: tab.session().query_window(0, 0).total,
+        total: find_total.unwrap_or_else(|| tab.session().query_window(0, 0).total),
+        listing_kind: if find_total.is_some() {
+            helm_api::ListingKind::FindResults
+        } else {
+            helm_api::ListingKind::Directory
+        },
     }
 }
 
 /// Build one column's [`PaneSnapshot`].
-fn pane_snapshot(column: &PaneColumn) -> PaneSnapshot {
+fn pane_snapshot(column: &PaneColumn, find_total: Option<u64>) -> PaneSnapshot {
     PaneSnapshot {
         side: column.side(),
-        tabs: column.tabs().iter().map(tab_snapshot).collect(),
+        tabs: column
+            .tabs()
+            .iter()
+            .map(|tab| tab_snapshot(tab, find_total))
+            .collect(),
         active_tab: column.active().id(),
     }
 }
@@ -1144,10 +1161,13 @@ fn pane_snapshot(column: &PaneColumn) -> PaneSnapshot {
 /// [`PaneSnapshot`]s, each with as many [`TabSnapshot`]s as that column has
 /// open tabs.
 fn workspace_snapshot(workspace: &Workspace) -> WorkspaceSnapshot {
+    let find_total = workspace
+        .find_session()
+        .map(|session| session.query_window(0, 0).total);
     WorkspaceSnapshot {
         active_side: workspace.active_side(),
-        left: pane_snapshot(workspace.column(PaneSide::Left)),
-        right: pane_snapshot(workspace.column(PaneSide::Right)),
+        left: pane_snapshot(workspace.column(PaneSide::Left), find_total),
+        right: pane_snapshot(workspace.column(PaneSide::Right), find_total),
     }
 }
 
@@ -3248,12 +3268,129 @@ mod dispatch_tests {
             find.scanned, 4,
             "scanned must report every entry the walk visited under /search"
         );
+        assert_eq!(
+            find.current_dir, None,
+            "a settled walk is no longer in any directory"
+        );
 
         let returned: Vec<&str> = find.window.rows.iter().map(|r| r.name.as_str()).collect();
         assert!(
             returned.iter().all(|n| expected_hit_names.contains(n)),
             "row names must be hit paths from the fixture; got {returned:?}"
         );
+    }
+
+    /// frontend-api: a fed tab's `PaneChrome` / `Workspace` snapshots report
+    /// find-results mode with the query summary; the unfed pane reports a
+    /// plain directory, and the fed tab's chrome path stays its real
+    /// directory (the listing underneath the overlay).
+    #[test]
+    fn pane_chrome_and_workspace_report_find_results_mode_for_a_fed_tab() {
+        let vfs = FakeVfs::builder()
+            .dir("/")
+            .dir("/here")
+            .file("/here/a.txt", 1)
+            .file("/here/b.txt", 1)
+            .build();
+        let mut ws = workspace(vfs, "/here", "/");
+        let registry = build_registry().expect("registry must build");
+        let keymap = test_keymap();
+
+        handle_command(
+            &mut ws,
+            &registry,
+            Command::Execute {
+                id: "find.start".into(),
+                args: serde_json::json!({ "name": "*.txt", "root": "/" }),
+            },
+        )
+        .expect("find.start");
+        wait_find_session(ws.find_session().expect("find session"));
+        handle_command(
+            &mut ws,
+            &registry,
+            Command::Execute {
+                id: "find.feed_to_listbox".into(),
+                args: serde_json::Value::Null,
+            },
+        )
+        .expect("feed");
+
+        let left_tab = ws.column(PaneSide::Left).active().id();
+        let right_tab = ws.column(PaneSide::Right).active().id();
+
+        let chrome = handle_query(
+            Some(&mut ws),
+            &registry,
+            &keymap,
+            Query::PaneChrome { tab: left_tab },
+        )
+        .expect("PaneChrome for the fed tab");
+        let chrome = match chrome {
+            QueryResult::PaneChrome(chrome) => chrome,
+            other => panic!("expected QueryResult::PaneChrome, got {other:?}"),
+        };
+        assert_eq!(chrome.listing_kind, helm_api::ListingKind::FindResults);
+        assert_eq!(
+            chrome.find_results,
+            Some(helm_api::FindResultsInfo {
+                root: "/".into(),
+                pattern: "*.txt".into(),
+                total: 2,
+            }),
+            "the badge summary must name the query and the hit count"
+        );
+        assert_eq!(
+            chrome.path.as_str(),
+            "/here",
+            "chrome path stays the tab's real directory in find-results mode"
+        );
+        assert!(
+            chrome
+                .breadcrumbs
+                .iter()
+                .any(|b| b.target.as_str() == "/here"),
+            "breadcrumbs still target the real directory"
+        );
+
+        let right_chrome = handle_query(
+            Some(&mut ws),
+            &registry,
+            &keymap,
+            Query::PaneChrome { tab: right_tab },
+        )
+        .expect("PaneChrome for the unfed tab");
+        let right_chrome = match right_chrome {
+            QueryResult::PaneChrome(chrome) => chrome,
+            other => panic!("expected QueryResult::PaneChrome, got {other:?}"),
+        };
+        assert_eq!(right_chrome.listing_kind, helm_api::ListingKind::Directory);
+        assert_eq!(right_chrome.find_results, None);
+
+        let workspace_result = handle_query(Some(&mut ws), &registry, &keymap, Query::Workspace)
+            .expect("Query::Workspace");
+        let snapshot = match workspace_result {
+            QueryResult::Workspace(snapshot) => snapshot,
+            other => panic!("expected QueryResult::Workspace, got {other:?}"),
+        };
+        let left = snapshot
+            .left
+            .tabs
+            .iter()
+            .find(|t| t.tab == left_tab)
+            .expect("left tab in snapshot");
+        let right = snapshot
+            .right
+            .tabs
+            .iter()
+            .find(|t| t.tab == right_tab)
+            .expect("right tab in snapshot");
+        assert_eq!(left.listing_kind, helm_api::ListingKind::FindResults);
+        assert_eq!(
+            left.total, 2,
+            "a fed tab's snapshot total is the find hit count, matching its window"
+        );
+        assert_eq!(right.listing_kind, helm_api::ListingKind::Directory);
     }
 
     /// frontend-api: mid-walk find query reports incomplete (no wall-clock sleep —
@@ -3323,6 +3460,11 @@ mod dispatch_tests {
             find.window.enumeration_phase,
             helm_api::EnumerationPhase::Failed,
             "hung list is not a failure"
+        );
+        assert_eq!(
+            find.current_dir.as_deref(),
+            Some("/search"),
+            "mid-walk the query must name the directory being listed"
         );
 
         gate.release();

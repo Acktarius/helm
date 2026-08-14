@@ -1,8 +1,8 @@
 #![allow(clippy::expect_used)]
 
 use helm_api::{
-    BreadcrumbItem, PaneChromeSnapshot, ProviderKind, Query, QueryResult, SortDirection, SortKey,
-    TabId, VPathRepr,
+    BreadcrumbItem, ListingKind, PaneChromeSnapshot, ProviderKind, Query, QueryResult,
+    SortDirection, SortKey, TabId, VPathRepr,
 };
 
 #[test]
@@ -24,6 +24,8 @@ fn pane_chrome_dto_round_trips_as_bounded_metadata_only() {
         sort_key: SortKey::Name,
         sort_direction: SortDirection::Asc,
         filter: Some("*.rs".into()),
+        listing_kind: ListingKind::Directory,
+        find_results: None,
     };
     let json = serde_json::to_string(&snapshot).expect("serialize");
     assert!(!json.contains("\"rows\""));
@@ -57,6 +59,8 @@ fn pane_chrome_query_and_result_round_trip_on_the_wire() {
         sort_key: SortKey::Size,
         sort_direction: SortDirection::Desc,
         filter: Some("*.txt".into()),
+        listing_kind: ListingKind::Directory,
+        find_results: None,
     };
     let result = QueryResult::PaneChrome(snapshot);
     let result_json = serde_json::to_value(&result).expect("result serialize");
@@ -70,7 +74,8 @@ fn pane_chrome_query_and_result_round_trip_on_the_wire() {
                 "provider_label": "Virtual",
                 "sort_key": "Size",
                 "sort_direction": "Desc",
-                "filter": "*.txt"
+                "filter": "*.txt",
+                "listing_kind": "directory"
             }
         })
     );

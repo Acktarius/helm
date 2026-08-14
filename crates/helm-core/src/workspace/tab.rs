@@ -65,6 +65,21 @@ pub struct Tab {
     /// means no pending restore; `Some` (even empty) means restore ran and
     /// should replace the selection when the listing settles.
     pending_selected_names: Option<Vec<String>>,
+    /// Find-results view overlay (`find.feed_to_listbox`): when set, the tab
+    /// renders the workspace find session's hits instead of its directory
+    /// listing, which stays alive underneath. Runtime-only — session
+    /// persistence captures the underlying directory, never this overlay.
+    find_view: Option<FindViewState>,
+}
+
+/// State for a tab's find-results overlay: an index-based cursor into the
+/// find session's hit table. Find windows carry no [`EntryId`]s, so the
+/// listing cursor/selection machinery is bypassed while this is active
+/// (selection stays empty in v1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct FindViewState {
+    /// Index into the find session's hits.
+    pub cursor: usize,
 }
 
 /// A cursor landing a tab owes itself once its listing settles.
@@ -94,6 +109,7 @@ impl Tab {
             enumeration_epoch,
             pending_cursor: None,
             pending_selected_names: None,
+            find_view: None,
         }
     }
 
@@ -212,9 +228,8 @@ impl Tab {
     /// a SINGLE lock hold. Enumerated rather than asserted as an absolute,
     /// because that is the form this area's docs have survived review in:
     ///
-    /// - by basename — the restored-session rebind ([`Self::try_rebind_pending`]),
-    ///   `find.jump` ([`Self::set_cursor_to_basename`]) and
-    ///   `find.feed_to_listbox` ([`Self::select_basenames`]), all through
+    /// - by basename — the restored-session rebind ([`Self::try_rebind_pending`])
+    ///   and `find.jump` ([`Self::set_cursor_to_basename`]), both through
     ///   [`ListingSession::resolve_basenames`];
     /// - from the active view — `select.pattern`, `select.pattern_deselect`,
     ///   `select.invert` and `select.all` (`workspace::selection`), through
@@ -254,10 +269,8 @@ impl Tab {
     /// red, with the superseded `f2.txt` merged into the post-rescan
     /// selection. (Before the view paths were converted, this line was
     /// reachable by no test at all and this paragraph said so — the window
-    /// below is what made it testable.) Removing the clear from
-    /// `sync_enumeration_epoch` instead turns `feed_to_listbox_after_a_rescan_…`
-    /// red, which is the common path. What this covers is the narrower window
-    /// `sync` cannot: a
+    /// below is what made it testable.) What this covers is the narrower
+    /// window `sync` cannot: a
     /// `Rescan` committing BETWEEN that reconciliation and the resolver's lock,
     /// which is the race
     /// `find_jump_leaves_the_cursor_usable_when_a_rescan_lands_during_its_wait`
@@ -293,20 +306,6 @@ impl Tab {
         }
     }
 
-    /// Add the entries named `names` to the selection, recording the
-    /// enumeration the resolved ids came from — `find.feed_to_listbox`'s
-    /// write step. See [`Self::adopt_epoch_of`].
-    ///
-    /// Additive, except when the resolution's epoch differs from the one this
-    /// tab was on: then the previous selection belonged to a superseded
-    /// enumeration and is dropped rather than merged, since merging would
-    /// mix two id spaces.
-    pub(super) fn select_basenames(&mut self, names: &[String]) {
-        let (ids, epoch) = self.session.resolve_basenames(names);
-        self.adopt_epoch_of(epoch);
-        self.selection.extend(ids.into_iter().flatten());
-    }
-
     /// This tab's stable identity (Task 5.8).
     pub fn id(&self) -> TabId {
         self.id
@@ -320,6 +319,34 @@ impl Tab {
     /// The tab's live listing session.
     pub fn session(&self) -> &ListingSession {
         &self.session
+    }
+
+    /// This tab's find-results overlay state, if it is in find-results mode
+    /// (`find.feed_to_listbox`). The workspace find session the overlay views
+    /// lives on [`super::Workspace`]; a `Some` here with no live session is a
+    /// stale overlay the next `ListWindow` query clears.
+    pub(crate) fn find_view(&self) -> Option<FindViewState> {
+        self.find_view
+    }
+
+    /// Put this tab into find-results mode with the cursor on hit 0.
+    pub(super) fn enter_find_view(&mut self) {
+        self.find_view = Some(FindViewState { cursor: 0 });
+    }
+
+    /// Leave find-results mode, returning to the underlying directory
+    /// listing (which stayed alive underneath).
+    pub(super) fn exit_find_view(&mut self) {
+        self.find_view = None;
+    }
+
+    /// Move the find-results cursor to `index`. Callers clamp against the
+    /// hit count; the index space grows only by append, so a stored cursor
+    /// never goes stale.
+    pub(super) fn set_find_view_cursor(&mut self, index: usize) {
+        if let Some(view) = self.find_view.as_mut() {
+            view.cursor = index;
+        }
     }
 
     /// The cursor's stable [`EntryId`], if one is set.
@@ -447,6 +474,11 @@ impl Tab {
         self.selection.clear();
         self.pending_cursor = None;
         self.pending_selected_names = None;
+        // Every navigation (enter/parent/root/refresh/swap/history/
+        // breadcrumb) funnels through here, so this is the single place that
+        // exits a find-results overlay: the pane goes back to showing a real
+        // directory — the freshly navigated one.
+        self.find_view = None;
     }
 
     /// If the session's [`ListingSession::enumeration_epoch`] has moved past

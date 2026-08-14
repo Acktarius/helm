@@ -111,6 +111,7 @@ fn breadcrumbs_include_root_and_cumulative_typed_targets_and_shape_has_no_listin
         vec![
             "breadcrumbs",
             "filter",
+            "listing_kind",
             "path",
             "provider_kind",
             "provider_label",

@@ -156,6 +156,9 @@ struct Shared {
     phase: AtomicU8,
     /// Entries visited by the walk (hits or not) — progress feedback.
     scanned: AtomicU64,
+    /// Directory the walk is currently listing (display string) — progress
+    /// feedback. `None` once the walk settles (complete, failed, cancelled).
+    current_dir: Mutex<Option<String>>,
     first_error: Mutex<Option<CoreError>>,
 }
 
@@ -185,6 +188,7 @@ impl Shared {
     }
 
     fn finish_ok(&self) {
+        *lock_or_recover(&self.current_dir) = None;
         if self.phase() == EnumerationPhase::Failed {
             self.complete.store(true, Ordering::SeqCst);
             return;
@@ -198,6 +202,7 @@ impl Shared {
         self.record_error(err);
         self.set_phase(EnumerationPhase::Failed);
         self.complete.store(true, Ordering::SeqCst);
+        *lock_or_recover(&self.current_dir) = None;
         self.bump();
     }
 
@@ -206,9 +211,20 @@ impl Shared {
     }
 }
 
+/// Display summary of a find's query, captured at start — shown by pane
+/// chrome when a tab is fed the results (`find.feed_to_listbox`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FindSummary {
+    /// Walk root as a display string.
+    pub root: String,
+    /// Name pattern as typed (`;`-separated alternatives, or a regex).
+    pub pattern: String,
+}
+
 /// Streaming find results with listing-shaped window queries.
 pub struct FindSession {
     shared: Arc<Shared>,
+    summary: FindSummary,
 }
 
 impl std::fmt::Debug for FindSession {
@@ -260,8 +276,13 @@ impl FindSession {
             complete: AtomicBool::new(false),
             phase: AtomicU8::new(EnumerationPhase::Streaming as u8),
             scanned: AtomicU64::new(0),
+            current_dir: Mutex::new(None),
             first_error: Mutex::new(None),
         });
+        let summary = FindSummary {
+            root: query.root.display(),
+            pattern: query.name_pattern.clone(),
+        };
         let worker_shared = Arc::clone(&shared);
         thread::spawn(move || {
             find_worker(
@@ -274,7 +295,7 @@ impl FindSession {
                 policy,
             );
         });
-        Ok(Self { shared })
+        Ok(Self { shared, summary })
     }
 
     /// Bounded window over current hits. Never blocks on provider I/O.
@@ -334,6 +355,18 @@ impl FindSession {
         self.shared.scanned.load(Ordering::SeqCst)
     }
 
+    /// Directory the walk is currently listing (display string), or `None`
+    /// once the walk has settled — a settled walk is no longer "in" any
+    /// directory, so `None` is the steady state for complete/failed/cancelled.
+    pub fn current_dir(&self) -> Option<String> {
+        lock_or_recover(&self.shared.current_dir).clone()
+    }
+
+    /// Display summary of the query this session is walking.
+    pub fn summary(&self) -> &FindSummary {
+        &self.summary
+    }
+
     /// Signal the worker to stop appending hits and finish.
     pub fn cancel(&self) {
         self.shared.cancel.store(true, Ordering::SeqCst);
@@ -378,6 +411,7 @@ fn find_worker(
         if apply_deadlines(&shared, clock, policy, started) {
             return;
         }
+        *lock_or_recover(&shared.current_dir) = Some(dir.display());
 
         let stream = match provider.list(&dir, ListOptions::default()) {
             Ok(stream) => stream,

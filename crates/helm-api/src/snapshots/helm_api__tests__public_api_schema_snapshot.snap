@@ -1514,6 +1514,14 @@ expression: rendered
         "window"
       ],
       "properties": {
+        "current_dir": {
+          "description": "Directory the walk is currently listing (display string) — live progress feedback. `None` once the walk has settled (complete, failed, or cancelled): a settled walk is no longer \"in\" any directory.",
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "find_cursor": {
           "description": "Find-results cursor index used when `find.jump` omits an explicit index (workspace `find_cursor`).",
           "type": "integer",
@@ -1533,6 +1541,31 @@ expression: rendered
               "$ref": "#/definitions/WindowResult"
             }
           ]
+        }
+      }
+    },
+    "FindResultsInfo": {
+      "description": "Find-query summary for a pane in [`ListingKind::FindResults`] mode — what a frontend needs to render a \"find results\" badge.",
+      "type": "object",
+      "required": [
+        "pattern",
+        "root",
+        "total"
+      ],
+      "properties": {
+        "pattern": {
+          "description": "Name pattern as typed.",
+          "type": "string"
+        },
+        "root": {
+          "description": "Walk root as a display string.",
+          "type": "string"
+        },
+        "total": {
+          "description": "Hit count so far (same value as the fed window's `total`).",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
         }
       }
     },
@@ -1932,6 +1965,25 @@ expression: rendered
         }
       }
     },
+    "ListingKind": {
+      "description": "What a tab's pane is currently showing — part of [`TabSnapshot`] and [`PaneChromeSnapshot`].\n\nA tab always keeps its real directory session underneath; [`ListingKind::FindResults`] is a view overlay (`find.feed_to_listbox`) showing the workspace find session's hits in place of that listing.",
+      "oneOf": [
+        {
+          "description": "The tab's own directory listing.",
+          "type": "string",
+          "enum": [
+            "directory"
+          ]
+        },
+        {
+          "description": "The workspace find session's hits, fed to this pane.",
+          "type": "string",
+          "enum": [
+            "find_results"
+          ]
+        }
+      ]
+    },
     "LocationAvailability": {
       "description": "Known current reachability of a Location or saved connection.\n\nThis is deliberately separate from mounted/connected action state. `Unknown` means no cached reachability fact; it must not be presented as offline.",
       "type": "string",
@@ -2076,7 +2128,7 @@ expression: rendered
       ],
       "properties": {
         "breadcrumbs": {
-          "description": "Root plus one cumulative typed target per logical path segment.",
+          "description": "Root plus one cumulative typed target per logical path segment. In find-results mode these still target the real directory — a breadcrumb navigation exits the overlay back to it.",
           "type": "array",
           "items": {
             "$ref": "#/definitions/BreadcrumbItem"
@@ -2089,8 +2141,28 @@ expression: rendered
             "null"
           ]
         },
+        "find_results": {
+          "description": "Find-query summary for the badge, present exactly when [`Self::listing_kind`] is [`ListingKind::FindResults`].",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/FindResultsInfo"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "listing_kind": {
+          "description": "Whether the pane shows its directory listing or fed find results.",
+          "default": "directory",
+          "allOf": [
+            {
+              "$ref": "#/definitions/ListingKind"
+            }
+          ]
+        },
         "path": {
-          "description": "Full logical path, not a provider-relative listing-session path.",
+          "description": "Full logical path, not a provider-relative listing-session path. In [`ListingKind::FindResults`] mode this stays the tab's real directory (the listing underneath the overlay).",
           "type": "string"
         },
         "provider_kind": {
@@ -3069,6 +3141,15 @@ expression: rendered
           "type": [
             "string",
             "null"
+          ]
+        },
+        "listing_kind": {
+          "description": "Whether the pane shows its directory listing or fed find results.",
+          "default": "directory",
+          "allOf": [
+            {
+              "$ref": "#/definitions/ListingKind"
+            }
           ]
         },
         "path": {

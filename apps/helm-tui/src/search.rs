@@ -325,6 +325,7 @@ mod tests {
             },
             find_cursor: 0,
             scanned: 0,
+            current_dir: None,
         }
     }
 

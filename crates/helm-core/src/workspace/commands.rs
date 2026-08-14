@@ -597,6 +597,14 @@ impl Workspace {
     /// only when the selection produced nothing), so the two-enumeration mix
     /// that batching exists to prevent cannot re-enter through the fallback.
     pub(crate) fn chosen_paths(&self) -> Result<Vec<VPath>> {
+        // Find-results mode: selection is empty by design (v1), so the
+        // chosen set is exactly the hit under the find cursor — its full
+        // path, no basename join against the tab's directory.
+        if let Some(hit) = self.active_find_cursor_hit() {
+            return hit
+                .map(|hit| vec![hit.path])
+                .ok_or(CoreError::NothingChosen);
+        }
         let tab = self.column(self.active_side()).active();
         let selection: Vec<crate::listing::EntryId> = tab.selection().iter().copied().collect();
         let mut rows = tab
@@ -638,6 +646,10 @@ impl Workspace {
     /// `None`. That shared computation is the reason a read and a command
     /// cannot disagree about which entry the cursor is on.
     pub(crate) fn cursor_path(&self) -> Result<VPath> {
+        // Find-results mode: the hit under the find cursor, full path.
+        if let Some(hit) = self.active_find_cursor_hit() {
+            return hit.map(|hit| hit.path).ok_or(CoreError::NothingChosen);
+        }
         let tab = self.column(self.active_side()).active();
         let row = tab
             .cursor_row_within_epoch()

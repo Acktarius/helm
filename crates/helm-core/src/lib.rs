@@ -39,7 +39,9 @@ pub use connections::{
 };
 pub use dispatch::{handle_command, handle_query, to_api_event};
 pub use error::{CoreError, Result};
-pub use find::{FindFilters, FindHit, FindOptions, FindQuery, FindSession, FindTarget};
+pub use find::{
+    FindFilters, FindHit, FindOptions, FindQuery, FindSession, FindSummary, FindTarget,
+};
 pub use keymap::{
     compose as compose_keymap, default_keymap, default_keymap_with_terminal,
     default_keymap_with_terminal_and_user_overrides, default_keymap_with_user_overrides,

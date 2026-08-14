@@ -734,6 +734,11 @@ pub struct FindResult {
     /// Entries visited by the walk so far — progress feedback only; says
     /// nothing about hit count (`window.total`).
     pub scanned: u64,
+    /// Directory the walk is currently listing (display string) — live
+    /// progress feedback. `None` once the walk has settled (complete, failed,
+    /// or cancelled): a settled walk is no longer "in" any directory.
+    #[serde(default)]
+    pub current_dir: Option<String>,
 }
 
 /// Wire answer for [`Query::View`] / [`Query::QuickView`].
@@ -1016,6 +1021,34 @@ pub struct WindowResult {
     pub listing_error: Option<ApiError>,
 }
 
+/// What a tab's pane is currently showing — part of [`TabSnapshot`] and
+/// [`PaneChromeSnapshot`].
+///
+/// A tab always keeps its real directory session underneath;
+/// [`ListingKind::FindResults`] is a view overlay (`find.feed_to_listbox`)
+/// showing the workspace find session's hits in place of that listing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ListingKind {
+    /// The tab's own directory listing.
+    #[default]
+    Directory,
+    /// The workspace find session's hits, fed to this pane.
+    FindResults,
+}
+
+/// Find-query summary for a pane in [`ListingKind::FindResults`] mode —
+/// what a frontend needs to render a "find results" badge.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FindResultsInfo {
+    /// Walk root as a display string.
+    pub root: String,
+    /// Name pattern as typed.
+    pub pattern: String,
+    /// Hit count so far (same value as the fed window's `total`).
+    pub total: u64,
+}
+
 /// One tab's summary within [`PaneSnapshot`] — answers part of
 /// [`Query::Workspace`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -1031,6 +1064,9 @@ pub struct TabSnapshot {
     /// The tab's active-view entry count (post filter) — the same count
     /// `WindowResult.total` reports for this tab.
     pub total: u64,
+    /// Whether the pane shows its directory listing or fed find results.
+    #[serde(default)]
+    pub listing_kind: ListingKind,
 }
 
 /// One pane column's tab strip — answers part of [`Query::Workspace`].
@@ -1128,9 +1164,13 @@ pub struct BreadcrumbItem {
 /// lifecycle deliberately remain in the exact [`WindowResult`] being rendered.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct PaneChromeSnapshot {
-    /// Full logical path, not a provider-relative listing-session path.
+    /// Full logical path, not a provider-relative listing-session path. In
+    /// [`ListingKind::FindResults`] mode this stays the tab's real directory
+    /// (the listing underneath the overlay).
     pub path: VPathRepr,
-    /// Root plus one cumulative typed target per logical path segment.
+    /// Root plus one cumulative typed target per logical path segment. In
+    /// find-results mode these still target the real directory — a
+    /// breadcrumb navigation exits the overlay back to it.
     pub breadcrumbs: Vec<BreadcrumbItem>,
     pub provider_kind: ProviderKind,
     pub provider_label: String,
@@ -1138,6 +1178,13 @@ pub struct PaneChromeSnapshot {
     pub sort_direction: SortDirection,
     /// Committed core filter; frontend edit drafts do not appear here.
     pub filter: Option<String>,
+    /// Whether the pane shows its directory listing or fed find results.
+    #[serde(default)]
+    pub listing_kind: ListingKind,
+    /// Find-query summary for the badge, present exactly when
+    /// [`Self::listing_kind`] is [`ListingKind::FindResults`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub find_results: Option<FindResultsInfo>,
 }
 
 /// Coarse classification of a browsable location root — wire mirror of
@@ -2342,6 +2389,7 @@ mod tests {
                     sort_direction: SortDirection::Asc,
                     filter: None,
                     total: 3,
+                    listing_kind: ListingKind::Directory,
                 }],
                 active_tab: TabId::new(1),
             },
@@ -2354,6 +2402,7 @@ mod tests {
                     sort_direction: SortDirection::Desc,
                     filter: Some("*.rs".into()),
                     total: 1,
+                    listing_kind: ListingKind::FindResults,
                 }],
                 active_tab: TabId::new(2),
             },
@@ -2491,6 +2540,7 @@ mod tests {
                         sort_direction: SortDirection::Asc,
                         filter: Some("*.rs".into()),
                         total: 3,
+                        listing_kind: ListingKind::Directory,
                     }],
                     active_tab: TabId::new(1),
                 },
@@ -2503,6 +2553,7 @@ mod tests {
                         sort_direction: SortDirection::Desc,
                         filter: None,
                         total: 0,
+                        listing_kind: ListingKind::FindResults,
                     }],
                     active_tab: TabId::new(2),
                 },
@@ -2518,6 +2569,12 @@ mod tests {
                 sort_key: SortKey::Size,
                 sort_direction: SortDirection::Desc,
                 filter: Some("*.rs".into()),
+                listing_kind: ListingKind::FindResults,
+                find_results: Some(FindResultsInfo {
+                    root: "/docs".into(),
+                    pattern: "*.rs".into(),
+                    total: 3,
+                }),
             }),
             query_result_commands: QueryResult::Commands(vec![CommandInfo {
                 id: "hotlist.go".into(),
@@ -2682,6 +2739,7 @@ mod tests {
                 },
                 find_cursor: 0,
                 scanned: 5,
+                current_dir: Some("/home/me/projects".into()),
             }),
             query_result_multi_rename_preview: QueryResult::MultiRenamePreview(
                 MultiRenamePreviewResult {

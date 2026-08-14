@@ -135,6 +135,36 @@ fn workspace_find_start_and_query_find_surfaces_hits() {
 }
 
 #[test]
+fn workspace_feed_to_listbox_shows_find_hits_in_the_fed_pane() {
+    let dir = fixture_tree();
+    let output = run_workspace(
+        dir.path(),
+        "exec find.start {\"name\":\"target.txt\"}\n\
+         exec find.feed_to_listbox\n\
+         query window left\n\
+         query path left\n",
+    );
+    assert!(
+        output.status.success(),
+        "expected success, stderr:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("nest/target.txt") || stdout.contains("nest\\target.txt"),
+        "the fed pane's window must list the find hit rows, got:\n{stdout}"
+    );
+    let path_line = stdout
+        .lines()
+        .find(|l| l.starts_with("path:"))
+        .expect("query path must print a path line");
+    assert!(
+        !path_line.contains("nest"),
+        "the fed tab's path must stay its real directory, got: {path_line}"
+    );
+}
+
+#[test]
 fn workspace_find_jump_navigates_pane_to_hit_parent() {
     let dir = fixture_tree();
     let output = run_workspace(

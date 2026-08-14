@@ -1,6 +1,6 @@
 //! Bounded, tab-addressed projection for pane chrome.
 
-use helm_api::{BreadcrumbItem, PaneChromeSnapshot, VPathRepr};
+use helm_api::{BreadcrumbItem, FindResultsInfo, ListingKind, PaneChromeSnapshot, VPathRepr};
 use helm_vfs::{ProviderKind as VfsProviderKind, VPath};
 
 use crate::dispatch::{to_api_sort_direction, to_api_sort_key};
@@ -28,6 +28,30 @@ impl Workspace {
         let (sort_key, sort_direction) = tab.session().sort();
         let filter = tab.session().filter();
 
+        // Find-results overlay: report the mode plus the query summary a
+        // frontend needs for the badge. `path`/`breadcrumbs` stay the tab's
+        // real directory — the listing underneath the overlay — and a stale
+        // overlay (session gone) degrades to `Directory` until the next
+        // `ListWindow` clears it.
+        let find_session = if tab.find_view().is_some() {
+            self.find_session()
+        } else {
+            None
+        };
+        let listing_kind = if find_session.is_some() {
+            ListingKind::FindResults
+        } else {
+            ListingKind::Directory
+        };
+        let find_results = find_session.map(|session| {
+            let summary = session.summary();
+            FindResultsInfo {
+                root: summary.root.clone(),
+                pattern: summary.pattern.clone(),
+                total: session.query_window(0, 0).total,
+            }
+        });
+
         // `provider_kind_at` releases the mount-table lock before returning.
         // Location mapping and label refinement therefore run lock-free with
         // respect to VFS routing.
@@ -47,6 +71,8 @@ impl Workspace {
             sort_key: to_api_sort_key(sort_key),
             sort_direction: to_api_sort_direction(sort_direction),
             filter,
+            listing_kind,
+            find_results,
         })
     }
 }

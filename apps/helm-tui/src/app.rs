@@ -7295,6 +7295,7 @@ auto_reconnect = true
             },
             find_cursor: 0,
             scanned: 0,
+            current_dir: None,
         });
         app.search.as_mut().expect("search").stale_error = None;
         let failed = buffer_text(&render_buffer(&mut app, 100, 24));
@@ -7599,7 +7600,7 @@ auto_reconnect = true
     }
 
     #[test]
-    fn search_result_f_feeds_same_directory_hits_and_closes_only_after_success() {
+    fn search_result_f_feeds_hits_to_the_pane_and_closes_only_after_success() {
         use crossterm::event::KeyCode;
 
         let fixture = tempfile::tempdir().expect("fixture");
@@ -7648,13 +7649,29 @@ auto_reconnect = true
                 )
             })
             .expect("list window after feed");
-        let selected = window
+        // Feed-to-listbox is a pane mode: the fed pane lists every hit flat,
+        // as full paths, regardless of which directory the pane is in.
+        let names = window
             .rows
             .into_iter()
-            .filter(|row| row.selected)
             .map(|row| row.name)
             .collect::<Vec<_>>();
-        assert_eq!(selected, vec!["alpha.txt", "beta.txt"]);
+        assert_eq!(
+            names.len(),
+            3,
+            "the fed pane must list every find hit, got {names:?}"
+        );
+        for leaf in ["alpha.txt", "beta.txt", "nested.txt"] {
+            assert!(
+                names.iter().any(|name| name.ends_with(leaf)),
+                "fed pane must show a hit row ending in {leaf}, got {names:?}"
+            );
+        }
+        assert_eq!(
+            window.cursor_index,
+            Some(0),
+            "the fed pane's cursor starts on the first hit"
+        );
 
         app.handle_chord(Chord::from_str("Alt+F7").expect("Alt+F7"));
         let _ = render_buffer(&mut app, 100, 20);
@@ -7996,6 +8013,7 @@ auto_reconnect = true
             },
             find_cursor: 0,
             scanned: 0,
+            current_dir: None,
         }
     }
 

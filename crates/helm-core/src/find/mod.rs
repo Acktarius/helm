@@ -8,7 +8,9 @@
 mod content;
 mod engine;
 
-pub use engine::{FindFilters, FindHit, FindOptions, FindQuery, FindSession, FindTarget};
+pub use engine::{
+    FindFilters, FindHit, FindOptions, FindQuery, FindSession, FindSummary, FindTarget,
+};
 
 #[cfg(test)]
 mod tests {
@@ -842,6 +844,45 @@ mod tests {
             6,
             "scanned must count every visited entry — hits and non-hits alike"
         );
+    }
+
+    #[test]
+    fn current_dir_names_the_directory_being_walked_and_clears_on_completion() {
+        let (provider, gate) = GatedTreeProvider::new();
+        let session = FindSession::start(
+            provider as Arc<dyn VfsProvider + Send + Sync>,
+            FindQuery::new(root(), "*.txt", None),
+        )
+        .expect("start");
+
+        // The worker parks inside the root's first `list`; the walk has
+        // already named the directory it is listing.
+        assert!(
+            wait_for(|| session.current_dir().is_some(), POLL_TIMEOUT),
+            "current_dir must populate once the walk starts"
+        );
+        assert_eq!(session.current_dir().as_deref(), Some("/"));
+
+        gate.release_all();
+        wait_complete(&session);
+        assert_eq!(
+            session.current_dir(),
+            None,
+            "a settled walk is no longer in any directory"
+        );
+    }
+
+    #[test]
+    fn summary_captures_the_query_root_and_pattern_at_start() {
+        let vfs = FakeVfs::builder().dir("/").dir("/docs").build();
+        let session = FindSession::start(
+            Arc::new(vfs),
+            FindQuery::new(VPath::parse("/docs").expect("path"), "*.rs", None),
+        )
+        .expect("start");
+        assert_eq!(session.summary().root, "/docs");
+        assert_eq!(session.summary().pattern, "*.rs");
+        wait_complete(&session);
     }
 
     // --- test doubles -------------------------------------------------------
