@@ -36,7 +36,7 @@ The results area SHALL render hits from bounded find-window queries in a virtual
 - **WHEN** a find completes over a fixture tree
 - **THEN** the footer shows the hit count and the scanned-entry count
 
-### Requirement: Jump, feed-to-listbox, stop, and cancel act through core commands
+### Requirement: Jump, feed-to-listbox, and cancel act through core commands
 Enter on a highlighted hit SHALL dispatch `find.jump` for that hit, close the panel, and focus the active pane on the jumped-to entry. The feed-to-listbox action SHALL dispatch `find.feed_to_listbox` and close. While a session is running, the primary start control SHALL become a stop control dispatching `find.stop` (results remain queryable). Esc SHALL dispatch `find.cancel` when a session is running and close the panel through the single close path. The panel SHALL register in the overlay suppression set.
 
 #### Scenario: Enter jumps to the hit

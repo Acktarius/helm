@@ -57,3 +57,12 @@ working).
   `apps/helm-tui` (test-only FindResult constructors).
 - **e2e**: `find-form-jump.spec.ts` reads the hit leaf from the columned
   row's name cell.
+
+## Decision record
+
+ADR-0073 (`docs/adr/0073-regex-for-find-name-patterns.md`) records the one
+architectural decision in this change: adopting the `regex` crate for find
+name patterns (names only; content regex deferred). The remaining work —
+filter matrix, `find.stop`, scanned progress, dialog redesign — follows the
+existing find-as-virtual-listing architecture (ADR-0041) and the Night Helm
+Mk II identity (ADR-0072) without new direction.

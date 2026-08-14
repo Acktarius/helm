@@ -44,6 +44,21 @@ When a content pattern is provided, FindEngine SHALL open matching candidate fil
 - **WHEN** content search runs against a multi-chunk file
 - **THEN** the implementation reads via bounded buffers only (verified by unit test / code contract, not wall-clock)
 
+### Requirement: helm-cli drives find end-to-end
+`helm-cli` SHALL expose a find product path (dedicated `find` subcommand and/or workspace `exec find.start`) that runs against a real or FakeVfs-backed workspace and prints or queries domain results. The `find` subcommand SHALL expose flags for every engine filter (`--match-case`, `--regex`, `--whole-words`, `--target`, `--min-size`, `--max-size`, `--modified-within-days`, `--max-depth`), omitting them from the wire args when unused, and SHALL print the scanned count in its summary. A fixture-backed e2e MUST prove name and content search plus at least one of cancel, jump, or feed-to-listbox, and MUST drive at least regex, size, depth, and match-case filters through the real binary.
+
+#### Scenario: CLI name find
+- **WHEN** `helm-cli find` (or workspace exec) runs with a name pattern against a fixture tree
+- **THEN** the expected hit path appears in the domain output / window query
+
+#### Scenario: CLI content find
+- **WHEN** find runs with a content pattern against a fixture file containing that text
+- **THEN** that file is reported as a hit
+
+#### Scenario: CLI regex find
+- **WHEN** `helm-cli find --regex --name 'report-\d+\.log'` runs against a fixture tree
+- **THEN** only regex-matching paths are reported as hits
+
 ## ADDED Requirements
 
 ### Requirement: Find filters by type, size, date, and depth
@@ -82,18 +97,3 @@ The find session SHALL count every entry visited by the walk and expose the coun
 #### Scenario: Scanned count reflects the walk
 - **WHEN** a find over a fixture tree completes
 - **THEN** the query result's `scanned` equals the number of entries the walk visited
-
-### Requirement: helm-cli drives find end-to-end
-`helm-cli` SHALL expose a find product path (dedicated `find` subcommand and/or workspace `exec find.start`) that runs against a real or FakeVfs-backed workspace and prints or queries domain results. The `find` subcommand SHALL expose flags for every engine filter (`--match-case`, `--regex`, `--whole-words`, `--target`, `--min-size`, `--max-size`, `--modified-within-days`, `--max-depth`), omitting them from the wire args when unused, and SHALL print the scanned count in its summary. A fixture-backed e2e MUST prove name and content search plus at least one of cancel, jump, or feed-to-listbox, and MUST drive at least regex, size, depth, and match-case filters through the real binary.
-
-#### Scenario: CLI name find
-- **WHEN** `helm-cli find` (or workspace exec) runs with a name pattern against a fixture tree
-- **THEN** the expected hit path appears in the domain output / window query
-
-#### Scenario: CLI content find
-- **WHEN** find runs with a content pattern against a fixture file containing that text
-- **THEN** that file is reported as a hit
-
-#### Scenario: CLI regex find
-- **WHEN** `helm-cli find --regex --name 'report-\d+\.log'` runs against a fixture tree
-- **THEN** only regex-matching paths are reported as hits
