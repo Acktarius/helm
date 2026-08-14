@@ -1510,11 +1510,18 @@ expression: rendered
       "type": "object",
       "required": [
         "find_cursor",
+        "scanned",
         "window"
       ],
       "properties": {
         "find_cursor": {
           "description": "Find-results cursor index used when `find.jump` omits an explicit index (workspace `find_cursor`).",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "scanned": {
+          "description": "Entries visited by the walk so far — progress feedback only; says nothing about hit count (`window.total`).",
           "type": "integer",
           "format": "uint64",
           "minimum": 0.0

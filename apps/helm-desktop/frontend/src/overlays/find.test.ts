@@ -45,6 +45,7 @@ function findFixture(
   const rows = overrides.rows ?? [];
   return {
     find_cursor: overrides.find_cursor ?? 0,
+    scanned: 0,
     window: {
       rows,
       total: overrides.total ?? rows.length,

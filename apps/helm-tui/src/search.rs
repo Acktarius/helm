@@ -324,6 +324,7 @@ mod tests {
                 listing_error: error,
             },
             find_cursor: 0,
+            scanned: 0,
         }
     }
 

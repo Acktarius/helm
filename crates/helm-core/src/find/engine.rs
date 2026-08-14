@@ -44,8 +44,8 @@ pub struct FindFilters {
     pub whole_words: bool,
     /// Entry-kind restriction.
     pub target: FindTarget,
-    /// Minimum entry size in bytes (applies to `metadata.size` of files and
-    /// directories alike).
+    /// Minimum entry size in bytes. Setting a size filter restricts results
+    /// to files (directory sizes are filesystem implementation details).
     pub size_min: Option<u64>,
     /// Maximum entry size in bytes.
     pub size_max: Option<u64>,
@@ -486,15 +486,23 @@ fn entry_passes_filters(
         FindTarget::Dirs if !is_dir => return false,
         _ => {}
     }
-    // Size applies to the entry's reported size regardless of kind.
-    if filters
-        .size_min
-        .is_some_and(|min| entry.metadata.size < min)
-        || filters
-            .size_max
-            .is_some_and(|max| entry.metadata.size > max)
-    {
-        return false;
+    // Size filters apply to files only — a directory's st_size is a
+    // filesystem implementation detail (4096 on most ext4 dirs) and matching
+    // it would pollute results (TC semantics: size criteria select files).
+    let size_filter_set = filters.size_min.is_some() || filters.size_max.is_some();
+    if size_filter_set {
+        if is_dir {
+            return false;
+        }
+        if filters
+            .size_min
+            .is_some_and(|min| entry.metadata.size < min)
+            || filters
+                .size_max
+                .is_some_and(|max| entry.metadata.size > max)
+        {
+            return false;
+        }
     }
     // Any date filter set → entries with no mtime are excluded.
     if filters.modified_after.is_some() || filters.modified_before.is_some() {

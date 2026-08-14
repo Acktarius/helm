@@ -731,6 +731,9 @@ pub struct FindResult {
     /// Find-results cursor index used when `find.jump` omits an explicit
     /// index (workspace `find_cursor`).
     pub find_cursor: u64,
+    /// Entries visited by the walk so far — progress feedback only; says
+    /// nothing about hit count (`window.total`).
+    pub scanned: u64,
 }
 
 /// Wire answer for [`Query::View`] / [`Query::QuickView`].
@@ -2678,6 +2681,7 @@ mod tests {
                     listing_error: None,
                 },
                 find_cursor: 0,
+                scanned: 5,
             }),
             query_result_multi_rename_preview: QueryResult::MultiRenamePreview(
                 MultiRenamePreviewResult {

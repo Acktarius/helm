@@ -770,6 +770,7 @@ fn handle_query_core(
             Ok(QueryResult::Find(helm_api::FindResult {
                 window,
                 find_cursor: workspace.find_cursor() as u64,
+                scanned: workspace.find_scanned().unwrap_or(0),
             }))
         }
         Query::MultiRenamePreview => {
@@ -3243,6 +3244,10 @@ mod dispatch_tests {
             helm_api::EnumerationPhase::Complete
         );
         assert_eq!(find.find_cursor, cursor_from_fixture as u64);
+        assert_eq!(
+            find.scanned, 4,
+            "scanned must report every entry the walk visited under /search"
+        );
 
         let returned: Vec<&str> = find.window.rows.iter().map(|r| r.name.as_str()).collect();
         assert!(

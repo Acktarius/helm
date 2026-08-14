@@ -400,6 +400,40 @@ pub enum CliCaseTransform {
     Title,
 }
 
+/// Entry-kind restriction accepted by `helm-cli find --target`.
+///
+/// Mirrors [`helm_core::command::FindTargetArg`] lowercase wire strings
+/// without pulling clap into helm-core.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum CliFindTarget {
+    All,
+    Files,
+    Dirs,
+}
+
+/// Map a parsed `--target` onto the `find.start` wire value.
+fn cli_find_target_wire(target: CliFindTarget) -> &'static str {
+    match target {
+        CliFindTarget::All => "all",
+        CliFindTarget::Files => "files",
+        CliFindTarget::Dirs => "dirs",
+    }
+}
+
+/// Optional power-search filters for [`run_find`]. `false` / `None` entries
+/// stay off the wire so `find.start` serde defaults apply.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct FindFilterFlags {
+    pub match_case: bool,
+    pub regex: bool,
+    pub whole_words: bool,
+    pub target: Option<CliFindTarget>,
+    pub min_size: Option<u64>,
+    pub max_size: Option<u64>,
+    pub modified_within_days: Option<u32>,
+    pub max_depth: Option<u32>,
+}
+
 impl CliCaseTransform {
     fn as_wire(self) -> &'static str {
         match self {
@@ -667,6 +701,30 @@ pub enum Commands {
         /// Optional UTF-8 content substring.
         #[arg(long)]
         content: Option<String>,
+        /// Case-sensitive name and content matching.
+        #[arg(long)]
+        match_case: bool,
+        /// Treat every `;`-separated `--name` part as a regular expression.
+        #[arg(long)]
+        regex: bool,
+        /// Content matches must be whole words (ASCII word bytes).
+        #[arg(long)]
+        whole_words: bool,
+        /// Entry-kind restriction. Omitted → all entries.
+        #[arg(long, value_enum)]
+        target: Option<CliFindTarget>,
+        /// Minimum entry size in bytes.
+        #[arg(long)]
+        min_size: Option<u64>,
+        /// Maximum entry size in bytes.
+        #[arg(long)]
+        max_size: Option<u64>,
+        /// Only entries modified within the last N days.
+        #[arg(long)]
+        modified_within_days: Option<u32>,
+        /// Walk depth cap: `0` = root entries only. Omitted = unlimited.
+        #[arg(long)]
+        max_depth: Option<u32>,
         /// Window offset into find hits.
         #[arg(long, default_value_t = 0)]
         offset: u64,
@@ -1402,10 +1460,34 @@ fn run_main_inner() -> Result<(), CliError> {
             root,
             name,
             content,
+            match_case,
+            regex,
+            whole_words,
+            target,
+            min_size,
+            max_size,
+            modified_within_days,
+            max_depth,
             offset,
             len,
         } => {
-            let out = run_find(&root, &name, content, offset, len)?;
+            let out = run_find(
+                &root,
+                &name,
+                content,
+                FindFilterFlags {
+                    match_case,
+                    regex,
+                    whole_words,
+                    target,
+                    min_size,
+                    max_size,
+                    modified_within_days,
+                    max_depth,
+                },
+                offset,
+                len,
+            )?;
             print!("{out}");
             Ok(())
         }
@@ -2415,11 +2497,14 @@ pub fn run_sort_local(
 
 /// Recursive find under `root`: open a [`Workspace`], dispatch `find.start`,
 /// wait for the session to complete, then print a bounded hit window
-/// (full VPath per line, same row shape as listings).
+/// (full VPath per line, same row shape as listings) followed by a
+/// hits/scanned summary. Optional power-search flags are only put on the
+/// wire when given, so omitted flags keep the `find.start` serde defaults.
 pub fn run_find(
     root: &Path,
     name: &str,
     content: Option<String>,
+    filters: FindFilterFlags,
     offset: u64,
     len: u32,
 ) -> Result<String, CliError> {
@@ -2427,6 +2512,30 @@ pub fn run_find(
     let mut args = serde_json::json!({ "name": name });
     if let Some(content) = content {
         args["content"] = serde_json::Value::String(content);
+    }
+    if filters.match_case {
+        args["match_case"] = serde_json::Value::Bool(true);
+    }
+    if filters.regex {
+        args["regex"] = serde_json::Value::Bool(true);
+    }
+    if filters.whole_words {
+        args["whole_words"] = serde_json::Value::Bool(true);
+    }
+    if let Some(target) = filters.target {
+        args["target"] = serde_json::Value::String(cli_find_target_wire(target).into());
+    }
+    if let Some(min_size) = filters.min_size {
+        args["size_min"] = serde_json::Value::Number(min_size.into());
+    }
+    if let Some(max_size) = filters.max_size {
+        args["size_max"] = serde_json::Value::Number(max_size.into());
+    }
+    if let Some(days) = filters.modified_within_days {
+        args["modified_within_days"] = serde_json::Value::Number(days.into());
+    }
+    if let Some(depth) = filters.max_depth {
+        args["max_depth"] = serde_json::Value::Number(depth.into());
     }
     handle_command(
         &mut ws,
@@ -2446,7 +2555,12 @@ pub fn run_find(
     )
     .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
     match result {
-        QueryResult::Find(find) => Ok(format_window(&find.window)),
+        QueryResult::Find(find) => Ok(format!(
+            "{}total: {}\nscanned: {}\n",
+            format_window(&find.window),
+            find.window.total,
+            find.scanned
+        )),
         other => unreachable!("Query::Find always answers with QueryResult::Find, got {other:?}"),
     }
 }

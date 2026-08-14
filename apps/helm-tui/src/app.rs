@@ -7294,6 +7294,7 @@ auto_reconnect = true
                 listing_error: Some(failed_error),
             },
             find_cursor: 0,
+            scanned: 0,
         });
         app.search.as_mut().expect("search").stale_error = None;
         let failed = buffer_text(&render_buffer(&mut app, 100, 24));
@@ -7994,6 +7995,7 @@ auto_reconnect = true
                 listing_error,
             },
             find_cursor: 0,
+            scanned: 0,
         }
     }
 
