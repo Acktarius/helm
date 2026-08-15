@@ -2281,6 +2281,8 @@ fn load_drives_fixture(path: &Path) -> Result<DriveCache, CliError> {
             root: PathBuf::from(root),
             label: label.to_owned(),
             kind,
+            total_bytes: None,
+            available_bytes: None,
         });
     }
     Ok(DriveCache::new(Box::new(FixtureDriveProbe {
@@ -3125,7 +3127,7 @@ enum Directive {
     /// `listing_error:` from the pane's active window (listing deadlines).
     QueryListingStatus { pane: PaneSide },
     /// `query locations`: print each Location via [`Query::Locations`]
-    /// (ids/labels/kinds/roots/availability). Does **not** go through
+    /// (ids/labels/kinds/roots/availability/raw capacity). Does **not** go through
     /// `locations.list`'s command handler, which discards the `Vec`.
     QueryLocations,
     /// `query pane-chrome <pane>`: resolve the pane's opaque active tab and

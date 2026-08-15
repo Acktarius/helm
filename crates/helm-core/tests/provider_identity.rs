@@ -16,6 +16,8 @@ fn location(root: &str, label: &str, kind: LocationKind) -> Location {
         label: label.to_owned(),
         kind,
         root: PathBuf::from(root),
+        total_bytes: None,
+        available_bytes: None,
     }
 }
 

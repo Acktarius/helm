@@ -1204,8 +1204,8 @@ pub enum LocationKind {
 
 /// One browsable location root — answers part of [`Query::Locations`].
 ///
-/// Bounded fields only (id, label, kind, root path, cached availability); never
-/// a directory listing (ADR-0002).
+/// Bounded fields only (id, label, kind, root path, cached availability, and
+/// optional raw capacity); never a directory listing (ADR-0002).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct LocationInfo {
     pub id: String,
@@ -1214,6 +1214,12 @@ pub struct LocationInfo {
     pub root: VPathRepr,
     /// Cached reachability only; never an instruction to open or connect.
     pub availability: LocationAvailability,
+    /// Raw total capacity reported by the platform, when available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_bytes: Option<u64>,
+    /// Raw caller-available capacity reported by the platform, when available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub available_bytes: Option<u64>,
 }
 
 /// Bounded back/forward directory history for the active tab of the active
@@ -2299,7 +2305,7 @@ mod tests {
     }
 
     /// `QueryResult::Locations` carries a bounded list of [`LocationInfo`]
-    /// (id/label/kind/root) — never directory listings.
+    /// (id/label/kind/root/raw capacity) — never directory listings.
     #[test]
     fn location_info_round_trips_with_bounded_list() {
         let entries = vec![
@@ -2309,6 +2315,8 @@ mod tests {
                 kind: LocationKind::System,
                 root: VPathRepr::from("/"),
                 availability: LocationAvailability::Available,
+                total_bytes: Some(8 * 1024 * 1024),
+                available_bytes: Some(2 * 1024 * 1024),
             },
             LocationInfo {
                 id: "loc:/mnt/nas".into(),
@@ -2316,12 +2324,24 @@ mod tests {
                 kind: LocationKind::Network,
                 root: VPathRepr::from("/mnt/nas"),
                 availability: LocationAvailability::Unknown,
+                total_bytes: None,
+                available_bytes: None,
             },
         ];
         let result = QueryResult::Locations(entries.clone());
         let value = serde_json::to_value(&result).expect("QueryResult::Locations serializes");
         assert_eq!(value.pointer("/Locations/0/kind"), Some(&json!("System")));
         assert_eq!(value.pointer("/Locations/1/root"), Some(&json!("/mnt/nas")));
+        assert_eq!(
+            value.pointer("/Locations/0/total_bytes"),
+            Some(&json!(8 * 1024 * 1024))
+        );
+        assert_eq!(
+            value.pointer("/Locations/0/available_bytes"),
+            Some(&json!(2 * 1024 * 1024))
+        );
+        assert!(value.pointer("/Locations/1/total_bytes").is_none());
+        assert!(value.pointer("/Locations/1/available_bytes").is_none());
         assert!(
             value.pointer("/Locations/0/rows").is_none(),
             "locations must not carry listing rows"
@@ -2597,6 +2617,8 @@ mod tests {
                 kind: LocationKind::System,
                 root: VPathRepr::from("/"),
                 availability: LocationAvailability::Available,
+                total_bytes: Some(8 * 1024 * 1024),
+                available_bytes: Some(2 * 1024 * 1024),
             }]),
             query_result_tab_history: QueryResult::TabHistory(TabHistory {
                 back: vec![VPathRepr::from("/a"), VPathRepr::from("/b")],

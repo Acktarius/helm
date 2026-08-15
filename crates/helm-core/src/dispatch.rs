@@ -1270,6 +1270,8 @@ fn locations_snapshot(workspace: &Workspace) -> Vec<LocationInfo> {
             label: loc.label,
             kind: to_api_location_kind(loc.kind),
             availability: crate::location_availability(loc.kind),
+            total_bytes: loc.total_bytes,
+            available_bytes: loc.available_bytes,
             root: match VPath::from_os_path(&loc.root) {
                 Ok(vp) => VPathRepr::from(vp.display()),
                 Err(_) => VPathRepr::from(loc.root.to_string_lossy().into_owned()),
@@ -2365,8 +2367,8 @@ mod dispatch_tests {
 
     /// frontend-api "Locations are queryable": with an injected drive probe
     /// that yields at least one system/local root, `Query::Locations` returns
-    /// that location's id, label, kind, and root — derived from the fixture,
-    /// never from a hard-coded brief claim. Paths/metadata only.
+    /// that location's id, label, kind, root, and raw capacity — derived from
+    /// the fixture, never from a hard-coded brief claim.
     #[test]
     fn query_locations_reports_injected_drive_roots() {
         use helm_platform::drives::{
@@ -2389,16 +2391,22 @@ mod dispatch_tests {
                 root: PathBuf::from("/"),
                 label: "/".to_owned(),
                 kind: VolumeKind::System,
+                total_bytes: Some(8 * 1024 * 1024),
+                available_bytes: Some(2 * 1024 * 1024),
             },
             DriveEntry {
                 root: PathBuf::from("/mnt/data"),
                 label: "data".to_owned(),
                 kind: VolumeKind::Local,
+                total_bytes: None,
+                available_bytes: None,
             },
             DriveEntry {
                 root: PathBuf::from("/mnt/nas"),
                 label: "nas".to_owned(),
                 kind: VolumeKind::Network,
+                total_bytes: None,
+                available_bytes: None,
             },
         ];
         let probe = FixedProbe {
@@ -2447,6 +2455,8 @@ mod dispatch_tests {
             assert_eq!(info.id, loc.id);
             assert_eq!(info.label, loc.label);
             assert_eq!(info.root.as_str(), loc.root.to_string_lossy().as_ref());
+            assert_eq!(info.total_bytes, loc.total_bytes);
+            assert_eq!(info.available_bytes, loc.available_bytes);
             let expected_kind = match loc.kind {
                 crate::LocationKind::System => helm_api::LocationKind::System,
                 crate::LocationKind::Local => helm_api::LocationKind::Local,
@@ -2552,6 +2562,8 @@ mod dispatch_tests {
                     root: PathBuf::from("/"),
                     label: "/".to_owned(),
                     kind: VolumeKind::System,
+                    total_bytes: None,
+                    available_bytes: None,
                 }],
                 errors: Vec::new(),
             }),

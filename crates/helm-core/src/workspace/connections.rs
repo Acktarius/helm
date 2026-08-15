@@ -172,6 +172,8 @@ mod tests {
             root: PathBuf::from(root),
             label: label.to_owned(),
             kind,
+            total_bytes: None,
+            available_bytes: None,
         }
     }
 

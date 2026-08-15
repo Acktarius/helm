@@ -35,6 +35,8 @@ fn location_and_connection_keep_availability_separate_from_action_facts() {
         kind: LocationKind::Remote,
         root: VPathRepr::from("/remote/sftp/nas/22/alice"),
         availability: LocationAvailability::Available,
+        total_bytes: None,
+        available_bytes: None,
     };
     let connection = ConnectionInfo {
         nickname: "nas".into(),

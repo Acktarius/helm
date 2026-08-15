@@ -1994,7 +1994,7 @@ expression: rendered
       ]
     },
     "LocationInfo": {
-      "description": "One browsable location root — answers part of [`Query::Locations`].\n\nBounded fields only (id, label, kind, root path, cached availability); never a directory listing (ADR-0002).",
+      "description": "One browsable location root — answers part of [`Query::Locations`].\n\nBounded fields only (id, label, kind, root path, cached availability, and optional raw capacity); never a directory listing (ADR-0002).",
       "type": "object",
       "required": [
         "availability",
@@ -2012,6 +2012,15 @@ expression: rendered
             }
           ]
         },
+        "available_bytes": {
+          "description": "Raw caller-available capacity reported by the platform, when available.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        },
         "id": {
           "type": "string"
         },
@@ -2023,6 +2032,15 @@ expression: rendered
         },
         "root": {
           "type": "string"
+        },
+        "total_bytes": {
+          "description": "Raw total capacity reported by the platform, when available.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
         }
       }
     },

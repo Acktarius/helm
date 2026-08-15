@@ -7,7 +7,7 @@
 
 ## 2. Shared Locations API contract
 
-- [ ] 2.1 Carry optional capacity through core Locations and `LocationInfo`, add mapping tests, update API snapshots and generated desktop TypeScript, and pass focused core/API checks.
+- [x] 2.1 Carry optional capacity through core Locations and `LocationInfo`, add mapping tests, update API snapshots and generated desktop TypeScript, and pass focused core/API checks.
 
 ## 3. Headless CLI path
 
