@@ -77,3 +77,4 @@ Canonical index of ADRs for this project. See [decisions.md](../decisions.md) fo
 | 0071 | TUI shell state is query-backed presentation | Accepted | 2026-08-13 |
 | 0072 | Night Helm Mk II with Phosphor icons is Helm's visual identity | Accepted | 2026-08-13 |
 | 0073 | regex crate for find name patterns | Accepted | 2026-08-14 |
+| 0074 | Find results overlay a tab as a pane mode | Accepted | 2026-08-15 |
