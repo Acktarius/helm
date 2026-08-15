@@ -342,9 +342,9 @@ While results own focus, Up/Down, PgUp/PgDn, Home, and End SHALL move the highli
 - **WHEN** the user presses Enter on a valid highlighted result
 - **THEN** the TUI dispatches `find.jump` with its absolute index and returns to panes showing the core-landed parent and cursor only after success
 
-#### Scenario: Feed selects compatible hits through core
+#### Scenario: Feed shows hits in the pane through core
 - **WHEN** the user presses `f` with an active find session
-- **THEN** the TUI dispatches `find.feed_to_listbox` and returns to panes showing the resulting core-owned same-directory selection only after success
+- **THEN** the TUI dispatches `find.feed_to_listbox` and returns to panes where the fed pane lists the find hits (core find-results mode) only after success
 
 #### Scenario: Failed result action retains search
 - **WHEN** jump or feed is rejected
@@ -518,3 +518,4 @@ the mismatch so a no-op UI or handler cannot pass.
 #### Scenario: PTY loop proves domain effects and trust refusal
 - **WHEN** the connection-manager product loop runs with isolated stores, known-hosts, credentials, queue, settings, and SFTP data
 - **THEN** the real binary opens the remote fixture, observes the required lifecycle states, leaves only non-secret connection data, refuses the changed key, and exits successfully
+

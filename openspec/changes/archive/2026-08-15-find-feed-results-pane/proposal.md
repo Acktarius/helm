@@ -55,3 +55,11 @@ sort/filter of find results, per-tab find sessions, feeding into a specific
   polish, controller), `apps/helm-tui` (feed e2e semantics),
   `apps/helm-cli` (feed e2e).
 - **Specs**: `find-files`, `desktop-find`, `selection-model`, `helm-tui`.
+
+## Decision record
+
+ADR-0074 (`docs/adr/0074-find-results-pane-mode.md`) records the architectural
+decision: find results overlay a tab as a pane mode (extending ADR-0041's
+window-contract precedent) rather than an enum on `Tab.session`. The badge,
+progress, and polish work follows the Night Helm Mk II identity (ADR-0072)
+without new direction.
