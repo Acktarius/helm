@@ -2133,6 +2133,26 @@ expression: rendered
         "invalid"
       ]
     },
+    "PaneCapacity": {
+      "description": "Complete raw capacity for the mounted location serving a pane path.",
+      "type": "object",
+      "required": [
+        "available_bytes",
+        "total_bytes"
+      ],
+      "properties": {
+        "available_bytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "total_bytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        }
+      }
+    },
     "PaneChromeSnapshot": {
       "description": "Bounded core-owned chrome for one opaque tab.\n\nThis projection is bounded by logical path depth. Listing rows, totals, and lifecycle deliberately remain in the exact [`WindowResult`] being rendered.",
       "type": "object",
@@ -2151,6 +2171,17 @@ expression: rendered
           "items": {
             "$ref": "#/definitions/BreadcrumbItem"
           }
+        },
+        "capacity": {
+          "description": "Capacity from the same cached typed Location match as provider identity.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/PaneCapacity"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "filter": {
           "description": "Committed core filter; frontend edit drafts do not appear here.",

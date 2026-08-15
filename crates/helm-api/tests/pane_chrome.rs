@@ -1,8 +1,8 @@
 #![allow(clippy::expect_used)]
 
 use helm_api::{
-    BreadcrumbItem, ListingKind, PaneChromeSnapshot, ProviderKind, Query, QueryResult,
-    SortDirection, SortKey, TabId, VPathRepr,
+    BreadcrumbItem, ListingKind, PaneCapacity, PaneChromeSnapshot, ProviderKind, Query,
+    QueryResult, SortDirection, SortKey, TabId, VPathRepr,
 };
 
 #[test]
@@ -21,6 +21,7 @@ fn pane_chrome_dto_round_trips_as_bounded_metadata_only() {
         ],
         provider_kind: ProviderKind::Local,
         provider_label: "Work disk".into(),
+        capacity: None,
         sort_key: SortKey::Name,
         sort_direction: SortDirection::Asc,
         filter: Some("*.rs".into()),
@@ -30,6 +31,7 @@ fn pane_chrome_dto_round_trips_as_bounded_metadata_only() {
     let json = serde_json::to_string(&snapshot).expect("serialize");
     assert!(!json.contains("\"rows\""));
     assert!(!json.contains("\"total\""));
+    assert!(!json.contains("\"capacity\""));
     assert_eq!(
         serde_json::from_str::<PaneChromeSnapshot>(&json).expect("round trip"),
         snapshot
@@ -48,6 +50,10 @@ fn pane_chrome_query_and_result_round_trip_on_the_wire() {
         query
     );
 
+    let capacity = PaneCapacity {
+        total_bytes: 8 * 1024 * 1024,
+        available_bytes: 3 * 1024 * 1024,
+    };
     let snapshot = PaneChromeSnapshot {
         path: VPathRepr::from("/opaque/background"),
         breadcrumbs: vec![BreadcrumbItem {
@@ -56,6 +62,7 @@ fn pane_chrome_query_and_result_round_trip_on_the_wire() {
         }],
         provider_kind: ProviderKind::Virtual,
         provider_label: "Virtual".into(),
+        capacity: Some(capacity),
         sort_key: SortKey::Size,
         sort_direction: SortDirection::Desc,
         filter: Some("*.txt".into()),
@@ -72,6 +79,10 @@ fn pane_chrome_query_and_result_round_trip_on_the_wire() {
                 "breadcrumbs": [{"label": "/", "target": "/"}],
                 "provider_kind": "Virtual",
                 "provider_label": "Virtual",
+                "capacity": {
+                    "total_bytes": capacity.total_bytes,
+                    "available_bytes": capacity.available_bytes
+                },
                 "sort_key": "Size",
                 "sort_direction": "Desc",
                 "filter": "*.txt",

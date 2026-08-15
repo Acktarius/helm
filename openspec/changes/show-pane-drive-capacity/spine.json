@@ -1,0 +1,33 @@
+{
+  "change": "show-pane-drive-capacity",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "frontend-api pane chrome capacity projection",
+      "library": "crates/helm-core/src/workspace/chrome.rs and crates/helm-api/src/lib.rs",
+      "runtimeOwner": "helm_core Query::PaneChrome handler reached by helm-cli workspace and the desktop Tauri bridge",
+      "writes": "optional atomic PaneChromeSnapshot capacity response",
+      "reads": "cached typed Location roots and total/available bytes",
+      "uiConsumer": "apps/helm-desktop/frontend FilePanel",
+      "evidence": "apps/helm-cli/tests/workspace_chrome_queries.rs nested mounted-capacity binary product test"
+    },
+    {
+      "capability": "frontend-api transport mirror",
+      "library": "crates/helm-api schema and apps/helm-desktop/frontend generated API types",
+      "runtimeOwner": "apps/helm-desktop/src bridge Query::PaneChrome forwarding",
+      "writes": "serialized pane chrome capacity object",
+      "reads": "helm-api PaneChromeSnapshot returned by core",
+      "uiConsumer": "generated TypeScript PaneChromeSnapshot consumer",
+      "evidence": "helm-api serde/schema snapshot tests plus desktop frontend typecheck"
+    },
+    {
+      "capability": "file-panel capacity strip",
+      "library": "apps/helm-desktop/frontend/src/panel capacity presentation and FilePanel",
+      "runtimeOwner": "desktop FilePanel live pane-chrome resource",
+      "writes": "accessible fixed-height capacity strip DOM in each pane",
+      "reads": "PaneChromeSnapshot capacity from the production bridge",
+      "uiConsumer": "real Tauri/WebKit left and right file panes",
+      "evidence": "apps/helm-desktop/frontend/e2e/pane-capacity.spec.ts real-WebKit product loop"
+    }
+  ]
+}

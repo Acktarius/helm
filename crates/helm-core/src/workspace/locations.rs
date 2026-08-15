@@ -55,6 +55,13 @@ impl Workspace {
         locs
     }
 
+    /// Map only an already-cached drive snapshot, without probing a cold cache.
+    pub(super) fn cached_drive_locations(&self) -> Vec<Location> {
+        self.drives
+            .read_cached()
+            .map_or_else(Vec::new, |snapshot| locations_from_snapshot(&snapshot))
+    }
+
     /// Navigate `pane`'s active tab to the Location named by `id`.
     ///
     /// # Errors

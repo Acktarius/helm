@@ -1158,6 +1158,13 @@ pub struct BreadcrumbItem {
     pub target: VPathRepr,
 }
 
+/// Complete raw capacity for the mounted location serving a pane path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PaneCapacity {
+    pub total_bytes: u64,
+    pub available_bytes: u64,
+}
+
 /// Bounded core-owned chrome for one opaque tab.
 ///
 /// This projection is bounded by logical path depth. Listing rows, totals, and
@@ -1174,6 +1181,9 @@ pub struct PaneChromeSnapshot {
     pub breadcrumbs: Vec<BreadcrumbItem>,
     pub provider_kind: ProviderKind,
     pub provider_label: String,
+    /// Capacity from the same cached typed Location match as provider identity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capacity: Option<PaneCapacity>,
     pub sort_key: SortKey,
     pub sort_direction: SortDirection,
     /// Committed core filter; frontend edit drafts do not appear here.
@@ -2586,6 +2596,10 @@ mod tests {
                 }],
                 provider_kind: ProviderKind::Virtual,
                 provider_label: "Virtual".into(),
+                capacity: Some(PaneCapacity {
+                    total_bytes: 8 * 1024 * 1024,
+                    available_bytes: 3 * 1024 * 1024,
+                }),
                 sort_key: SortKey::Size,
                 sort_direction: SortDirection::Desc,
                 filter: Some("*.rs".into()),

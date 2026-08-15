@@ -1,6 +1,6 @@
 //! Provider identity conversion and typed local-location refinement.
 
-use helm_api::ProviderKind as ApiProviderKind;
+use helm_api::{PaneCapacity, ProviderKind as ApiProviderKind};
 use helm_vfs::{ProviderKind as VfsProviderKind, VPath};
 
 use crate::{Location, LocationKind};
@@ -12,6 +12,8 @@ pub struct ProviderIdentity {
     pub kind: ApiProviderKind,
     /// Stable core-owned fallback label, or the matching typed Location label.
     pub label: String,
+    /// Complete capacity from that same typed Location match, when known.
+    pub capacity: Option<PaneCapacity>,
 }
 
 /// Convert storage-layer identity and, for local storage only, refine it using
@@ -60,6 +62,13 @@ fn local_identity(path: &VPath, locations: &[Location]) -> ProviderIdentity {
     ProviderIdentity {
         kind,
         label: location.label.clone(),
+        capacity: match (location.total_bytes, location.available_bytes) {
+            (Some(total_bytes), Some(available_bytes)) => Some(PaneCapacity {
+                total_bytes,
+                available_bytes,
+            }),
+            _ => None,
+        },
     }
 }
 
@@ -67,6 +76,7 @@ fn fallback(kind: ApiProviderKind, label: &str) -> ProviderIdentity {
     ProviderIdentity {
         kind,
         label: label.to_owned(),
+        capacity: None,
     }
 }
 

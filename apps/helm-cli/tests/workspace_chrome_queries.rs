@@ -279,8 +279,8 @@ fn sort_ui_entry_and_functional_filter_are_freshly_observable() {
         );
         assert_eq!(record["pane"], "left");
         assert_eq!(record["path"], root.path().to_string_lossy().as_ref());
-        assert_eq!(record["provider_kind"], "System");
-        assert_eq!(record["provider_label"], "/");
+        assert_eq!(record["provider_kind"], "Local");
+        assert_eq!(record["provider_label"], "Local");
         assert!(record["breadcrumbs"]
             .as_array()
             .is_some_and(|items| !items.is_empty()));
@@ -345,6 +345,90 @@ fn fake_workspace_reports_fixture_provider_and_logical_path() {
     assert_eq!(chrome["provider_kind"], "Virtual");
     assert_eq!(chrome["provider_label"], "Virtual");
     assert_eq!(chrome["path"], "/");
+    assert!(chrome.get("capacity").is_none());
+}
+
+#[test]
+fn pane_chrome_reports_longest_mounted_capacity_in_binary_product_loop() {
+    let root = tempfile::tempdir().expect("root");
+    let nested = root.path().join("nested mount");
+    let pane_path = nested.join("pane directory");
+    fs::create_dir_all(&pane_path).expect("pane path");
+    let fixture = serde_json::json!([
+        {
+            "root": root.path(),
+            "label": "losing root",
+            "kind": "local",
+            "total_bytes": 91_000_u64,
+            "available_bytes": 37_000_u64
+        },
+        {
+            "root": nested,
+            "label": "winning nested root",
+            "kind": "network",
+            "total_bytes": 43_000_u64,
+            "available_bytes": 11_000_u64
+        }
+    ]);
+    let expected_capacity = serde_json::json!({
+        "total_bytes": fixture[1]["total_bytes"],
+        "available_bytes": fixture[1]["available_bytes"]
+    });
+
+    let output = fresh_workspace(
+        &pane_path,
+        "query pane-chrome left\nquery locations\nquery pane-chrome left\n",
+        |command, stores| {
+            let drives = stores.join("drives.json");
+            fs::write(&drives, serde_json::to_vec(&fixture).expect("drives JSON"))
+                .expect("drives fixture");
+            command.args(["--drives-fixture", drives.to_str().expect("UTF-8")]);
+        },
+    );
+    assert!(
+        output.status.success(),
+        "stderr:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let out = String::from_utf8(output.stdout).expect("UTF-8 output");
+    let chrome = json_records(&out, "pane-chrome: ");
+    assert_eq!(chrome.len(), 2);
+    assert_exact_keys(
+        &chrome[0],
+        &[
+            "pane",
+            "path",
+            "provider_kind",
+            "provider_label",
+            "sort_key",
+            "sort_direction",
+            "filter",
+            "breadcrumbs",
+        ],
+    );
+    assert_eq!(chrome[0]["provider_kind"], "Local");
+    assert_eq!(chrome[0]["provider_label"], "Local");
+    assert!(chrome[0].get("capacity").is_none());
+    assert_exact_keys(
+        &chrome[1],
+        &[
+            "pane",
+            "path",
+            "provider_kind",
+            "provider_label",
+            "sort_key",
+            "sort_direction",
+            "filter",
+            "breadcrumbs",
+            "capacity",
+        ],
+    );
+    for record in &chrome {
+        assert_eq!(record["path"], pane_path.to_string_lossy().as_ref());
+    }
+    assert_eq!(chrome[1]["provider_kind"], "Network");
+    assert_eq!(chrome[1]["provider_label"], fixture[1]["label"]);
+    assert_eq!(chrome[1]["capacity"], expected_capacity);
 }
 
 #[test]

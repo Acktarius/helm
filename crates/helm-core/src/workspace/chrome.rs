@@ -14,8 +14,8 @@ impl Workspace {
     ///
     /// The result is bounded by logical path depth and never reads listing
     /// rows or totals. Addressing a background tab neither activates it nor
-    /// changes pane state. Provider refinement reads only the existing drive
-    /// cache (`list_locations(false)`); it never requests a refresh.
+    /// changes pane state. Provider refinement reads only an existing drive
+    /// snapshot; it never probes or refreshes locations.
     ///
     /// # Errors
     ///
@@ -57,7 +57,7 @@ impl Workspace {
         // respect to VFS routing.
         let base_kind = self.mounts.provider_kind_at(&path)?;
         let locations = if base_kind == VfsProviderKind::Local {
-            self.list_locations(false)
+            self.cached_drive_locations()
         } else {
             Vec::new()
         };
@@ -68,6 +68,7 @@ impl Workspace {
             breadcrumbs: breadcrumbs(&path),
             provider_kind: provider.kind,
             provider_label: provider.label,
+            capacity: provider.capacity,
             sort_key: to_api_sort_key(sort_key),
             sort_direction: to_api_sort_direction(sort_direction),
             filter,

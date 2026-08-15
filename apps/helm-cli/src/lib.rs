@@ -3643,9 +3643,7 @@ fn format_pane_chrome(
         PaneSide::Left => "left",
         PaneSide::Right => "right",
     };
-    json_record(
-        "pane-chrome",
-        &serde_json::json!({
+    let mut record = serde_json::json!({
             "pane": pane,
             "path": chrome.path,
             "provider_kind": chrome.provider_kind,
@@ -3654,8 +3652,11 @@ fn format_pane_chrome(
             "sort_direction": chrome.sort_direction,
             "filter": chrome.filter,
             "breadcrumbs": chrome.breadcrumbs,
-        }),
-    )
+    });
+    if let Some(capacity) = chrome.capacity {
+        record["capacity"] = serde_json::json!(capacity);
+    }
+    json_record("pane-chrome", &record)
 }
 
 fn format_connections(ws: &mut Workspace, ctx: &DispatchContext) -> Result<String, CliError> {

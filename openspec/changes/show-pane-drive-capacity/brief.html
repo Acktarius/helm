@@ -1,0 +1,83 @@
+<!-- forge-brief-specs-hash:4f4adabc099bd1b7 -->
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Pane drive-capacity strip</title>
+  <style>
+    :root { color-scheme: light; font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; color: #202124; background: #f5f5f2; }
+    body { margin: 0; padding: 2rem 1rem 4rem; }
+    main { max-width: 48rem; margin: auto; padding: 2rem clamp(1rem, 4vw, 3rem); background: white; border: 1px solid #deded8; border-radius: .75rem; box-shadow: 0 .25rem 1.5rem rgb(0 0 0 / 7%); }
+    h1 { margin-top: 0; font-size: clamp(1.8rem, 5vw, 2.5rem); line-height: 1.1; }
+    h2 { margin-top: 2rem; padding-top: .35rem; border-top: 1px solid #e8e8e2; font-size: 1.15rem; }
+    p, li { line-height: 1.55; }
+    li + li { margin-top: .35rem; }
+    code { padding: .1rem .3rem; border-radius: .25rem; background: #f0f0eb; }
+    .demo { margin: 1.25rem 0; padding: .8rem; border: 1px solid #d5d5ce; background: #fafaf7; }
+    .strip { display: grid; grid-template-columns: minmax(5rem, 1fr) auto; align-items: center; gap: .75rem; min-height: 1.5rem; color: #5a5a55; font-size: .82rem; font-variant-numeric: tabular-nums; }
+    .track { height: .28rem; overflow: hidden; border-radius: 99px; background: #dddcd5; box-shadow: inset 0 1px 2px rgb(0 0 0 / 12%); }
+    .fill { width: 65%; height: 100%; background: #b07b12; }
+    .caption { margin-top: .55rem; color: #6a6a65; font-size: .78rem; }
+    .mermaid { overflow-x: auto; text-align: center; }
+  </style>
+</head>
+<body>
+<main>
+  <h1>Drive space, where it matters</h1>
+
+  <h2>TL;DR</h2>
+  <p>Each desktop pane will show the used and free space for the drive or mounted location behind its current path. The information sits in one quiet row below the breadcrumb, so it is easy to scan without squeezing long paths or moving the two file lists out of alignment.</p>
+
+  <div class="demo" aria-label="Illustration of the planned capacity strip">
+    <div class="strip">
+      <div class="track"><div class="fill"></div></div>
+      <div>126.6 GiB used · 69.5 GiB free</div>
+    </div>
+    <div class="caption">At narrow pane widths, the copy shortens to “69.5 GiB free”.</div>
+  </div>
+
+  <h2>What you'll get</h2>
+  <ul>
+    <li>A slim used-space meter and used/free numbers beneath each pane path.</li>
+    <li>A shorter free-space label when a pane becomes narrow.</li>
+    <li>An honest <code>Space unavailable</code> row for remote, virtual, or failed capacity lookups.</li>
+    <li>Stable left/right alignment whether both panes have capacity, one does, or neither does.</li>
+    <li>An accent meter only in the keyboard-active pane; the other pane stays visually quiet.</li>
+    <li>Screen-reader text that names used, free, and total space without noisy live announcements.</li>
+  </ul>
+
+  <h2>How it works</h2>
+  <p>Core already knows which mounted location serves a pane path and already caches that location's capacity. The pane query will carry one complete raw capacity pair to the desktop. The desktop then formats the bytes and renders the strip; it never probes a disk or matches paths itself.</p>
+  <pre class="mermaid">
+flowchart LR
+  A[Cached mounted locations] --> B[Core selects longest matching root]
+  B --> C[Pane snapshot with optional capacity pair]
+  C --> D[Desktop formats bytes]
+  D --> E[Aligned pane capacity strip]
+  </pre>
+
+  <h2>What changes for you</h2>
+  <p>No new command or setting is needed. The row appears automatically under both pane breadcrumbs. Its values update when Helm's existing locations snapshot refreshes, using the same data as the drive picker.</p>
+
+  <h2>Risks and open questions</h2>
+  <ul>
+    <li>The numbers can be briefly stale until the existing location refresh runs. This is deliberate: browsing folders must not trigger storage probes.</li>
+    <li>The row uses a small amount of vertical space. It stays one compact fixed height so the two panes remain aligned.</li>
+    <li>There are no open UX decisions; placement, responsive copy, zero values, and unavailable behavior are fixed by the approved design.</li>
+  </ul>
+
+  <h2>Out of scope</h2>
+  <p>This change does not add polling, low-space warnings, quotas, remote-provider capacity discovery, a new drive probe, or a matching TUI pane strip.</p>
+
+  <h2>Work overview</h2>
+  <ul>
+    <li>Shared contract and core mapping — 3 tasks.</li>
+    <li>Desktop presentation and responsive behavior — 3 tasks.</li>
+    <li>CLI and real-WebKit product proof plus full verification — 3 tasks.</li>
+  </ul>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+<script>mermaid.initialize({ startOnLoad: true, theme: "neutral" });</script>
+</body>
+</html>

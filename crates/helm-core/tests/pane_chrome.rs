@@ -67,6 +67,7 @@ fn arbitrary_background_tab_projects_its_independent_committed_state_without_act
     assert_eq!(chrome.filter.as_deref(), Some("*.txt"));
     assert_eq!(chrome.provider_kind, ApiProviderKind::Virtual);
     assert_eq!(chrome.provider_label, "Virtual");
+    assert_eq!(chrome.capacity, None);
 
     let foreground = workspace.pane_chrome(original).expect("foreground chrome");
     assert_eq!(foreground.path.as_str(), "/beta");
@@ -153,7 +154,86 @@ impl DriveProbe for CountingProbe {
 }
 
 #[test]
-fn serving_mount_kind_is_refined_by_longest_cached_typed_location_without_refresh() {
+fn pane_chrome_cold_cache_does_not_probe_locations() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let root = temp.path().to_path_buf();
+    let root_vpath = VPath::from_os_path(&root).expect("root vpath");
+    let local: Arc<dyn VfsProvider + Send + Sync> = Arc::new(LocalProvider::new(root.clone()));
+    let mut mounts = MountTable::new();
+    mounts.mount(root_vpath.clone(), local);
+
+    let calls = Arc::new(AtomicUsize::new(0));
+    let known_capacity = (64_000_u64, 24_000_u64);
+    let cache = DriveCache::new(Box::new(CountingProbe {
+        calls: Arc::clone(&calls),
+        snapshot: DriveSnapshot {
+            entries: vec![DriveEntry {
+                root,
+                label: "Would require a probe".into(),
+                kind: VolumeKind::Local,
+                total_bytes: Some(known_capacity.0),
+                available_bytes: Some(known_capacity.1),
+            }],
+            errors: vec![],
+        },
+    }));
+
+    let workspace = Workspace::new_with_drives(mounts, root_vpath.clone(), root_vpath, cache)
+        .expect("workspace opens");
+    let tab = workspace.column(PaneSide::Left).active().id();
+    let chrome = workspace.pane_chrome(tab).expect("chrome");
+
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        0,
+        "a cold PaneChrome query must not probe the drive cache"
+    );
+    assert_eq!(chrome.provider_kind, ApiProviderKind::Local);
+    assert_eq!(chrome.provider_label, "Local");
+    assert_eq!(chrome.capacity, None);
+}
+
+#[test]
+fn pane_chrome_non_local_provider_ignores_overlapping_known_capacity_without_probe() {
+    let vfs = FakeVfs::builder()
+        .dir("/")
+        .dir("/overlap")
+        .dir("/overlap/pane")
+        .build();
+    let mut mounts = MountTable::new();
+    mounts.mount(VPath::root(), Arc::new(vfs));
+
+    let calls = Arc::new(AtomicUsize::new(0));
+    let overlapping_capacity = (88_000_u64, 33_000_u64);
+    let cache = DriveCache::new(Box::new(CountingProbe {
+        calls: Arc::clone(&calls),
+        snapshot: DriveSnapshot {
+            entries: vec![DriveEntry {
+                root: "/overlap".into(),
+                label: "Overlapping known location".into(),
+                kind: VolumeKind::Network,
+                total_bytes: Some(overlapping_capacity.0),
+                available_bytes: Some(overlapping_capacity.1),
+            }],
+            errors: vec![],
+        },
+    }));
+    let _ = cache.read();
+    calls.store(0, Ordering::SeqCst);
+    let pane_path = vp("/overlap/pane");
+    let workspace = Workspace::new_with_drives(mounts, pane_path.clone(), pane_path, cache)
+        .expect("workspace opens");
+    let tab = workspace.column(PaneSide::Left).active().id();
+    let chrome = workspace.pane_chrome(tab).expect("chrome");
+
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert_eq!(chrome.provider_kind, ApiProviderKind::Virtual);
+    assert_eq!(chrome.provider_label, "Virtual");
+    assert_eq!(chrome.capacity, None);
+}
+
+#[test]
+fn pane_chrome_reports_longest_mounted_capacity_without_refresh() {
     let temp = tempfile::tempdir().expect("tempdir");
     let root = temp.path().to_path_buf();
     let nested = root.join("network");
@@ -168,6 +248,8 @@ fn serving_mount_kind_is_refined_by_longest_cached_typed_location_without_refres
     mounts.mount(root_vpath.clone(), local);
 
     let calls = Arc::new(AtomicUsize::new(0));
+    let root_capacity = (91_000_u64, 37_000_u64);
+    let nested_capacity = (43_000_u64, 11_000_u64);
     let cache = DriveCache::new(Box::new(CountingProbe {
         calls: Arc::clone(&calls),
         snapshot: DriveSnapshot {
@@ -176,15 +258,15 @@ fn serving_mount_kind_is_refined_by_longest_cached_typed_location_without_refres
                     root: root.clone(),
                     label: "Local root".into(),
                     kind: VolumeKind::Local,
-                    total_bytes: None,
-                    available_bytes: None,
+                    total_bytes: Some(root_capacity.0),
+                    available_bytes: Some(root_capacity.1),
                 },
                 DriveEntry {
                     root: nested.clone(),
                     label: "Network refinement".into(),
                     kind: VolumeKind::Network,
-                    total_bytes: None,
-                    available_bytes: None,
+                    total_bytes: Some(nested_capacity.0),
+                    available_bytes: Some(nested_capacity.1),
                 },
             ],
             errors: vec![],
@@ -205,6 +287,61 @@ fn serving_mount_kind_is_refined_by_longest_cached_typed_location_without_refres
     assert_eq!(chrome.path.as_str(), nested_vpath.display());
     assert_eq!(chrome.provider_kind, ApiProviderKind::Network);
     assert_eq!(chrome.provider_label, "Network refinement");
+    let capacity = chrome.capacity.expect("known mounted capacity");
+    assert_eq!(capacity.total_bytes, nested_capacity.0);
+    assert_eq!(capacity.available_bytes, nested_capacity.1);
+    assert_ne!(
+        (capacity.total_bytes, capacity.available_bytes),
+        root_capacity,
+        "capacity must come from the same longest match as provider identity"
+    );
+}
+
+#[test]
+fn pane_chrome_omits_capacity_when_longest_match_is_unknown() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let root = temp.path().to_path_buf();
+    let nested = root.join("unknown-capacity");
+    std::fs::create_dir(&nested).expect("nested dir");
+    let root_vpath = VPath::from_os_path(&root).expect("root vpath");
+    let nested_vpath = VPath::from_os_path(&nested).expect("nested vpath");
+
+    let local: Arc<dyn VfsProvider + Send + Sync> = Arc::new(LocalProvider::new(root.clone()));
+    let mut mounts = MountTable::new();
+    mounts.mount(root_vpath.clone(), local);
+
+    let known_root_capacity = (72_000_u64, 28_000_u64);
+    let cache = DriveCache::new(Box::new(CountingProbe {
+        calls: Arc::new(AtomicUsize::new(0)),
+        snapshot: DriveSnapshot {
+            entries: vec![
+                DriveEntry {
+                    root: root.clone(),
+                    label: "Known root".into(),
+                    kind: VolumeKind::Local,
+                    total_bytes: Some(known_root_capacity.0),
+                    available_bytes: Some(known_root_capacity.1),
+                },
+                DriveEntry {
+                    root: nested.clone(),
+                    label: "Unknown nested".into(),
+                    kind: VolumeKind::Local,
+                    total_bytes: None,
+                    available_bytes: None,
+                },
+            ],
+            errors: vec![],
+        },
+    }));
+    let _ = cache.read(); // make the unknown longest match part of the cache
+
+    let workspace = Workspace::new_with_drives(mounts, nested_vpath.clone(), nested_vpath, cache)
+        .expect("workspace opens");
+    let tab = workspace.column(PaneSide::Left).active().id();
+    let chrome = workspace.pane_chrome(tab).expect("chrome");
+
+    assert_eq!(chrome.provider_label, "Unknown nested");
+    assert_eq!(chrome.capacity, None);
 }
 
 #[test]

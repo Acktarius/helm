@@ -108,6 +108,14 @@ impl DriveCache {
         guard.get_or_insert_with(|| self.probe.probe()).clone()
     }
 
+    /// Return the cached snapshot without probing when the cache is empty.
+    pub fn read_cached(&self) -> Option<DriveSnapshot> {
+        self.cached
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
     /// Force a fresh probe, replacing the cached snapshot, and return it.
     pub fn refresh(&self) -> DriveSnapshot {
         let snapshot = self.probe.probe();
