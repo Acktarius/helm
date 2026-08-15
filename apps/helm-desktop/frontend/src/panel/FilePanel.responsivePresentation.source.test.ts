@@ -6,6 +6,10 @@ const styles = readFileSync(new URL("../styles/base.css", import.meta.url), "utf
 const webkit = readFileSync(new URL("../../e2e/live-pane-chrome.spec.ts", import.meta.url), "utf8");
 
 describe("FilePanel responsive presentation contract", () => {
+  it("keeps the root app grid track shrinkable within the viewport", () => {
+    expect(styles).toMatch(/\.app\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\);/s);
+  });
+
   it("shares exact Name, Size, and Modified columns between headers and rows", () => {
     expect(styles.match(/grid-template-columns:\s*var\(--panel-columns\)/g) ?? []).toHaveLength(2);
     expect(panel).toContain('class="row__name-cell"');
