@@ -1,0 +1,33 @@
+{
+  "change": "add-drive-space-usage",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "platform-drives capacity and CLI presentation",
+      "library": "crates/helm-platform/src/drives.rs",
+      "runtimeOwner": "apps/helm-cli/src/lib.rs::run_drives",
+      "writes": "DriveSnapshot capacity/errors and helm-cli drives stdout",
+      "reads": "native OS capacity calls or the injected JSON drive fixture",
+      "uiConsumer": "helm-cli operator",
+      "evidence": "openspec/changes/add-drive-space-usage/scripts/e2e-drive-space.sh"
+    },
+    {
+      "capability": "Locations capacity API and desktop row",
+      "library": "helm-platform DriveEntry -> helm-core Location -> helm-api LocationInfo",
+      "runtimeOwner": "helm-desktop query bridge and frontend loadLocationMenu",
+      "writes": "serialized LocationInfo response and visible locations overlay row",
+      "reads": "cached workspace drive Locations",
+      "uiConsumer": "apps/helm-desktop/frontend/src/overlays/LocationsOverlay.tsx",
+      "evidence": "apps/helm-desktop/frontend/e2e/live-pane-chrome.spec.ts"
+    },
+    {
+      "capability": "TUI shared locations picker",
+      "library": "helm-api Query::Locations and Command::Execute locations.open",
+      "runtimeOwner": "apps/helm-tui/src/app.rs panel.drive_menu route",
+      "writes": "visible bounded picker and selected pane navigation state",
+      "reads": "queried LocationInfo rows",
+      "uiConsumer": "helm-tui locations picker",
+      "evidence": "openspec/changes/add-drive-space-usage/scripts/e2e-tui-drive-space.py"
+    }
+  ]
+}

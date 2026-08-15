@@ -112,6 +112,18 @@ pub enum PlatformError {
         /// Human-readable reason (e.g. an `io::Error` message).
         reason: String,
     },
+
+    /// A listable drive/mount could not report its filesystem capacity.
+    ///
+    /// The drive remains in the snapshot with unknown capacity; this error
+    /// records only the failed capacity decoration.
+    #[error("drive {root} space could not be queried: {reason}")]
+    DriveSpaceUnavailable {
+        /// Display form of the mount root whose capacity query failed.
+        root: String,
+        /// Human-readable reason from the native capacity call.
+        reason: String,
+    },
 }
 
 /// Result alias for platform fallible paths.
@@ -148,6 +160,27 @@ mod tests {
         assert!(
             msg.contains("permission denied"),
             "message should carry the reason, got: {msg}"
+        );
+    }
+
+    #[test]
+    fn drive_space_unavailable_is_distinct_and_actionable() {
+        let err = PlatformError::DriveSpaceUnavailable {
+            root: "/stale-share".to_string(),
+            reason: "device is not ready".to_string(),
+        };
+        assert_ne!(
+            err,
+            PlatformError::DriveUnavailable {
+                root: "/stale-share".to_string(),
+                reason: "device is not ready".to_string(),
+            }
+        );
+        let msg = err.to_string();
+        assert!(msg.contains("/stale-share"), "message omitted root: {msg}");
+        assert!(
+            msg.contains("device is not ready"),
+            "message omitted reason: {msg}"
         );
     }
 }

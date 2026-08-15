@@ -36,6 +36,10 @@ pub struct DriveEntry {
     pub label: String,
     /// Coarse classification of the volume.
     pub kind: VolumeKind,
+    /// Total filesystem capacity in bytes, when the native query succeeded.
+    pub total_bytes: Option<u64>,
+    /// Bytes available to the current caller, when the native query succeeded.
+    pub available_bytes: Option<u64>,
 }
 
 /// Result of one enumeration pass.
@@ -140,7 +144,13 @@ fn inspect_candidate(
 ) -> Option<std::result::Result<DriveEntry, PlatformError>> {
     match std::fs::metadata(&root) {
         Ok(_) => match std::fs::read_dir(&root) {
-            Ok(_) => Some(Ok(DriveEntry { root, label, kind })),
+            Ok(_) => Some(Ok(DriveEntry {
+                root,
+                label,
+                kind,
+                total_bytes: None,
+                available_bytes: None,
+            })),
             Err(err) => Some(Err(PlatformError::DriveUnavailable {
                 root: root.display().to_string(),
                 reason: err.to_string(),
@@ -152,6 +162,61 @@ fn inspect_candidate(
             reason: err.to_string(),
         })),
     }
+}
+
+/// Convert filesystem blocks to bytes without wrapping native values.
+#[cfg(any(unix, test))]
+fn capacity_bytes(blocks: u128, fragment_size: u128) -> u64 {
+    let bytes = blocks.saturating_mul(fragment_size);
+    u64::try_from(bytes).unwrap_or(u64::MAX)
+}
+
+/// Decorate one already-listable entry while keeping capacity failures local.
+fn decorate_capacity<F>(entry: &mut DriveEntry, errors: &mut Vec<PlatformError>, query: F)
+where
+    F: FnOnce(&std::path::Path) -> std::result::Result<(u64, u64), String>,
+{
+    match query(&entry.root) {
+        Ok((total_bytes, available_bytes)) => {
+            entry.total_bytes = Some(total_bytes);
+            entry.available_bytes = Some(available_bytes);
+        }
+        Err(reason) => {
+            entry.total_bytes = None;
+            entry.available_bytes = None;
+            errors.push(PlatformError::DriveSpaceUnavailable {
+                root: entry.root.display().to_string(),
+                reason,
+            });
+        }
+    }
+}
+
+#[cfg(unix)]
+fn unix_capacity(root: &std::path::Path) -> std::result::Result<(u64, u64), String> {
+    use std::os::unix::ffi::OsStrExt;
+
+    let root =
+        std::ffi::CString::new(root.as_os_str().as_bytes()).map_err(|err| err.to_string())?;
+    let mut stats = std::mem::MaybeUninit::<libc::statvfs>::uninit();
+    // SAFETY: `root` is NUL-terminated and `stats` points to writable storage.
+    // A zero return value means `statvfs` initialized the full output struct.
+    let result = unsafe { libc::statvfs(root.as_ptr(), stats.as_mut_ptr()) };
+    if result != 0 {
+        return Err(std::io::Error::last_os_error().to_string());
+    }
+    // SAFETY: `statvfs` returned success, so the output struct is initialized.
+    let stats = unsafe { stats.assume_init() };
+    let fragment_size = u128::from(stats.f_frsize);
+    Ok((
+        capacity_bytes(u128::from(stats.f_blocks), fragment_size),
+        capacity_bytes(u128::from(stats.f_bavail), fragment_size),
+    ))
+}
+
+#[cfg(unix)]
+fn decorate_unix_capacity(entry: &mut DriveEntry, errors: &mut Vec<PlatformError>) {
+    decorate_capacity(entry, errors, unix_capacity);
 }
 
 /// Pseudo / ephemeral filesystem types omitted from ordinary locations.
@@ -278,6 +343,8 @@ fn linux_drives_from_proc_mounts(contents: &str) -> Vec<DriveEntry> {
             root: PathBuf::from(mount_point),
             label,
             kind,
+            total_bytes: None,
+            available_bytes: None,
         });
     }
 
@@ -364,6 +431,8 @@ fn macos_drives_from_mount_output(contents: &str) -> Vec<DriveEntry> {
             root: PathBuf::from(mount_point),
             label,
             kind,
+            total_bytes: None,
+            available_bytes: None,
         });
     }
 
@@ -377,7 +446,10 @@ fn probe_unix_root_only() -> DriveSnapshot {
     let mut entries = Vec::new();
     let mut errors = Vec::new();
     match inspect_candidate(PathBuf::from("/"), "/".to_string(), VolumeKind::System) {
-        Some(Ok(entry)) => entries.push(entry),
+        Some(Ok(mut entry)) => {
+            decorate_unix_capacity(&mut entry, &mut errors);
+            entries.push(entry);
+        }
         Some(Err(err)) => errors.push(err),
         None => {}
     }
@@ -396,7 +468,10 @@ fn ensure_unix_system_root(entries: &mut Vec<DriveEntry>, errors: &mut Vec<Platf
         return;
     }
     match inspect_candidate(PathBuf::from("/"), "/".to_string(), VolumeKind::System) {
-        Some(Ok(entry)) => entries.insert(0, entry),
+        Some(Ok(mut entry)) => {
+            decorate_unix_capacity(&mut entry, errors);
+            entries.insert(0, entry);
+        }
         Some(Err(err)) => errors.push(err),
         None => {}
     }
@@ -409,7 +484,10 @@ fn snapshot_from_parsed_mounts(parsed: Vec<DriveEntry>) -> DriveSnapshot {
     let mut errors = Vec::new();
     for entry in parsed {
         match inspect_candidate(entry.root, entry.label, entry.kind) {
-            Some(Ok(ok)) => entries.push(ok),
+            Some(Ok(mut ok)) => {
+                decorate_unix_capacity(&mut ok, &mut errors);
+                entries.push(ok);
+            }
             Some(Err(err)) => errors.push(err),
             None => {}
         }
@@ -468,6 +546,21 @@ const WINDOWS_DRIVE_NO_ROOT_DIR: u32 = 1;
 const WINDOWS_DRIVE_FIXED: u32 = 3;
 #[cfg(any(windows, test))]
 const WINDOWS_DRIVE_REMOTE: u32 = 4;
+
+/// Raw outputs from `GetDiskFreeSpaceExW`, kept separate so their mapping is
+/// fixture-testable on non-Windows hosts.
+#[cfg(any(windows, test))]
+#[derive(Debug, Clone, Copy)]
+struct WindowsSpaceValues {
+    available_to_caller: u64,
+    total: u64,
+    total_free: u64,
+}
+
+#[cfg(any(windows, test))]
+fn windows_capacity_from_values(values: WindowsSpaceValues) -> (u64, u64) {
+    (values.total, values.available_to_caller)
+}
 
 /// One Windows volume candidate for the pure classifier / fixture builder.
 #[cfg(test)]
@@ -540,6 +633,8 @@ fn windows_drives_from_probe_rows(
             root: PathBuf::from(row.root),
             label: row.label.to_string(),
             kind,
+            total_bytes: None,
+            available_bytes: None,
         });
     }
     entries
@@ -549,6 +644,12 @@ fn windows_drives_from_probe_rows(
 #[link(name = "kernel32")]
 extern "system" {
     fn GetDriveTypeW(lp_root_path_name: *const u16) -> u32;
+    fn GetDiskFreeSpaceExW(
+        lp_directory_name: *const u16,
+        lp_free_bytes_available_to_caller: *mut u64,
+        lp_total_number_of_bytes: *mut u64,
+        lp_total_number_of_free_bytes: *mut u64,
+    ) -> i32;
 }
 
 #[cfg(windows)]
@@ -560,6 +661,36 @@ fn windows_drive_type(root: &str) -> u32 {
         .collect();
     // SAFETY: `wide` is a NUL-terminated root path; GetDriveTypeW only reads it.
     unsafe { GetDriveTypeW(wide.as_ptr()) }
+}
+
+#[cfg(windows)]
+fn windows_capacity(root: &std::path::Path) -> std::result::Result<(u64, u64), String> {
+    use std::os::windows::ffi::OsStrExt;
+
+    let wide: Vec<u16> = root
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut values = WindowsSpaceValues {
+        available_to_caller: 0,
+        total: 0,
+        total_free: 0,
+    };
+    // SAFETY: `wide` is a NUL-terminated path and all three outputs point to
+    // valid writable `u64` storage for the duration of the call.
+    let result = unsafe {
+        GetDiskFreeSpaceExW(
+            wide.as_ptr(),
+            &mut values.available_to_caller,
+            &mut values.total,
+            &mut values.total_free,
+        )
+    };
+    if result == 0 {
+        return Err(std::io::Error::last_os_error().to_string());
+    }
+    Ok(windows_capacity_from_values(values))
 }
 
 /// Default [`DriveProbe`] on Windows: probes drive roots `A:` through `Z:`
@@ -596,7 +727,10 @@ impl DriveProbe for WindowsDriveProbe {
                 continue;
             };
             match inspect_candidate(PathBuf::from(&drive_root), label, kind) {
-                Some(Ok(entry)) => entries.push(entry),
+                Some(Ok(mut entry)) => {
+                    decorate_capacity(&mut entry, &mut errors, windows_capacity);
+                    entries.push(entry);
+                }
                 Some(Err(err)) => errors.push(err),
                 None => {}
             }
@@ -617,6 +751,8 @@ mod tests {
             root: PathBuf::from(root),
             label: root.to_string(),
             kind,
+            total_bytes: None,
+            available_bytes: None,
         }
     }
 
@@ -650,6 +786,113 @@ mod tests {
         let network = sample_entry("/mnt/nas", VolumeKind::Network);
         assert_eq!(network.kind, VolumeKind::Network);
         assert_ne!(local.kind, network.kind);
+    }
+
+    #[test]
+    fn drive_entry_carries_paired_optional_capacity() {
+        let known = DriveEntry {
+            root: PathBuf::from("/mnt/data"),
+            label: "data".to_string(),
+            kind: VolumeKind::Local,
+            total_bytes: Some(8 * 1024),
+            available_bytes: Some(3 * 1024),
+        };
+        assert_eq!(known.total_bytes, Some(8 * 1024));
+        assert_eq!(known.available_bytes, Some(3 * 1024));
+
+        let unknown = DriveEntry {
+            root: PathBuf::from("/mnt/unknown"),
+            label: "unknown".to_string(),
+            kind: VolumeKind::Network,
+            total_bytes: None,
+            available_bytes: None,
+        };
+        assert_eq!(unknown.total_bytes, None);
+        assert_eq!(unknown.available_bytes, None);
+    }
+
+    #[test]
+    fn capacity_bytes_saturates_when_block_product_exceeds_u64() {
+        let blocks = u128::from(u64::MAX) + 1;
+        let fragment_size = 2_u128;
+        assert_eq!(
+            capacity_bytes(blocks, fragment_size),
+            u64::MAX,
+            "an oversized native value must saturate instead of wrapping"
+        );
+
+        let small_blocks = 7_u128;
+        let small_fragment_size = 4096_u128;
+        let expected =
+            u64::try_from(small_blocks * small_fragment_size).expect("fixture product fits u64");
+        assert_eq!(capacity_bytes(small_blocks, small_fragment_size), expected);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_native_capacity_query_reports_root() {
+        let (total, available) = unix_capacity(Path::new("/"))
+            .expect("statvfs should report capacity for the system root");
+        assert!(total > 0, "the system root should have non-zero capacity");
+        assert!(
+            available <= total,
+            "caller-available bytes should not exceed total bytes"
+        );
+    }
+
+    #[test]
+    fn capacity_failure_keeps_entry_and_successful_sibling() {
+        let mut entries = [
+            sample_entry("/mnt/good", VolumeKind::Local),
+            sample_entry("/mnt/stale", VolumeKind::Network),
+        ];
+        let fixture_total = 24_u64 * 1024;
+        let fixture_available = 9_u64 * 1024;
+        let mut errors = Vec::new();
+
+        decorate_capacity(&mut entries[0], &mut errors, |_| {
+            Ok((fixture_total, fixture_available))
+        });
+        decorate_capacity(&mut entries[1], &mut errors, |_| {
+            Err("stale file handle".to_string())
+        });
+
+        assert_eq!(entries.len(), 2, "capacity failure must not remove a drive");
+        assert_eq!(entries[0].total_bytes, Some(fixture_total));
+        assert_eq!(entries[0].available_bytes, Some(fixture_available));
+        assert_eq!(entries[1].total_bytes, None);
+        assert_eq!(entries[1].available_bytes, None);
+        assert_eq!(
+            errors,
+            vec![PlatformError::DriveSpaceUnavailable {
+                root: "/mnt/stale".to_string(),
+                reason: "stale file handle".to_string(),
+            }]
+        );
+    }
+
+    #[test]
+    fn windows_capacity_fixture_uses_caller_available_bytes() {
+        let values = WindowsSpaceValues {
+            available_to_caller: 5 * 1024,
+            total: 20 * 1024,
+            total_free: 8 * 1024,
+        };
+        let mut entry = sample_entry(r"C:\", VolumeKind::System);
+        let mut errors = Vec::new();
+
+        decorate_capacity(&mut entry, &mut errors, |_| {
+            Ok(windows_capacity_from_values(values))
+        });
+
+        assert_eq!(entry.total_bytes, Some(values.total));
+        assert_eq!(
+            entry.available_bytes,
+            Some(values.available_to_caller),
+            "capacity must expose free bytes available to this caller"
+        );
+        assert_ne!(entry.available_bytes, Some(values.total_free));
+        assert!(errors.is_empty());
     }
 
     /// Task 1.5: repeated reads must not re-probe, and an explicit refresh

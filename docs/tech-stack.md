@@ -41,6 +41,7 @@
 | Archives | `zip`, `tar`/`flate2`, `sevenz-rust` `0.6.1`, `unrar` `0.5.8` (optional) | Behind VFS. Pack create supports `.zip` / `.tar` / `.tar.gz` / `.tgz` only (not 7z/rar). `unrar` is a **default-off** `helm-vfs` feature (`unrar = ["dep:unrar", "dep:tempfile"]`) — R5 license isolation; enable with `cargo build -p helm-vfs --features unrar` (or `helm-cli`/`helm-core` `unrar` feature). Without it, `.rar` is not enterable. |
 | Remote | `russh` / `russh-sftp` | VFS providers |
 | OS trash | `trash` crate (via `helm-platform`) | Linux freedesktop / Windows Recycle / macOS Trash |
+| Unix filesystem capacity | `libc` 0.2 (via `helm-platform`) | Native `statvfs`; total and caller-available bytes are cached with drive enumeration |
 | Credential store | `keyring` 3.6 (via `helm-platform`) | Secret Service / Windows Credential Manager / macOS Keychain; FakeCredentialStore for tests |
 
 ### Apps

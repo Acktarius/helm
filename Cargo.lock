@@ -2280,6 +2280,7 @@ name = "helm-platform"
 version = "0.1.0"
 dependencies = [
  "keyring",
+ "libc",
  "mdns-sd",
  "serde",
  "serde_json",
