@@ -12,6 +12,6 @@
 
 ## 3. Product proof and verification
 
-- [ ] 3.1 Run the headless CLI workspace acceptance proving a nested pane-chrome query reports deterministic serving-location capacity through the production query path.
-- [ ] 3.2 Run the dedicated real Tauri/WebKit acceptance proving two rendered strips, known capacity text and bounded fill, unavailable alignment, and splitter-driven narrow copy.
-- [ ] 3.3 Run the executable product loop, affected package tests, full workspace tests, frontend tests/typecheck, formatting, Clippy, OpenSpec validation, and deliberate schema/diff review.
+- [x] 3.1 Run the headless CLI workspace acceptance proving a nested pane-chrome query reports deterministic serving-location capacity through the production query path.
+- [x] 3.2 Run the dedicated real Tauri/WebKit acceptance proving two rendered strips, known capacity text and bounded fill, unavailable alignment, and splitter-driven narrow copy.
+- [x] 3.3 Run the executable product loop, affected package tests, full workspace tests, frontend tests/typecheck, formatting, Clippy, OpenSpec validation, and deliberate schema/diff review.
