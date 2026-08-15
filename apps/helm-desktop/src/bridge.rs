@@ -241,6 +241,7 @@ mod tests {
                     "sort_key": "Name",
                     "sort_direction": "Asc",
                     "filter": null,
+                    "listing_kind": "directory",
                 }
             })
         );
