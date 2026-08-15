@@ -122,31 +122,81 @@ describe("capacity-only pane chrome refresh orchestration", () => {
     },
   );
 
-  it("skips an optional capacity query while a full projection is active", async () => {
+  it("coalesces capacity revisions during a cold full projection and refreshes after its successful publish", async () => {
     const fullChrome = deferred<QueryResult>();
     const fullWindow = deferred<QueryResult>();
-    const unexpectedCapacity = deferred<QueryResult>();
+    const warmCapacity = deferred<QueryResult>();
     let chromeQueries = 0;
     const value = fixture((query) => {
       if (typeof query !== "string" && "PaneChrome" in query) {
         chromeQueries += 1;
-        return chromeQueries === 1 ? fullChrome.promise : unexpectedCapacity.promise;
+        return chromeQueries === 1 ? fullChrome.promise : warmCapacity.promise;
       }
       return fullWindow.promise;
     });
 
     const fullRun = value.orchestrator.initial(newRequest);
-    const capacityRun = value.refreshChrome();
+    await Promise.all([value.refreshChrome(), value.refreshChrome()]);
     expect(chromeQueries).toBe(1);
-    fullChrome.resolve({ PaneChrome: chrome("/full", 40, "full-filter") });
-    fullWindow.resolve({ Window: windowResult("full-row") });
-    unexpectedCapacity.resolve({ PaneChrome: chrome("/must-not-publish", 1) });
-    await Promise.all([fullRun, capacityRun]);
+    const rows = windowResult("full-row");
+    fullChrome.resolve({ PaneChrome: { ...chrome("/full", 40, "full-filter"), capacity: null } });
+    fullWindow.resolve({ Window: rows });
+    await fullRun;
+    expect(chromeQueries).toBe(2);
+    expect(value.state.chrome()?.capacity).toBeNull();
+
+    warmCapacity.resolve({ PaneChrome: chrome("/full", 25, "new-committed") });
+    await warmCapacity.promise;
+    await Promise.resolve();
 
     expect(value.state.chrome()?.path).toBe("/full");
-    expect(value.state.window()?.rows[0]?.name).toBe("full-row");
-    expect(value.state.held()).toEqual(newRequest);
+    expect(value.state.chrome()?.capacity?.available_bytes).toBe(25);
+    expect(value.state.window()).toBe(rows);
+    expect(value.state.held()).toBe(newRequest);
+    expect(value.state.draft()).toBe("full-filter");
     expect(value.failures).toEqual([]);
+    value.dispose();
+  });
+
+  it("keeps a queued capacity refresh pending across a failed full projection", async () => {
+    const failedChrome = deferred<QueryResult>();
+    const failedWindow = deferred<QueryResult>();
+    const recoveredChrome = deferred<QueryResult>();
+    const recoveredWindow = deferred<QueryResult>();
+    const warmCapacity = deferred<QueryResult>();
+    let chromeQueries = 0;
+    let windowQueries = 0;
+    const value = fixture((query) => {
+      if (typeof query !== "string" && "PaneChrome" in query) {
+        chromeQueries += 1;
+        return [failedChrome, recoveredChrome, warmCapacity][chromeQueries - 1]!.promise;
+      }
+      windowQueries += 1;
+      return [failedWindow, recoveredWindow][windowQueries - 1]!.promise;
+    });
+
+    const failedRun = value.orchestrator.initial(newRequest);
+    await value.refreshChrome();
+    failedChrome.reject(new Error("full projection failed"));
+    failedWindow.resolve({ Window: windowResult("failed-row") });
+    await failedRun;
+    expect(chromeQueries).toBe(1);
+
+    const recoveredRun = value.orchestrator.fetch(newRequest);
+    const rows = windowResult("recovered-row");
+    recoveredChrome.resolve({ PaneChrome: { ...chrome("/recovered", 40, "recovered-filter"), capacity: null } });
+    recoveredWindow.resolve({ Window: rows });
+    await recoveredRun;
+    expect(chromeQueries).toBe(3);
+
+    warmCapacity.resolve({ PaneChrome: chrome("/recovered", 30, "new-committed") });
+    await warmCapacity.promise;
+    await Promise.resolve();
+    expect(value.state.chrome()?.capacity?.available_bytes).toBe(30);
+    expect(value.state.window()).toBe(rows);
+    expect(value.state.held()).toBe(newRequest);
+    expect(value.state.draft()).toBe("recovered-filter");
+    expect(value.failures).toEqual(["full projection failed"]);
     value.dispose();
   });
 

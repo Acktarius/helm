@@ -30,8 +30,31 @@ export function createFilePanelSortOrchestrator(options: FilePanelSortOrchestrat
   let windowSequence = 0;
   let capacitySequence = 0;
   let settledSequence = 0;
+  let publishedSequence = 0;
+  let capacityRefreshPending = false;
   const now = options.now ?? (() => performance.now());
   const current = (seq: number, tab: number) => seq === sequence && tab === options.tab();
+  const runCapacityRefresh = async (seq: number): Promise<void> => {
+    const fullSequence = sequence;
+    const tab = options.tab();
+    const started = now();
+    try {
+      const result = await fetchPaneChrome(options.queryCore, tab);
+      options.recordRoundtrip?.(now() - started);
+      if (
+        seq === capacitySequence
+        && fullSequence === sequence
+        && settledSequence === sequence
+        && publishedSequence === sequence
+        && tab === options.tab()
+        && result.tab === options.tab()
+      ) {
+        options.publishChrome?.(tab, result.chrome);
+      }
+    } catch {
+      // Capacity is optional pane chrome; keep the current listing honest and visible.
+    }
+  };
   const fail = (seq: number, tab: number, error: unknown) => {
     if (current(seq, tab)) {
       settledSequence = seq;
@@ -48,6 +71,12 @@ export function createFilePanelSortOrchestrator(options: FilePanelSortOrchestrat
     settledSequence = seq;
     if (chromeFresh) windowSequence += 1;
     options.publish(projection, request, chromeFresh);
+    if (!chromeFresh) return;
+    publishedSequence = seq;
+    if (capacityRefreshPending) {
+      capacityRefreshPending = false;
+      void runCapacityRefresh(++capacitySequence);
+    }
   };
 
   return {
@@ -73,30 +102,6 @@ export function createFilePanelSortOrchestrator(options: FilePanelSortOrchestrat
         options.recordRoundtrip?.(now() - started);
         publish(seq, tab, request, projection);
       } catch (error) { fail(seq, tab, error); }
-    },
-
-    /** Optional cached-capacity refresh: merge chrome without touching listing state. */
-    async refreshChrome(): Promise<void> {
-      const seq = ++capacitySequence;
-      if (settledSequence !== sequence || options.publishChrome == null) return;
-      const fullSequence = sequence;
-      const tab = options.tab();
-      const started = now();
-      try {
-        const result = await fetchPaneChrome(options.queryCore, tab);
-        options.recordRoundtrip?.(now() - started);
-        if (
-          seq === capacitySequence
-          && fullSequence === sequence
-          && settledSequence === sequence
-          && tab === options.tab()
-          && result.tab === options.tab()
-        ) {
-          options.publishChrome(tab, result.chrome);
-        }
-      } catch {
-        // Capacity is optional pane chrome; keep the current listing honest and visible.
-      }
     },
 
     /** Scroll/total-stream refresh: exactly one ListWindow query. */
@@ -155,6 +160,17 @@ export function createFilePanelSortOrchestrator(options: FilePanelSortOrchestrat
           publish: (projection) => publish(seq, tab, request, projection),
         }, target);
       } catch (error) { fail(seq, tab, error); }
+    },
+
+    /** Optional cached-capacity refresh: merge chrome without touching listing state. */
+    async refreshChrome(): Promise<void> {
+      const seq = ++capacitySequence;
+      if (options.publishChrome == null) return;
+      if (settledSequence !== sequence || publishedSequence !== sequence || capacityRefreshPending) {
+        capacityRefreshPending = true;
+        return;
+      }
+      await runCapacityRefresh(seq);
     },
   };
 }
