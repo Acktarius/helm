@@ -99,7 +99,7 @@ These open a directory, do one thing, print, and exit.
 | `helm-cli sort [PATH] --key <name\|ext\|size\|mtime> [--desc]` | Re-sort and print |
 | `helm-cli filter <PATH> <PATTERN>` | Filter and print |
 | `helm-cli watch [PATH] [--take N]` | Print live `ListingUpdated` events as the directory changes |
-| `helm-cli drives` | Enumerate mount roots (`--kind`, `--require-network`, optional `--drives-fixture`) |
+| `helm-cli drives` | Enumerate mount roots with available/total capacity (`--kind`, `--require-network`, optional `--drives-fixture`) |
 | `helm-cli discover` | Browse LAN DNS-SD for SMB/SFTP (`--discovery-fixture`, optional `--drives-fixture`, `--timeout-ms`) |
 | `helm-cli connections` | Saved remotes: `list` / `save` / `delete` / `connect` (`--store`, passwords stay in keychain) |
 | `helm-cli settings [set <FIELD> <VALUE>]` | Show settings (bare) or set one field against `settings.toml` (`--store`, default `data_dir()/settings.toml`); no desktop shell required (P2) — see § Settings fields for every field and value |
@@ -476,9 +476,12 @@ defaults and print a reason on stderr — the workspace still boots. Orderly
 end-of-session (and `flush-session`) write the live snapshot; exit is non-zero
 if that flush fails.
 
-Optional `--drives-fixture <FILE>` injects a JSON array of `{root,label,kind}` drive
-entries (`kind` is `system` | `local` | `network`) so `locations.list` / `locations.open`
-can be driven in CI without a real NAS. Omitted → native OS mount enumeration.
+Optional `--drives-fixture <FILE>` injects a JSON array of
+`{root,label,kind,total_bytes?,available_bytes?}` drive entries (`kind` is `system` |
+`local` | `network`) so `locations.list` / `locations.open` can be driven in CI
+without a real NAS. Capacity fields are unsigned byte counts and must be supplied as
+a pair. Omit both to keep that entry's space unknown. Omitted → native OS mount
+enumeration.
 
 Optional `--sftp-host` / `--sftp-port` / `--sftp-user` / `--sftp-password` /
 `--sftp-remote-root` / `--sftp-accept-new-host-key` / `--sftp-store-password`
@@ -521,8 +524,17 @@ helm-cli drives --kind network
 helm-cli drives --kind network --require-network   # non-zero if none
 ```
 
-Optional `--drives-fixture <FILE>` on `drives` (same JSON as workspace) keeps CI
-fixture-backed.
+Each row is a mount root, a tab, and its caller-available space plus total space in
+binary units. If either value is unavailable, the row says `space unknown` instead
+of showing a guessed zero:
+
+```text
+/fixture-system	12.0 GiB free of 256 GiB
+/fixture-network	space unknown
+```
+
+Optional `--drives-fixture <FILE>` on `drives` uses the same JSON as workspace and
+keeps CI fixture-backed. Old fixtures without capacity fields remain valid.
 
 ### Assisted NAS mount (Phase 5 Tier 3 — ADR-0038)
 

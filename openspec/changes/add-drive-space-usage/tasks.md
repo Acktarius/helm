@@ -11,9 +11,9 @@
 
 ## 3. Headless CLI path
 
-- [ ] 3.1 Extend deterministic drive fixtures with optional capacity and add failed-first CLI output tests for known, unknown, and filtered rows.
-- [ ] 3.2 Implement stable human-readable `helm-cli drives` capacity output while preserving per-drive warning and filter behavior.
-- [ ] 3.3 Update operator documentation for the new output and pass focused CLI tests, format, and Clippy checks.
+- [x] 3.1 Extend deterministic drive fixtures with optional capacity and add failed-first CLI output tests for known, unknown, and filtered rows.
+- [x] 3.2 Implement stable human-readable `helm-cli drives` capacity output while preserving per-drive warning and filter behavior.
+- [x] 3.3 Update operator documentation for the new output and pass focused CLI tests, format, and Clippy checks.
 
 ## 4. Desktop locations overlay
 

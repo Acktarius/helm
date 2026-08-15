@@ -59,7 +59,15 @@ fn drives_kind_network_filters_fixture() {
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
     let lines: Vec<&str> = stdout.lines().filter(|l| !l.is_empty()).collect();
-    assert_eq!(lines, vec![nas.to_str().unwrap()]);
+    let roots: Vec<&str> = lines
+        .iter()
+        .map(|line| {
+            line.split_once('\t')
+                .unwrap_or_else(|| panic!("drive row must contain capacity: `{line}`"))
+                .0
+        })
+        .collect();
+    assert_eq!(roots, vec![nas.to_str().unwrap()]);
 }
 
 #[test]

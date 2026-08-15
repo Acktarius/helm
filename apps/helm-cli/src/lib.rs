@@ -2217,9 +2217,9 @@ impl DriveProbe for FixtureDriveProbe {
 /// Load a JSON drives fixture into a [`DriveCache`].
 ///
 /// Expected shape: a JSON array of objects with `root` (string path),
-/// `label` (string), and `kind` (`system` | `local` | `network`). Used by
-/// `helm-cli workspace --drives-fixture` so product-loop / CI never needs a
-/// real NAS mount.
+/// `label` (string), `kind` (`system` | `local` | `network`), and optional
+/// unsigned `total_bytes` / `available_bytes`. Used by `helm-cli workspace
+/// --drives-fixture` so product-loop / CI never needs a real NAS mount.
 fn load_drives_fixture(path: &Path) -> Result<DriveCache, CliError> {
     let text = std::fs::read_to_string(path).map_err(|e| {
         CliError::Msg(format!(
@@ -2277,12 +2277,20 @@ fn load_drives_fixture(path: &Path) -> Result<DriveCache, CliError> {
                 )));
             }
         };
+        let total_bytes = fixture_optional_u64(obj, "total_bytes", path, i)?;
+        let available_bytes = fixture_optional_u64(obj, "available_bytes", path, i)?;
+        if total_bytes.is_some() != available_bytes.is_some() {
+            return Err(CliError::Msg(format!(
+                "drives fixture {}: entry {i} `total_bytes` and `available_bytes` must both be present or both be omitted",
+                path.display()
+            )));
+        }
         entries.push(DriveEntry {
             root: PathBuf::from(root),
             label: label.to_owned(),
             kind,
-            total_bytes: None,
-            available_bytes: None,
+            total_bytes,
+            available_bytes,
         });
     }
     Ok(DriveCache::new(Box::new(FixtureDriveProbe {
@@ -2291,6 +2299,23 @@ fn load_drives_fixture(path: &Path) -> Result<DriveCache, CliError> {
             errors: Vec::new(),
         },
     })))
+}
+
+fn fixture_optional_u64(
+    obj: &serde_json::Map<String, serde_json::Value>,
+    field: &str,
+    path: &Path,
+    entry_index: usize,
+) -> Result<Option<u64>, CliError> {
+    let Some(value) = obj.get(field) else {
+        return Ok(None);
+    };
+    value.as_u64().map(Some).ok_or_else(|| {
+        CliError::Msg(format!(
+            "drives fixture {}: entry {entry_index} `{field}` must be an unsigned 64-bit integer",
+            path.display()
+        ))
+    })
 }
 
 /// Every currently open tab's window, addressed by [`TabId`] via
@@ -4820,8 +4845,8 @@ pub fn run_keymap_preset(
     run_settings_set("keymap.preset", preset, settings_store)
 }
 
-/// Enumerate mounted drives/mount roots via `helm-platform`, one root per
-/// line.
+/// Enumerate mounted drives/mount roots via `helm-platform`, one root and its
+/// available/total capacity per line.
 ///
 /// Predates `helm-api` entirely — there is no wire-level drives/mounts
 /// concept (`Query` has no such variant), and `MountTable` (the `helm-vfs`
@@ -4839,6 +4864,36 @@ fn parse_drive_kind_arg(raw: &str) -> Result<VolumeKind, String> {
         other => Err(format!(
             "unknown kind `{other}` (expected system|local|network)"
         )),
+    }
+}
+
+fn format_binary_bytes(bytes: u64, show_fraction_for_exact_value: bool) -> String {
+    const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
+
+    let mut unit_index = 0usize;
+    let mut divisor = 1u64;
+    while unit_index + 1 < UNITS.len() && bytes >= divisor.saturating_mul(1024) {
+        unit_index += 1;
+        divisor = divisor.saturating_mul(1024);
+    }
+
+    if unit_index == 0 {
+        return format!("{bytes} B");
+    }
+    if !show_fraction_for_exact_value && bytes.is_multiple_of(divisor) {
+        return format!("{} {}", bytes / divisor, UNITS[unit_index]);
+    }
+    format!("{:.1} {}", bytes as f64 / divisor as f64, UNITS[unit_index])
+}
+
+fn drive_space_text(entry: &DriveEntry) -> String {
+    match (entry.available_bytes, entry.total_bytes) {
+        (Some(available), Some(total)) => format!(
+            "{} free of {}",
+            format_binary_bytes(available, true),
+            format_binary_bytes(total, false)
+        ),
+        _ => "space unknown".to_owned(),
     }
 }
 
@@ -4871,6 +4926,8 @@ pub fn run_drives(
         }
         matched += 1;
         out.push_str(&entry.root.display().to_string());
+        out.push('\t');
+        out.push_str(&drive_space_text(entry));
         out.push('\n');
     }
     for err in &snapshot.errors {
