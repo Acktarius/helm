@@ -23,10 +23,10 @@
 
 ## 5. TUI locations picker
 
-- [ ] 5.1 Add failed-first projection tests for bounded queried rows, byte formatting, target-pane state, and unknown capacity.
-- [ ] 5.2 Route `panel.drive_menu` into a `Query::Locations` picker with arrow, Enter, and Escape input handling.
-- [ ] 5.3 Render the bounded picker and open the selected id through `locations.open` for the stored target pane.
-- [ ] 5.4 Pass focused TUI tests, format, and Clippy checks.
+- [x] 5.1 Add failed-first projection tests for bounded queried rows, byte formatting, target-pane state, and unknown capacity.
+- [x] 5.2 Route `panel.drive_menu` into a `Query::Locations` picker with arrow, Enter, and Escape input handling.
+- [x] 5.3 Render the bounded picker and open the selected id through `locations.open` for the stored target pane.
+- [x] 5.4 Pass focused TUI tests, format, and Clippy checks.
 
 ## 6. Product proof and cross-cutting verification
 

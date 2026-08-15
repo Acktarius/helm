@@ -21,6 +21,7 @@ use crate::layout::{
     calculate_layout, calculate_search_layout, calculate_viewer_layout, ShellContent, ShellSurface,
     ViewerContent, ViewerSurface,
 };
+use crate::locations::LocationPickerState;
 use crate::mode::{
     confirm_delete_prompt, confirmed_name_args, conflict_key_hints, format_conflict_body,
     name_prompt_label, requires_name_prompt, JobPanelView, UiMode,
@@ -196,6 +197,7 @@ pub struct App {
     palette: Option<PaletteState>,
     palette_needs_initial_refresh: bool,
     connections: Option<ConnectionManagerState>,
+    locations: Option<LocationPickerState>,
     pub should_quit: bool,
     last_error: Option<String>,
     queue_jobs: Vec<JobInfo>,
@@ -255,6 +257,7 @@ impl App {
             palette: None,
             palette_needs_initial_refresh: false,
             connections: None,
+            locations: None,
             should_quit: false,
             last_error: None,
             queue_jobs: Vec::new(),
@@ -488,7 +491,8 @@ impl App {
             | UiMode::Jobs { .. }
             | UiMode::Search
             | UiMode::Palette
-            | UiMode::Connections => return FeedOutcome::Ignored,
+            | UiMode::Connections
+            | UiMode::Locations => return FeedOutcome::Ignored,
             UiMode::Normal => {}
         }
 
@@ -525,6 +529,14 @@ impl App {
     }
 
     fn route_resolved_command(&mut self, id: String, args: serde_json::Value) -> FeedOutcome {
+        if id == "panel.drive_menu" {
+            return match self.open_locations_picker(args) {
+                Ok(()) => self.record_outcome(FeedOutcome::Executed { id }),
+                Err(err) => self.record_outcome(FeedOutcome::Failed {
+                    message: format_typed_api_error(&err),
+                }),
+            };
+        }
         if id == "palette.open" {
             return match self.open_palette() {
                 Ok(()) => self.record_outcome(FeedOutcome::Executed { id }),
@@ -558,6 +570,17 @@ impl App {
         }
         let args = self.with_page_rows(&id, args);
         self.execute_or_confirm(&id, args)
+    }
+
+    fn open_locations_picker(&mut self, args: serde_json::Value) -> Result<(), ApiError> {
+        self.dispatch_execute("panel.drive_menu", args.clone())?;
+        let pane = serde_json::from_value::<helm_core::PaneArgs>(args)
+            .map_err(|error| api_internal(format!("invalid panel.drive_menu args: {error}")))?
+            .pane;
+        let locations = self.query_locations()?;
+        self.locations = Some(LocationPickerState::new(pane, locations));
+        self.mode = UiMode::Locations;
+        Ok(())
     }
 
     fn open_palette(&mut self) -> Result<(), ApiError> {
@@ -757,6 +780,9 @@ impl App {
             self.should_quit = true;
             return FeedOutcome::Quit;
         }
+        if matches!(self.mode, UiMode::Locations) {
+            return self.handle_locations_key(event);
+        }
         if matches!(self.mode, UiMode::Viewer | UiMode::ViewerGoto) {
             return self.handle_viewer_key(event);
         }
@@ -802,6 +828,7 @@ impl App {
             UiMode::Search => return FeedOutcome::Ignored,
             UiMode::Palette => return FeedOutcome::Ignored,
             UiMode::Connections => return FeedOutcome::Ignored,
+            UiMode::Locations => return FeedOutcome::Ignored,
             UiMode::Normal => {}
         }
 
@@ -862,6 +889,57 @@ impl App {
             _ => None,
         };
         FeedOutcome::Ignored
+    }
+
+    fn handle_locations_key(&mut self, event: crossterm::event::KeyEvent) -> FeedOutcome {
+        use crossterm::event::KeyCode;
+
+        match event.code {
+            KeyCode::Up => {
+                if let Some(locations) = self.locations.as_mut() {
+                    locations.move_up();
+                }
+                FeedOutcome::Ignored
+            }
+            KeyCode::Down => {
+                if let Some(locations) = self.locations.as_mut() {
+                    locations.move_down();
+                }
+                FeedOutcome::Ignored
+            }
+            KeyCode::Enter => self.open_selected_location(),
+            KeyCode::Esc => {
+                self.locations = None;
+                self.mode = UiMode::Normal;
+                FeedOutcome::Ignored
+            }
+            _ => FeedOutcome::Ignored,
+        }
+    }
+
+    fn open_selected_location(&mut self) -> FeedOutcome {
+        let Some((id, pane)) = self.locations.as_ref().and_then(|locations| {
+            locations
+                .selected()
+                .map(|selected| (selected.id.clone(), locations.target()))
+        }) else {
+            return FeedOutcome::Ignored;
+        };
+        match self.dispatch_execute(
+            "locations.open",
+            serde_json::json!({ "id": id, "pane": pane }),
+        ) {
+            Ok(()) => {
+                self.locations = None;
+                self.mode = UiMode::Normal;
+                self.record_outcome(FeedOutcome::Executed {
+                    id: "locations.open".to_string(),
+                })
+            }
+            Err(error) => self.record_outcome(FeedOutcome::Failed {
+                message: format_typed_api_error(&error),
+            }),
+        }
     }
 
     fn handle_connections_key(&mut self, event: crossterm::event::KeyEvent) -> FeedOutcome {
@@ -2495,6 +2573,11 @@ impl App {
             return;
         }
 
+        if matches!(self.mode, UiMode::Locations) {
+            self.draw_locations_shell(frame, area, &theme);
+            return;
+        }
+
         if matches!(self.mode, UiMode::Jobs { .. }) {
             self.draw_jobs_shell(frame, area, &theme, settings_error.as_deref());
             return;
@@ -3097,6 +3180,94 @@ impl App {
             Paragraph::new("Terminal too small\nConnections\nresize to at least 30×6")
                 .style(theme.warning),
             area,
+        );
+    }
+
+    fn draw_locations_shell(&self, frame: &mut Frame, area: Rect, theme: &TuiTheme) {
+        const ROW_HEIGHT: u16 = 3;
+
+        if area.width < 30 || area.height < 7 {
+            frame.render_widget(
+                Paragraph::new("Terminal too small\nLocations\nresize to at least 30×7")
+                    .style(theme.warning),
+                area,
+            );
+            return;
+        }
+
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .border_style(theme.border)
+            .title(" Locations ");
+        let inner = block.inner(area);
+        frame.render_widget(block, area);
+
+        let hints_area = Rect::new(
+            inner.x,
+            inner.bottom().saturating_sub(1),
+            inner.width,
+            inner.height.min(1),
+        );
+        let content_area = Rect::new(
+            inner.x,
+            inner.y,
+            inner.width,
+            inner.height.saturating_sub(1),
+        );
+        let error_height = u16::from(self.last_error.is_some()).min(content_area.height);
+        if let Some(error) = self.last_error.as_deref() {
+            frame.render_widget(
+                Paragraph::new(format!("[ERROR] {error}")).style(theme.failure),
+                Rect::new(
+                    content_area.x,
+                    content_area.y,
+                    content_area.width,
+                    error_height,
+                ),
+            );
+        }
+        let rows_area = Rect::new(
+            content_area.x,
+            content_area.y.saturating_add(error_height),
+            content_area.width,
+            content_area.height.saturating_sub(error_height),
+        );
+        let Some(locations) = self.locations.as_ref() else {
+            frame.render_widget(
+                Paragraph::new("Locations unavailable").style(theme.failure),
+                rows_area,
+            );
+            return;
+        };
+        let selected = locations.selected().map(|row| row.id.as_str());
+        let rows = locations.visible_rows(usize::from(rows_area.height / ROW_HEIGHT));
+        if rows.is_empty() {
+            frame.render_widget(
+                Paragraph::new("No locations available.").style(theme.muted),
+                rows_area,
+            );
+        } else {
+            frame.render_widget(
+                List::new(rows.into_iter().map(|row| {
+                    let is_selected = selected == Some(row.id.as_str());
+                    let marker = if is_selected { ">" } else { " " };
+                    let style = if is_selected {
+                        theme.cursor
+                    } else {
+                        theme.primary
+                    };
+                    ListItem::new(vec![
+                        Line::styled(format!("{marker} {} [{}]", row.label, row.kind), style),
+                        Line::styled(format!("  {}", row.root), style),
+                        Line::styled(format!("  {}", row.capacity), style),
+                    ])
+                })),
+                rows_area,
+            );
+        }
+        frame.render_widget(
+            Paragraph::new("[↑/↓] Move  [Enter] Open  [Esc] Close").style(theme.muted),
+            hints_area,
         );
     }
 
@@ -3791,6 +3962,7 @@ impl App {
                 .unwrap_or_else(|| ("Search".to_string(), theme.muted)),
             UiMode::Palette => ("Command Palette".to_string(), theme.muted),
             UiMode::Connections => ("Connections".to_string(), theme.muted),
+            UiMode::Locations => ("Locations".to_string(), theme.muted),
         };
         if text.is_empty() {
             return;
@@ -3825,6 +3997,7 @@ impl App {
                 | UiMode::Search
                 | UiMode::Palette
                 | UiMode::Connections
+                | UiMode::Locations
         ) {
             return;
         }
@@ -3894,6 +4067,15 @@ impl App {
             match handle_query(Some(ws), reg, km, Query::Connections)? {
                 QueryResult::Connections(connections) => Ok(connections),
                 other => Err(api_internal(format!("expected Connections, got {other:?}"))),
+            }
+        })
+    }
+
+    fn query_locations(&self) -> Result<Vec<helm_api::LocationInfo>, ApiError> {
+        self.shell.with_workspace(|ws, reg, km| {
+            match handle_query(Some(ws), reg, km, Query::Locations)? {
+                QueryResult::Locations(locations) => Ok(locations),
+                other => Err(api_internal(format!("expected Locations, got {other:?}"))),
             }
         })
     }
@@ -4326,6 +4508,190 @@ mod tests {
     /// one run in twelve on tests that never touched the environment (F40).
     fn open_app(root: &Path) -> crate::test_support::IsolatedApp {
         crate::test_support::open_isolated_app(root)
+    }
+
+    #[test]
+    fn drive_menu_route_opens_locations_for_command_target_pane() {
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+
+        assert_eq!(
+            app.handle_chord(Chord::from_str("Alt+F2").expect("Alt+F2")),
+            FeedOutcome::Executed {
+                id: "panel.drive_menu".to_string(),
+            }
+        );
+        assert_eq!(app.mode(), &UiMode::Locations);
+        let picker = app.locations.as_ref().expect("locations picker");
+        assert_eq!(picker.target(), PaneSide::Right);
+        assert!(!picker.rows().is_empty());
+    }
+
+    #[test]
+    fn locations_picker_renders_capacity_from_projected_rows() {
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        let gib = 1024_u64.pow(3);
+        let long_root = "/this/is/a/very/long/location/root/that/must/not/hide/capacity";
+        app.locations = Some(LocationPickerState::new(
+            PaneSide::Left,
+            vec![
+                helm_api::LocationInfo {
+                    id: "hidden".to_string(),
+                    label: "Hidden first row".to_string(),
+                    kind: helm_api::LocationKind::Local,
+                    root: helm_api::VPathRepr::new("/hidden"),
+                    availability: helm_api::LocationAvailability::Available,
+                    total_bytes: Some(128 * gib),
+                    available_bytes: Some(8 * gib),
+                },
+                helm_api::LocationInfo {
+                    id: "fixture".to_string(),
+                    label: "Fixture".to_string(),
+                    kind: helm_api::LocationKind::System,
+                    root: helm_api::VPathRepr::new(long_root),
+                    availability: helm_api::LocationAvailability::Available,
+                    total_bytes: Some(256 * gib),
+                    available_bytes: Some(12 * gib),
+                },
+            ],
+        ));
+        app.mode = UiMode::Locations;
+        app.handle_key(crossterm::event::KeyEvent::from(
+            crossterm::event::KeyCode::Down,
+        ));
+        app.reset_query_counts();
+
+        let text = buffer_text(&render_buffer(&mut app, 30, 7));
+        assert!(text.contains("Locations"), "picker title missing: {text}");
+        assert!(
+            !text.contains("Hidden first row"),
+            "physical row height must bound the visible slice: {text}"
+        );
+        assert!(text.contains("Fixture"), "label missing: {text}");
+        assert!(text.contains("System"), "kind missing: {text}");
+        assert!(text.contains("/this/is/a/"), "root missing: {text}");
+        assert!(
+            text.contains("12.0 GiB free of 256 GiB"),
+            "capacity missing: {text}"
+        );
+        assert_eq!(
+            app.query_counts().jobs,
+            0,
+            "locations redraw must not poll the job queue"
+        );
+    }
+
+    #[test]
+    fn locations_picker_failed_open_keeps_and_renders_typed_error() {
+        use crossterm::event::{KeyCode, KeyEvent};
+
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        app.locations = Some(LocationPickerState::new(
+            PaneSide::Left,
+            vec![helm_api::LocationInfo {
+                id: "missing-location".to_string(),
+                label: "Missing".to_string(),
+                kind: helm_api::LocationKind::Remote,
+                root: helm_api::VPathRepr::new("/missing"),
+                availability: helm_api::LocationAvailability::Unavailable,
+                total_bytes: None,
+                available_bytes: None,
+            }],
+        ));
+        app.mode = UiMode::Locations;
+
+        let message = match app.handle_key(KeyEvent::from(KeyCode::Enter)) {
+            FeedOutcome::Failed { message } => message,
+            other => panic!("expected typed open failure, got {other:?}"),
+        };
+        assert_eq!(app.mode(), &UiMode::Locations);
+        assert!(app.locations.is_some());
+        assert_eq!(app.last_error.as_deref(), Some(message.as_str()));
+
+        let text = buffer_text(&render_buffer(&mut app, 100, 10));
+        assert!(text.contains("[ERROR]"), "error marker missing: {text}");
+        assert!(
+            text.contains(&message),
+            "typed open error must remain visible: {text}"
+        );
+    }
+
+    #[test]
+    fn locations_picker_enter_opens_selected_location_in_stored_pane() {
+        use crossterm::event::{KeyCode, KeyEvent};
+
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        let before = app.workspace_snapshot().expect("workspace before picker");
+        app.handle_chord(Chord::from_str("Alt+F2").expect("Alt+F2"));
+        let selected_root = app
+            .locations
+            .as_ref()
+            .and_then(LocationPickerState::selected)
+            .expect("selected location")
+            .root
+            .clone();
+
+        assert_eq!(
+            app.handle_key(KeyEvent::from(KeyCode::Enter)),
+            FeedOutcome::Executed {
+                id: "locations.open".to_string(),
+            }
+        );
+        assert_eq!(app.mode(), &UiMode::Normal);
+        assert!(app.locations.is_none());
+
+        let after = app.workspace_snapshot().expect("workspace after open");
+        assert_eq!(after.left, before.left, "left pane must not change");
+        let right_tab = find_tab(&after.right.tabs, after.right.active_tab).expect("right tab");
+        assert_eq!(right_tab.path.as_str(), selected_root);
+    }
+
+    #[test]
+    fn locations_picker_escape_closes_without_navigation() {
+        use crossterm::event::{KeyCode, KeyEvent};
+
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        let before = app.workspace_snapshot().expect("workspace before picker");
+        app.handle_chord(Chord::from_str("Alt+F1").expect("Alt+F1"));
+        let row_count = app
+            .locations
+            .as_ref()
+            .expect("locations picker")
+            .rows()
+            .len();
+        app.handle_key(KeyEvent::from(KeyCode::Up));
+        assert_eq!(
+            app.locations
+                .as_ref()
+                .expect("locations picker")
+                .selected_index(),
+            Some(0)
+        );
+        for _ in 0..=row_count {
+            app.handle_key(KeyEvent::from(KeyCode::Down));
+        }
+        assert_eq!(
+            app.locations
+                .as_ref()
+                .expect("locations picker")
+                .selected_index(),
+            Some(row_count - 1)
+        );
+
+        assert_eq!(
+            app.handle_key(KeyEvent::from(KeyCode::Esc)),
+            FeedOutcome::Ignored
+        );
+        assert_eq!(app.mode(), &UiMode::Normal);
+        assert!(app.locations.is_none());
+        assert_eq!(
+            app.workspace_snapshot().expect("workspace after escape"),
+            before
+        );
     }
 
     fn save_connection_fixture(app: &mut App, nickname: &str, host: &str) {

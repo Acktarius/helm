@@ -10,6 +10,7 @@ mod connections;
 pub mod connections_file;
 mod error;
 mod layout;
+mod locations;
 mod mode;
 #[allow(dead_code)]
 mod palette;

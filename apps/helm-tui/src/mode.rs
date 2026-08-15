@@ -39,6 +39,8 @@ pub enum UiMode {
     Palette,
     /// Full-screen saved-connection manager.
     Connections,
+    /// Full-screen bounded picker backed by `Query::Locations`.
+    Locations,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
