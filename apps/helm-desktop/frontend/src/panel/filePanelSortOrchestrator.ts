@@ -1,6 +1,6 @@
 import type { AddressedOutcome, CoreCommandGateway } from "../coreCommandGateway";
 import type { PaneChromeSnapshot, PaneSide, SortKey, WindowResult, WorkspaceSnapshot } from "../generated/api";
-import { fetchPanelProjection, fetchPanelWindow, navigatePaneBreadcrumb, sortPaneByHeader, type CoreQuery } from "./paneChromeController";
+import { fetchPaneChrome, fetchPanelProjection, fetchPanelWindow, navigatePaneBreadcrumb, sortPaneByHeader, type CoreQuery } from "./paneChromeController";
 import type { WindowRequest } from "./window";
 
 export interface PanelProjection {
@@ -18,6 +18,7 @@ interface FilePanelSortOrchestratorOptions {
   chrome?: () => PaneChromeSnapshot | null;
   window?: () => WindowResult | null;
   publish: (projection: PanelProjection, request: WindowRequest, chromeFresh: boolean) => void;
+  publishChrome?: (tab: number, chrome: PaneChromeSnapshot) => boolean;
   fail: (message: string) => void;
   recordRoundtrip?: (milliseconds: number) => void;
   now?: () => number;
@@ -27,10 +28,15 @@ interface FilePanelSortOrchestratorOptions {
 export function createFilePanelSortOrchestrator(options: FilePanelSortOrchestratorOptions) {
   let sequence = 0;
   let windowSequence = 0;
+  let capacitySequence = 0;
+  let settledSequence = 0;
   const now = options.now ?? (() => performance.now());
   const current = (seq: number, tab: number) => seq === sequence && tab === options.tab();
   const fail = (seq: number, tab: number, error: unknown) => {
-    if (current(seq, tab)) options.fail(error instanceof Error ? error.message : String(error));
+    if (current(seq, tab)) {
+      settledSequence = seq;
+      options.fail(error instanceof Error ? error.message : String(error));
+    }
   };
   const failWindow = (seq: number, tab: number, error: unknown) => {
     if (seq === windowSequence && tab === options.tab()) {
@@ -39,6 +45,7 @@ export function createFilePanelSortOrchestrator(options: FilePanelSortOrchestrat
   };
   const publish = (seq: number, tab: number, request: WindowRequest, projection: PanelProjection, chromeFresh = true) => {
     if (!current(seq, tab) || projection.tab !== options.tab()) return;
+    settledSequence = seq;
     if (chromeFresh) windowSequence += 1;
     options.publish(projection, request, chromeFresh);
   };
@@ -66,6 +73,30 @@ export function createFilePanelSortOrchestrator(options: FilePanelSortOrchestrat
         options.recordRoundtrip?.(now() - started);
         publish(seq, tab, request, projection);
       } catch (error) { fail(seq, tab, error); }
+    },
+
+    /** Optional cached-capacity refresh: merge chrome without touching listing state. */
+    async refreshChrome(): Promise<void> {
+      const seq = ++capacitySequence;
+      if (settledSequence !== sequence || options.publishChrome == null) return;
+      const fullSequence = sequence;
+      const tab = options.tab();
+      const started = now();
+      try {
+        const result = await fetchPaneChrome(options.queryCore, tab);
+        options.recordRoundtrip?.(now() - started);
+        if (
+          seq === capacitySequence
+          && fullSequence === sequence
+          && settledSequence === sequence
+          && tab === options.tab()
+          && result.tab === options.tab()
+        ) {
+          options.publishChrome(tab, result.chrome);
+        }
+      } catch {
+        // Capacity is optional pane chrome; keep the current listing honest and visible.
+      }
     },
 
     /** Scroll/total-stream refresh: exactly one ListWindow query. */

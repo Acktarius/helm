@@ -33,6 +33,7 @@ import { registerQuickFilter } from "./quickFilterFocus";
 import { panelEmptyCopy, panelState, panelStatus } from "./panelState";
 import { paneBreadcrumbTestId, paneDriveMenuTestId, paneRowsTestId, paneSortTestId } from "./paneTestIds";
 import { PHOSPHOR_VIEWBOX, phosphorPaths } from "../icons/phosphor";
+import { paneCapacityPresentation } from "./paneCapacity";
 import { providerGlyph, providerPresentation } from "./paneLocations";
 import { paneSortHeaders } from "./sortHeaders";
 import { createTabBoundPanelProjection } from "./tabBoundPanelProjection";
@@ -111,6 +112,8 @@ export interface FilePanelProps {
   total: number;
   /** Bumped by the owner to force a bounded window re-read after listing invalidation. */
   revision?: number;
+  /** Bumped after the explicit locations load warms cached pane capacity. */
+  capacityRevision?: number;
   /** Owning pane side — drives the stable `data-testid` on the row scroller. */
   side: PaneSide;
   /** Drive-menu button: open this pane's locations dropdown (shell routes it). */
@@ -173,6 +176,7 @@ export function FilePanel(props: FilePanelProps) {
       projectionState.publish(projection.tab, projection.chrome, projection.window, request, chromeFresh);
       setFailure(null);
     },
+    publishChrome: (tab, nextChrome) => projectionState.publishChrome(tab, nextChrome),
     fail: setFailure,
     recordRoundtrip,
   });
@@ -188,6 +192,7 @@ export function FilePanel(props: FilePanelProps) {
   createEffect(on(() => props.tab, () =>
     void sortOrchestrator.initial(windowFor(currentViewport(), props.total))));
   createEffect(on(() => [props.revision, props.total], () => void fetchWindow(true), { defer: true }));
+  createEffect(on(() => props.capacityRevision, () => void sortOrchestrator.refreshChrome(), { defer: true }));
 
   // Keep the core-reported cursor on screen. Adjust scrollTop only when the
   // cursor leaves the viewport; then fetch if the held window no longer covers.
@@ -254,6 +259,7 @@ export function FilePanel(props: FilePanelProps) {
   const listingBusy = () => ["loading", "streaming", "slow"].includes(state().kind);
   const emptyCopy = () => panelEmptyCopy(chrome()?.filter ?? null);
   const paneLabel = () => `${props.side === "left" ? "Left" : "Right"} pane`;
+  const capacity = () => paneCapacityPresentation(chrome()?.capacity);
   const headers = () => {
     const snapshot = chrome();
     return snapshot == null ? [] : paneSortHeaders(snapshot);
@@ -387,6 +393,43 @@ export function FilePanel(props: FilePanelProps) {
           </div>;
         }}
       </Show>
+      <section
+        class="panel__capacity"
+        data-testid={`pane-${props.side}-capacity`}
+        data-capacity-state={capacity().state}
+        data-total-bytes={capacity().totalBytes ?? undefined}
+        data-available-bytes={capacity().availableBytes ?? undefined}
+      >
+        <Show when={capacity().usedRatio != null}>
+          <div
+            class="panel__capacity-track"
+            data-testid={`pane-${props.side}-capacity-track`}
+            role="meter"
+            aria-label={`${paneLabel()} used space`}
+            aria-valuemin={0}
+            aria-valuemax={capacity().totalBytes!}
+            aria-valuenow={capacity().usedBytes!}
+            aria-valuetext={capacity().meterText!}
+          >
+            <span
+              class="panel__capacity-fill"
+              data-testid={`pane-${props.side}-capacity-fill`}
+              style={{ width: `${capacity().usedRatio! * 100}%` }}
+            />
+          </div>
+        </Show>
+        <Show
+          when={capacity().state === "known"}
+          fallback={<span class="panel__capacity-unavailable">{capacity().wideCopy}</span>}
+        >
+          <span class="panel__capacity-copy">
+            <span class="panel__capacity-used">
+              {capacity().usedCopy}<span class="panel__capacity-separator" aria-hidden="true"> · </span>
+            </span>
+            <span class="panel__capacity-free">{capacity().freeCopy}</span>
+          </span>
+        </Show>
+      </section>
       <div class="panel__filter">
         <label for={`pane-${props.side}-quick-filter`}>{paneLabel()} quick filter</label>
         <input

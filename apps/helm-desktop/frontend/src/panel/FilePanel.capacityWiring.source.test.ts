@@ -1,0 +1,120 @@
+import { readFileSync } from "node:fs";
+import ts from "typescript";
+import { describe, expect, it } from "vitest";
+
+const panel = readFileSync(new URL("./FilePanel.tsx", import.meta.url), "utf8");
+const main = readFileSync(new URL("../main.tsx", import.meta.url), "utf8");
+const overlay = readFileSync(new URL("../overlays/LocationsOverlay.tsx", import.meta.url), "utf8");
+const orchestrator = readFileSync(new URL("./filePanelSortOrchestrator.ts", import.meta.url), "utf8");
+const styles = readFileSync(new URL("../styles/base.css", import.meta.url), "utf8");
+const webkit = readFileSync(new URL("../../e2e/pane-capacity.spec.ts", import.meta.url), "utf8");
+
+function attrText(source: ts.SourceFile, node: ts.JsxOpeningLikeElement, name: string): string | null {
+  const attr = node.attributes.properties.find(
+    (candidate): candidate is ts.JsxAttribute => ts.isJsxAttribute(candidate) && candidate.name.getText(source) === name,
+  );
+  return attr?.initializer?.getText(source) ?? null;
+}
+
+function filePanelRoot(sourceText: string): { source: ts.SourceFile; root: ts.JsxElement } {
+  const source = ts.createSourceFile("FilePanel.tsx", sourceText, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  let root: ts.JsxElement | undefined;
+  const visit = (node: ts.Node) => {
+    if (ts.isFunctionDeclaration(node) && node.name?.text === "FilePanel") {
+      const findReturn = (child: ts.Node) => {
+        if (ts.isReturnStatement(child) && child.expression && ts.isParenthesizedExpression(child.expression)) {
+          const expression = child.expression.expression;
+          if (ts.isJsxElement(expression) && attrText(source, expression.openingElement, "class") === '"panel"') root = expression;
+        }
+        ts.forEachChild(child, findReturn);
+      };
+      ts.forEachChild(node, findReturn);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+  if (!root) throw new Error("FilePanel root JSX was not found");
+  return { source, root };
+}
+
+function elements(root: ts.Node): ts.JsxElement[] {
+  const found: ts.JsxElement[] = [];
+  const visit = (node: ts.Node) => {
+    if (ts.isJsxElement(node)) found.push(node);
+    ts.forEachChild(node, visit);
+  };
+  visit(root);
+  return found;
+}
+
+describe("FilePanel capacity production wiring", () => {
+  it("renders one always-mounted strip from the live pane chrome snapshot", () => {
+    const parsed = filePanelRoot(panel);
+    const direct = parsed.root.children.filter(ts.isJsxElement);
+    const strips = direct.filter((node) => attrText(parsed.source, node.openingElement, "class") === '"panel__capacity"');
+
+    expect(strips).toHaveLength(1);
+    expect(panel).toContain('import { paneCapacityPresentation } from "./paneCapacity";');
+    expect(panel).toContain("paneCapacityPresentation(chrome()?.capacity)");
+    expect(attrText(parsed.source, strips[0]!.openingElement, "data-testid")).toBe("{`pane-${props.side}-capacity`}");
+    expect(attrText(parsed.source, strips[0]!.openingElement, "data-capacity-state")).toBe("{capacity().state}");
+  });
+
+  it("exposes one pane-labelled determinate meter without a live region", () => {
+    const parsed = filePanelRoot(panel);
+    const strip = elements(parsed.root)
+      .find((node) => attrText(parsed.source, node.openingElement, "class") === '"panel__capacity"');
+    expect(strip).toBeDefined();
+    const descendants = elements(strip!);
+    const meters = descendants.filter((node) => attrText(parsed.source, node.openingElement, "role") === '"meter"');
+
+    expect(meters).toHaveLength(1);
+    const meter = meters[0]!.openingElement;
+    expect(attrText(parsed.source, meter, "data-testid")).toBe("{`pane-${props.side}-capacity-track`}");
+    expect(attrText(parsed.source, meter, "aria-label")).toBe("{`${paneLabel()} used space`}");
+    expect(attrText(parsed.source, meter, "aria-valuemin")).toBe("{0}");
+    expect(attrText(parsed.source, meter, "aria-valuemax")).toBe("{capacity().totalBytes!}");
+    expect(attrText(parsed.source, meter, "aria-valuenow")).toBe("{capacity().usedBytes!}");
+    expect(attrText(parsed.source, meter, "aria-valuetext")).toBe("{capacity().meterText!}");
+    expect(descendants.some((node) => attrText(parsed.source, node.openingElement, "aria-live") != null)).toBe(false);
+    expect(panel).toContain('data-testid={`pane-${props.side}-capacity-fill`}');
+    expect(panel).toContain("width: `${capacity().usedRatio! * 100}%`");
+  });
+
+  it("uses existing track and active-pane tokens with no component interaction", () => {
+    expect(styles).toMatch(/\.panel__capacity-track\s*\{[^}]*background:\s*var\(--surface-sunken\)/s);
+    expect(styles).toMatch(/\.panel__capacity-fill\s*\{[^}]*background:\s*var\(--accent\)/s);
+    expect(styles).toMatch(/\.pane\[data-active="false"\]\s+\.panel__capacity-fill\s*\{[^}]*background:\s*var\(--border-strong\)/s);
+    expect(panel).not.toContain("onClick={capacity");
+    expect(panel).not.toContain('tabindex="0" class="panel__capacity');
+  });
+
+  it("starts cold and refreshes pane chrome only after the explicit locations load succeeds", () => {
+    expect(main).not.toContain('await query("Locations")');
+    expect(main).not.toContain("warmLocationsForPaneCapacity");
+    expect(main).toContain("const [workspace, { refetch }] = createResource(loadWorkspace)");
+    expect(overlay).toContain("const loaded = await loadLocationMenu()");
+    expect(overlay).toContain("props.onLoaded()");
+    expect(overlay.indexOf("const loaded = await loadLocationMenu()")).toBeLessThan(overlay.indexOf("props.onLoaded()"));
+    expect(main).toContain("const [paneCapacityRevision, setPaneCapacityRevision] = createSignal(0)");
+    expect(main.match(/capacityRevision=\{paneCapacityRevision\(\)\}/g) ?? []).toHaveLength(2);
+    expect(main).toContain("onLoaded={() => setPaneCapacityRevision((revision) => revision + 1)}");
+    expect(panel).toContain("sortOrchestrator.refreshChrome()");
+    expect(panel).toContain("projectionState.publishChrome(tab, nextChrome)");
+    expect(orchestrator).toContain("async refreshChrome(): Promise<void>");
+    expect(orchestrator).toContain("const seq = ++capacitySequence");
+    expect(orchestrator).not.toContain("async refreshChrome(request:");
+    expect(orchestrator).toContain("fetchPaneChrome(options.queryCore, tab)");
+  });
+
+  it("keeps a dedicated real-WebKit product assertion", () => {
+    expect(webkit).toContain('getByTestId(`pane-${side}-capacity`)');
+    expect(webkit).toContain('getByRole("meter", { name: `${paneLabel} used space` })');
+    expect(webkit).toContain('getComputedStyle(active).backgroundColor');
+    expect(webkit).toContain('pane[data-active="true"]');
+    expect(webkit).toContain("aria-valuetext");
+    expect(webkit).toContain("expect(now).toBeGreaterThan(0)");
+    expect(webkit).toContain("fillBox!.width");
+    expect(webkit).toContain("trackBox!.width");
+  });
+});

@@ -33,6 +33,8 @@ import {
 export interface LocationsOverlayProps {
   /** Pane the drive-menu button / chord targeted. */
   pane: ExecutedPane;
+  /** The explicit Locations query succeeded, so pane chrome may reread cached capacity. */
+  onLoaded: () => void;
   /** After a successful open/connect — parent closes + refetches workspace. */
   onConfirm: (commandId: "locations.open" | "connections.connect") => void;
   onCancel: () => void;
@@ -82,7 +84,11 @@ function MountedLocationDetails(props: { location: MountedLocationItem }) {
 }
 
 export function LocationsOverlay(props: LocationsOverlayProps) {
-  const [entries] = createResource(loadLocationMenu);
+  const [entries] = createResource(async () => {
+    const loaded = await loadLocationMenu();
+    props.onLoaded();
+    return loaded;
+  });
   const [needle, setNeedle] = createSignal("");
   const [selected, setSelected] = createSignal(0);
   const [busy, setBusy] = createSignal(false);

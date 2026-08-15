@@ -483,10 +483,12 @@ body {
 }
 
 .panel__breadcrumbs button {
+  flex: 0 0 auto;
   border: 0;
   color: var(--text-secondary);
   background: transparent;
   font: inherit;
+  white-space: nowrap;
   /* Steady Helm (ADR-0072): same fast feedback as the fn-bar. */
   transition:
     background-color var(--motion-fast) var(--ease-out),
@@ -500,6 +502,51 @@ body {
 
 .panel__breadcrumbs button:focus-visible {
   background: var(--row-hover);
+}
+
+.panel__capacity {
+  display: flex;
+  align-items: center;
+  flex: 0 0 var(--space-6);
+  height: var(--space-6);
+  gap: var(--space-2);
+  min-width: 0;
+  padding: 0 var(--space-2);
+  border-bottom: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.panel__capacity-track {
+  flex: 0 1 6rem;
+  width: 6rem;
+  min-width: 3rem;
+  height: 4px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--surface-sunken);
+}
+
+.panel__capacity-fill {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--accent);
+  transition: none;
+  animation: none;
+}
+
+.pane[data-active="false"] .panel__capacity-fill {
+  background: var(--border-strong);
+}
+
+.panel__capacity-copy,
+.panel__capacity-unavailable {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* Fed find-results badge: the one unmissable signal that this pane is not
@@ -780,6 +827,10 @@ body {
   .panel__chrome,
   .panel__filter {
     gap: var(--space-1);
+  }
+
+  .panel__capacity-used {
+    display: none;
   }
 }
 

@@ -28,6 +28,18 @@ export async function clearQuickFilterOnEscape<C, W>(
 
 export type CoreQuery = (query: Query) => Promise<QueryResult>;
 
+/** Refresh only bounded pane chrome, preserving the already-rendered window. */
+export async function fetchPaneChrome(
+  queryCore: CoreQuery,
+  tab: number,
+): Promise<{ tab: number; chrome: PaneChromeSnapshot }> {
+  const result = await queryCore({ PaneChrome: { tab } });
+  if (!("PaneChrome" in result)) {
+    throw new Error(`expected a PaneChrome result, got ${Object.keys(result)[0]}`);
+  }
+  return { tab, chrome: result.PaneChrome };
+}
+
 /** Fetch the exact bounded chrome/window pair displayed by one FilePanel. */
 export async function fetchPanelProjection(
   queryCore: CoreQuery,

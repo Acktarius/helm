@@ -6,9 +6,9 @@
 
 ## 2. Desktop capacity strip
 
-- [ ] 2.1 Add failed-first pure presentation tests for binary used/free copy, clamping, zero totals, unavailable capacity, and narrow-pane copy; implement the minimal presentation model.
-- [ ] 2.2 Add failed-first component/source wiring and real-WebKit assertions, then render one fixed-height capacity strip below each pane breadcrumb with semantic meter text and active/inactive visual states.
-- [ ] 2.3 Add failed-first responsive/layout coverage, implement the existing 30rem container adaptation, and prove both pane strips remain aligned and outside virtualized rows.
+- [x] 2.1 Add failed-first pure presentation tests for binary used/free copy, clamping, zero totals, unavailable capacity, and narrow-pane copy; implement the minimal presentation model.
+- [x] 2.2 Add failed-first component/source wiring and real-WebKit assertions, then render one fixed-height capacity strip below each pane breadcrumb with semantic meter text and active/inactive visual states.
+- [x] 2.3 Add failed-first responsive/layout coverage, implement the existing 30rem container adaptation, and prove both pane strips remain aligned and outside virtualized rows.
 
 ## 3. Product proof and verification
 

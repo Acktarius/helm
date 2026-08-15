@@ -38,5 +38,11 @@ export function createTabBoundPanelProjection(activeTab: () => number) {
       setStored({ tab, chrome, window, held });
       if (chromeFresh) setStoredDraft({ tab, value: chrome.filter ?? "" });
     },
+    publishChrome(tab: number, chrome: PaneChromeSnapshot): boolean {
+      const value = stored();
+      if (tab !== activeTab() || value?.tab !== tab) return false;
+      setStored({ ...value, chrome });
+      return true;
+    },
   };
 }

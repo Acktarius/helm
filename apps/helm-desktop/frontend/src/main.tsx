@@ -283,6 +283,7 @@ function Pane(props: {
   pane: PaneSnapshot;
   active: boolean;
   revisionOf: (tab: number) => number;
+  capacityRevision: number;
   /** Drive-menu button in the pane chrome — opens this pane's locations dropdown. */
   onDriveMenu: () => void;
   /** Ctrl+Q: replace listing with quick-view in the inactive pane. */
@@ -420,6 +421,7 @@ function Pane(props: {
                 tab={tab().tab}
                 total={tab().total}
                 revision={props.revisionOf(tab().tab)}
+                capacityRevision={props.capacityRevision}
                 side={props.pane.side}
                 onDriveMenu={props.onDriveMenu}
                 commandGateway={coreCommands}
@@ -529,6 +531,7 @@ function App(props: AppProps) {
   const [hotlistOpen, setHotlistOpen] = createSignal(false);
   const [historyOpen, setHistoryOpen] = createSignal(false);
   const [locationsOpen, setLocationsOpen] = createSignal(false);
+  const [paneCapacityRevision, setPaneCapacityRevision] = createSignal(0);
   // Config UI overlay (group 3 — empty shell; sections' contents are
   // groups 4-7's own tasks). Same mutual-exclusion / chord-suppression
   // membership as the other discoverability overlays.
@@ -2631,6 +2634,7 @@ function App(props: AppProps) {
                   pane={ws().left}
                   active={ws().left.side === ws().active_side}
                   revisionOf={(tab) => revisions[tab] ?? 0}
+                  capacityRevision={paneCapacityRevision()}
                   onDriveMenu={() => void driveMenuFor("left")}
                   refreshWorkspace={refreshWorkspaceForChrome}
                   showQuickView={paneShowsQuickView(
@@ -2662,6 +2666,7 @@ function App(props: AppProps) {
                   pane={ws().right}
                   active={ws().right.side === ws().active_side}
                   revisionOf={(tab) => revisions[tab] ?? 0}
+                  capacityRevision={paneCapacityRevision()}
                   onDriveMenu={() => void driveMenuFor("right")}
                   refreshWorkspace={refreshWorkspaceForChrome}
                   showQuickView={paneShowsQuickView(
@@ -2771,6 +2776,7 @@ function App(props: AppProps) {
       <Show when={locationsOpen()}>
         <LocationsOverlay
           pane={locationsPane()}
+          onLoaded={() => setPaneCapacityRevision((revision) => revision + 1)}
           onConfirm={(commandId) => {
             setLocationsOpen(false);
             handleExecutedCommand(commandId);
