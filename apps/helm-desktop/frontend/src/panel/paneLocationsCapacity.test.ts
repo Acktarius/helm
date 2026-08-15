@@ -39,7 +39,10 @@ describe("location capacity presentation", () => {
   it("labels missing or incomplete capacity as unknown without a determinate ratio", () => {
     expect(capacityPresentation(undefined, undefined)).toEqual({ copy: "Space unknown", usedRatio: null });
     expect(capacityPresentation(256 * GIB, null)).toEqual({ copy: "Space unknown", usedRatio: null });
-    expect(capacityPresentation(0, 0)).toEqual({ copy: "Space unknown", usedRatio: null });
+  });
+
+  it("keeps a known zero-byte capacity distinct from unknown space", () => {
+    expect(capacityPresentation(0, 0)).toEqual({ copy: "0 B free of 0 B", usedRatio: null });
   });
 
   it("projects raw and displayed capacity onto mounted rows only", () => {

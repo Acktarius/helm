@@ -73,7 +73,7 @@ export function capacityPresentation(
   availableBytes?: number | null,
 ): { copy: string; usedRatio: number | null } {
   const ratio = usedSpaceRatio(totalBytes, availableBytes);
-  if (ratio == null || totalBytes == null || availableBytes == null) {
+  if (totalBytes == null || availableBytes == null) {
     return { copy: "Space unknown", usedRatio: null };
   }
   const available = Math.min(totalBytes, Math.max(0, availableBytes));
