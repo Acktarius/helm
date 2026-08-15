@@ -30,5 +30,5 @@
 
 ## 6. Product proof and cross-cutting verification
 
-- [ ] 6.1 Run the deterministic CLI and PTY TUI product loops and prove both raw fixture values and user-visible capacity output through production entry points.
-- [ ] 6.2 Run the affected workspace tests, full workspace tests, formatting, Clippy, OpenSpec validation, and deliberate diff/snapshot review.
+- [x] 6.1 Run the deterministic CLI and PTY TUI product loops and prove both raw fixture values and user-visible capacity output through production entry points.
+- [x] 6.2 Run the affected workspace tests, full workspace tests, formatting, Clippy, OpenSpec validation, and deliberate diff/snapshot review.

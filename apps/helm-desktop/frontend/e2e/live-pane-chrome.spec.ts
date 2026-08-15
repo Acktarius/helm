@@ -27,7 +27,7 @@ test.describe("live pane chrome in the real WebKit product", () => {
   test.describe.configure({ mode: "serial" });
   test.use({ mode: "tauri" });
 
-  test("sorts, navigates, filters, restores focus, and opens a local location", async ({ tauriPage }) => {
+  test("sorts, navigates, filters, restores focus, and opens a mounted location", async ({ tauriPage }) => {
     test.setTimeout(180_000);
     if (!desktop || !fixture) throw new Error("helm-desktop fixture did not start");
 
@@ -193,32 +193,39 @@ test.describe("live pane chrome in the real WebKit product", () => {
     const overlay = page.getByTestId("locations-overlay");
     await expect(overlay).toBeVisible({ timeout: ASSERT_TIMEOUT_MS });
     await expect(overlay).toHaveAttribute("data-pane", side);
-    const localRow = overlay
-      .locator("li.locations-menu__section", { hasText: "Local" })
-      .locator('xpath=following-sibling::li[@role="option"][1]');
-    await expect(localRow, "no Local location row in the locations menu").toBeVisible();
-    await expect(localRow.getByTestId("location-provider-glyph"), "Local location provider glyph missing").toBeVisible();
-    await expect(localRow.locator(".locations-menu__capacity"), "Local location capacity missing").toContainText("free of");
-    const spaceTrack = localRow.getByTestId("location-space-track");
-    const spaceFill = localRow.getByTestId("location-space-fill");
-    await expect(spaceTrack, "Local location capacity track missing").toBeVisible();
-    await expect(spaceFill, "Local location used-space fill missing").toBeVisible();
+    // The OS root is System on Linux and Windows; extra mounted drives are
+    // Local. Exercise the first mounted row with known capacity on either OS.
+    const mountedRow = overlay
+      .locator('li[role="option"]')
+      .filter({ has: page.locator(".locations-menu__capacity", { hasText: "free of" }) })
+      .first();
+    await expect(mountedRow, "no mounted location with known capacity in the locations menu").toBeVisible();
+    // Keep these locators rooted at the overlay. The Tauri Playwright adapter
+    // cannot append a child selector after `.first()` (`:nth-match(0)`).
+    await expect(overlay.getByTestId("location-provider-glyph").first(), "Mounted location provider glyph missing").toBeVisible();
+    await expect(overlay.locator(".locations-menu__capacity", { hasText: "free of" }).first(), "Mounted location capacity missing").toBeVisible();
+    const spaceTrack = overlay.getByTestId("location-space-track").first();
+    const spaceFill = overlay.getByTestId("location-space-fill").first();
+    await expect(spaceTrack, "Mounted location capacity track missing").toBeVisible();
+    await expect(spaceFill, "Mounted location used-space fill missing").toBeVisible();
     const trackBox = await spaceTrack.boundingBox();
     const fillBox = await spaceFill.boundingBox();
-    expect(trackBox, "Local location capacity track has no layout box").not.toBeNull();
-    expect(fillBox, "Local location used-space fill has no layout box").not.toBeNull();
+    expect(trackBox, "Mounted location capacity track has no layout box").not.toBeNull();
+    expect(fillBox, "Mounted location used-space fill has no layout box").not.toBeNull();
     expect(fillBox!.width).toBeGreaterThan(0);
     expect(fillBox!.width).toBeLessThanOrEqual(trackBox!.width);
-    const locationLabel = await localRow.getAttribute("aria-label");
+    const locationLabel = await mountedRow.getAttribute("aria-label");
     expect(locationLabel).toContain("free of");
-    const locationRoot = (await localRow.locator(".locations-menu__row-id").textContent())?.trim() ?? null;
-    expect(locationRoot, "Local location row root missing").not.toBeNull();
-    await localRow.click();
+    const locationRoot = await mountedRow.evaluate((element) =>
+      element.querySelector(".locations-menu__row-id")?.textContent?.trim() ?? null,
+    );
+    expect(locationRoot, "Mounted location row root missing").not.toBeNull();
+    await mountedRow.click();
     await expect(overlay).toHaveCount(0, { timeout: ASSERT_TIMEOUT_MS });
     await expect(async () => {
       const path = (await currentCrumb.getAttribute("data-target")) ?? "";
       const alerts = await page.allTextContents(`[data-testid="pane-${side}"] [role="alert"]`);
-      expect(path, `Local location did not open: ${locationLabel}; alerts=${alerts.join(" | ")}`).toBe(locationRoot);
+      expect(path, `Mounted location did not open: ${locationLabel}; alerts=${alerts.join(" | ")}`).toBe(locationRoot);
     }).toPass({ timeout: ASSERT_TIMEOUT_MS });
     await expect(async () => expect(await rowNames()).not.toEqual(expect.arrayContaining(fixture!.entryNames))).toPass({ timeout: ASSERT_TIMEOUT_MS });
   });

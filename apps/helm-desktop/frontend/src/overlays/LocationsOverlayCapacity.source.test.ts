@@ -76,7 +76,7 @@ describe("LocationsOverlay capacity rows", () => {
 
   it("keeps a real WebKit assertion for glyph, capacity text, and determinate fill", () => {
     expect(webkit).toContain('getByTestId("location-provider-glyph")');
-    expect(webkit).toContain('locator(".locations-menu__capacity")');
+    expect(webkit).toContain('locator(".locations-menu__capacity", { hasText: "free of" })');
     expect(webkit).toContain('getByTestId("location-space-track")');
     expect(webkit).toContain('getByTestId("location-space-fill")');
     expect(webkit).toContain('expect(locationLabel).toContain("free of")');
