@@ -25,3 +25,7 @@ None.
 ## Impact
 
 This is an additive shared API change affecting `helm-core`, `helm-api`, generated desktop API types, shared-shape fixtures, the CLI product proof, and desktop pane chrome. It adds no dependency, command, drive probe, timer, or background refresh. The design follows the existing location-capacity and pane-chrome ownership boundaries.
+
+## Decision record
+
+This change is recorded as ADR-0076 (docs/adr/0076-pane-capacity-is-a-cached-location-projection.md).
