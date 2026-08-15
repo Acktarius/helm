@@ -28,3 +28,7 @@ None.
 ## Impact
 
 The change touches `helm-platform`, `helm-core`, `helm-api`, `helm-cli`, `helm-desktop`, `helm-tui`, API snapshots/generated TypeScript, drive fixtures, and focused product tests. `helm-platform` gains a direct Unix `libc` dependency; Windows stays on its existing hand-written system FFI pattern. There is no new command id, background poller, settings schema, or remote-capacity protocol.
+
+## Decision record
+
+This change is recorded as ADR-0075 (`docs/adr/0075-libc-statvfs-for-unix-drive-capacity.md`).
