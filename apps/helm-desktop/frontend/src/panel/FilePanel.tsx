@@ -352,6 +352,24 @@ export function FilePanel(props: FilePanelProps) {
               </svg>
               <span>{provider().label}</span>
             </div>
+            {/* Fed find results are not a folder: the accent chip makes the
+                state unmistakable at a glance, and the query summary names
+                what produced it. Breadcrumbs stay — they still show the real
+                directory underneath and remain the way out. */}
+            <Show when={snapshot().listing_kind === "find_results" ? (snapshot().find_results ?? null) : null}>
+              {(info) => (
+                <span
+                  class="panel__find-badge"
+                  data-testid={`pane-${props.side}-find-badge`}
+                  title={`${info().pattern} in ${info().root} · ${info().total} hits`}
+                >
+                  <span class="panel__find-badge-label">Find results</span>
+                  <span class="panel__find-badge-query">
+                    {info().pattern} in {info().root} · {info().total} hits
+                  </span>
+                </span>
+              )}
+            </Show>
             <nav class="panel__breadcrumbs" aria-label={`${paneLabel()} location`} data-testid={`pane-${props.side}-breadcrumbs`}>
               <For each={snapshot().breadcrumbs}>{(crumb, index) =>
                 <>

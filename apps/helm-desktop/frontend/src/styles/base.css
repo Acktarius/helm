@@ -501,6 +501,37 @@ body {
   background: var(--row-hover);
 }
 
+/* Fed find-results badge: the one unmissable signal that this pane is not
+   showing a folder. The chip takes the accent fill — the same "this is the
+   active thing" treatment as the find dialog's active segment — and the
+   query summary beside it names the pattern, root, and hit count. */
+.panel__find-badge {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+  flex: 0 1 auto;
+}
+
+.panel__find-badge-label {
+  flex: 0 0 auto;
+  padding: 0 var(--space-2);
+  border-radius: var(--radius-sm);
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-size: var(--text-xs);
+  font-weight: 600;
+}
+
+.panel__find-badge-query {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+}
+
 .panel__filter {
   display: flex;
   align-items: center;
@@ -2012,6 +2043,41 @@ body {
   color: var(--text-secondary);
   font-size: var(--text-xs);
   text-align: right;
+}
+
+/* Matched text in a hit's name: the accent fill keeps it legible on both
+   the plain and the active row (accent-ink on accent is a gated contrast
+   pair), so the highlight never depends on the row state underneath. */
+.find-overlay__hit-match {
+  background: var(--accent);
+  color: var(--accent-ink);
+  border-radius: var(--radius-sm);
+}
+
+/* Footer: one line. The label stays put; the in-progress directory truncates
+   with a leading ellipsis (rtl direction) so the visible end is the
+   directory actually being listed, not the search root prefix. */
+.find-overlay__footer {
+  display: flex;
+  min-width: 0;
+  white-space: nowrap;
+}
+
+.find-overlay__footer-label {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.find-overlay__footer-dir {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  direction: rtl;
+  unicode-bidi: plaintext;
+  text-align: left;
 }
 
 @media (max-width: 40rem) {

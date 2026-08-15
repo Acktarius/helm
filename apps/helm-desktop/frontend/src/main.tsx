@@ -2048,15 +2048,21 @@ function App(props: AppProps) {
 
   /**
    * Find panel dismiss. Esc/Cancel → find.cancel; Close/jump/feed/re-Alt+F7
-   * → hide without cancel so resume() can show a live session.
+   * → hide without cancel so resume() can show a live session. Jump and feed
+   * move pane-visible state (navigation, find-results mode) while the dialog
+   * was open, so the workspace snapshot must catch up — otherwise the pane
+   * keeps rendering the pre-jump/pre-feed projection.
    */
-  function closeFindOverlay(cancelled: boolean) {
+  function closeFindOverlay(cancelled: boolean, refreshPanes = false) {
     void dismissFind({
       execute,
       clearOpen: () => setFindOpen(false),
       focusPane: () => focusPaneRows(resolveActiveSide()),
       cancel: cancelled,
     });
+    if (refreshPanes) {
+      void refetch();
+    }
   }
 
   /** Multi-rename dismiss — clear signal and restore pane focus. */
@@ -2794,7 +2800,9 @@ function App(props: AppProps) {
             return activePanePath(ws, resolveActiveSide()) ?? undefined;
           })()}
           resumeOnMount
-          onClose={(cancelled) => closeFindOverlay(cancelled)}
+          onClose={(cancelled, refreshPanes) =>
+            closeFindOverlay(cancelled, refreshPanes)
+          }
         />
       </Show>
       <Show when={multiRenameOpen()}>

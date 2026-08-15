@@ -20,6 +20,8 @@ import {
   dismissFind,
   findFooterLabel,
   parseSizeInput,
+  relativeHitParent,
+  splitNameMatch,
 } from "./find";
 
 function hitRow(name: string): Row {
@@ -42,6 +44,7 @@ function findFixture(
     listing_error?: ApiError | null;
     find_cursor?: number;
     scanned?: number;
+    current_dir?: string | null;
     generation?: number;
   } = {},
 ): FindResult {
@@ -49,6 +52,7 @@ function findFixture(
   return {
     find_cursor: overrides.find_cursor ?? 0,
     scanned: overrides.scanned ?? 0,
+    current_dir: overrides.current_dir ?? null,
     window: {
       rows,
       total: overrides.total ?? rows.length,
@@ -354,7 +358,7 @@ describe("createFindController", () => {
     await find.cancel();
 
     expect(commands.at(-1)).toEqual({
-      Execute: { id: "find.cancel", args: {} },
+      Execute: { id: "find.cancel" },
     });
     expect(find.snapshot().polling).toBe(false);
     await vi.advanceTimersByTimeAsync(FIND_POLL_MS * 2);
@@ -510,6 +514,45 @@ describe("createFindController", () => {
     expect(find.snapshot().scanned).toBe(340);
   });
 
+  it("carries the walk's current directory into the snapshot; null once settled", async () => {
+    const walking = findFixture({
+      rows: [hitRow("/search/a.txt")],
+      total: 1,
+      complete: false,
+      phase: "Streaming",
+      scanned: 340,
+      current_dir: "/search/big/dir",
+    });
+    const settled = findFixture({
+      rows: [hitRow("/search/a.txt")],
+      total: 1,
+      complete: true,
+      phase: "Complete",
+      scanned: 341,
+      current_dir: null,
+    });
+    // Discriminating: the two polls differ on exactly the field under test.
+    expect(walking.current_dir).not.toBe(settled.current_dir);
+
+    let calls = 0;
+    const find = createFindController({
+      query: async (): Promise<QueryResult> => {
+        calls += 1;
+        return { Find: calls === 1 ? walking : settled };
+      },
+      dispatch: async () => null,
+    });
+    find.setOpen(true);
+    find.setForm({ name: "*", root: "/search" });
+    await find.start();
+
+    expect(find.snapshot().currentDir).toBe("/search/big/dir");
+
+    await vi.advanceTimersByTimeAsync(FIND_POLL_MS);
+    expect(find.snapshot().currentDir).toBeNull();
+    expect(find.snapshot().complete).toBe(true);
+  });
+
   it("stop dispatches find.stop and keeps the session queryable", async () => {
     const streaming = findFixture({
       rows: [hitRow("/search/a.txt")],
@@ -533,11 +576,11 @@ describe("createFindController", () => {
 
     await find.stop();
 
-    expect(commands).toEqual([{ Execute: { id: "find.stop", args: {} } }]);
+    expect(commands).toEqual([{ Execute: { id: "find.stop" } }]);
     // Discriminating: stop is not cancel — no find.cancel, polling continues
     // so the final counts still land, and rows stay on screen.
     expect(commands).not.toContainEqual({
-      Execute: { id: "find.cancel", args: {} },
+      Execute: { id: "find.cancel" },
     });
     expect(find.snapshot().rows).toHaveLength(1);
     expect(find.snapshot().polling).toBe(true);
@@ -553,6 +596,7 @@ describe("findFooterLabel", () => {
       phase: "Failed",
       total: 0,
       scanned: 340,
+      currentDir: "/no-such-root",
       loading: false,
       polling: false,
     });
@@ -562,6 +606,8 @@ describe("findFooterLabel", () => {
     expect(label).not.toContain("Complete · 0 hits");
     // Failure copy names the error, not progress counters.
     expect(label).not.toContain("scanned");
+    // …and never a stale progress directory.
+    expect(label).not.toContain("/no-such-root");
   });
 
   it("shows Complete with the hit count and the scanned count", () => {
@@ -573,6 +619,7 @@ describe("findFooterLabel", () => {
         phase: "Complete",
         total: 3,
         scanned: 340,
+        currentDir: null,
         loading: false,
         polling: false,
       }),
@@ -588,10 +635,54 @@ describe("findFooterLabel", () => {
         phase: "Streaming",
         total: 12,
         scanned: 340,
+        currentDir: null,
         loading: false,
         polling: true,
       }),
     ).toBe("Searching… 12 hits · 340 scanned");
+  });
+
+  it("names the directory being listed while searching, never once complete", () => {
+    expect(
+      findFooterLabel({
+        failed: false,
+        error: null,
+        complete: false,
+        phase: "Streaming",
+        total: 12,
+        scanned: 340,
+        currentDir: "/tmp/big/dir",
+        loading: false,
+        polling: true,
+      }),
+    ).toBe("Searching… 12 hits · 340 scanned · /tmp/big/dir");
+    expect(
+      findFooterLabel({
+        failed: false,
+        error: null,
+        complete: false,
+        phase: "Slow",
+        total: 12,
+        scanned: 340,
+        currentDir: "/tmp/big/dir",
+        loading: false,
+        polling: true,
+      }),
+    ).toBe("Slow · 12 hits · 340 scanned · /tmp/big/dir");
+    // Settled copy is unchanged even if a stale dir were still attached.
+    expect(
+      findFooterLabel({
+        failed: false,
+        error: null,
+        complete: true,
+        phase: "Complete",
+        total: 12,
+        scanned: 340,
+        currentDir: "/tmp/big/dir",
+        loading: false,
+        polling: false,
+      }),
+    ).toBe("Complete · 12 hits · 340 scanned");
   });
 
   it("singularizes a lone hit", () => {
@@ -603,10 +694,91 @@ describe("findFooterLabel", () => {
         phase: "Complete",
         total: 1,
         scanned: 5,
+        currentDir: null,
         loading: false,
         polling: false,
       }),
     ).toBe("Complete · 1 hit · 5 scanned");
+  });
+});
+
+describe("relativeHitParent", () => {
+  it("strips the root prefix, tolerating a trailing separator either way", () => {
+    expect(relativeHitParent("/tmp/root/sub/file.txt", "/tmp/root")).toBe("sub");
+    expect(relativeHitParent("/tmp/root/sub/file.txt", "/tmp/root/")).toBe("sub");
+    expect(relativeHitParent("/tmp/root/a/b/file.txt", "/tmp/root")).toBe("a/b");
+  });
+
+  it("renders a hit directly under the root as the root itself", () => {
+    expect(relativeHitParent("/tmp/root/file.txt", "/tmp/root")).toBe(".");
+    expect(relativeHitParent("/tmp/root/file.txt", "/tmp/root/")).toBe(".");
+  });
+
+  it("falls back to the absolute parent for an unrelated root or no root", () => {
+    expect(relativeHitParent("/elsewhere/sub/file.txt", "/tmp/root")).toBe(
+      "/elsewhere/sub",
+    );
+    expect(relativeHitParent("/tmp/root/sub/file.txt", "")).toBe("/tmp/root/sub");
+    // The root itself as a hit: its parent is unrelated to the root.
+    expect(relativeHitParent("/tmp/root", "/tmp/root")).toBe("/tmp");
+  });
+
+  it("does not strip a mere string-prefix root that is not a path ancestor", () => {
+    expect(relativeHitParent("/tmp/rooted/file.txt", "/tmp/root")).toBe(
+      "/tmp/rooted",
+    );
+  });
+
+  it("handles a filesystem root as the search root", () => {
+    expect(relativeHitParent("/etc/hosts", "/")).toBe("etc");
+  });
+});
+
+describe("splitNameMatch", () => {
+  const base = { name: "report", matchCase: false, regex: false };
+
+  it("splits the first case-insensitive match for a plain substring pattern", () => {
+    expect(splitNameMatch("annual-Report-2026.pdf", base)).toEqual({
+      pre: "annual-",
+      match: "Report",
+      post: "-2026.pdf",
+    });
+  });
+
+  it("honours Match case", () => {
+    expect(
+      splitNameMatch("annual-Report-2026.pdf", { ...base, matchCase: true }),
+    ).toBeNull();
+    expect(
+      splitNameMatch("annual-Report-2026.pdf", {
+        ...base,
+        name: "Report",
+        matchCase: true,
+      }),
+    ).toEqual({ pre: "annual-", match: "Report", post: "-2026.pdf" });
+  });
+
+  it("highlights the first matching part of a multi-pattern", () => {
+    expect(
+      splitNameMatch("notes.md", { ...base, name: "report; notes" }),
+    ).toEqual({ pre: "", match: "notes", post: ".md" });
+  });
+
+  it("skips glob and regex patterns — no honest literal run to mark", () => {
+    expect(splitNameMatch("report-2026.pdf", { ...base, name: "report*" })).toBeNull();
+    expect(splitNameMatch("report-2026.pdf", { ...base, name: "rep?rt" })).toBeNull();
+    expect(
+      splitNameMatch("report-2026.pdf", { ...base, name: "report; *.pdf" }),
+    ).toBeNull();
+    expect(
+      splitNameMatch("report-2026.pdf", { ...base, regex: true }),
+    ).toBeNull();
+  });
+
+  it("returns null when the pattern does not occur or is empty", () => {
+    expect(splitNameMatch("notes.md", base)).toBeNull();
+    expect(splitNameMatch("report.pdf", { ...base, name: "" })).toBeNull();
+    expect(splitNameMatch("report.pdf", { ...base, name: " ; " })).toBeNull();
   });
 });
 
@@ -753,9 +925,7 @@ describe("jump / feedToListbox / dismissFind", () => {
       },
     });
     await find.feedToListbox();
-    expect(commands).toEqual([
-      { Execute: { id: "find.feed_to_listbox", args: {} } },
-    ]);
+    expect(commands).toEqual([{ Execute: { id: "find.feed_to_listbox" } }]);
   });
 
   it("dismissFind with cancel=true executes find.cancel then clears and focuses", async () => {
@@ -850,5 +1020,62 @@ describe("FindOverlay.tsx source shape", () => {
     expect(source).not.toContain('"find.stop"');
     expect(source).not.toContain('"find.jump"');
     expect(source).not.toContain('"find.cancel"');
+  });
+
+  it("names content search in the header hint and the content field placeholder", () => {
+    const source = code();
+    expect(source).toContain("Search by name or file content — Alt+F7");
+    expect(source).toContain('placeholder="text inside files…"');
+  });
+
+  it("presents hits with a marked match, a root-relative parent, and live progress", () => {
+    const source = code();
+    // Matched-text highlight in the name cell (plain patterns only).
+    expect(source).toContain("splitNameMatch");
+    expect(source).toContain('class="find-overlay__hit-match"');
+    expect(source).toContain("<mark");
+    // Parent path relative to the search root.
+    expect(source).toContain("relativeHitParent");
+    // Live walk directory in the one-line footer, as its own truncatable span.
+    expect(source).toContain('class="shell-overlay__hint find-overlay__footer"');
+    expect(source).toContain('class="find-overlay__footer-dir"');
+    expect(source).toContain("footerDir");
+    expect(source).toContain("currentDir");
+  });
+});
+
+describe("FilePanel find-results badge source shape", () => {
+  const panel = readFileSync(
+    new URL("../panel/FilePanel.tsx", import.meta.url),
+    "utf8",
+  );
+  const styles = readFileSync(
+    new URL("../styles/base.css", import.meta.url),
+    "utf8",
+  );
+
+  it("renders an unmistakable accent chip when the pane is fed find results", () => {
+    expect(panel).toContain('snapshot().listing_kind === "find_results"');
+    expect(panel).toContain("snapshot().find_results ?? null");
+    expect(panel).toContain("panel__find-badge");
+    expect(panel).toContain("data-testid={`pane-${props.side}-find-badge`}");
+    expect(panel).toContain("Find results");
+    // The chip names the query: pattern, root, and hit count.
+    expect(panel).toContain("info().pattern");
+    expect(panel).toContain("info().root");
+    expect(panel).toContain("info().total");
+  });
+
+  it("keeps the existing provider and breadcrumb testids alongside the badge", () => {
+    expect(panel).toContain("data-testid={`pane-${props.side}-provider`}");
+    expect(panel).toContain("data-testid={`pane-${props.side}-breadcrumbs`}");
+  });
+
+  it("styles the chip from tokens with the accent fill, no literals", () => {
+    expect(styles).toMatch(/\.panel__find-badge-label\s*\{[^}]*background:\s*var\(--accent\)/s);
+    expect(styles).toMatch(/\.panel__find-badge-label\s*\{[^}]*color:\s*var\(--accent-ink\)/s);
+    // The truncating footer pieces and the match highlight exist too.
+    expect(styles).toContain(".find-overlay__footer-dir");
+    expect(styles).toContain(".find-overlay__hit-match");
   });
 });

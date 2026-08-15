@@ -74,6 +74,8 @@ export interface FindSnapshot {
   total: number;
   /** Entries the walk has visited so far — progress, not hits. */
   scanned: number;
+  /** Directory the walk is currently listing; null once the walk settles. */
+  currentDir: string | null;
   phase: EnumerationPhase | null;
   complete: boolean;
   findCursor: number | null;
@@ -214,7 +216,9 @@ export function buildFindStartArgs(
 /**
  * Honest progress footer copy — Failed never collapses to "0 hits", and a
  * session that has reported progress always names the scanned count
- * alongside the hit count. Pure so vitest can pin the wording without a DOM.
+ * alongside the hit count. While the walk is still running it also names the
+ * directory currently being listed (`current_dir` from `Query::Find`; null
+ * once settled). Pure so vitest can pin the wording without a DOM.
  */
 export function findFooterLabel(
   snap: Pick<
@@ -225,6 +229,7 @@ export function findFooterLabel(
     | "phase"
     | "total"
     | "scanned"
+    | "currentDir"
     | "loading"
     | "polling"
   >,
@@ -242,19 +247,88 @@ export function findFooterLabel(
   }
   const hits = `${snap.total} hit${snap.total === 1 ? "" : "s"}`;
   const scanned = ` · ${snap.scanned} scanned`;
+  const dir =
+    !snap.complete && snap.currentDir != null && snap.currentDir !== ""
+      ? ` · ${snap.currentDir}`
+      : "";
   if (snap.complete) {
     return `Complete · ${hits}${scanned}`;
   }
   if (snap.phase === "Slow") {
-    return `Slow · ${hits}${scanned}`;
+    return `Slow · ${hits}${scanned}${dir}`;
   }
   if (snap.phase === "Streaming" || snap.polling) {
-    return `Searching… ${hits}${scanned}`;
+    return `Searching… ${hits}${scanned}${dir}`;
   }
   if (snap.phase != null) {
-    return `${snap.phase} · ${hits}${scanned}`;
+    return `${snap.phase} · ${hits}${scanned}${dir}`;
   }
   return hits;
+}
+
+/** Split a hit's full path into leaf name and parent path. */
+function splitHitPath(path: string): { name: string; parent: string } {
+  const cut = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
+  if (cut < 0) return { name: path, parent: "" };
+  return { name: path.slice(cut + 1), parent: path.slice(0, cut) };
+}
+
+/**
+ * A hit's parent path shown relative to the search root — `/tmp/root/sub`
+ * under root `/tmp/root` renders as `sub`, a hit directly under the root as
+ * `.` (the root itself). Falls back to the absolute parent when the hit is
+ * not under the root (e.g. the root field was edited after the search) or no
+ * root was given. Root match tolerates a trailing separator either way.
+ */
+export function relativeHitParent(path: string, root: string): string {
+  const { parent } = splitHitPath(path);
+  if (root === "") return parent;
+  const rootNorm = root.replace(/[/\\]+$/, "") || root;
+  if (parent === rootNorm) return ".";
+  // A root of "/" (or "\\") is its own separator prefix.
+  const prefixes =
+    rootNorm === "/" || rootNorm === "\\"
+      ? [rootNorm]
+      : [`${rootNorm}/`, `${rootNorm}\\`];
+  for (const prefix of prefixes) {
+    if (parent.startsWith(prefix)) return parent.slice(prefix.length);
+  }
+  return parent;
+}
+
+/**
+ * Locate the literal run a plain substring name pattern matches in a hit's
+ * leaf name, for `<mark>` highlighting. Returns null when there is nothing
+ * honest to highlight: glob (`*`/`?`) or regex patterns have no single
+ * literal run, and a pattern that does not occur in the name must not light
+ * up an arbitrary span. Multi-patterns (`a; b`) highlight the first part
+ * that occurs. Case-insensitive unless Match case is on.
+ */
+export function splitNameMatch(
+  name: string,
+  form: Pick<FindFormState, "name" | "matchCase" | "regex">,
+): { pre: string; match: string; post: string } | null {
+  if (form.regex) return null;
+  const parts = form.name
+    .split(";")
+    .map((part) => part.trim())
+    .filter((part) => part !== "");
+  if (parts.some((part) => part.includes("*") || part.includes("?"))) {
+    return null;
+  }
+  const haystack = form.matchCase ? name : name.toLowerCase();
+  for (const part of parts) {
+    const needle = form.matchCase ? part : part.toLowerCase();
+    const index = haystack.indexOf(needle);
+    if (index >= 0) {
+      return {
+        pre: name.slice(0, index),
+        match: name.slice(index, index + part.length),
+        post: name.slice(index + part.length),
+      };
+    }
+  }
+  return null;
 }
 
 function emptySnapshot(
@@ -267,6 +341,7 @@ function emptySnapshot(
     rows: [],
     total: 0,
     scanned: 0,
+    currentDir: null,
     phase: null,
     complete: false,
     findCursor: null,
@@ -301,6 +376,7 @@ function applyFindResult(
     rows: window.rows,
     total: window.total,
     scanned: find.scanned,
+    currentDir: find.current_dir ?? null,
     phase: window.enumeration_phase,
     complete: window.complete,
     findCursor: find.find_cursor,
@@ -427,6 +503,7 @@ export function createFindController(deps: {
       rows: [],
       total: 0,
       scanned: 0,
+      currentDir: null,
       findCursor: null,
       offset: 0,
     };
@@ -452,8 +529,10 @@ export function createFindController(deps: {
   async function stop(): Promise<void> {
     // Polling continues: the walk halts but results stay queryable, and the
     // next poll picks up the final scanned/hit counts and complete flag.
+    // NoArgs commands must omit `args` — `{}` is a map and fails the
+    // command-registry's unit-struct validation (same as find.cancel/feed).
     await deps.dispatch({
-      Execute: { id: "find.stop", args: {} },
+      Execute: { id: "find.stop" },
     });
   }
 
@@ -469,7 +548,7 @@ export function createFindController(deps: {
   async function cancel(): Promise<void> {
     stopPolling();
     await deps.dispatch({
-      Execute: { id: "find.cancel", args: {} },
+      Execute: { id: "find.cancel" },
     });
   }
 
@@ -483,7 +562,7 @@ export function createFindController(deps: {
   async function feedToListbox(): Promise<void> {
     stopPolling();
     await deps.dispatch({
-      Execute: { id: "find.feed_to_listbox", args: {} },
+      Execute: { id: "find.feed_to_listbox" },
     });
   }
 

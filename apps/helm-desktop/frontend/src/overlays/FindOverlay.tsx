@@ -36,7 +36,10 @@ import {
   createFindController,
   FIND_WINDOW_LEN,
   findFooterLabel,
+  relativeHitParent,
+  splitNameMatch,
   type FindController,
+  type FindFormState,
   type FindModifiedChoice,
   type FindSnapshot,
 } from "./find";
@@ -46,8 +49,11 @@ export interface FindOverlayProps {
    * Dialog closed. `cancelled` is true for Esc / Cancel (parent runs
    * `dismissFind` with cancel); false for Close / jump / feed / re-Alt+F7
    * (hide without `find.cancel` so a live session can resume).
+   * `refreshPanes` is true for jump / feed — the commands moved pane-visible
+   * state (navigation, fed find-results mode), so the parent must refetch
+   * the workspace instead of relying on a stale projection.
    */
-  onClose: (cancelled: boolean) => void;
+  onClose: (cancelled: boolean, refreshPanes?: boolean) => void;
   /** Active-pane path to prefill into the root field when empty. */
   activePanePath?: string;
   /** Injected controller (tests / parent). When omitted, builds via factory. */
@@ -84,6 +90,27 @@ function splitHitPath(path: string): { name: string; parent: string } {
   return { name: path.slice(cut + 1), parent: path.slice(0, cut) };
 }
 
+/** The hit's leaf name with the matched text marked — plain substring
+ *  patterns only; glob/regex patterns render plain because there is no
+ *  single literal run to highlight honestly. */
+function HitName(props: { path: string; form: FindFormState }) {
+  const name = () => splitHitPath(props.path).name;
+  const parts = () => splitNameMatch(name(), props.form);
+  return (
+    <span class="find-overlay__hit-name">
+      <Show when={parts()} fallback={name()}>
+        {(p) => (
+          <>
+            {p().pre}
+            <mark class="find-overlay__hit-match">{p().match}</mark>
+            {p().post}
+          </>
+        )}
+      </Show>
+    </span>
+  );
+}
+
 const MODIFIED_CHOICES: { value: FindModifiedChoice; label: string }[] = [
   { value: "", label: "Any time" },
   { value: "1", label: "Last 24 hours" },
@@ -103,6 +130,8 @@ export function FindOverlay(props: FindOverlayProps) {
   let nameInputRef: HTMLInputElement | undefined;
   /** Set before `.close()` so onClose knows Esc/Cancel vs hide-without-cancel. */
   let closeCancelled = false;
+  /** True when the close follows jump/feed — panes must refetch (see props). */
+  let closeRefreshPanes = false;
 
   const snap: Accessor<FindSnapshot> = createMemo(() => {
     tick();
@@ -138,15 +167,18 @@ export function FindOverlay(props: FindOverlayProps) {
     }
   }
 
-  function requestClose(cancelled: boolean) {
+  function requestClose(cancelled: boolean, refreshPanes = false) {
     closeCancelled = cancelled;
+    closeRefreshPanes = refreshPanes;
     closeShellDialog(dialogRef);
   }
 
   function onDialogClose() {
     const cancelled = closeCancelled;
+    const refreshPanes = closeRefreshPanes;
     closeCancelled = false;
-    props.onClose(cancelled);
+    closeRefreshPanes = false;
+    props.onClose(cancelled, refreshPanes);
   }
 
   function onFormSubmit(event: Event) {
@@ -186,7 +218,7 @@ export function FindOverlay(props: FindOverlayProps) {
     setBusy(true);
     try {
       await controller.jump(abs);
-      requestClose(false);
+      requestClose(false, true);
     } catch (err) {
       setTick((n) => n + 1);
       setBusy(false);
@@ -198,7 +230,7 @@ export function FindOverlay(props: FindOverlayProps) {
     setBusy(true);
     try {
       await controller.feedToListbox();
-      requestClose(false);
+      requestClose(false, true);
     } catch (err) {
       setTick((n) => n + 1);
       setBusy(false);
@@ -255,6 +287,16 @@ export function FindOverlay(props: FindOverlayProps) {
 
   const form = () => snap().form;
 
+  /** The walk's current directory while searching — rendered as its own
+   *  truncatable span so a long path can never break the one-line footer. */
+  const footerDir = () => {
+    const s = snap();
+    if (s.complete || s.failed || s.currentDir == null || s.currentDir === "") {
+      return null;
+    }
+    return s.currentDir;
+  };
+
   return (
     <dialog
       ref={dialogRef}
@@ -271,7 +313,7 @@ export function FindOverlay(props: FindOverlayProps) {
       <header class="shell-overlay__header">
         <h2 class="shell-overlay__title">Find Files</h2>
         <p class="shell-overlay__hint">
-          Search by name, content, size, and date. Enter starts the search;
+          Search by name or file content — Alt+F7. Enter starts the search;
           Enter on a hit jumps to it.
         </p>
       </header>
@@ -310,6 +352,7 @@ export function FindOverlay(props: FindOverlayProps) {
               id="find-content-input"
               class="shell-overlay__filter"
               type="text"
+              placeholder="text inside files…"
               value={form().content}
               data-testid="find-content-input"
               disabled={busy()}
@@ -615,11 +658,9 @@ export function FindOverlay(props: FindOverlayProps) {
                   >
                     <HitIcon row={row} />
                     <span class="find-overlay__hit-main">
-                      <span class="find-overlay__hit-name">
-                        {splitHitPath(row.name).name}
-                      </span>
+                      <HitName path={row.name} form={form()} />
                       <span class="find-overlay__hit-path">
-                        {splitHitPath(row.name).parent}
+                        {relativeHitParent(row.name, form().root)}
                       </span>
                     </span>
                     <span class="find-overlay__hit-size">{formatSize(row)}</span>
@@ -633,12 +674,26 @@ export function FindOverlay(props: FindOverlayProps) {
           </div>
         </Show>
 
+        {/* One line, always: the label stays put and the in-progress
+            directory truncates (leading ellipsis keeps the visible end — the
+            directory actually being listed). `title` carries the full text. */}
         <p
-          class="shell-overlay__hint"
+          class="shell-overlay__hint find-overlay__footer"
           data-testid="find-footer"
           role="status"
+          title={findFooterLabel(snap())}
         >
-          {findFooterLabel(snap())}
+          <span class="find-overlay__footer-label">
+            {findFooterLabel({ ...snap(), currentDir: null })}
+          </span>
+          <Show when={footerDir()}>
+            {(dir) => (
+              <span class="find-overlay__footer-dir">
+                {" · "}
+                {dir()}
+              </span>
+            )}
+          </Show>
         </p>
       </div>
 
