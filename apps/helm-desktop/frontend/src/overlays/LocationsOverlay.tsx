@@ -10,8 +10,14 @@
  */
 import { createResource, createSignal, For, onCleanup, onMount, Show } from "solid-js";
 
+import { PHOSPHOR_VIEWBOX } from "../icons/phosphor";
 import type { ExecutedPane } from "../keys/resolver";
-import type { LocationStripItem } from "../panel/paneLocations";
+import {
+  locationProviderKind,
+  locationRowAriaLabel,
+  providerGlyph,
+  type LocationStripItem,
+} from "../panel/paneLocations";
 import { paneDriveMenuTestId } from "../panel/paneTestIds";
 import { closeShellDialog } from "./dialog";
 import {
@@ -35,6 +41,44 @@ export interface LocationsOverlayProps {
 /** Right-aligned row state: the action, or the connected fact. */
 function actionCopy(item: LocationStripItem): string {
   return item.actionCopy;
+}
+
+type MountedLocationItem = Extract<LocationStripItem, { action: "open" }>;
+
+function MountedLocationDetails(props: { location: MountedLocationItem }) {
+  return (
+    <>
+      <svg
+        class="locations-menu__provider-icon"
+        data-testid="location-provider-glyph"
+        viewBox={PHOSPHOR_VIEWBOX}
+        fill="currentColor"
+        aria-hidden="true"
+      >
+        <For each={providerGlyph(locationProviderKind(props.location.kind)).paths}>
+          {(path) => <path d={path} />}
+        </For>
+      </svg>
+      <span class="locations-menu__row-main">
+        <span class="locations-menu__row-title">{props.location.label}</span>
+        <span class="locations-menu__row-id">{props.location.root}</span>
+        <span class="locations-menu__capacity">{props.location.capacityCopy}</span>
+        <Show when={props.location.usedRatio != null}>
+          <span
+            class="locations-menu__space-track"
+            data-testid="location-space-track"
+            aria-hidden="true"
+          >
+            <span
+              class="locations-menu__space-fill"
+              data-testid="location-space-fill"
+              style={{ width: `${(props.location.usedRatio ?? 0) * 100}%` }}
+            />
+          </span>
+        </Show>
+      </span>
+    </>
+  );
 }
 
 export function LocationsOverlay(props: LocationsOverlayProps) {
@@ -183,18 +227,22 @@ export function LocationsOverlay(props: LocationsOverlayProps) {
                               }}
                               role="option"
                               aria-selected={index() === highlight()}
-                              aria-label={`${item.label}: ${item.availabilityCopy}; ${item.actionCopy}`}
+                              aria-label={locationRowAriaLabel(item)}
                               onClick={() => {
                                 setSelected(index());
                                 void pick(item);
                               }}
                             >
-                              <span class="locations-menu__row-main">
-                                <span class="locations-menu__row-title">{item.label}</span>
-                                <Show when={item.action === "open" && item.root}>
-                                  <span class="locations-menu__row-id">{item.action === "open" ? item.root : ""}</span>
-                                </Show>
-                              </span>
+                              <Show
+                                when={item.action === "open" ? item : null}
+                                fallback={
+                                  <span class="locations-menu__row-main">
+                                    <span class="locations-menu__row-title">{item.label}</span>
+                                  </span>
+                                }
+                              >
+                                {(location) => <MountedLocationDetails location={location()} />}
+                              </Show>
                               <Show when={item.availability !== "Available"}>
                                 <span class="locations-menu__row-availability">{item.availabilityCopy}</span>
                               </Show>

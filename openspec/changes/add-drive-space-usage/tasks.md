@@ -17,9 +17,9 @@
 
 ## 4. Desktop locations overlay
 
-- [ ] 4.1 Add pure failed-first tests and helpers for byte formatting, used-space ratios, unknown capacity, and location-row composition.
-- [ ] 4.2 Render kind-specific glyphs, capacity text, and a slim used-space bar in the existing locations row with accessible labels.
-- [ ] 4.3 Add visible-row wiring coverage, extend the real-webview locations Playwright check, and pass focused frontend tests and type checks.
+- [x] 4.1 Add pure failed-first tests and helpers for byte formatting, used-space ratios, unknown capacity, and location-row composition.
+- [x] 4.2 Render kind-specific glyphs, capacity text, and a slim used-space bar in the existing locations row with accessible labels.
+- [x] 4.3 Add visible-row wiring coverage, extend the real-webview locations Playwright check, and pass focused frontend tests and type checks.
 
 ## 5. TUI locations picker
 

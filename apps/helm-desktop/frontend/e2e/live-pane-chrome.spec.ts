@@ -197,7 +197,20 @@ test.describe("live pane chrome in the real WebKit product", () => {
       .locator("li.locations-menu__section", { hasText: "Local" })
       .locator('xpath=following-sibling::li[@role="option"][1]');
     await expect(localRow, "no Local location row in the locations menu").toBeVisible();
+    await expect(localRow.getByTestId("location-provider-glyph"), "Local location provider glyph missing").toBeVisible();
+    await expect(localRow.locator(".locations-menu__capacity"), "Local location capacity missing").toContainText("free of");
+    const spaceTrack = localRow.getByTestId("location-space-track");
+    const spaceFill = localRow.getByTestId("location-space-fill");
+    await expect(spaceTrack, "Local location capacity track missing").toBeVisible();
+    await expect(spaceFill, "Local location used-space fill missing").toBeVisible();
+    const trackBox = await spaceTrack.boundingBox();
+    const fillBox = await spaceFill.boundingBox();
+    expect(trackBox, "Local location capacity track has no layout box").not.toBeNull();
+    expect(fillBox, "Local location used-space fill has no layout box").not.toBeNull();
+    expect(fillBox!.width).toBeGreaterThan(0);
+    expect(fillBox!.width).toBeLessThanOrEqual(trackBox!.width);
     const locationLabel = await localRow.getAttribute("aria-label");
+    expect(locationLabel).toContain("free of");
     const locationRoot = (await localRow.locator(".locations-menu__row-id").textContent())?.trim() ?? null;
     expect(locationRoot, "Local location row root missing").not.toBeNull();
     await localRow.click();

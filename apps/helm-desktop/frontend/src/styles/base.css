@@ -1010,7 +1010,8 @@ body {
   border-bottom-color: var(--accent);
 }
 
-.progress-strip__track {
+.progress-strip__track,
+.locations-menu__space-track {
   position: relative;
   flex: 1;
   height: 4px;
@@ -1020,16 +1021,16 @@ body {
   background: var(--surface-sunken);
 }
 
-.progress-strip__bar {
+.progress-strip__bar,
+.locations-menu__space-fill {
   display: block;
   height: 100%;
   border-radius: 999px;
   background: var(--accent);
-  /* Determinate progress updates land as discrete `width` changes (each
-     `ListWindow`/`Jobs` poll), not a continuous stream — without this the
-     bar jumps between values instead of visibly advancing. `width` is not
-     compositor-only, but this element sits in the always-on queue strip,
-     never on the scroll path, so the layout cost is not on a hot frame. */
+  /* Determinate progress updates land as discrete `width` changes, not a
+     continuous stream — without this the bar jumps between values instead
+     of visibly advancing. These small indicators stay outside the directory
+     row scroll path, so the layout cost is not on a hot frame. */
   transition: width var(--motion-med) var(--ease-out);
 }
 
@@ -2158,7 +2159,7 @@ body {
 
 .locations-menu__row {
   display: flex;
-  align-items: baseline;
+  align-items: flex-start;
   gap: var(--space-3);
   padding: var(--space-2);
   border-radius: var(--radius-sm);
@@ -2183,6 +2184,14 @@ body {
   flex: 1;
 }
 
+.locations-menu__provider-icon {
+  width: 1rem;
+  height: 1rem;
+  margin-top: 0.1rem;
+  flex: 0 0 auto;
+  color: var(--text-secondary);
+}
+
 .locations-menu__row-title {
   color: var(--text-primary);
   overflow: hidden;
@@ -2197,6 +2206,19 @@ body {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.locations-menu__capacity {
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+}
+
+.locations-menu__space-track {
+  display: block;
+  flex: 0 0 4px;
+  width: 100%;
+  min-width: 0;
+  margin-top: 0.1rem;
 }
 
 .locations-menu__row-availability {

@@ -30,8 +30,8 @@ describe("location strip composer", () => {
     const saved = connection({ location_id: "shared", connected: true, nickname: "duplicate" });
     const disconnected = connection({ location_id: "saved", nickname: "saved" });
     expect(composeLocationStrip([mounted, local], [disconnected, saved])).toEqual([
-      { locationId: "shared", label: "Mounted", kind: "Remote", root: "/", availability: "Available", availabilityCopy: "Available", action: "open", actionCopy: "Open", locationIdForOpen: "shared" },
-      { locationId: local.id, label: "Home", kind: "Local", root: "/", availability: "Available", availabilityCopy: "Available", action: "open", actionCopy: "Open", locationIdForOpen: local.id },
+      { locationId: "shared", label: "Mounted", kind: "Remote", root: "/", totalBytes: null, availableBytes: null, capacityCopy: "Space unknown", usedRatio: null, availability: "Available", availabilityCopy: "Available", action: "open", actionCopy: "Open", locationIdForOpen: "shared" },
+      { locationId: local.id, label: "Home", kind: "Local", root: "/", totalBytes: null, availableBytes: null, capacityCopy: "Space unknown", usedRatio: null, availability: "Available", availabilityCopy: "Available", action: "open", actionCopy: "Open", locationIdForOpen: local.id },
       { locationId: "saved", label: "saved", availability: "Unknown", availabilityCopy: "Availability unknown", action: "connect", actionCopy: "Disconnected — Connect", nickname: "saved" },
     ]);
   });

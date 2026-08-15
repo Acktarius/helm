@@ -1,0 +1,83 @@
+import { describe, expect, it } from "vitest";
+
+import type { LocationInfo } from "../generated/api";
+import {
+  capacityPresentation,
+  composeLocationStrip,
+  formatBinaryBytes,
+  usedSpaceRatio,
+} from "./paneLocations";
+
+const GIB = 1024 ** 3;
+
+const location = (partial: Partial<LocationInfo> = {}): LocationInfo => ({
+  id: "loc:local:/",
+  label: "Fixture drive",
+  root: "/",
+  kind: "Local",
+  availability: "Available",
+  ...partial,
+});
+
+describe("location capacity presentation", () => {
+  it("formats bytes with binary units and the requested fraction style", () => {
+    expect(formatBinaryBytes(1023)).toBe("1023 B");
+    expect(formatBinaryBytes(1536)).toBe("1.5 KiB");
+    expect(formatBinaryBytes(12 * GIB, "one-decimal")).toBe("12.0 GiB");
+    expect(formatBinaryBytes(256 * GIB)).toBe("256 GiB");
+  });
+
+  it("computes used space and clamps inconsistent available values", () => {
+    expect(usedSpaceRatio(256 * GIB, 64 * GIB)).toBe(0.75);
+    expect(usedSpaceRatio(256 * GIB, 300 * GIB)).toBe(0);
+    expect(usedSpaceRatio(256 * GIB, -1)).toBe(1);
+    expect(usedSpaceRatio(0, 0)).toBeNull();
+    expect(usedSpaceRatio(256 * GIB, null)).toBeNull();
+    expect(usedSpaceRatio(undefined, 64 * GIB)).toBeNull();
+  });
+
+  it("labels missing or incomplete capacity as unknown without a determinate ratio", () => {
+    expect(capacityPresentation(undefined, undefined)).toEqual({ copy: "Space unknown", usedRatio: null });
+    expect(capacityPresentation(256 * GIB, null)).toEqual({ copy: "Space unknown", usedRatio: null });
+    expect(capacityPresentation(0, 0)).toEqual({ copy: "Space unknown", usedRatio: null });
+  });
+
+  it("projects raw and displayed capacity onto mounted rows only", () => {
+    const [mounted, unknown, connection] = composeLocationStrip(
+      [
+        location({ total_bytes: 256 * GIB, available_bytes: 12 * GIB }),
+        location({ id: "loc:network:/share", label: "Share", root: "/share", kind: "Network" }),
+      ],
+      [{
+        nickname: "box",
+        host: "box.test",
+        port: 22,
+        username: "me",
+        remote_root: "/",
+        auto_reconnect: false,
+        kind: "sftp",
+        credential_present: true,
+        location_id: "loc:sftp:me@box.test:22/",
+        connected: false,
+        availability: "Unknown",
+      }],
+    );
+
+    expect(mounted).toMatchObject({
+      action: "open",
+      totalBytes: 256 * GIB,
+      availableBytes: 12 * GIB,
+      capacityCopy: "12.0 GiB free of 256 GiB",
+      usedRatio: 0.953125,
+    });
+    expect(unknown).toMatchObject({
+      action: "open",
+      totalBytes: null,
+      availableBytes: null,
+      capacityCopy: "Space unknown",
+      usedRatio: null,
+    });
+    expect(connection).not.toHaveProperty("capacityCopy");
+    expect(connection).not.toHaveProperty("usedRatio");
+  });
+});

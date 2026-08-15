@@ -169,11 +169,13 @@ describe("connectLocation", () => {
 
 const openItem: LocationStripItem = {
   locationId: "local-root", label: "Disk", kind: "Local", root: "/",
+  totalBytes: null, availableBytes: null, capacityCopy: "Space unknown", usedRatio: null,
   availability: "Available", availabilityCopy: "Available",
   action: "open", actionCopy: "Open", locationIdForOpen: "local-root",
 };
 const systemItem: LocationStripItem = {
   locationId: "sys-home", label: "Home", kind: "System", root: "/home/user",
+  totalBytes: null, availableBytes: null, capacityCopy: "Space unknown", usedRatio: null,
   availability: "Available", availabilityCopy: "Available",
   action: "open", actionCopy: "Open", locationIdForOpen: "sys-home",
 };
@@ -207,7 +209,12 @@ describe("filterLocationItems", () => {
 
 describe("groupLocationItems", () => {
   it("orders sections System, Local, Network, Remote, Connections and omits empties", () => {
-    const remoteItem: LocationStripItem = { ...openItem, locationId: "remote-id", locationIdForOpen: "remote-id", label: "Mounted", kind: "Remote", root: "/mnt/box" };
+    const remoteItem: LocationStripItem = {
+      locationId: "remote-id", label: "Mounted", kind: "Remote", root: "/mnt/box",
+      totalBytes: null, availableBytes: null, capacityCopy: "Space unknown", usedRatio: null,
+      availability: "Available", availabilityCopy: "Available",
+      action: "open", actionCopy: "Open", locationIdForOpen: "remote-id",
+    };
     const sections = groupLocationItems([connectItem, openItem, connectedItem, systemItem, remoteItem]);
 
     expect(sections.map((section) => section.title)).toEqual(["System", "Local", "Remote", "Connections"]);
