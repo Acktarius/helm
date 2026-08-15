@@ -30,3 +30,5 @@ None.
 The change is limited to `apps/helm-desktop/frontend` presentation CSS and
 focused tests. There are no core, frontend API, settings, dependency, CLI, or
 TUI changes. The design is direct and has no high-risk surface.
+
+No ADR — non-architectural change
