@@ -1,0 +1,191 @@
+import { rm, writeFile } from "node:fs/promises";
+import { join, resolve } from "node:path";
+
+import { startDesktopWithFixture, stopDesktop, type RunningDesktop } from "./helpers/app.ts";
+import { createSmokeFixture, type SmokeFixture } from "./helpers/fixture.ts";
+import { expect, test } from "./fixtures.ts";
+
+const ASSERT_TIMEOUT_MS = 20_000;
+const CONTEXT_ROWS = 4;
+
+let desktop: RunningDesktop | undefined;
+let fixture: SmokeFixture | undefined;
+
+test.beforeAll(async () => {
+  const selectedBinary = process.env.HELM_DESKTOP_BIN;
+  if (!selectedBinary) throw new Error("HELM_DESKTOP_BIN must select the exact release binary");
+
+  fixture = await createSmokeFixture();
+  const addedNames = Array.from({ length: 96 }, (_, index) =>
+    `scroll-margin-${String(index).padStart(3, "0")}.txt`
+  );
+  for (const name of addedNames) {
+    await writeFile(join(fixture.root, name), `${name}\n`, "utf8");
+  }
+  fixture.entryNames.push(...addedNames);
+
+  desktop = await startDesktopWithFixture(fixture);
+  expect(resolve(desktop.binary)).toBe(resolve(selectedBinary));
+});
+
+test.afterAll(async () => {
+  if (desktop) await stopDesktop(desktop.process);
+  if (fixture) await rm(fixture.isolation, { recursive: true, force: true });
+  desktop = undefined;
+  fixture = undefined;
+});
+
+test.describe("cursor scroll margin in the real WebKit product", () => {
+  test.use({ mode: "tauri" });
+
+  test("Arrow navigation keeps four full context rows below and above the core cursor", async ({
+    tauriPage,
+  }) => {
+    test.setTimeout(120_000);
+    if (!desktop || !fixture) throw new Error("helm-desktop fixture did not start");
+
+    const page = await tauriPage.waitForWindow((window) => window.label === "main" || window.visible, {
+      timeout: 30_000,
+    });
+    await page.waitForSelector('[data-testid="pane-left"]', 30_000);
+
+    const activeSide = await page.getAttribute('.pane[data-active="true"]', "data-side");
+    expect(activeSide, "exactly one pane must own keyboard navigation").toMatch(/^(left|right)$/);
+    const scroller = page.getByTestId(`pane-${activeSide}-rows`);
+    const cursor = scroller.locator(".row--cursor");
+    const firstRow = scroller.locator(".row").first();
+    await expect(firstRow, "the large fixture must render its first row").toBeVisible({
+      timeout: ASSERT_TIMEOUT_MS,
+    });
+    await firstRow.click();
+    await expect(cursor, "the active pane must project the core cursor").toHaveCount(1, {
+      timeout: ASSERT_TIMEOUT_MS,
+    });
+
+    type Geometry = {
+      cursorIndex: number;
+      rowHeight: number;
+      viewportHeight: number;
+      scrollTop: number;
+      total: number;
+    };
+    const geometry = async (): Promise<Geometry> => {
+      const measured = await scroller.evaluate((element) => {
+        const cursorRow = element.querySelector(".row--cursor");
+        if (!(element instanceof HTMLElement) || !(cursorRow instanceof HTMLElement)) {
+          throw new Error("active pane scroller or cursor row is missing");
+        }
+        return {
+          cursorPosition: Number(cursorRow.getAttribute("aria-posinset")),
+          rowHeight: cursorRow.getBoundingClientRect().height,
+          viewportHeight: element.clientHeight,
+          scrollTop: element.scrollTop,
+          total: Number(cursorRow.getAttribute("aria-setsize")),
+        };
+      });
+      expect(measured.cursorPosition).toBeGreaterThan(0);
+      expect(measured.rowHeight).toBeGreaterThan(0);
+      expect(measured.viewportHeight).toBeGreaterThan(measured.rowHeight * (CONTEXT_ROWS * 2 + 1));
+      expect(measured.total).toBeGreaterThan(
+        Math.ceil(measured.viewportHeight / measured.rowHeight) + CONTEXT_ROWS,
+      );
+      return {
+        cursorIndex: measured.cursorPosition - 1,
+        rowHeight: measured.rowHeight,
+        viewportHeight: measured.viewportHeight,
+        scrollTop: measured.scrollTop,
+        total: measured.total,
+      };
+    };
+    const settlePaint = async () => {
+      await scroller.evaluate(
+        () => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
+      );
+    };
+    const pressAndWait = async (key: "ArrowDown" | "ArrowUp", expectedIndex: number) => {
+      await page.keyboard.press(key);
+      await expect(
+        cursor,
+        `${key} must land the core cursor at zero-based index ${expectedIndex}`,
+      ).toHaveAttribute("aria-posinset", String(expectedIndex + 1), {
+        timeout: ASSERT_TIMEOUT_MS,
+      });
+      await settlePaint();
+    };
+
+    const initial = await geometry();
+    const tolerance = initial.rowHeight / 100;
+    expect(initial.scrollTop).toBeLessThanOrEqual(tolerance);
+
+    const marginPx = CONTEXT_ROWS * initial.rowHeight;
+    const firstDownScrollIndex = Math.floor(
+      (initial.scrollTop + initial.viewportHeight - marginPx) / initial.rowHeight,
+    );
+    expect(firstDownScrollIndex).toBeGreaterThan(initial.cursorIndex);
+    expect(firstDownScrollIndex).toBeLessThan(initial.total - CONTEXT_ROWS);
+
+    for (let index = initial.cursorIndex + 1; index < firstDownScrollIndex; index += 1) {
+      await pressAndWait("ArrowDown", index);
+    }
+    const downSafe = await geometry();
+    expect(
+      Math.abs(downSafe.scrollTop - initial.scrollTop),
+      "scrollTop changed while the cursor still had four full rows below",
+    ).toBeLessThanOrEqual(tolerance);
+
+    await pressAndWait("ArrowDown", firstDownScrollIndex);
+    const downTriggered = await geometry();
+    const expectedDownScroll =
+      (firstDownScrollIndex + 1) * downTriggered.rowHeight +
+      CONTEXT_ROWS * downTriggered.rowHeight -
+      downTriggered.viewportHeight;
+    expect(
+      downTriggered.scrollTop,
+      "downward navigation must scroll before the cursor reaches the viewport edge",
+    ).toBeGreaterThan(initial.scrollTop + tolerance);
+    expect(Math.abs(downTriggered.scrollTop - expectedDownScroll)).toBeLessThanOrEqual(tolerance);
+    expect(
+      downTriggered.viewportHeight -
+        ((downTriggered.cursorIndex + 1) * downTriggered.rowHeight - downTriggered.scrollTop),
+      "the first downward scroll must leave four full rows below the cursor",
+    ).toBeGreaterThanOrEqual(CONTEXT_ROWS * downTriggered.rowHeight - tolerance);
+
+    const extraDownMoves = Math.max(
+      CONTEXT_ROWS + 1,
+      Math.floor(downTriggered.viewportHeight / downTriggered.rowHeight / 2),
+    );
+    for (let step = 1; step <= extraDownMoves; step += 1) {
+      await pressAndWait("ArrowDown", firstDownScrollIndex + step);
+    }
+
+    const upwardStart = await geometry();
+    const firstUpScrollIndex = Math.ceil(
+      (upwardStart.scrollTop + CONTEXT_ROWS * upwardStart.rowHeight) / upwardStart.rowHeight,
+    ) - 1;
+    expect(firstUpScrollIndex).toBeGreaterThan(CONTEXT_ROWS - 1);
+    expect(firstUpScrollIndex).toBeLessThan(upwardStart.cursorIndex);
+
+    for (let index = upwardStart.cursorIndex - 1; index > firstUpScrollIndex; index -= 1) {
+      await pressAndWait("ArrowUp", index);
+    }
+    const upSafe = await geometry();
+    expect(
+      Math.abs(upSafe.scrollTop - upwardStart.scrollTop),
+      "scrollTop changed while the cursor still had four full rows above",
+    ).toBeLessThanOrEqual(tolerance);
+
+    await pressAndWait("ArrowUp", firstUpScrollIndex);
+    const upTriggered = await geometry();
+    const expectedUpScroll =
+      firstUpScrollIndex * upTriggered.rowHeight - CONTEXT_ROWS * upTriggered.rowHeight;
+    expect(
+      upTriggered.scrollTop,
+      "upward navigation must scroll before the cursor reaches the viewport edge",
+    ).toBeLessThan(upwardStart.scrollTop - tolerance);
+    expect(Math.abs(upTriggered.scrollTop - expectedUpScroll)).toBeLessThanOrEqual(tolerance);
+    expect(
+      upTriggered.cursorIndex * upTriggered.rowHeight - upTriggered.scrollTop,
+      "the first upward scroll must leave four full rows above the cursor",
+    ).toBeGreaterThanOrEqual(CONTEXT_ROWS * upTriggered.rowHeight - tolerance);
+  });
+});
