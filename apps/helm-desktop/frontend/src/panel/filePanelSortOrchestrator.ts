@@ -87,6 +87,7 @@ export function createFilePanelSortOrchestrator(options: FilePanelSortOrchestrat
   const fail = (seq: number, tab: number, error: unknown) => {
     if (current(seq, tab)) {
       settledSequence = seq;
+      settleCapacityThrough(capacitySequence);
       options.fail(error instanceof Error ? error.message : String(error));
     }
   };

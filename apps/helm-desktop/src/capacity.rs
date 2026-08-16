@@ -10,10 +10,29 @@ use crate::ShellState;
 /// been published before this helper reports success.
 pub(crate) async fn hydrate_cache(state: &ShellState) -> Result<(), String> {
     let drives = state.drive_cache();
-    tauri::async_runtime::spawn_blocking(move || drives.read())
-        .await
-        .map_err(|err| format!("pane capacity hydration worker failed: {err}"))?;
+    tauri::async_runtime::spawn_blocking(move || {
+        #[cfg(feature = "e2e-testing")]
+        wait_for_e2e_capacity_hydration_gate();
+        drives.read()
+    })
+    .await
+    .map_err(|err| format!("pane capacity hydration worker failed: {err}"))?;
     Ok(())
+}
+
+/// Park only an e2e-featured worker while its fixture-owned gate exists.
+///
+/// Normal builds do not compile this seam, and the Playwright helper removes
+/// the environment variable for every fixture that does not explicitly own a
+/// gate. Polling is condition-based: removing the file releases the worker.
+#[cfg(feature = "e2e-testing")]
+fn wait_for_e2e_capacity_hydration_gate() {
+    let Some(path) = std::env::var_os("HELM_E2E_PANE_CAPACITY_GATE") else {
+        return;
+    };
+    while std::path::Path::new(&path).exists() {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
 }
 
 /// Hydrate drive capacity once during desktop startup.

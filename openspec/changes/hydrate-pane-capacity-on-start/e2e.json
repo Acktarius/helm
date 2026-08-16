@@ -4,7 +4,7 @@
   "steps": [
     {
       "name": "prove shared drive-cache concurrency",
-      "cmd": "cargo test -p helm-platform drives::tests::cache_",
+      "cmd": "cargo test -p helm-platform drives::tests::cache_ && cargo test -p helm-platform concurrent_first_reads_publish_fixture_from_exactly_one_probe",
       "expect": "test result: ok",
       "timeoutMs": 300000
     },

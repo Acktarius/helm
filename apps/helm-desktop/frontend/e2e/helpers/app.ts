@@ -92,7 +92,7 @@ export async function startDesktopWithFixture(
   const keymapFile = join(fixture.isolation, "keymap.toml");
   const queueDir = join(fixture.isolation, "queue");
 
-  const env = {
+  const env: NodeJS.ProcessEnv = {
     ...process.env,
     // A new fixture opens both panes on its launch root; reusing the fixture
     // intentionally restores this same isolated session store.
@@ -103,6 +103,12 @@ export async function startDesktopWithFixture(
   };
   // Never inherit autorun acceptance while under Playwright.
   delete env.HELM_UI_AUTORUN;
+  // This private seam exists only in e2e-featured binaries. Only the pane-
+  // capacity fixture owns a gate, so every other desktop run starts normally.
+  delete env.HELM_E2E_PANE_CAPACITY_GATE;
+  if (fixture.capacityHydrationGate) {
+    env.HELM_E2E_PANE_CAPACITY_GATE = fixture.capacityHydrationGate;
+  }
 
   const child = spawn(binary, [fixture.root], {
     env,

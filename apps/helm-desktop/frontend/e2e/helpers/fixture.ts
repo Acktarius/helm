@@ -18,6 +18,8 @@ export interface SmokeFixture {
   isolation: string;
   /** Absolute path written for HELM_SETTINGS_FILE (intro dismissed). */
   settingsFile: string;
+  /** Test-only file whose presence parks startup capacity hydration. */
+  capacityHydrationGate?: string;
 }
 
 export interface LivePaneChromeFixture extends SmokeFixture {
@@ -28,6 +30,10 @@ export interface LivePaneChromeFixture extends SmokeFixture {
   filesByAscendingSize: string[];
   namesByAscendingName: string[];
   namesByDescendingName: string[];
+}
+
+export interface PaneCapacityFixture extends LivePaneChromeFixture {
+  capacityHydrationGate: string;
 }
 
 export interface DragDropFixture extends SmokeFixture {
@@ -121,6 +127,14 @@ export async function createLivePaneChromeFixture(): Promise<LivePaneChromeFixtu
     namesByAscendingName,
     namesByDescendingName,
   };
+}
+
+/** Live pane fixture with a deterministic, e2e-only capacity hydration gate. */
+export async function createPaneCapacityFixture(): Promise<PaneCapacityFixture> {
+  const fixture = await createLivePaneChromeFixture();
+  const capacityHydrationGate = join(fixture.isolation, "pane-capacity-hydration.gate");
+  await writeFile(capacityHydrationGate, "park startup capacity hydration\n", "utf8");
+  return { ...fixture, capacityHydrationGate };
 }
 
 /** Isolated, runtime-discriminating storage for packaged in-app drag proofs. */

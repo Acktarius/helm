@@ -1,23 +1,25 @@
+import { rm } from "node:fs/promises";
 import { resolve } from "node:path";
 
 import { startDesktopWithFixture, stopDesktop, type RunningDesktop } from "./helpers/app.ts";
-import { createLivePaneChromeFixture, type LivePaneChromeFixture } from "./helpers/fixture.ts";
+import { createPaneCapacityFixture, type PaneCapacityFixture } from "./helpers/fixture.ts";
 import { expect, test } from "./fixtures.ts";
 
 const ASSERT_TIMEOUT_MS = 20_000;
 
 let desktop: RunningDesktop | undefined;
-let fixture: LivePaneChromeFixture | undefined;
+let fixture: PaneCapacityFixture | undefined;
 
 test.beforeAll(async () => {
   const selectedBinary = process.env.HELM_DESKTOP_BIN;
   if (!selectedBinary) throw new Error("HELM_DESKTOP_BIN must select the exact release binary");
-  fixture = await createLivePaneChromeFixture();
+  fixture = await createPaneCapacityFixture();
   desktop = await startDesktopWithFixture(fixture);
   expect(resolve(desktop.binary)).toBe(resolve(selectedBinary));
 });
 
 test.afterAll(async () => {
+  if (fixture) await rm(fixture.capacityHydrationGate, { force: true });
   if (desktop) await stopDesktop(desktop.process);
   desktop = undefined;
 });
@@ -41,7 +43,6 @@ test.describe("pane capacity in the real WebKit product", () => {
       direct: boolean;
       beforeRows: boolean;
     }> = [];
-    const initialStates: string[] = [];
     for (const side of ["left", "right"] as const) {
       const pane = page.getByTestId(`pane-${side}`);
       const strip = pane.getByTestId(`pane-${side}-capacity`);
@@ -67,19 +68,11 @@ test.describe("pane capacity in the real WebKit product", () => {
           beforeRows: Boolean(element.compareDocumentPosition(rows) & Node.DOCUMENT_POSITION_FOLLOWING),
         };
       });
-      expect(initial.state).toMatch(/^(pending|known)$/);
-      initialStates.push(`${side}:${initial.state}`);
-      if (initial.state === "pending") {
-        expect(initial.copy).toBe("Checking space…");
-        expect(initial.meters).toBe(0);
-        expect(initial.tracks).toBe(0);
-        expect(initial.fills).toBe(0);
-      } else {
-        expect(initial.copy).toMatch(/used\s+·\s+.*free/);
-        expect(initial.meters).toBe(1);
-        expect(initial.tracks).toBe(1);
-        expect(initial.fills).toBe(1);
-      }
+      expect(initial.state).toBe("pending");
+      expect(initial.copy).toBe("Checking space…");
+      expect(initial.meters).toBe(0);
+      expect(initial.tracks).toBe(0);
+      expect(initial.fills).toBe(0);
       expect(initial.direct).toBe(true);
       expect(initial.beforeRows).toBe(true);
       initialLayout.push({
@@ -90,7 +83,6 @@ test.describe("pane capacity in the real WebKit product", () => {
         beforeRows: initial.beforeRows,
       });
     }
-    console.info(`Initial pane capacity states: ${initialStates.join(", ")}`);
     expect(initialLayout[0]).toEqual(initialLayout[1]);
 
     for (const side of ["left", "right"] as const) {
@@ -100,6 +92,8 @@ test.describe("pane capacity in the real WebKit product", () => {
       await expect(rows.filter({ hasText: fixture.entryNames[0]! })).toBeVisible();
       await expect(pane.getByTestId(`pane-${side}-quick-filter`)).toBeEnabled();
     }
+
+    await rm(fixture.capacityHydrationGate, { force: true });
 
     const knownLayout: Array<{ stripTop: number; stripHeight: number; filterTop: number }> = [];
     for (const side of ["left", "right"] as const) {

@@ -617,7 +617,7 @@
       "file": "panel/filePanelSortOrchestrator.ts",
       "imported": "addressed",
       "local": "options.commandGateway.addressed",
-      "line": 165,
+      "line": 166,
       "column": 22
     },
     {

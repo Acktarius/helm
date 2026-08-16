@@ -46,7 +46,10 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 
-function fixture(queryCore: (query: Query) => Promise<QueryResult>) {
+function fixture(
+  queryCore: (query: Query) => Promise<QueryResult>,
+  recordRoundtrip?: (milliseconds: number) => void,
+) {
   return createRoot((dispose) => {
     const [tab, setTab] = createSignal(3);
     const state = createTabBoundPanelProjection(tab);
@@ -66,6 +69,7 @@ function fixture(queryCore: (query: Query) => Promise<QueryResult>) {
       },
       publishChrome: state.publishChrome,
       fail: (message: string) => failures.push(message),
+      recordRoundtrip,
     };
     const orchestrator = createFilePanelSortOrchestrator(options);
     const refreshChrome = () => orchestrator.refreshChrome();
@@ -163,18 +167,17 @@ describe("capacity-only pane chrome refresh orchestration", () => {
     value.dispose();
   });
 
-  it("keeps a queued capacity refresh pending across a failed full projection", async () => {
+  it("settles queued capacity after a failed full projection and lets recovery publish its own chrome", async () => {
     const failedChrome = deferred<QueryResult>();
     const failedWindow = deferred<QueryResult>();
     const recoveredChrome = deferred<QueryResult>();
     const recoveredWindow = deferred<QueryResult>();
-    const warmCapacity = deferred<QueryResult>();
     let chromeQueries = 0;
     let windowQueries = 0;
     const value = fixture((query) => {
       if (typeof query !== "string" && "PaneChrome" in query) {
         chromeQueries += 1;
-        return [failedChrome, recoveredChrome, warmCapacity][chromeQueries - 1]!.promise;
+        return [failedChrome, recoveredChrome][chromeQueries - 1]!.promise;
       }
       windowQueries += 1;
       return [failedWindow, recoveredWindow][windowQueries - 1]!.promise;
@@ -187,25 +190,80 @@ describe("capacity-only pane chrome refresh orchestration", () => {
     failedChrome.reject(new Error("full projection failed"));
     failedWindow.resolve({ Window: windowResult("failed-row") });
     await failedRun;
+    await Promise.resolve();
     expect(chromeQueries).toBe(1);
-    expect(refreshSettled).toBe(false);
+    expect(refreshSettled).toBe(true);
+    await refreshRun;
+    expect(value.state.chrome()?.path).toBe("/cold");
+    expect(value.state.window()?.rows[0]?.name).toBe("old-row");
+    expect(value.state.held()).toEqual(oldRequest);
+    expect(value.state.draft()).toBe("draft-in-progress");
 
     const recoveredRun = value.orchestrator.fetch(newRequest);
     const rows = windowResult("recovered-row");
-    recoveredChrome.resolve({ PaneChrome: { ...chrome("/recovered", 40, "recovered-filter"), capacity: null } });
+    recoveredChrome.resolve({ PaneChrome: chrome("/recovered", 30, "recovered-filter") });
     recoveredWindow.resolve({ Window: rows });
     await recoveredRun;
-    expect(chromeQueries).toBe(3);
-    expect(refreshSettled).toBe(false);
-
-    warmCapacity.resolve({ PaneChrome: chrome("/recovered", 30, "new-committed") });
-    await refreshRun;
-    expect(refreshSettled).toBe(true);
+    expect(chromeQueries).toBe(2);
     expect(value.state.chrome()?.capacity?.available_bytes).toBe(30);
     expect(value.state.window()).toBe(rows);
     expect(value.state.held()).toBe(newRequest);
     expect(value.state.draft()).toBe("recovered-filter");
     expect(value.failures).toEqual(["full projection failed"]);
+    value.dispose();
+  });
+
+  it("settles an in-flight capacity caller when the newer current full projection fails", async () => {
+    const staleCapacity = deferred<QueryResult>();
+    const failedChrome = deferred<QueryResult>();
+    const failedWindow = deferred<QueryResult>();
+    const recoveredChrome = deferred<QueryResult>();
+    const recoveredWindow = deferred<QueryResult>();
+    const staleAttemptFinished = deferred<void>();
+    let chromeQueries = 0;
+    let windowQueries = 0;
+    let roundtrips = 0;
+    const value = fixture((query) => {
+      if (typeof query !== "string" && "PaneChrome" in query) {
+        chromeQueries += 1;
+        return [staleCapacity, failedChrome, recoveredChrome][chromeQueries - 1]!.promise;
+      }
+      windowQueries += 1;
+      return [failedWindow, recoveredWindow][windowQueries - 1]!.promise;
+    }, () => {
+      roundtrips += 1;
+      if (roundtrips === 2) staleAttemptFinished.resolve();
+    });
+
+    let capacitySettled = false;
+    const capacityRun = value.refreshChrome().then(() => { capacitySettled = true; });
+    const failedRun = value.orchestrator.fetch(newRequest);
+    failedChrome.reject(new Error("newer full projection failed"));
+    failedWindow.resolve({ Window: windowResult("failed-row") });
+    await failedRun;
+    await Promise.resolve();
+
+    expect(capacitySettled).toBe(true);
+    expect(value.state.chrome()?.path).toBe("/cold");
+    expect(value.state.window()?.rows[0]?.name).toBe("old-row");
+
+    const recoveryRun = value.orchestrator.fetch(newRequest);
+    recoveredChrome.resolve({ PaneChrome: chrome("/recovered", 35, "recovered-filter") });
+    recoveredWindow.resolve({ Window: windowResult("recovered-row") });
+    await recoveryRun;
+    expect(chromeQueries).toBe(3);
+
+    staleCapacity.resolve({ PaneChrome: chrome("/stale-capacity", 1, "stale-filter") });
+    await staleAttemptFinished.promise;
+    await capacityRun;
+
+    expect(chromeQueries).toBe(3);
+    expect(value.state.chrome()?.path).toBe("/recovered");
+    expect(value.state.chrome()?.capacity?.available_bytes).toBe(35);
+    expect(value.state.window()?.rows[0]?.name).toBe("recovered-row");
+    expect(value.state.held()).toEqual(newRequest);
+    expect(value.state.draft()).toBe("recovered-filter");
+    expect(value.failures).toEqual(["newer full projection failed"]);
     value.dispose();
   });
 
