@@ -1,0 +1,15 @@
+{
+  "change": "fix-pane-hover-keyboard-navigation",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "file-panel passive row hover",
+      "library": "apps/helm-desktop/frontend/src/styles/base.css",
+      "runtimeOwner": "helm-desktop FilePanel rendered in the production Tauri webview",
+      "writes": "computed file-row presentation in both desktop panes",
+      "reads": "core-owned cursor and selection projected by Query::ListWindow",
+      "uiConsumer": "left and right desktop file panes",
+      "evidence": "apps/helm-desktop/frontend/e2e/mouse-navigation.spec.ts"
+    }
+  ]
+}

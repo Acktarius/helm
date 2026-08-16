@@ -725,10 +725,6 @@ body {
   contain: layout paint;
 }
 
-.row:not(.row--selected):hover {
-  background: var(--row-hover);
-}
-
 .row__icon {
   width: var(--row-icon);
   height: var(--row-icon);

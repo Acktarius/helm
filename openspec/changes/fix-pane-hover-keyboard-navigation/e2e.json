@@ -1,0 +1,30 @@
+{
+  "change": "fix-pane-hover-keyboard-navigation",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "run passive-hover frontend contracts",
+      "cmd": "cd apps/helm-desktop/frontend && npm test && npm run typecheck",
+      "expect": "Test Files.*passed",
+      "timeoutMs": 300000
+    },
+    {
+      "name": "build passive-hover frontend assets",
+      "cmd": "cd apps/helm-desktop/frontend && npm run build",
+      "expect": "built in",
+      "timeoutMs": 240000
+    },
+    {
+      "name": "build exact e2e-featured release desktop",
+      "cmd": "cargo build -p helm-desktop --release --features e2e-testing",
+      "expect": "Finished `release` profile",
+      "timeoutMs": 900000
+    },
+    {
+      "name": "run real-WebKit hover then keyboard navigation loop",
+      "cmd": "cd apps/helm-desktop/frontend && HELM_DESKTOP_BIN=../../../target/release/helm-desktop npm run test:e2e -- e2e/mouse-navigation.spec.ts",
+      "expect": "[1-9][0-9]* passed",
+      "timeoutMs": 300000
+    }
+  ]
+}

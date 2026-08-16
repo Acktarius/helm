@@ -1,0 +1,64 @@
+<!-- forge-brief-specs-hash:ec9e46169b5a83bb -->
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Passive file-row hover</title>
+  <style>
+    :root { color-scheme: light; font-family: system-ui, sans-serif; color: #172033; background: #f5f7fa; }
+    body { margin: 0; }
+    main { box-sizing: border-box; max-width: 48rem; margin: 0 auto; padding: 2rem 1.25rem 4rem; }
+    h1 { font-size: 2rem; line-height: 1.15; margin: 0 0 1.5rem; }
+    h2 { font-size: 1.2rem; margin: 2rem 0 0.6rem; }
+    p, li { line-height: 1.6; }
+    ul { padding-left: 1.25rem; }
+    .summary { font-size: 1.08rem; color: #26344f; }
+    code { font-family: ui-monospace, monospace; font-size: 0.92em; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Passive file-row hover</h1>
+
+    <h2>TL;DR</h2>
+    <p class="summary">Moving the mouse over a file will stop painting a second
+      active-looking row. Arrow-key navigation will always leave one clear
+      cursor, matching Total Commander's default behavior, while clicks keep
+      working exactly as they do now.</p>
+
+    <h2>What you'll get</h2>
+    <ul>
+      <li>One unambiguous keyboard cursor in the active pane.</li>
+      <li>No file-row highlight from mouse-over alone.</li>
+      <li>Unchanged click, selection, context-menu, and drag behavior.</li>
+      <li>A real desktop-webview test for hover followed by arrow navigation.</li>
+    </ul>
+
+    <h2>How it works</h2>
+    <p>The desktop will stop applying its file-row hover background. Cursor and
+      selection styling still come from core state, and the existing row event
+      handlers still send clicks and modifiers through the normal command
+      route. No input-mode flag or frontend shadow cursor is added.</p>
+
+    <h2>What changes for you</h2>
+    <p>Hovering a file becomes visually quiet. Click a row to move the cursor;
+      use Arrow Up or Arrow Down to navigate from the current core cursor.</p>
+
+    <h2>Risks and open questions</h2>
+    <p>The change deliberately removes a familiar web-style hover cue, but file
+      rows remain clearly clickable through the pointer and keep all existing
+      click behavior. There are no open design questions.</p>
+
+    <h2>Out of scope</h2>
+    <p>Toolbar and menu hover styles, cursor colors, selection rules, context
+      menus, drag and drop, and the terminal UI do not change.</p>
+
+    <h2>Work overview</h2>
+    <ul>
+      <li>Passive row hover — 2 tasks: add a failing guard, then remove hover paint.</li>
+      <li>Product proof — 2 tasks: extend the real-webview test and run verification.</li>
+    </ul>
+  </main>
+</body>
+</html>
