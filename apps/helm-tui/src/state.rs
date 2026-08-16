@@ -11,6 +11,7 @@ use helm_vfs::{MountTable, VPath};
 
 use crate::connections_file::resolve_connections_store;
 use crate::error::ShellError;
+use crate::hotlist_file::resolve_hotlist_store;
 use crate::queue_dir::prepare_queue_dir;
 use crate::settings_file::resolve_settings_store;
 
@@ -35,6 +36,10 @@ pub struct ShellState {
     /// [`Self::keymap_error`]), not here.
     settings_error: Option<String>,
     connections_error: Option<String>,
+    /// Typed reason the durable hotlist store could not be resolved or
+    /// loaded. Non-fatal: panes remain available and the broken store stays
+    /// detached so a later add cannot claim persistence.
+    hotlist_error: Option<helm_core::CoreError>,
     known_hosts_path: Option<PathBuf>,
     fake_credentials: Option<Arc<helm_platform::credentials::FakeCredentialStore>>,
 }
@@ -96,6 +101,11 @@ impl ShellState {
                 None
             }
             Err(reason) => Some(reason),
+        };
+
+        let hotlist_error = match resolve_hotlist_store() {
+            Ok(store) => workspace.attach_hotlist_store(store).err(),
+            Err(error) => Some(error.into()),
         };
 
         let known_hosts_path = std::env::var_os("HELM_SFTP_KNOWN_HOSTS")
@@ -163,6 +173,7 @@ impl ShellState {
             keymap_error,
             settings_error,
             connections_error,
+            hotlist_error,
             known_hosts_path,
             fake_credentials,
         })
@@ -196,6 +207,13 @@ impl ShellState {
 
     pub fn connections_error(&self) -> Option<&str> {
         self.connections_error.as_deref()
+    }
+
+    /// Typed startup failure from resolving or loading the durable hotlist.
+    /// `None` means the store is attached, including when its file is absent
+    /// and therefore represents an empty hotlist.
+    pub fn hotlist_error(&self) -> Option<&helm_core::CoreError> {
+        self.hotlist_error.as_ref()
     }
 
     pub fn known_hosts_path(&self) -> Option<&Path> {

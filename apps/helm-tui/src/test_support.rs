@@ -2,9 +2,9 @@
 //!
 //! # The race this exists to end
 //!
-//! `ShellState::open` reads two ambient paths from the environment —
-//! `HELM_QUEUE_DIR` and `HELM_SETTINGS_FILE` — falling back to the platform
-//! data directory for each one that is unset. The tests in a binary run in
+//! `ShellState::open` reads ambient queue, settings, connections, and hotlist
+//! paths from the environment, falling back to the platform data directory
+//! for each one that is unset. The tests in a binary run in
 //! parallel threads and `std::env` is process-global, so an open is reading
 //! whatever the environment says at that instant, whoever set it.
 //!
@@ -33,6 +33,7 @@ use tempfile::TempDir;
 
 use crate::app::App;
 use crate::connections_file::CONNECTIONS_FILE_ENV;
+use crate::hotlist_file::HOTLIST_FILE_ENV;
 use crate::queue_dir::QUEUE_DIR_ENV;
 use crate::settings_file::SETTINGS_FILE_ENV;
 use crate::ShellState;
@@ -65,6 +66,12 @@ impl IsolatedApp {
             .expect("isolated shell has a connection store")
     }
 
+    fn hotlist_path(&self) -> PathBuf {
+        self.shell()
+            .with_workspace(|ws, _, _| ws.hotlist_store().map(|store| store.path().to_path_buf()))
+            .expect("isolated shell has a hotlist store")
+    }
+
     fn known_hosts_path(&self) -> &Path {
         self.shell()
             .known_hosts_path()
@@ -90,7 +97,7 @@ impl DerefMut for IsolatedApp {
     }
 }
 
-/// Open an app on `root` with a private queue directory and settings file.
+/// Open an app on `root` with private ambient store paths.
 pub(crate) fn open_isolated_app(root: &Path) -> IsolatedApp {
     open_inner(root, None, None, None, None)
 }
@@ -130,6 +137,7 @@ fn open_inner(
     let private_queue = stores.path().join("queue");
     let settings = stores.path().join("settings.toml");
     let connections = stores.path().join("connections.toml");
+    let hotlist = stores.path().join("hotlist.toml");
     let known_hosts = stores.path().join("known_hosts");
     std::fs::write(&known_hosts, "").expect("write isolated known_hosts fixture");
     if let Some(source) = settings_source {
@@ -149,6 +157,7 @@ fn open_inner(
     // settings.toml.
     let _settings_var = scoped_var(SETTINGS_FILE_ENV, Some(settings.as_os_str()));
     let _connections_var = scoped_var(CONNECTIONS_FILE_ENV, Some(connections.as_os_str()));
+    let _hotlist_var = scoped_var(HOTLIST_FILE_ENV, Some(hotlist.as_os_str()));
     let _known_hosts_var = scoped_var("HELM_SFTP_KNOWN_HOSTS", Some(known_hosts.as_os_str()));
     let _credentials_var = scoped_var("HELM_FAKE_CREDENTIALS", Some(std::ffi::OsStr::new("1")));
     let shell = match connections_error {
@@ -158,6 +167,7 @@ fn open_inner(
     .expect("open");
     drop(_credentials_var);
     drop(_known_hosts_var);
+    drop(_hotlist_var);
     drop(_connections_var);
     drop(_settings_var);
     drop(_queue_var);
@@ -270,11 +280,12 @@ auto_reconnect = true
     }
 
     #[test]
-    fn task_1_2_isolated_app_pins_connections_known_hosts_and_fake_credentials() {
+    fn task_2_3_isolated_app_pins_connections_hotlist_known_hosts_and_fake_credentials() {
         let root = tempfile::tempdir().expect("root");
         let app = open_isolated_app(root.path());
 
         assert!(app.connections_path().starts_with(app.stores_path()));
+        assert!(app.hotlist_path().starts_with(app.stores_path()));
         assert!(app.known_hosts_path().starts_with(app.stores_path()));
         assert!(app.known_hosts_path().is_file());
         app.shell().with_workspace(|ws, _, _| {
@@ -330,6 +341,10 @@ auto_reconnect = true
                             .expect("attached connection store")
                             .path()
                             .to_path_buf(),
+                        ws.hotlist_store()
+                            .expect("attached hotlist store")
+                            .path()
+                            .to_path_buf(),
                         app.shell()
                             .known_hosts_path()
                             .expect("retained known_hosts")
@@ -346,8 +361,9 @@ auto_reconnect = true
         let second = workers.remove(0).join().expect("second open");
         assert_ne!(first.0, second.0);
         assert_ne!(first.1, second.1);
-        assert_eq!(first.2, "first-secret");
-        assert_eq!(second.2, "second-secret");
+        assert_ne!(first.2, second.2);
+        assert_eq!(first.3, "first-secret");
+        assert_eq!(second.3, "second-secret");
     }
 
     /// Structural: this module is the only place in the crate's *tests* that
@@ -444,9 +460,10 @@ auto_reconnect = true
         assert!(
             offenders.is_empty(),
             "these modules construct a shell inside a test region instead of going through \
-             `test_support`, which pins the queue directory and settings file per call under \
+             `test_support`, which pins every ambient store path per call under \
              the one process-wide environment lock. An unpinned open races every other test \
-             in the binary and writes the developer's real ~/.local/share/helm/queue (F40). \
+             in the binary, writes the developer's real ~/.local/share/helm/queue, and reads \
+             their real settings, connections, and hotlist (F40). \
              Found: {offenders:?}"
         );
     }

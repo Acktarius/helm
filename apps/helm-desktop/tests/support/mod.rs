@@ -2,10 +2,10 @@
 //!
 //! # The bug this exists to prevent
 //!
-//! `ShellState::open` resolves four ambient paths from the environment, and
+//! `ShellState::open` resolves five ambient paths from the environment, and
 //! falls back to the *platform data directory* for each one when the matching
 //! variable is unset (`session_file.rs`, `settings_file.rs`, `keymap_file.rs`,
-//! `queue_dir.rs`). A test that opens a shell without setting them therefore
+//! `hotlist_file.rs`, `queue_dir.rs`). A test that opens a shell without setting them therefore
 //! attaches the developer's real `~/.local/share/helm/session.toml`,
 //! `Workspace::open_from_session` restores *their* tabs instead of opening on
 //! the fixture root, and the shell's `Drop` flushes the fixture's tempdir paths
@@ -14,7 +14,7 @@
 //! machine and then trips over its own poison (F62).
 //!
 //! So every open in this package's integration tests goes through
-//! [`open_isolated`] (or a sibling), which points all four variables at paths
+//! [`open_isolated`] (or a sibling), which points all five variables at paths
 //! under a tempdir **owned by the returned handle**. Nothing this module opens
 //! reads or writes anything under the user's data directory.
 //!
@@ -50,6 +50,7 @@ use std::ffi::OsStr;
 use std::ops::Deref;
 use std::path::Path;
 
+use helm_desktop::hotlist_file::HOTLIST_FILE_ENV;
 use helm_desktop::keymap_file::KEYMAP_FILE_ENV;
 use helm_desktop::queue_dir::QUEUE_DIR_ENV;
 use helm_desktop::session_file::SESSION_FILE_ENV;
@@ -99,7 +100,7 @@ pub fn open_isolated_with_queue(root: &Path, queue: &Path) -> IsolatedShell {
 /// The raw-value form exists for the two tests that assert on queue *path
 /// policy* itself (an unset variable, and an empty one). They redirect the
 /// platform data directory (`XDG_DATA_HOME` on Linux) themselves and hold
-/// [`env_lock`] across both that and this call; session, settings and keymap
+/// [`env_lock`] across both that and this call; session, settings, keymap and hotlist
 /// stay isolated under a private tempdir regardless.
 pub fn open_isolated_with_queue_env(root: &Path, queue: Option<&OsStr>) -> IsolatedShell {
     open_isolated_inner(root, QueueChoice::Exactly(queue))
@@ -117,11 +118,13 @@ fn open_isolated_inner(root: &Path, queue: QueueChoice<'_>) -> IsolatedShell {
 
     // Deliberately paths that do not exist yet. A missing session file opens
     // both panes on `root` (which is what these tests want to observe), and
-    // missing settings/keymap files mean the shipped defaults — the same
-    // starting point a clean checkout gives, on every machine.
+    // missing settings/keymap files mean the shipped defaults, and a missing
+    // hotlist is empty — the same starting point a clean checkout gives, on
+    // every machine.
     let session = stores.path().join("session.toml");
     let settings = stores.path().join("settings.toml");
     let keymap = stores.path().join("keymap.toml");
+    let hotlist = stores.path().join("hotlist.toml");
     let private_queue = stores.path().join("queue");
 
     let guard = env_lock();
@@ -129,6 +132,7 @@ fn open_isolated_inner(root: &Path, queue: QueueChoice<'_>) -> IsolatedShell {
         SESSION_FILE_ENV,
         SETTINGS_FILE_ENV,
         KEYMAP_FILE_ENV,
+        HOTLIST_FILE_ENV,
         QUEUE_DIR_ENV,
     ]
     .map(|key| (key, std::env::var_os(key)));
@@ -136,6 +140,7 @@ fn open_isolated_inner(root: &Path, queue: QueueChoice<'_>) -> IsolatedShell {
     std::env::set_var(SESSION_FILE_ENV, &session);
     std::env::set_var(SETTINGS_FILE_ENV, &settings);
     std::env::set_var(KEYMAP_FILE_ENV, &keymap);
+    std::env::set_var(HOTLIST_FILE_ENV, &hotlist);
     match queue {
         QueueChoice::Private => std::env::set_var(QUEUE_DIR_ENV, &private_queue),
         QueueChoice::Exactly(Some(value)) => std::env::set_var(QUEUE_DIR_ENV, value),

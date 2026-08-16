@@ -1,9 +1,9 @@
 //! The suite never reads or writes the developer's real data directory (F40).
 //!
-//! `ShellState::open` resolves `HELM_QUEUE_DIR` and `HELM_SETTINGS_FILE` from
-//! the environment and falls back to the platform data directory for either
-//! one that is unset. Each of this package's test binaries used to roll its
-//! own helper and its own `static ENV_LOCK`; two tests holding *different*
+//! `ShellState::open` resolves its queue, settings, connections, and hotlist
+//! paths from the environment and falls back to the platform data directory
+//! for any one that is unset. This package's test binaries used to roll their
+//! own helper and their own `static ENV_LOCK`; two tests holding *different*
 //! locks are not serialised at all, and one helper pinned only the settings
 //! file — so a run created and deleted a write probe in the developer's real
 //! `~/.local/share/helm/queue` and replayed their real `queue.jsonl`.
@@ -172,9 +172,10 @@ fn only_the_isolation_helper_opens_a_shell() {
         offenders.is_empty(),
         "these files name an `{needle}` associated function. Integration tests must \
          construct shells only through `support::open_isolated*`, which isolates the \
-         queue directory and settings file — an unisolated open writes a probe into \
-         the developer's real ~/.local/share/helm/queue and replays their real journal, \
-         and races every other test in the binary (F40). Aliasing the type or \
+         queue, settings, connections, and hotlist stores — an unisolated open writes \
+         a probe into the developer's real ~/.local/share/helm/queue, replays their \
+         real journal and favorites, and races every other test in the binary (F40). \
+         Aliasing the type or \
          qualifying the call does not change that. \
          Found: {offenders:?}"
     );

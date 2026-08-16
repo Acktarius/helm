@@ -18,7 +18,7 @@
  *
  * They are on the statusbar too (`main.tsx`), which is where a user actually
  * notices them — see `./diagnostics.ts`'s header for that argument. This
- * section is the place someone who *is* looking can see all four stores at
+ * section is the place someone who *is* looking can see all five stores at
  * once, including the queue, whose statusbar line is fed by `QueueStatus`.
  * Nothing is rendered at all when every store loaded cleanly: an empty
  * "Errors:" box is noise, and the spec requires a healthy start to report

@@ -5,9 +5,9 @@
 
 ## 2. Interactive shell wiring
 
-- [ ] 2.1 Add a spawned-binary RED/GREEN test using two CLI processes, then implement `--hotlist-store`, `query hotlist`, exact formatting, and attach only in `run_workspace`.
-- [ ] 2.2 Add desktop shell/frontend RED/GREEN coverage, then resolve and attach `HELM_HOTLIST_FILE`, surface load failures through config diagnostics, and extend every desktop Rust/Playwright/perf store-isolation helper.
-- [ ] 2.3 Add TUI shell-state RED/GREEN coverage, then resolve and attach `HELM_HOTLIST_FILE`, retain a non-fatal diagnostic, and extend TUI store isolation without claiming a picker UI.
+- [x] 2.1 Add a spawned-binary RED/GREEN test using two CLI processes, then implement `--hotlist-store`, `query hotlist`, exact formatting, and attach only in `run_workspace`.
+- [x] 2.2 Add desktop shell/frontend RED/GREEN coverage, then resolve and attach `HELM_HOTLIST_FILE`, surface load failures through config diagnostics, and extend every desktop Rust/Playwright/perf store-isolation helper.
+- [x] 2.3 Add TUI shell-state RED/GREEN coverage, then resolve and attach `HELM_HOTLIST_FILE`, retain a non-fatal diagnostic, and extend TUI store isolation without claiming a picker UI.
 
 ## 3. Restart proof and verification
 

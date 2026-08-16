@@ -514,7 +514,7 @@ function App(props: AppProps) {
   const [queueError, setQueueError] = createSignal<string | null>(null);
   const [writesAvailable, setWritesAvailable] = createSignal(true);
   // Config-load failures (task 6.3). The queue's reason keeps its own line
-  // just above; these are the other three stores, which until now failed
+  // just above; these are the other four stores, which otherwise fail
   // completely silently — see `overlays/diagnostics.ts` for why the statusbar
   // and not only the Config UI.
   const [configProblems, setConfigProblems] = createSignal<ConfigProblem[]>([]);
@@ -2462,7 +2462,7 @@ function App(props: AppProps) {
     void loadConfigDiagnostics()
       .then((diagnostics) => setConfigProblems(statusbarConfigProblems(diagnostics)))
       .catch((err: unknown) => {
-        // Reported on its own line, not dressed up as one of the four store
+        // Reported on its own line, not dressed up as one of the five store
         // failures: this is the bridge call itself failing, and claiming
         // `settings.toml` was malformed would send the user to the wrong file.
         setDiagnosticsError(err instanceof Error ? err.message : String(err));
@@ -2901,9 +2901,9 @@ function App(props: AppProps) {
             </span>
           )}
         </Show>
-        {/* Task 6.3. Same treatment the queue reason already got, for the
-            three stores that had none: a malformed settings or keymap file is
-            explained here at startup rather than only inside a settings
+        {/* Same treatment the queue reason already got, for the other four
+            stores: a malformed settings, keymap, or hotlist file is explained
+            here at startup rather than only inside a settings
             screen the user had no reason to open. Nothing renders when every
             store loaded cleanly, and the text is the shell's own reason —
             naming the file and the problem — never a composed one. */}

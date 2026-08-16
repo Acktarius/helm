@@ -96,7 +96,8 @@ use helm_core::ListingSession;
 use helm_core::{
     build_registry, candidate_from_service, default_keymap_with_user_overrides, handle_command,
     handle_query, locations_from_snapshot, to_api_event, AutoReconnectOptions, ConnectionKind,
-    ConnectionStore, DiscoveredKind, Keymap, LocationKind, Registry, SavedConnection, Workspace,
+    ConnectionStore, DiscoveredKind, HotlistStore, Keymap, LocationKind, Registry, SavedConnection,
+    Workspace,
 };
 use helm_platform::credentials::{
     sftp_account, CredentialStore, FakeCredentialStore, SFTP_SERVICE,
@@ -338,6 +339,9 @@ pub struct WorkspaceConnectionsOptions {
     /// workspace opens [`helm_core::SessionStore::open_default`]
     /// (`data_dir()/session.toml`).
     pub session_store: Option<PathBuf>,
+    /// Override hotlist TOML path (`--hotlist-store`). When `None`, workspace
+    /// opens [`HotlistStore::open_default`] (`data_dir()/hotlist.toml`).
+    pub hotlist_store: Option<PathBuf>,
     /// Skip auto-reconnect on workspace open (`--no-auto-reconnect`).
     pub no_auto_reconnect: bool,
     /// Use in-memory [`FakeCredentialStore`] (fixture / CI; no OS keychain).
@@ -855,7 +859,7 @@ Stdin grammar:
   query selection|cursor|path|listing-status <left|right>
   query locations
   query connections
-  query find|view|quick-view|tab-history|session
+  query hotlist|find|view|quick-view|tab-history|session
 
 Pane directives require the literal side `left` or `right`."
     )]
@@ -916,6 +920,9 @@ Pane directives require the literal side `left` or `right`."
         /// Session TOML path (default: `data_dir()/session.toml`).
         #[arg(long, value_name = "PATH")]
         session_store: Option<PathBuf>,
+        /// Hotlist TOML path (default: `data_dir()/hotlist.toml`).
+        #[arg(long, value_name = "PATH")]
+        hotlist_store: Option<PathBuf>,
         /// Skip auto-reconnect of saved connections on workspace open.
         #[arg(long, default_value_t = false)]
         no_auto_reconnect: bool,
@@ -1540,6 +1547,7 @@ fn run_main_inner() -> Result<(), CliError> {
             connections_store,
             settings_store,
             session_store,
+            hotlist_store,
             no_auto_reconnect,
             fake_credentials,
         } => {
@@ -1559,6 +1567,7 @@ fn run_main_inner() -> Result<(), CliError> {
                 connections_store,
                 settings_store,
                 session_store,
+                hotlist_store,
                 no_auto_reconnect,
                 fake_credentials,
             };
@@ -3161,6 +3170,9 @@ enum Directive {
     /// `query connections`: print saved connection status and shared Location
     /// identity via [`Query::Connections`].
     QueryConnections,
+    /// `query hotlist`: print one exact JSON name/path record per persisted
+    /// entry, in stored order, via [`Query::Hotlist`].
+    QueryHotlist,
     /// `query find`: print active find-session hits (full VPath per line), or
     /// fail when no session is attached.
     QueryFind,
@@ -3258,16 +3270,17 @@ fn parse_directive(line: &str) -> Result<Directive, CliError> {
             let mut it = rest.splitn(2, char::is_whitespace);
             let sub = it.next().unwrap_or("");
             match sub {
-                "locations" | "connections" => {
+                "locations" | "connections" | "hotlist" => {
                     if !it.next().unwrap_or("").trim().is_empty() {
                         return Err(CliError::Msg(format!(
                             "query {sub} takes no pane (got trailing tokens)"
                         )));
                     }
-                    Ok(if sub == "locations" {
-                        Directive::QueryLocations
-                    } else {
-                        Directive::QueryConnections
+                    Ok(match sub {
+                        "locations" => Directive::QueryLocations,
+                        "connections" => Directive::QueryConnections,
+                        "hotlist" => Directive::QueryHotlist,
+                        _ => unreachable!("matched a no-pane query"),
                     })
                 }
                 "find" => {
@@ -3324,7 +3337,7 @@ fn parse_directive(line: &str) -> Result<Directive, CliError> {
                     })
                 }
                 other => Err(CliError::Msg(format!(
-                    "unknown query `{other}` (expected `window`, `pane-chrome`, `selection`, `cursor`, `path`, `listing-status`, `locations`, `connections`, `find`, `view`, `quick-view`, `tab-history`, or `session`)"
+                    "unknown query `{other}` (expected `window`, `pane-chrome`, `selection`, `cursor`, `path`, `listing-status`, `locations`, `connections`, `hotlist`, `find`, `view`, `quick-view`, `tab-history`, or `session`)"
                 ))),
             }
         }
@@ -3675,6 +3688,24 @@ fn format_connections(ws: &mut Workspace, ctx: &DispatchContext) -> Result<Strin
     Ok(out)
 }
 
+/// Persisted directory shortcuts through [`Query::Hotlist`]. JSON records
+/// keep names and paths exact even when either contains spaces or punctuation.
+fn format_hotlist(ws: &mut Workspace, ctx: &DispatchContext) -> Result<String, CliError> {
+    let result = handle_query(Some(ws), &ctx.registry, &ctx.keymap, Query::Hotlist)
+        .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
+    let entries = match result {
+        QueryResult::Hotlist(entries) => entries,
+        other => {
+            unreachable!("Query::Hotlist always answers with QueryResult::Hotlist, got {other:?}")
+        }
+    };
+    let mut out = String::new();
+    for entry in &entries {
+        out.push_str(&json_record("hotlist", entry)?);
+    }
+    Ok(out)
+}
+
 /// Locations registry through [`Query::Locations`] — same wire as desktop.
 fn format_locations(ws: &mut Workspace, ctx: &DispatchContext) -> Result<String, CliError> {
     let result = handle_query(Some(ws), &ctx.registry, &ctx.keymap, Query::Locations)
@@ -3756,6 +3787,8 @@ fn print_location(loc: &helm_core::Location) {
 /// - `query tab-history` — active tab back/forward stacks via
 ///   [`Query::TabHistory`] (`back: <path>` / `forward: <path>` per entry, or
 ///   `(none)` when empty)
+/// - `query hotlist` — one exact `hotlist: {"name":...,"path":...}` JSON
+///   record per entry from [`Query::Hotlist`], in persisted order
 ///
 /// Optional `drives_fixture` injects a JSON drive probe (see
 /// [`load_drives_fixture`]) so locations list/open can be proven without a
@@ -3840,6 +3873,9 @@ pub fn run_workspace(
         }
         None => open_workspace_from_session(root, drives, session_store, Some(&settings_store))?,
     };
+    let hotlist_store = hotlist_store_from_flag(connections.hotlist_store.clone())?;
+    ws.attach_hotlist_store(hotlist_store)
+        .map_err(hotlist_cli_error)?;
     apply_workspace_connections(&mut ws, sftp, connections)?;
     if let Some(reason) = ws.session_load_error() {
         eprintln!("session restore: {reason}");
@@ -3975,6 +4011,9 @@ pub fn run_workspace(
             }
             Directive::QueryConnections => {
                 print!("{}", format_connections(&mut ws, &ctx)?);
+            }
+            Directive::QueryHotlist => {
+                print!("{}", format_hotlist(&mut ws, &ctx)?);
             }
             Directive::QueryFind => {
                 let result = handle_query(
@@ -4139,6 +4178,19 @@ fn session_store_from_flag(store: Option<PathBuf>) -> Result<helm_core::SessionS
             .map_err(helm_core::CoreError::from)
             .map_err(CliError::from),
     }
+}
+
+fn hotlist_store_from_flag(store: Option<PathBuf>) -> Result<HotlistStore, CliError> {
+    match store {
+        Some(path) => Ok(HotlistStore::at(path)),
+        None => HotlistStore::open_default()
+            .map_err(helm_core::CoreError::from)
+            .map_err(hotlist_cli_error),
+    }
+}
+
+fn hotlist_cli_error(error: helm_core::CoreError) -> CliError {
+    CliError::Msg(describe_api_error(&ApiError::from(error)))
 }
 
 /// Format one saved connection for `connections list` stdout from the wire
@@ -6928,6 +6980,7 @@ mod tests {
                 connections_store: None,
                 settings_store: None,
                 session_store: None,
+                hotlist_store: None,
                 no_auto_reconnect: true,
                 fake_credentials: false,
             },
@@ -6957,6 +7010,7 @@ mod tests {
                 connections_store: Some(custom.clone()),
                 settings_store: None,
                 session_store: None,
+                hotlist_store: None,
                 no_auto_reconnect: true,
                 fake_credentials: false,
             },
@@ -6988,6 +7042,7 @@ mod tests {
                 connections_store: None,
                 settings_store: None,
                 session_store: None,
+                hotlist_store: None,
                 no_auto_reconnect: true,
                 fake_credentials: false,
             },
@@ -7017,6 +7072,7 @@ mod tests {
                 connections_store: None,
                 settings_store: Some(custom.clone()),
                 session_store: None,
+                hotlist_store: None,
                 no_auto_reconnect: true,
                 fake_credentials: false,
             },
@@ -7095,6 +7151,7 @@ mod tests {
                 connections_store: Some(store_dir.path().join("connections.toml")),
                 settings_store: Some(settings_path.clone()),
                 session_store: None,
+                hotlist_store: None,
                 no_auto_reconnect: true,
                 fake_credentials: false,
             },
@@ -7307,6 +7364,7 @@ mod tests {
                 connections_store: None,
                 settings_store: None,
                 session_store: Some(session_path),
+                hotlist_store: Some(store_dir.path().join("hotlist.toml")),
                 no_auto_reconnect: true,
                 fake_credentials: false,
             },

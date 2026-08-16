@@ -67,11 +67,11 @@ impl QueueStatus {
 /// extension of it (design decision D5): a settings parse error is not queue
 /// status, and `QueueStatus` is read on a polling path.
 ///
-/// Carries the reason (if any) each of the shell's four configuration stores
-/// failed to load — queue, settings, session, and keymap — so a user whose
-/// settings or keymap file is malformed sees an explanation somewhere in the
-/// window rather than silent working defaults. These are shell facts (which
-/// file *this process* resolved and why it failed), not core domain state, so
+/// Carries the reason (if any) each shell-owned store failed to load — queue,
+/// settings, session, keymap, and hotlist — so a malformed file is explained
+/// somewhere in the window rather than replaced by silent working defaults.
+/// These are shell facts (which file *this process* resolved and why it
+/// failed), not core domain state, so
 /// they live here rather than as a `helm-api` variant — `helm-api` is
 /// snapshot-guarded, and adding a variant for a desktop diagnostic would be
 /// scope creep on a reviewed contract.
@@ -98,10 +98,14 @@ pub struct ConfigDiagnostics {
     /// failure — that lands on [`Self::settings_error`] instead, even though
     /// composing the keymap is what discovers it.
     pub keymap_error: Option<String>,
+    /// Actionable reason the hotlist path could not be resolved, or its file
+    /// was malformed, unsupported, or unreadable. Browsing remains available
+    /// while hotlist mutation fails closed.
+    pub hotlist_error: Option<String>,
 }
 
 impl ConfigDiagnostics {
-    /// Forwards `ShellState`'s own four load-failure accessors verbatim —
+    /// Forwards `ShellState`'s own load-failure accessors verbatim —
     /// nothing here derives, formats, or decides. `pub(crate)`, not private:
     /// unlike [`QueueStatus::from_shell`] (only ever called from this
     /// module), `state.rs`'s own tests construct a `ShellState` with a
@@ -114,6 +118,7 @@ impl ConfigDiagnostics {
             settings_error: state.settings_error().map(str::to_owned),
             session_error: state.session_error().map(str::to_owned),
             keymap_error: state.keymap_error().map(str::to_owned),
+            hotlist_error: state.hotlist_error().map(str::to_owned),
         }
     }
 }
@@ -457,5 +462,20 @@ mod tests {
             "cannot create /tmp/helm-queue: permission denied"
         );
         assert_eq!(json["writesAvailable"], false);
+    }
+
+    #[test]
+    fn config_diagnostics_serialises_the_hotlist_reason_for_the_frontend() {
+        let diagnostics = super::ConfigDiagnostics {
+            queue_error: None,
+            settings_error: None,
+            session_error: None,
+            keymap_error: None,
+            hotlist_error: Some("hotlist file is malformed".to_owned()),
+        };
+
+        let json = serde_json::to_value(&diagnostics).expect("serialise");
+
+        assert_eq!(json["hotlistError"], "hotlist file is malformed");
     }
 }

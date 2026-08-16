@@ -14,7 +14,7 @@ export interface SmokeFixture {
   root: string;
   /** Basenames created under `root` — drives the ≥1 row assertion. */
   entryNames: string[];
-  /** Scratch dir for HELM_QUEUE_DIR / HELM_SESSION_FILE / HELM_SETTINGS_FILE. */
+  /** Scratch dir for queue, session, settings, keymap, and hotlist stores. */
   isolation: string;
   /** Absolute path written for HELM_SETTINGS_FILE (intro dismissed). */
   settingsFile: string;

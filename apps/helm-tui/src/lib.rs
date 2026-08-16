@@ -9,6 +9,7 @@ mod chord;
 mod connections;
 pub mod connections_file;
 mod error;
+pub mod hotlist_file;
 mod layout;
 mod locations;
 mod mode;

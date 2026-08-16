@@ -90,6 +90,7 @@ export async function startDesktopWithFixture(
   // ~/.local/share/helm/keymap.toml. The file need not exist — a missing
   // override file is an empty override document.
   const keymapFile = join(fixture.isolation, "keymap.toml");
+  const hotlistFile = join(fixture.isolation, "hotlist.toml");
   const queueDir = join(fixture.isolation, "queue");
 
   const env: NodeJS.ProcessEnv = {
@@ -99,6 +100,7 @@ export async function startDesktopWithFixture(
     HELM_SESSION_FILE: sessionFile,
     HELM_SETTINGS_FILE: settingsFile,
     HELM_KEYMAP_FILE: keymapFile,
+    HELM_HOTLIST_FILE: hotlistFile,
     HELM_QUEUE_DIR: queueDir,
   };
   // Never inherit autorun acceptance while under Playwright.

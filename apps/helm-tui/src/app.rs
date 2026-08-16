@@ -4501,8 +4501,8 @@ mod tests {
         dir
     }
 
-    /// Every open in this module goes through `test_support`, which pins the
-    /// queue directory and settings file per call under the one process-wide
+    /// Every open in this module goes through `test_support`, which pins every
+    /// ambient store path per call under the one process-wide
     /// environment lock. This helper used to call `ShellState::open` with no
     /// lock and no overrides at all, which is what made the suite fail about
     /// one run in twelve on tests that never touched the environment (F40).
