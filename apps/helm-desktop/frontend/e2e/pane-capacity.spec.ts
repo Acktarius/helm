@@ -25,7 +25,7 @@ test.afterAll(async () => {
 test.describe("pane capacity in the real WebKit product", () => {
   test.use({ mode: "tauri" });
 
-  test("starts unavailable, refreshes after locations load, and stays aligned", async ({ tauriPage }) => {
+  test("hydrates both cold panes automatically while listing stays usable and aligned", async ({ tauriPage }) => {
     test.setTimeout(120_000);
     if (!desktop || !fixture) throw new Error("helm-desktop fixture did not start");
 
@@ -34,18 +34,20 @@ test.describe("pane capacity in the real WebKit product", () => {
     });
     await page.waitForSelector('[data-testid="pane-left"]', 30_000);
 
-    const coldLayout: Array<{ stripTop: number; stripHeight: number; filterTop: number }> = [];
+    const initialLayout: Array<{
+      stripTop: number;
+      stripHeight: number;
+      filterTop: number;
+      direct: boolean;
+      beforeRows: boolean;
+    }> = [];
+    const initialStates: string[] = [];
     for (const side of ["left", "right"] as const) {
       const pane = page.getByTestId(`pane-${side}`);
       const strip = pane.getByTestId(`pane-${side}-capacity`);
       await expect(strip).toBeVisible({ timeout: ASSERT_TIMEOUT_MS });
-      await expect(strip).toHaveAttribute("data-capacity-state", "unavailable");
-      await expect(strip).toHaveText("Space unavailable");
-      await expect(strip.getByRole("meter")).toHaveCount(0);
-      await expect(pane.getByTestId(`pane-${side}-capacity-track`)).toHaveCount(0);
-      await expect(pane.getByTestId(`pane-${side}-capacity-fill`)).toHaveCount(0);
 
-      coldLayout.push(await strip.evaluate((element) => {
+      const initial = await strip.evaluate((element) => {
         const filter = element.nextElementSibling;
         const rows = element.parentElement?.querySelector('[data-testid$="-rows"]');
         if (!(filter instanceof HTMLElement) || !(rows instanceof HTMLElement) || !element.parentElement) {
@@ -53,25 +55,51 @@ test.describe("pane capacity in the real WebKit product", () => {
         }
         const stripRect = element.getBoundingClientRect();
         return {
+          state: element.getAttribute("data-capacity-state"),
+          copy: element.textContent?.trim() ?? "",
+          meters: element.querySelectorAll('[role="meter"]').length,
+          tracks: element.querySelectorAll('[data-testid$="-capacity-track"]').length,
+          fills: element.querySelectorAll('[data-testid$="-capacity-fill"]').length,
           stripTop: stripRect.top,
           stripHeight: stripRect.height,
           filterTop: filter.getBoundingClientRect().top,
           direct: filter.classList.contains("panel__filter") && rows.parentElement === element.parentElement,
           beforeRows: Boolean(element.compareDocumentPosition(rows) & Node.DOCUMENT_POSITION_FOLLOWING),
         };
-      }));
+      });
+      expect(initial.state).toMatch(/^(pending|known)$/);
+      initialStates.push(`${side}:${initial.state}`);
+      if (initial.state === "pending") {
+        expect(initial.copy).toBe("Checking space…");
+        expect(initial.meters).toBe(0);
+        expect(initial.tracks).toBe(0);
+        expect(initial.fills).toBe(0);
+      } else {
+        expect(initial.copy).toMatch(/used\s+·\s+.*free/);
+        expect(initial.meters).toBe(1);
+        expect(initial.tracks).toBe(1);
+        expect(initial.fills).toBe(1);
+      }
+      expect(initial.direct).toBe(true);
+      expect(initial.beforeRows).toBe(true);
+      initialLayout.push({
+        stripTop: initial.stripTop,
+        stripHeight: initial.stripHeight,
+        filterTop: initial.filterTop,
+        direct: initial.direct,
+        beforeRows: initial.beforeRows,
+      });
     }
-    expect(coldLayout[0]).toEqual(coldLayout[1]);
+    console.info(`Initial pane capacity states: ${initialStates.join(", ")}`);
+    expect(initialLayout[0]).toEqual(initialLayout[1]);
 
-    await page.getByTestId("pane-left-drive-menu").click();
-    const overlay = page.getByTestId("locations-overlay");
-    await expect(overlay).toBeVisible({ timeout: ASSERT_TIMEOUT_MS });
-    await expect(
-      overlay.locator('.locations-menu__capacity', { hasText: "free of" }).first(),
-      "explicit Locations load did not expose a mounted capacity",
-    ).toBeVisible({ timeout: ASSERT_TIMEOUT_MS });
-    await page.keyboard.press("Escape");
-    await expect(overlay).toHaveCount(0, { timeout: ASSERT_TIMEOUT_MS });
+    for (const side of ["left", "right"] as const) {
+      const pane = page.getByTestId(`pane-${side}`);
+      const rows = pane.getByTestId(`pane-${side}-rows`).locator(".row");
+      await expect(rows).not.toHaveCount(0, { timeout: ASSERT_TIMEOUT_MS });
+      await expect(rows.filter({ hasText: fixture.entryNames[0]! })).toBeVisible();
+      await expect(pane.getByTestId(`pane-${side}-quick-filter`)).toBeEnabled();
+    }
 
     const knownLayout: Array<{ stripTop: number; stripHeight: number; filterTop: number }> = [];
     for (const side of ["left", "right"] as const) {
@@ -116,7 +144,7 @@ test.describe("pane capacity in the real WebKit product", () => {
       knownLayout.push({ stripTop: stripBox!.y, stripHeight: stripBox!.height, filterTop });
     }
     expect(knownLayout[0]).toEqual(knownLayout[1]);
-    expect(knownLayout[0]!.stripHeight).toBe(coldLayout[0]!.stripHeight);
+    expect(knownLayout[0]!.stripHeight).toBe(initialLayout[0]!.stripHeight);
 
     const fillColors = async () => page.evaluate(`(() => {
       const active = document.querySelector('.pane[data-active="true"] .panel__capacity-fill');

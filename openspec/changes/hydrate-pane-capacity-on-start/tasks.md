@@ -11,5 +11,5 @@
 
 ## 3. Product proof and verification
 
-- [ ] 3.1 Update and run the exact release WebKit product test to prove both cold panes become known without opening Locations, remain aligned, and stay usable through the pending state.
-- [ ] 3.2 Run affected Rust/frontend tests, typecheck, formatting, Clippy, OpenSpec strict validation, runtime spine/e2e checks, and diff hygiene; record evidence for every task.
+- [x] 3.1 Update and run the exact release WebKit product test to prove both cold panes become known without opening Locations, remain aligned, and stay usable through the pending state.
+- [x] 3.2 Run affected Rust/frontend tests, typecheck, formatting, Clippy, OpenSpec strict validation, runtime spine/e2e checks, and diff hygiene; record evidence for every task.
