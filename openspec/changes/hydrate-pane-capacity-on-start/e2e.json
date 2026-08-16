@@ -1,0 +1,30 @@
+{
+  "change": "hydrate-pane-capacity-on-start",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "prove shared drive-cache concurrency",
+      "cmd": "cargo test -p helm-platform drives::tests::cache_",
+      "expect": "test result: ok",
+      "timeoutMs": 300000
+    },
+    {
+      "name": "build startup-capacity frontend assets",
+      "cmd": "cd apps/helm-desktop/frontend && npm run build",
+      "expect": "built in",
+      "timeoutMs": 240000
+    },
+    {
+      "name": "build exact e2e-featured release desktop",
+      "cmd": "cargo build -p helm-desktop --release --features e2e-testing",
+      "expect": "Finished `release` profile",
+      "timeoutMs": 900000
+    },
+    {
+      "name": "run real-WebKit automatic startup-capacity loop",
+      "cmd": "cd apps/helm-desktop/frontend && HELM_DESKTOP_BIN=../../../target/release/helm-desktop npm run test:e2e -- e2e/pane-capacity.spec.ts",
+      "expect": "[1-9][0-9]* passed",
+      "timeoutMs": 300000
+    }
+  ]
+}

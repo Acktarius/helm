@@ -6,7 +6,7 @@
 //! through [`DriveCache`] and never branch on OS themselves.
 
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use crate::PlatformError;
 
@@ -71,8 +71,14 @@ pub trait DriveProbe: Send + Sync {
 ///
 /// This replaces the previous behavior where the Windows local-mount path
 /// probed `A:` through `Z:` with a `Path::exists()` check on every call.
+#[derive(Clone)]
 pub struct DriveCache {
+    inner: Arc<DriveCacheInner>,
+}
+
+struct DriveCacheInner {
     probe: Box<dyn DriveProbe>,
+    probe_lock: Mutex<()>,
     cached: Mutex<Option<DriveSnapshot>>,
 }
 
@@ -81,8 +87,11 @@ impl DriveCache {
     /// [`Self::read`].
     pub fn new(probe: Box<dyn DriveProbe>) -> Self {
         Self {
-            probe,
-            cached: Mutex::new(None),
+            inner: Arc::new(DriveCacheInner {
+                probe,
+                probe_lock: Mutex::new(()),
+                cached: Mutex::new(None),
+            }),
         }
     }
 
@@ -101,16 +110,41 @@ impl DriveCache {
     /// Return the cached snapshot, probing on first access. Repeated calls
     /// reuse the cache until [`Self::refresh`] is called.
     pub fn read(&self) -> DriveSnapshot {
-        let mut guard = self
+        self.read_after_initial_cache_miss(|| {})
+    }
+
+    fn read_after_initial_cache_miss<F>(&self, on_initial_miss: F) -> DriveSnapshot
+    where
+        F: FnOnce(),
+    {
+        if let Some(snapshot) = self.read_cached() {
+            return snapshot;
+        }
+        on_initial_miss();
+
+        let _probe_guard = self
+            .inner
+            .probe_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(snapshot) = self.read_cached() {
+            return snapshot;
+        }
+
+        let snapshot = self.inner.probe.probe();
+        let mut cached = self
+            .inner
             .cached
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        guard.get_or_insert_with(|| self.probe.probe()).clone()
+        *cached = Some(snapshot.clone());
+        snapshot
     }
 
     /// Return the cached snapshot without probing when the cache is empty.
     pub fn read_cached(&self) -> Option<DriveSnapshot> {
-        self.cached
+        self.inner
+            .cached
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone()
@@ -118,12 +152,18 @@ impl DriveCache {
 
     /// Force a fresh probe, replacing the cached snapshot, and return it.
     pub fn refresh(&self) -> DriveSnapshot {
-        let snapshot = self.probe.probe();
-        let mut guard = self
+        let _probe_guard = self
+            .inner
+            .probe_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let snapshot = self.inner.probe.probe();
+        let mut cached = self
+            .inner
             .cached
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        *guard = Some(snapshot.clone());
+        *cached = Some(snapshot.clone());
         snapshot
     }
 }
@@ -752,7 +792,7 @@ mod tests {
     use super::*;
     use std::path::Path;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::Arc;
+    use std::sync::{mpsc, Arc};
 
     fn sample_entry(root: &str, kind: VolumeKind) -> DriveEntry {
         DriveEntry {
@@ -777,6 +817,138 @@ mod tests {
             self.calls.fetch_add(1, Ordering::SeqCst);
             self.snapshot.clone()
         }
+    }
+
+    #[test]
+    fn cache_only_read_stays_immediate_while_shared_handle_probes() {
+        struct GatedProbe {
+            entered: mpsc::Sender<()>,
+            release: Mutex<mpsc::Receiver<()>>,
+            snapshot: DriveSnapshot,
+        }
+
+        impl DriveProbe for GatedProbe {
+            fn probe(&self) -> DriveSnapshot {
+                self.entered.send(()).expect("test should await probe");
+                self.release
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .recv()
+                    .expect("test should release probe");
+                self.snapshot.clone()
+            }
+        }
+
+        let fixture_snapshot = DriveSnapshot {
+            entries: vec![sample_entry("/mnt/data", VolumeKind::Local)],
+            errors: Vec::new(),
+        };
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let cache = DriveCache::new(Box::new(GatedProbe {
+            entered: entered_tx,
+            release: Mutex::new(release_rx),
+            snapshot: fixture_snapshot.clone(),
+        }));
+        let probing_cache = cache.clone();
+        let probe_thread = std::thread::spawn(move || probing_cache.read());
+
+        entered_rx.recv().expect("probe should reach its gate");
+        let snapshot_lock = cache.inner.cached.try_lock();
+        assert!(
+            snapshot_lock.is_ok(),
+            "a blocked probe must not hold the snapshot lock"
+        );
+        drop(snapshot_lock);
+        assert_eq!(cache.read_cached(), None);
+
+        release_tx.send(()).expect("probe should still be waiting");
+        let probed = probe_thread.join().expect("probe thread should finish");
+        assert_eq!(probed, fixture_snapshot);
+        assert_eq!(cache.read_cached(), Some(fixture_snapshot));
+    }
+
+    #[test]
+    fn concurrent_first_reads_publish_fixture_from_exactly_one_probe() {
+        struct GatedCountingProbe {
+            calls: Arc<AtomicUsize>,
+            first_entered: mpsc::Sender<()>,
+            release_first: Mutex<mpsc::Receiver<()>>,
+            snapshot: DriveSnapshot,
+        }
+
+        impl DriveProbe for GatedCountingProbe {
+            fn probe(&self) -> DriveSnapshot {
+                let call_index = self.calls.fetch_add(1, Ordering::SeqCst);
+                if call_index == 0 {
+                    self.first_entered
+                        .send(())
+                        .expect("test should await the first probe");
+                    self.release_first
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .recv()
+                        .expect("test should release the first probe");
+                }
+                self.snapshot.clone()
+            }
+        }
+
+        let fixture_snapshot = DriveSnapshot {
+            entries: vec![DriveEntry {
+                root: PathBuf::from("/mnt/archive"),
+                label: "archive".to_string(),
+                kind: VolumeKind::Network,
+                total_bytes: Some(32 * 1024),
+                available_bytes: Some(11 * 1024),
+            }],
+            errors: vec![PlatformError::DriveSpaceUnavailable {
+                root: "/mnt/offline".to_string(),
+                reason: "fixture unavailable".to_string(),
+            }],
+        };
+        let calls = Arc::new(AtomicUsize::new(0));
+        let (first_entered_tx, first_entered_rx) = mpsc::channel();
+        let (release_first_tx, release_first_rx) = mpsc::channel();
+        let cache = DriveCache::new(Box::new(GatedCountingProbe {
+            calls: Arc::clone(&calls),
+            first_entered: first_entered_tx,
+            release_first: Mutex::new(release_first_rx),
+            snapshot: fixture_snapshot.clone(),
+        }));
+
+        let first_cache = cache.clone();
+        let first_reader = std::thread::spawn(move || first_cache.read());
+        first_entered_rx
+            .recv()
+            .expect("first reader should park inside the probe");
+
+        let (second_missed_tx, second_missed_rx) = mpsc::channel();
+        let second_cache = cache.clone();
+        let second_reader = std::thread::spawn(move || {
+            second_cache.read_after_initial_cache_miss(|| {
+                second_missed_tx
+                    .send(())
+                    .expect("test should await the second cache miss");
+            })
+        });
+        second_missed_rx
+            .recv()
+            .expect("second reader should miss the cache before the first probe is released");
+
+        release_first_tx
+            .send(())
+            .expect("first probe should still be waiting");
+        let first_snapshot = first_reader.join().expect("first reader should finish");
+        let second_snapshot = second_reader.join().expect("second reader should finish");
+
+        assert_eq!(first_snapshot, fixture_snapshot);
+        assert_eq!(second_snapshot, fixture_snapshot);
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "concurrent first reads must share exactly one native probe"
+        );
     }
 
     /// Task 1.1: volume kind distinguishes system, local, and network.
