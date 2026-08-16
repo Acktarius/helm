@@ -40,6 +40,7 @@ import { createTabBoundPanelProjection } from "./tabBoundPanelProjection";
 import type { PointerModifiers } from "./pointerRoute";
 import { registerPageRows } from "./viewports";
 import { activeRowOptionId, virtualOptionMetadata } from "./virtualListAccessibility";
+import { decideCursorReveal, type CursorRevealIdentity } from "./cursorReveal";
 import {
   needsRefetch,
   pageRowCount,
@@ -205,23 +206,16 @@ export function FilePanel(props: FilePanelProps) {
     }
   }, { defer: true }));
 
-  // Keep four full rows around a changed core cursor when the viewport and
-  // listing bounds allow. A bounded window refresh can replace `window_()`
-  // while reporting the same cursor index; skipping that repeat preserves a
-  // manual scroll that triggered the refresh. A tab change still gets its own
-  // initial reveal even when both tabs happen to use the same index.
-  // Keep the last non-null cursor: a same-tab transient empty projection must
-  // not make the same cursor look like a new move when the next window lands.
-  let lastCursorProjection: { tab: number; cursorIndex: number } | undefined;
+  // Reveal only a new core cursor/listing identity. Repeated bounded windows
+  // preserve manual scroll; a real null cursor invalidates the comparison;
+  // and transient tab gaps wait for their next atomic chrome/window pair.
+  let lastCursorProjection: CursorRevealIdentity | undefined;
   createEffect(() => {
-    const tab = owningTab();
-    const cursorIndex = window_()?.cursor_index;
-    if (scroller == null || cursorIndex == null) return;
-
-    const unchanged =
-      lastCursorProjection?.tab === tab && lastCursorProjection.cursorIndex === cursorIndex;
-    if (unchanged) return;
-    lastCursorProjection = { tab, cursorIndex };
+    if (scroller == null) return;
+    const decision = decideCursorReveal(lastCursorProjection, owningTab(), chrome(), window_());
+    lastCursorProjection = decision.next;
+    const cursorIndex = decision.revealCursorIndex;
+    if (cursorIndex == null) return;
 
     const viewport = currentViewport();
     const next = scrollTopToRevealCursor(cursorIndex, viewport, listingTotal());

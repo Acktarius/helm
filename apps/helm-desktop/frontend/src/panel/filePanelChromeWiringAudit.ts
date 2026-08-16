@@ -154,7 +154,7 @@ export function auditFilePanelChromeWiring(panelSource: string, orchestratorSour
   if (revisionEffect !== "createEffect(on(()=>[props.revision,props.total],()=>voidfetchWindow(true),{defer:true}));") {
     issues.push("direct revision and streaming total effect must depend on exactly revision plus total and use local fetchWindow only");
   }
-  const cursorEffects = effects.filter((effect) => effect.includes("window_()?.cursor_index"));
+  const cursorEffects = effects.filter((effect) => effect.includes("decideCursorReveal("));
   const cursorEffect = cursorEffects.length === 1 ? cursorEffects[0] : undefined;
   if (cursorEffect == null || !cursorEffect.includes("voidfetchWindow()") || cursorEffect.includes("sortOrchestrator.")) {
     issues.push("cursor reveal must delegate to local fetchWindow only");

@@ -102,6 +102,22 @@ test.describe("cursor scroll margin in the real WebKit product", () => {
         () => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
       );
     };
+    const visualGeometry = async () =>
+      scroller.evaluate((element) => {
+        const cursorRow = element.querySelector(".row--cursor");
+        if (!(element instanceof HTMLElement) || !(cursorRow instanceof HTMLElement)) {
+          throw new Error("visual cursor geometry is missing");
+        }
+        const scrollerRect = element.getBoundingClientRect();
+        const cursorRect = cursorRow.getBoundingClientRect();
+        const viewportTop = scrollerRect.top + element.clientTop;
+        const viewportBottom = viewportTop + element.clientHeight;
+        return {
+          rowHeight: cursorRect.height,
+          gapAbove: cursorRect.top - viewportTop,
+          gapBelow: viewportBottom - cursorRect.bottom,
+        };
+      });
     const pressAndWait = async (key: "ArrowDown" | "ArrowUp", expectedIndex: number) => {
       await page.keyboard.press(key);
       await expect(
@@ -159,6 +175,15 @@ test.describe("cursor scroll margin in the real WebKit product", () => {
     }
 
     const upwardStart = await geometry();
+    const sustainedDownVisual = await visualGeometry();
+    expect(
+      sustainedDownVisual.gapBelow,
+      "sustained ArrowDown must keep the cursor near the bottom with four rows below",
+    ).toBeGreaterThanOrEqual(CONTEXT_ROWS * sustainedDownVisual.rowHeight - tolerance);
+    expect(
+      Math.abs(sustainedDownVisual.gapBelow - CONTEXT_ROWS * sustainedDownVisual.rowHeight),
+      "sustained ArrowDown cursor must sit tightly on the bottom four-row boundary",
+    ).toBeLessThanOrEqual(tolerance);
     const firstUpScrollIndex = Math.ceil(
       (upwardStart.scrollTop + CONTEXT_ROWS * upwardStart.rowHeight) / upwardStart.rowHeight,
     ) - 1;
@@ -176,6 +201,7 @@ test.describe("cursor scroll margin in the real WebKit product", () => {
 
     await pressAndWait("ArrowUp", firstUpScrollIndex);
     const upTriggered = await geometry();
+    const sustainedUpVisual = await visualGeometry();
     const expectedUpScroll =
       firstUpScrollIndex * upTriggered.rowHeight - CONTEXT_ROWS * upTriggered.rowHeight;
     expect(
@@ -187,6 +213,14 @@ test.describe("cursor scroll margin in the real WebKit product", () => {
       upTriggered.cursorIndex * upTriggered.rowHeight - upTriggered.scrollTop,
       "the first upward scroll must leave four full rows above the cursor",
     ).toBeGreaterThanOrEqual(CONTEXT_ROWS * upTriggered.rowHeight - tolerance);
+    expect(
+      sustainedUpVisual.gapAbove,
+      "sustained ArrowUp must keep the cursor near the top with four rows above",
+    ).toBeGreaterThanOrEqual(CONTEXT_ROWS * sustainedUpVisual.rowHeight - tolerance);
+    expect(
+      Math.abs(sustainedUpVisual.gapAbove - CONTEXT_ROWS * sustainedUpVisual.rowHeight),
+      "sustained ArrowUp cursor must sit tightly on the top four-row boundary",
+    ).toBeLessThanOrEqual(tolerance);
 
     const rows = scroller.locator(".row");
     const heldStartPosition = Number(await rows.first().getAttribute("aria-posinset"));
@@ -278,5 +312,49 @@ test.describe("cursor scroll margin in the real WebKit product", () => {
         `cursor=${afterManualRefetch.cursorIndex}, heldStart=${heldStartPosition}, ` +
         `heldRows=${heldRowCount}, refetchedPosition=${refetchedPosition})`,
     ).toBeLessThanOrEqual(tolerance);
+
+    const filter = page.getByTestId(`pane-${activeSide}-quick-filter`);
+    await page.keyboard.press("Control+f");
+    await expect(filter, "quick-filter command must focus the active pane filter").toBeFocused({
+      timeout: ASSERT_TIMEOUT_MS,
+    });
+    await page.keyboard.type("zzzzzzzzzzzz");
+    await expect(filter).toHaveValue("zzzzzzzzzzzz", { timeout: ASSERT_TIMEOUT_MS });
+    await expect(page.getByTestId(`pane-${activeSide}-status`)).toHaveText("0 matches", {
+      timeout: ASSERT_TIMEOUT_MS,
+    });
+    await expect(
+      scroller,
+      "a committed filter that hides the core cursor must project no active descendant",
+    ).not.toHaveAttribute("aria-activedescendant", /.+/, { timeout: ASSERT_TIMEOUT_MS });
+    await expect(cursor, "the filtered projection must contain no cursor row").toHaveCount(0, {
+      timeout: ASSERT_TIMEOUT_MS,
+    });
+
+    await page.keyboard.press("Escape");
+    await expect(filter).toHaveValue("", { timeout: ASSERT_TIMEOUT_MS });
+    await expect(scroller, "Escape must restore focus after clearing the filter").toBeFocused({
+      timeout: ASSERT_TIMEOUT_MS,
+    });
+    await expect(
+      cursor,
+      "clearing the filter must restore the same core-owned cursor index",
+    ).toHaveAttribute("aria-posinset", String(beforeManualScroll.cursorIndex + 1), {
+      timeout: ASSERT_TIMEOUT_MS,
+    });
+    await settlePaint();
+
+    const afterFilterClear = await geometry();
+    const afterFilterClearVisual = await visualGeometry();
+    expect(
+      afterFilterClear.scrollTop,
+      "restoring the same cursor after an actual null projection must reveal it",
+    ).toBeGreaterThan(tolerance);
+    expect(
+      afterFilterClearVisual.gapBelow,
+      `restored cursor must keep four visible rows below ` +
+        `(gap=${afterFilterClearVisual.gapBelow}, row=${afterFilterClearVisual.rowHeight}, ` +
+        `scroll=${afterFilterClear.scrollTop})`,
+    ).toBeGreaterThanOrEqual(CONTEXT_ROWS * afterFilterClearVisual.rowHeight - tolerance);
   });
 });
