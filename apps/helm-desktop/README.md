@@ -30,6 +30,7 @@ telling you what to run — if you see it, the frontend was not built.
 | ---- | ---- |
 | `src/state.rs` | the one `Workspace`, queue attach, and the lock around it |
 | `src/queue_dir.rs` | durable queue path (`HELM_QUEUE_DIR` / platform default) |
+| `src/hotlist_file.rs` | durable directory-hotlist path (`HELM_HOTLIST_FILE` / platform default) |
 | `src/bridge.rs` | the only place the renderer meets the core — forwards, never decides |
 | `src/events.rs` | pumping core's invalidation events to the webview |
 | `src/webkit.rs` | the Linux blank-window workaround |

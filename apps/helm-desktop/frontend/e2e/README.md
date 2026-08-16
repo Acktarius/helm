@@ -49,9 +49,10 @@ npx playwright test -c e2e/playwright.config.ts
 Optional: point at a prebuilt binary with `HELM_DESKTOP_BIN=/path/to/helm-desktop`.
 
 The smoke creates a temp fixture directory (≥3 files), isolates
-`HELM_SESSION_FILE` / `HELM_QUEUE_DIR` / `HELM_SETTINGS_FILE`, waits up to ~45s
-for `/tmp/helm-playwright.sock`, attaches in tauri mode, asserts dual panes +
-rows, presses Tab, and kills the process in `afterAll`.
+`HELM_SESSION_FILE` / `HELM_QUEUE_DIR` / `HELM_SETTINGS_FILE` /
+`HELM_HOTLIST_FILE`, waits up to ~45s for `/tmp/helm-playwright.sock`, attaches
+in tauri mode, asserts dual panes + rows, presses Tab, and kills the process in
+`afterAll`.
 
 The V2-b release checks use the same exact binary with stronger isolated
 fixtures. `v2-b-workflows.spec.ts` runs the complete pointer-driven and

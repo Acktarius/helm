@@ -49,8 +49,8 @@ cargo run --release -p helm-desktop -- /some/directory
 You should get dual-pane browse of real dirs, mouse and modifier selection, clickable tab
 labels with separate close controls, and a visible keyboard- and pointer-operable splitter,
 plus F5–F8 / Delete (trash) / Shift+Delete (permanent) / Shift+F4 (new empty file), the
-progress strip, job panel, and conflict UI. Queue storage defaults to the platform data dir;
-override with `HELM_QUEUE_DIR` (see
+progress strip, job panel, and conflict UI. Queue and hotlist storage default to the platform
+data dir; override them with `HELM_QUEUE_DIR` and `HELM_HOTLIST_FILE` (see
 `apps/helm-desktop/.env.example`).
 
 If the window says the frontend was not built, re-run the `npm` steps above. More detail:
@@ -455,6 +455,7 @@ one-shot command cannot express.
 | `query path <pane>` | Print `path: <vpath>` for the pane's active tab |
 | `query locations` | Print one `location: <json>` `LocationInfo` DTO per Location |
 | `query connections` | Print one non-secret `connection: <json>` `ConnectionInfo` DTO per saved connection |
+| `query hotlist` | Print one exact `hotlist: <json>` name/path record per saved entry, in stored order |
 | `query find` | Print the active find-session hit window (full VPath per line); errors if no session |
 | `query view` | Print the active viewer window (text / hex / image meta); uses `view.goto` offset (default 0), length 50; errors if no session |
 | `query quick-view` | Print the quick-view preview window (same shapes as `query view`); errors if quick view is off or has no file preview |
@@ -462,7 +463,7 @@ one-shot command cannot express.
 | `query session` | Print the workspace session snapshot (active side, per-pane tabs/paths/cursor/selection/history) |
 | `flush-session` | Write the attached session store immediately (`Command::SessionFlush`) |
 
-`<pane>` is `left` or `right`. For the four structured prefixes, parse the
+`<pane>` is `left` or `right`. For the five structured prefixes, parse the
 entire text after the fixed prefix as JSON; do not split it on whitespace.
 Free-form strings (including breadcrumb labels/targets) therefore use normal
 JSON escaping. Connection records expose only `credential_present`, never
@@ -475,6 +476,30 @@ tabs fall back to `--root`). Corrupt or unsupported-version files soft-fail to
 defaults and print a reason on stderr — the workspace still boots. Orderly
 end-of-session (and `flush-session`) write the live snapshot; exit is non-zero
 if that flush fails.
+
+Optional `--hotlist-store <PATH>` injects the durable hotlist TOML path
+(default: `data_dir()/hotlist.toml`). A missing file starts empty. `hotlist.add`
+writes immediately; malformed, unsupported, unreadable, or unwritable stores
+make the workspace command exit non-zero with an actionable error. The hotlist
+is independent of session restore, so the same favorites are available across
+different pane sessions.
+
+Hotlist schema v1 is an ordered list of name/path pairs. `version` may be
+omitted for legacy v1 files; new writes include it. Names must be unique and
+paths must be absolute Helm VPaths:
+
+```toml
+version = 1
+
+[[entry]]
+name = "Projects"
+path = "/home/me/Projects"
+```
+
+See the checked [hotlist.toml.example](../crates/helm-core/hotlist.toml.example)
+for a complete editable example. Unknown fields, duplicate names, invalid
+paths, malformed TOML, and unsupported versions are rejected with an
+actionable error.
 
 Optional `--drives-fixture <FILE>` injects a JSON array of
 `{root,label,kind,total_bytes?,available_bytes?}` drive entries (`kind` is `system` |
@@ -1270,7 +1295,7 @@ Total Commander keymap and are snapshot-guarded in CI (ADR-0009).
 | `file.multi_rename.undo` | — | Reverse the last successful apply (one queued job) |
 | `file.trash` | `F8` / `Delete` | Move chosen paths to the OS trash (recoverable) |
 | `file.delete_permanent` | `Shift+Delete` | Recursive and unrecoverable, which is why the id says so; refuses an unconfirmed call with a typed error naming the target(s) while `[safety] confirm_permanent_delete` is on (the default) — see the settings row above and ADR-0058 |
-| `hotlist.add` / `hotlist.go` | — / `Ctrl+D` | In-memory only; not persisted yet. Desktop: `Ctrl+D` opens the hotlist picker (add current / go by name) |
+| `hotlist.add` / `hotlist.go` | — / `Ctrl+D` | Stored immediately in `data_dir()/hotlist.toml`. Desktop: `Ctrl+D` opens the hotlist picker (add current / go by name); entries survive restart |
 | `palette.open` | `Ctrl+P` | UI entry-point no-op; desktop opens the command palette (`Query::Commands`, fuzzy filter, execute on confirm) |
 | `queue.panel_open` | — (terminal variant: `F2`) | UI entry-point no-op in core; `helm-tui` executes it and opens the full-screen bounded job panel |
 | `find.start` | `Alt+F7` | `{"name":"…","content":"…"?,"root":"…"?}` — recursive find; results via `query find` |
@@ -1375,6 +1400,12 @@ Corrupt/unsupported session files soft-fail to defaults and stay bootable. Shutd
 loop: `openspec/changes/archive/2026-08-04-phase-2b-ii-session-restore/scripts/e2e-session-restore.sh`
 (`SESSION_RESTORE_OK`).
 
+**Directory hotlist:** the desktop loads `data_dir()/hotlist.toml`, or the full
+path in `HELM_HOTLIST_FILE`. `Ctrl+D` opens the picker; **Add current** saves
+immediately, and saved entries remain available after restarting the app. A
+bad hotlist file does not block browsing; its exact load error appears with
+the other configuration diagnostics.
+
 ### What works
 
 - Two panes, each with its own tab strip over real directories. Each native tab-label control
@@ -1453,7 +1484,8 @@ HELM_UI_AUTORUN=overlays ./target/release/helm-desktop /some/directory
 # restore panes away from the fixture root — same pattern as Playwright e2e.
 STORE=$(mktemp -d)
 export HELM_SESSION_FILE=$STORE/session.toml HELM_SETTINGS_FILE=$STORE/settings.toml \
-       HELM_QUEUE_DIR=$STORE/queue HELM_CONNECTIONS_FILE=$STORE/connections.toml
+       HELM_HOTLIST_FILE=$STORE/hotlist.toml HELM_QUEUE_DIR=$STORE/queue \
+       HELM_CONNECTIONS_FILE=$STORE/connections.toml
 HELM_UI_AUTORUN=viewer ./target/release/helm-desktop /some/directory
 HELM_UI_AUTORUN=quick-view ./target/release/helm-desktop /some/directory
 HELM_UI_AUTORUN=find ./target/release/helm-desktop /tmp/helm-find-fixture
@@ -1543,6 +1575,10 @@ cargo run --release -p helm-tui -- /some/directory   # defaults to the working d
 
 **Queue directory:** platform data dir `…/queue` by default, or set `HELM_QUEUE_DIR` (see
 `apps/helm-desktop/.env.example` — same env var and semantics as desktop).
+
+**Directory hotlist:** `data_dir()/hotlist.toml` by default, or set
+`HELM_HOTLIST_FILE` to a full file path. The TUI loads the shared hotlist for
+core commands, but does not yet provide a hotlist picker.
 
 ### What works
 

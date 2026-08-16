@@ -38,7 +38,9 @@ jumps to the pane root. **Ctrl+PgDn** uses the same directory/archive behavior.
 **Ctrl+Left** / **Ctrl+Right** open the directory under the cursor in the other
 pane. **Alt+F1** / **Alt+F2** open the locations / drive menu for the left /
 right pane. **Ctrl+R** refreshes. **Ctrl+D** is the directory hotlist;
-**Alt+Down** is per-pane history. **Ctrl+H** toggles hidden files.
+use **Add current** to save the active directory or choose a saved entry to
+return to it. Hotlist entries survive app restarts. **Alt+Down** is per-pane
+history. **Ctrl+H** toggles hidden files.
 
 On desktop, a plain row click places the cursor without changing selection;
 clicking in the inactive pane activates that pane first. **Ctrl+click** toggles

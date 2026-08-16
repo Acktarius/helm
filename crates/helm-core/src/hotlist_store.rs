@@ -4,6 +4,20 @@
 //! an empty [`Hotlist`], while malformed data fails without changing the
 //! live workspace. Mutations reload the latest file before applying an
 //! upsert, then publish through a sibling temporary file and rename.
+//!
+//! # Schema (v1)
+//!
+//! ```toml
+//! version = 1
+//!
+//! [[entry]]
+//! name = "Projects"
+//! path = "/home/me/Projects"
+//! ```
+//!
+//! `version` may be omitted for legacy v1 files. Entry names must be unique,
+//! paths must parse as absolute [`VPath`] values, order is preserved, and
+//! unknown fields are rejected. See `hotlist.toml.example` beside this crate.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};

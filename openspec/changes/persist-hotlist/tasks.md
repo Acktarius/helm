@@ -11,5 +11,5 @@
 
 ## 3. Restart proof and verification
 
-- [ ] 3.1 Add a real WebKit RED/GREEN product test that adds through the hotlist overlay, restarts the native desktop with the same isolated store, verifies the exact restored entry, and navigates through it.
-- [ ] 3.2 Update runtime/user docs and the checked environment example; run focused and full Rust/frontend tests, schema/type generation, formatting, Clippy, strict OpenSpec validation, spine/e2e checks, and diff hygiene with recorded evidence.
+- [x] 3.1 Add a real WebKit RED/GREEN product test that adds through the hotlist overlay, restarts the native desktop with the same isolated store, verifies the exact restored entry, and navigates through it.
+- [x] 3.2 Update runtime/user docs and the checked environment example; run focused and full Rust/frontend tests, schema/type generation, formatting, Clippy, strict OpenSpec validation, spine/e2e checks, and diff hygiene with recorded evidence.

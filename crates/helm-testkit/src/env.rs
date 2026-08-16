@@ -4,9 +4,9 @@
 //!
 //! `std::env::set_var` is process-global, and `cargo test` runs a binary's
 //! tests in parallel threads. Any test that points `HELM_QUEUE_DIR` (or
-//! `HELM_SESSION_FILE`, or `XDG_DATA_HOME`) somewhere and then opens a shell
-//! is racing every other test in that binary: whoever opens next reads
-//! whatever the environment happens to say at that instant.
+//! `HELM_SESSION_FILE`, `HELM_HOTLIST_FILE`, or `XDG_DATA_HOME`) somewhere and
+//! then opens a shell is racing every other test in that binary: whoever opens
+//! next reads whatever the environment happens to say at that instant.
 //!
 //! The historical answer in this workspace was a `static ENV_LOCK` per module
 //! — several of them, in the same binary, excluding nothing from each other.
