@@ -157,6 +157,10 @@ describe("the cursor comes from core", () => {
 });
 
 describe("scroll follows the cursor", () => {
+  it("uses a four-row cursor margin", () => {
+    expect(CURSOR_SCROLL_MARGIN_ROWS).toBe(4);
+  });
+
   it("scrolls down before the cursor enters the bottom four rows", () => {
     const visibleRows = CURSOR_SCROLL_MARGIN_ROWS * 2 + 4;
     const firstVisible = 10;
