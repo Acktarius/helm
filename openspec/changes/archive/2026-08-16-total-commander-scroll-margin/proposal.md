@@ -33,3 +33,5 @@ The change is limited to the desktop file-panel windowing helper, its existing
 API, keymap, dependency, or core-state contract. The design is direct and has
 no high-risk surface, so a separate long-form design record would add no useful
 information.
+
+No ADR — non-architectural change
