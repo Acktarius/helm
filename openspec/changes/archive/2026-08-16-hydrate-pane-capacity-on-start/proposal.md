@@ -23,3 +23,7 @@ None.
 ## Impact
 
 Affected areas are `helm-platform` drive-cache synchronization, the desktop shell's startup bridge, and the SolidJS pane-capacity lifecycle and tests. The existing `helm-api` capacity shape and Locations source remain unchanged. No new dependency or high-risk surface is introduced; the concurrency choice is documented here and in the modified capability specs.
+
+## Decision record
+
+This change is recorded as ADR-0077 (docs/adr/0077-desktop-hydrates-drive-cache-off-workspace-lock.md).
