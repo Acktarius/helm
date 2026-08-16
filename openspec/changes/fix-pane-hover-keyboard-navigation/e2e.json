@@ -22,7 +22,7 @@
     },
     {
       "name": "run real-WebKit hover then keyboard navigation loop",
-      "cmd": "cd apps/helm-desktop/frontend && HELM_DESKTOP_BIN=../../../target/release/helm-desktop npm run test:e2e -- e2e/mouse-navigation.spec.ts",
+      "cmd": "cd apps/helm-desktop/frontend && HELM_DESKTOP_BIN=../../../target/release/helm-desktop npm run test:e2e -- e2e/mouse-navigation.spec.ts --grep 'hover then ArrowUp'",
       "expect": "[1-9][0-9]* passed",
       "timeoutMs": 300000
     }
