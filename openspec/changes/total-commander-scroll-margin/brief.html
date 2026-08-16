@@ -1,0 +1,57 @@
+<!-- forge-brief-specs-hash:4f0901cbcac229bf -->
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Cursor scroll margin</title>
+  <style>
+    :root { color-scheme: light; font-family: system-ui, sans-serif; color: #18202a; background: #f7f8fa; }
+    body { margin: 0; }
+    main { max-width: 48rem; margin: 0 auto; padding: 2.5rem 1.5rem 4rem; background: #fff; min-height: 100vh; }
+    h1 { font-size: 2rem; margin: 0 0 1rem; }
+    h2 { font-size: 1.2rem; margin-top: 2rem; }
+    p, li { line-height: 1.55; }
+    code { background: #eef1f4; padding: 0.1rem 0.3rem; border-radius: 0.25rem; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Total Commander-style cursor scrolling</h1>
+
+    <h2>TL;DR</h2>
+    <p>Keyboard navigation will start scrolling before the active row touches a pane edge. Helm will keep Total Commander's default four rows of context above and below the cursor whenever the directory and pane size allow it.</p>
+
+    <h2>What you'll get</h2>
+    <ul>
+      <li>Arrow Down begins moving the viewport while four rows are still visible below the active row.</li>
+      <li>Arrow Up does the same with four rows above.</li>
+      <li>The behavior is identical in the left and right panes and across row-density modes.</li>
+      <li>The cursor remains owned by core; the frontend only adjusts its scroll offset.</li>
+    </ul>
+
+    <h2>How it works</h2>
+    <p>The existing pane windowing calculation will use a four-row safe margin instead of waiting for the cursor to leave the screen. Near the first or last file, or in a very short pane, the margin shrinks to the largest legal value. The same pure calculation already used by both panes remains the single implementation point.</p>
+
+    <h2>What changes for you</h2>
+    <p>Only cursor-following scroll behavior changes. There are no new settings or commands. Manual wheel and trackpad scrolling stays as it is.</p>
+
+    <h2>Risks and open questions</h2>
+    <p>A mouse click near an edge also changes the core cursor and therefore uses the same shared margin. This avoids introducing a second cursor behavior or hidden input-mode state. There are no open design questions.</p>
+
+    <h2>Out of scope</h2>
+    <ul>
+      <li>PageUp/PageDown movement size.</li>
+      <li>Smooth animation or row motion.</li>
+      <li>A configurable scroll-margin setting.</li>
+      <li>Existing listing-refresh harness issues.</li>
+    </ul>
+
+    <h2>Work overview</h2>
+    <ul>
+      <li>Cursor scroll margin — 2 tasks: test and implement the arithmetic, then check both-pane wiring.</li>
+      <li>Product proof — 2 tasks: drive the real WebKit pane in both directions, then run the affected verification suite.</li>
+    </ul>
+  </main>
+</body>
+</html>

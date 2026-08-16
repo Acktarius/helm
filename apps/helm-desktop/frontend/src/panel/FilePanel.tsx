@@ -204,8 +204,8 @@ export function FilePanel(props: FilePanelProps) {
     }
   }, { defer: true }));
 
-  // Keep the core-reported cursor on screen. Adjust scrollTop only when the
-  // cursor leaves the viewport; then fetch if the held window no longer covers.
+  // Keep four full rows around the core-reported cursor when the viewport and
+  // listing bounds allow. This cursor-only effect leaves manual scrolling alone.
   createEffect(
     on(
       () => window_()?.cursor_index,
@@ -242,9 +242,9 @@ export function FilePanel(props: FilePanelProps) {
     // signal.
     onCleanup(registerPageRows(props.side, () => pageRowCount(currentViewport())));
     onCleanup(registerQuickFilter(props.side, () => filterInput));
-    // A density change re-picks the `--row-height` token; re-read it, keep
-    // the cursor row on screen at the new geometry, and re-fetch the window
-    // the new row count implies.
+    // A density change re-picks the `--row-height` token; re-read it, restore
+    // the cursor's four-row safe margin at the new geometry, and re-fetch the
+    // window the new row count implies.
     const densityObserver = new MutationObserver(() => {
       const next = readRowHeightToken();
       if (next === rowHeight()) return;

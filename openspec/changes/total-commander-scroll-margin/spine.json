@@ -1,0 +1,15 @@
+{
+  "change": "total-commander-scroll-margin",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "file-panel cursor scroll margin",
+      "library": "apps/helm-desktop/frontend/src/panel/window.ts",
+      "runtimeOwner": "helm-desktop FilePanel cursor effect rendered in the production Tauri webview",
+      "writes": "left or right pane scroller.scrollTop presentation offset",
+      "reads": "core-owned cursor_index plus live pane viewport and row geometry",
+      "uiConsumer": "left and right desktop file panes",
+      "evidence": "apps/helm-desktop/frontend/e2e/cursor-scroll-margin.spec.ts"
+    }
+  ]
+}

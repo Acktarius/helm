@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  CURSOR_SCROLL_MARGIN_ROWS,
   needsRefetch,
   OVERSCAN_ROWS,
   pageRowCount,
@@ -156,24 +157,77 @@ describe("the cursor comes from core", () => {
 });
 
 describe("scroll follows the cursor", () => {
-  it("leaves scrollTop alone when the cursor is already fully visible", () => {
-    const view = viewport(800, 10 * ROW);
-    // Rows 10..~46 visible; cursor 20 is inside.
-    expect(scrollTopToRevealCursor(20, view, 1000)).toBe(view.scrollTopPx);
+  it("scrolls down before the cursor enters the bottom four rows", () => {
+    const visibleRows = CURSOR_SCROLL_MARGIN_ROWS * 2 + 4;
+    const firstVisible = 10;
+    const cursorIndex = firstVisible + visibleRows - CURSOR_SCROLL_MARGIN_ROWS;
+    const view = viewport(visibleRows * ROW, firstVisible * ROW);
+
+    const next = scrollTopToRevealCursor(cursorIndex, view, 1_000);
+
+    const expected =
+      (cursorIndex + 1 + CURSOR_SCROLL_MARGIN_ROWS) * ROW - view.heightPx;
+    expect(next).toBe(expected);
+    expect(next + view.heightPx - (cursorIndex + 1) * ROW).toBe(
+      CURSOR_SCROLL_MARGIN_ROWS * ROW,
+    );
   });
 
-  it("scrolls down when the cursor is below the viewport", () => {
-    const view = viewport(800, 0);
-    const next = scrollTopToRevealCursor(50, view, 1000);
-    expect(next).toBeGreaterThan(view.scrollTopPx);
-    // Cursor row bottom sits at or above the new viewport bottom.
-    expect(50 * ROW + ROW).toBeLessThanOrEqual(next + view.heightPx);
+  it("scrolls up before the cursor enters the top four rows", () => {
+    const firstVisible = 20;
+    const cursorIndex = firstVisible + CURSOR_SCROLL_MARGIN_ROWS - 1;
+    const view = viewport((CURSOR_SCROLL_MARGIN_ROWS * 2 + 4) * ROW, firstVisible * ROW);
+
+    const next = scrollTopToRevealCursor(cursorIndex, view, 1_000);
+
+    const expected = (cursorIndex - CURSOR_SCROLL_MARGIN_ROWS) * ROW;
+    expect(next).toBe(expected);
+    expect(cursorIndex * ROW - next).toBe(CURSOR_SCROLL_MARGIN_ROWS * ROW);
   });
 
-  it("scrolls up when the cursor is above the viewport", () => {
-    const view = viewport(800, 100 * ROW);
-    const next = scrollTopToRevealCursor(5, view, 1000);
-    expect(next).toBeLessThan(view.scrollTopPx);
-    expect(next).toBe(5 * ROW);
+  it("leaves scrollTop alone while the cursor stays inside the safe region", () => {
+    const firstVisible = 10;
+    const cursorIndex = firstVisible + CURSOR_SCROLL_MARGIN_ROWS;
+    const view = viewport((CURSOR_SCROLL_MARGIN_ROWS * 2 + 4) * ROW, firstVisible * ROW);
+
+    expect(scrollTopToRevealCursor(cursorIndex, view, 1_000)).toBe(view.scrollTopPx);
+  });
+
+  it("clamps the top margin at the start of the listing", () => {
+    const view = viewport((CURSOR_SCROLL_MARGIN_ROWS * 2 + 4) * ROW, 10 * ROW);
+    const cursorIndex = CURSOR_SCROLL_MARGIN_ROWS - 1;
+
+    const next = scrollTopToRevealCursor(cursorIndex, view, 1_000);
+
+    expect(next).toBe(0);
+    expect(cursorIndex * ROW).toBeGreaterThanOrEqual(next);
+  });
+
+  it("clamps the bottom margin at the end of the listing", () => {
+    const visibleRows = CURSOR_SCROLL_MARGIN_ROWS * 2 + 4;
+    const total = visibleRows * 3;
+    const view = viewport(visibleRows * ROW, 0);
+    const cursorIndex = total - 1;
+
+    const next = scrollTopToRevealCursor(cursorIndex, view, total);
+
+    const maxScroll = total * ROW - view.heightPx;
+    expect(next).toBe(maxScroll);
+    expect((cursorIndex + 1) * ROW).toBeLessThanOrEqual(next + view.heightPx);
+  });
+
+  it("shrinks the top and bottom margins symmetrically in a short viewport", () => {
+    const visibleRows = CURSOR_SCROLL_MARGIN_ROWS + 1;
+    const effectiveMarginPx = (visibleRows * ROW - ROW) / 2;
+    const downCursor = visibleRows - 2;
+    const downView = viewport(visibleRows * ROW, 0);
+    const upCursor = 11;
+    const upView = viewport(visibleRows * ROW, 10 * ROW);
+
+    const down = scrollTopToRevealCursor(downCursor, downView, 1_000);
+    const up = scrollTopToRevealCursor(upCursor, upView, 1_000);
+
+    expect(down).toBe((downCursor + 1) * ROW + effectiveMarginPx - downView.heightPx);
+    expect(up).toBe(upCursor * ROW - effectiveMarginPx);
   });
 });

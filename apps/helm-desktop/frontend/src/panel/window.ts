@@ -35,6 +35,9 @@ export interface WindowRequest {
  */
 export const OVERSCAN_ROWS = 40;
 
+/** Full rows kept between the core cursor and either viewport edge. */
+export const CURSOR_SCROLL_MARGIN_ROWS = 4;
+
 /**
  * How many rows a viewport of this height needs to be covered.
  *
@@ -147,13 +150,11 @@ export function placeRows<T>(
 }
 
 /**
- * Scroll offset that keeps `cursorIndex` fully visible in `viewport`.
+ * Scroll offset that keeps `cursorIndex` inside a four-row safe margin.
  *
- * Returns the current `scrollTopPx` when the cursor row is already fully
- * inside the viewport — keyboard moves inside the screen must not jump.
- * When the cursor is above or below, reveal it by aligning that row to the
- * nearest viewport edge. `total` clamps the result so the last rows of a
- * short directory do not request a negative or past-end scroll.
+ * Returns the current `scrollTopPx` while the cursor stays inside that safe
+ * region. A short viewport reduces both margins equally so the cursor still
+ * fits between them. `total` clamps the result at listing boundaries.
  */
 export function scrollTopToRevealCursor(
   cursorIndex: number,
@@ -167,12 +168,19 @@ export function scrollTopToRevealCursor(
   const rowBottom = rowTop + viewport.rowHeightPx;
   const viewTop = viewport.scrollTopPx;
   const viewBottom = viewTop + viewport.heightPx;
+  const marginPx = Math.max(
+    0,
+    Math.min(
+      CURSOR_SCROLL_MARGIN_ROWS * viewport.rowHeightPx,
+      (viewport.heightPx - viewport.rowHeightPx) / 2,
+    ),
+  );
 
   let next = viewTop;
-  if (rowTop < viewTop) {
-    next = rowTop;
-  } else if (rowBottom > viewBottom) {
-    next = rowBottom - viewport.heightPx;
+  if (rowTop < viewTop + marginPx) {
+    next = rowTop - marginPx;
+  } else if (rowBottom > viewBottom - marginPx) {
+    next = rowBottom + marginPx - viewport.heightPx;
   }
 
   const maxScroll = Math.max(0, total * viewport.rowHeightPx - viewport.heightPx);
