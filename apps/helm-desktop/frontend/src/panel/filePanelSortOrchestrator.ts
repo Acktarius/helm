@@ -192,7 +192,10 @@ export function createFilePanelSortOrchestrator(options: FilePanelSortOrchestrat
     /** Optional cached-capacity refresh: merge chrome without touching listing state. */
     async refreshChrome(): Promise<void> {
       const revision = ++capacitySequence;
-      if (options.publishChrome == null) return;
+      if (
+        options.publishChrome == null
+        || (settledSequence === sequence && publishedSequence !== sequence)
+      ) return;
       return new Promise((settle) => {
         capacityWaiters.push({ revision, settle });
         startCapacityRefresh();

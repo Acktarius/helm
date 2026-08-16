@@ -213,6 +213,40 @@ describe("capacity-only pane chrome refresh orchestration", () => {
     value.dispose();
   });
 
+  it("settles capacity requested after the current full projection has already failed", async () => {
+    const failedChrome = deferred<QueryResult>();
+    const failedWindow = deferred<QueryResult>();
+    let chromeQueries = 0;
+    const value = fixture((query) => {
+      if (typeof query !== "string" && "PaneChrome" in query) {
+        chromeQueries += 1;
+        return failedChrome.promise;
+      }
+      return failedWindow.promise;
+    });
+
+    const failedRun = value.orchestrator.initial(newRequest);
+    failedChrome.reject(new Error("full projection failed before hydration"));
+    failedWindow.resolve({ Window: windowResult("failed-row") });
+    await failedRun;
+
+    const rows = value.state.window();
+    const held = value.state.held();
+    let refreshSettled = false;
+    const refreshRun = value.refreshChrome().then(() => { refreshSettled = true; });
+    await Promise.resolve();
+
+    expect(refreshSettled).toBe(true);
+    await refreshRun;
+    expect(chromeQueries).toBe(1);
+    expect(value.state.chrome()?.path).toBe("/cold");
+    expect(value.state.window()).toBe(rows);
+    expect(value.state.held()).toBe(held);
+    expect(value.state.draft()).toBe("draft-in-progress");
+    expect(value.failures).toEqual(["full projection failed before hydration"]);
+    value.dispose();
+  });
+
   it("settles an in-flight capacity caller when the newer current full projection fails", async () => {
     const staleCapacity = deferred<QueryResult>();
     const failedChrome = deferred<QueryResult>();
