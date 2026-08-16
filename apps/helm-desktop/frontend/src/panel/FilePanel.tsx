@@ -138,6 +138,7 @@ export interface FilePanelProps {
 
 export function FilePanel(props: FilePanelProps) {
   const projectionState = createTabBoundPanelProjection(() => props.tab);
+  const owningTab = () => props.tab;
   const window_ = projectionState.window;
   const chrome = projectionState.chrome;
   const held = projectionState.held;
@@ -204,24 +205,31 @@ export function FilePanel(props: FilePanelProps) {
     }
   }, { defer: true }));
 
-  // Keep four full rows around the core-reported cursor when the viewport and
-  // listing bounds allow. This cursor-only effect leaves manual scrolling alone.
-  createEffect(
-    on(
-      () => window_()?.cursor_index,
-      (cursorIndex) => {
-        if (cursorIndex == null || scroller == null) {
-          return;
-        }
-        const viewport = currentViewport();
-        const next = scrollTopToRevealCursor(cursorIndex, viewport, listingTotal());
-        if (next !== viewport.scrollTopPx) {
-          scroller.scrollTop = next;
-          void fetchWindow();
-        }
-      },
-    ),
-  );
+  // Keep four full rows around a changed core cursor when the viewport and
+  // listing bounds allow. A bounded window refresh can replace `window_()`
+  // while reporting the same cursor index; skipping that repeat preserves a
+  // manual scroll that triggered the refresh. A tab change still gets its own
+  // initial reveal even when both tabs happen to use the same index.
+  // Keep the last non-null cursor: a same-tab transient empty projection must
+  // not make the same cursor look like a new move when the next window lands.
+  let lastCursorProjection: { tab: number; cursorIndex: number } | undefined;
+  createEffect(() => {
+    const tab = owningTab();
+    const cursorIndex = window_()?.cursor_index;
+    if (scroller == null || cursorIndex == null) return;
+
+    const unchanged =
+      lastCursorProjection?.tab === tab && lastCursorProjection.cursorIndex === cursorIndex;
+    if (unchanged) return;
+    lastCursorProjection = { tab, cursorIndex };
+
+    const viewport = currentViewport();
+    const next = scrollTopToRevealCursor(cursorIndex, viewport, listingTotal());
+    if (next !== viewport.scrollTopPx) {
+      scroller.scrollTop = next;
+      void fetchWindow();
+    }
+  });
 
   const rows = () => window_()?.rows ?? [];
   // Workspace total is only a bootstrap size. The first bounded response

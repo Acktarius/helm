@@ -16,7 +16,7 @@ test.beforeAll(async () => {
   if (!selectedBinary) throw new Error("HELM_DESKTOP_BIN must select the exact release binary");
 
   fixture = await createSmokeFixture();
-  const addedNames = Array.from({ length: 96 }, (_, index) =>
+  const addedNames = Array.from({ length: 240 }, (_, index) =>
     `scroll-margin-${String(index).padStart(3, "0")}.txt`
   );
   for (const name of addedNames) {
@@ -187,5 +187,96 @@ test.describe("cursor scroll margin in the real WebKit product", () => {
       upTriggered.cursorIndex * upTriggered.rowHeight - upTriggered.scrollTop,
       "the first upward scroll must leave four full rows above the cursor",
     ).toBeGreaterThanOrEqual(CONTEXT_ROWS * upTriggered.rowHeight - tolerance);
+
+    const rows = scroller.locator(".row");
+    const heldStartPosition = Number(await rows.first().getAttribute("aria-posinset"));
+    const heldRowCount = await rows.count();
+    const visibleWindowRows = Math.ceil(upTriggered.viewportHeight / upTriggered.rowHeight) + 1;
+    const manualFirstVisibleIndex = heldStartPosition - 1 + heldRowCount - visibleWindowRows + 1;
+    const manualCursorIndex = manualFirstVisibleIndex - (CONTEXT_ROWS * 2 + 1);
+    expect(manualCursorIndex).toBeGreaterThan(upTriggered.cursorIndex);
+    expect(manualFirstVisibleIndex + visibleWindowRows).toBeLessThan(upTriggered.total);
+
+    for (let index = upTriggered.cursorIndex + 1; index <= manualCursorIndex; index += 1) {
+      await pressAndWait("ArrowDown", index);
+    }
+    const beforeManualScroll = await geometry();
+    expect(beforeManualScroll.cursorIndex).toBe(manualCursorIndex);
+
+    const manualTarget = await scroller.evaluate((element) => {
+      const renderedRows = Array.from(element.querySelectorAll(".row"));
+      const firstRow = renderedRows[0];
+      if (!(element instanceof HTMLElement) || !(firstRow instanceof HTMLElement)) {
+        throw new Error("manual-scroll target geometry is missing");
+      }
+      const rowHeight = firstRow.getBoundingClientRect().height;
+      const heldStart = Number(firstRow.getAttribute("aria-posinset")) - 1;
+      const visibleRows = Math.ceil(element.clientHeight / rowHeight) + 1;
+      const firstVisible = heldStart + renderedRows.length - visibleRows + 1;
+      return {
+        firstVisible,
+        heldStart,
+        heldRows: renderedRows.length,
+        scrollTop: firstVisible * rowHeight,
+        maxScrollTop: element.scrollHeight - element.clientHeight,
+      };
+    });
+    expect(manualTarget.heldStart).toBeLessThanOrEqual(beforeManualScroll.cursorIndex);
+    expect(manualTarget.heldStart + manualTarget.heldRows).toBeGreaterThan(
+      beforeManualScroll.cursorIndex,
+    );
+    expect(manualTarget.firstVisible - beforeManualScroll.cursorIndex).toBeGreaterThan(
+      CONTEXT_ROWS,
+    );
+    expect(manualTarget.scrollTop).toBeGreaterThanOrEqual(0);
+    expect(manualTarget.scrollTop).toBeLessThanOrEqual(manualTarget.maxScrollTop);
+
+    const manualScrollTop = await scroller.evaluate((element) => {
+      const renderedRows = Array.from(element.querySelectorAll(".row"));
+      const firstRow = renderedRows[0];
+      if (!(element instanceof HTMLElement) || !(firstRow instanceof HTMLElement)) {
+        throw new Error("manual-scroll bounded-window probe is missing");
+      }
+      const initialPosition = firstRow.getAttribute("aria-posinset");
+      const observer = new MutationObserver(() => {
+        const nextPosition = firstRow.getAttribute("aria-posinset");
+        if (nextPosition !== initialPosition) {
+          element.dataset.e2eBoundedRefetchPosition = nextPosition ?? "missing";
+          observer.disconnect();
+        }
+      });
+      observer.observe(firstRow, { attributes: true, attributeFilter: ["aria-posinset"] });
+
+      const rowHeight = firstRow.getBoundingClientRect().height;
+      const heldStart = Number(initialPosition) - 1;
+      const visibleRows = Math.ceil(element.clientHeight / rowHeight) + 1;
+      const firstVisible = heldStart + renderedRows.length - visibleRows + 1;
+      const scrollTop = firstVisible * rowHeight;
+      element.scrollTop = scrollTop;
+      element.dispatchEvent(new Event("scroll"));
+      return scrollTop;
+    });
+    expect(Math.abs(manualScrollTop - manualTarget.scrollTop)).toBeLessThanOrEqual(tolerance);
+    await expect(
+      scroller,
+      "manual scrolling must force a replacement bounded window before snap-back is checked",
+    ).toHaveAttribute("data-e2e-bounded-refetch-position", /\d+/, {
+      timeout: ASSERT_TIMEOUT_MS,
+    });
+    await settlePaint();
+
+    const afterManualRefetch = await geometry();
+    const refetchedPosition = await scroller.getAttribute("data-e2e-bounded-refetch-position");
+    expect(
+      afterManualRefetch.cursorIndex,
+      "a bounded window refresh must preserve the core cursor index",
+    ).toBe(beforeManualScroll.cursorIndex);
+    expect(
+      Math.abs(afterManualRefetch.scrollTop - manualScrollTop),
+      `same-cursor bounded-window refresh must leave manual scrollTop alone ` +
+        `(target=${manualScrollTop}, actual=${afterManualRefetch.scrollTop}, ` +
+        `cursor=${afterManualRefetch.cursorIndex}, heldStart=${heldStartPosition}, ` +
+        `heldRows=${heldRowCount}, refetchedPosition=${refetchedPosition})`,
+    ).toBeLessThanOrEqual(tolerance);
   });
 });
