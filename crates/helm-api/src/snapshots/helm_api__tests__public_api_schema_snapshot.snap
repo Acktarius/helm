@@ -327,6 +327,27 @@ expression: rendered
           ]
         },
         {
+          "description": "Hotlist TOML could not be parsed or failed schema validation.",
+          "type": "string",
+          "enum": [
+            "HotlistSyntax"
+          ]
+        },
+        {
+          "description": "The hotlist file declares a schema version this build does not support.",
+          "type": "string",
+          "enum": [
+            "HotlistUnsupportedVersion"
+          ]
+        },
+        {
+          "description": "Reading or writing the hotlist failed, or no store is attached.",
+          "type": "string",
+          "enum": [
+            "HotlistIo"
+          ]
+        },
+        {
           "description": "`locations.open` named an id not in the current locations registry.",
           "type": "string",
           "enum": [

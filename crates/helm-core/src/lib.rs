@@ -7,6 +7,7 @@ mod connections;
 mod dispatch;
 mod error;
 mod find;
+mod hotlist_store;
 mod keymap;
 mod listing;
 mod listing_deadline;
@@ -41,6 +42,10 @@ pub use dispatch::{handle_command, handle_query, to_api_event};
 pub use error::{CoreError, Result};
 pub use find::{
     FindFilters, FindHit, FindOptions, FindQuery, FindSession, FindSummary, FindTarget,
+};
+pub use hotlist_store::{
+    default_path as hotlist_default_path, HotlistError, HotlistStore,
+    SCHEMA_VERSION as HOTLIST_SCHEMA_VERSION,
 };
 pub use keymap::{
     compose as compose_keymap, default_keymap, default_keymap_with_terminal,

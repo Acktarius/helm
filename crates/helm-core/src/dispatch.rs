@@ -1575,6 +1575,13 @@ mod dispatch_tests {
         ws
     }
 
+    fn attach_temp_hotlist_store(ws: &mut Workspace) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().expect("temp hotlist dir");
+        ws.attach_hotlist_store(crate::HotlistStore::at(dir.path().join("hotlist.toml")))
+            .expect("attach empty hotlist store");
+        dir
+    }
+
     fn list_window(tab: TabId, offset: u64, len: u32) -> Query {
         Query::ListWindow { tab, offset, len }
     }
@@ -2337,6 +2344,7 @@ mod dispatch_tests {
     fn query_hotlist_reports_an_entry_added_through_execute() {
         let vfs = FakeVfs::builder().dir("/a").dir("/a/b").build();
         let mut ws = workspace(vfs, "/a/b", "/a");
+        let _hotlist_dir = attach_temp_hotlist_store(&mut ws);
         let registry = build_registry().expect("registry must build");
         let keymap = test_keymap();
 

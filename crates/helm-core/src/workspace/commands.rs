@@ -888,6 +888,13 @@ mod tests {
         ws
     }
 
+    fn attach_temp_hotlist_store(ws: &mut Workspace) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().expect("temp hotlist dir");
+        ws.attach_hotlist_store(crate::HotlistStore::at(dir.path().join("hotlist.toml")))
+            .expect("attach empty hotlist store");
+        dir
+    }
+
     /// The left column's active tab's cursor, resolved to the entry name it
     /// names — `None` if absent.
     fn cursor_row_name(ws: &Workspace) -> Option<String> {
@@ -1239,6 +1246,7 @@ mod tests {
         let registry = build_registry().expect("registry must build");
         let vfs = FakeVfs::builder().dir("/a").dir("/a/b").build();
         let mut ws = workspace(vfs, "/a/b", "/a");
+        let _hotlist_dir = attach_temp_hotlist_store(&mut ws);
 
         registry
             .dispatch(&mut ws, "hotlist.add", serde_json::Value::Null)
@@ -1469,6 +1477,7 @@ mod tests {
         let registry = build_registry().expect("registry must build");
         let vfs = FakeVfs::builder().dir("/a").dir("/a/b").build();
         let mut ws = workspace(vfs, "/a/b", "/a");
+        let _hotlist_dir = attach_temp_hotlist_store(&mut ws);
 
         // Discriminating fixture: hotlist entry for /a/b, then navigate to
         // /a and open a second tab. A buggy handler that re-runs
@@ -1527,6 +1536,7 @@ mod tests {
         let registry = build_registry().expect("registry must build");
         let vfs = FakeVfs::builder().dir("/a").dir("/a/b").build();
         let mut ws = workspace(vfs, "/a/b", "/a");
+        let _hotlist_dir = attach_temp_hotlist_store(&mut ws);
 
         // Discriminating fixture: same shape as palette.open's own test —
         // a seeded hotlist entry, a move that would make a re-add differ,
@@ -1583,6 +1593,7 @@ mod tests {
         let registry = build_registry().expect("registry must build");
         let vfs = FakeVfs::builder().dir("/a").dir("/a/b").build();
         let mut ws = workspace(vfs, "/a/b", "/a");
+        let _hotlist_dir = attach_temp_hotlist_store(&mut ws);
 
         registry
             .dispatch(&mut ws, "hotlist.add", serde_json::Value::Null)
@@ -1633,6 +1644,7 @@ mod tests {
         let registry = build_registry().expect("registry must build");
         let vfs = FakeVfs::builder().dir("/a").dir("/a/b").build();
         let mut ws = workspace(vfs, "/a/b", "/a");
+        let _hotlist_dir = attach_temp_hotlist_store(&mut ws);
 
         registry
             .dispatch(&mut ws, "hotlist.add", serde_json::Value::Null)

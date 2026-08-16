@@ -1766,6 +1766,12 @@ pub enum ApiErrorKind {
     TabIndexOutOfRange,
     /// `hotlist.go` named an entry that was never added.
     UnknownHotlistEntry,
+    /// Hotlist TOML could not be parsed or failed schema validation.
+    HotlistSyntax,
+    /// The hotlist file declares a schema version this build does not support.
+    HotlistUnsupportedVersion,
+    /// Reading or writing the hotlist failed, or no store is attached.
+    HotlistIo,
     /// `locations.open` named an id not in the current locations registry.
     UnknownLocation,
     /// `locations.connect` had no password and no keychain entry.
@@ -2517,6 +2523,26 @@ mod tests {
         let round_tripped: ApiError =
             serde_json::from_value(value).expect("ApiError should deserialize");
         assert_eq!(round_tripped, error);
+    }
+
+    #[test]
+    fn hotlist_error_kinds_round_trip_without_collapsing() {
+        for kind in [
+            ApiErrorKind::HotlistSyntax,
+            ApiErrorKind::HotlistUnsupportedVersion,
+            ApiErrorKind::HotlistIo,
+        ] {
+            let error = ApiError {
+                kind,
+                target: Some("/tmp/hotlist.toml".into()),
+                reason: "hotlist failure".into(),
+                action: Some("fix the hotlist file".into()),
+            };
+            let value = serde_json::to_value(&error).expect("ApiError should serialize");
+            let round_tripped: ApiError =
+                serde_json::from_value(value).expect("ApiError should deserialize");
+            assert_eq!(round_tripped, error);
+        }
     }
 
     /// Task 7.7 / risk R8 / ADR-0004: every public wire type must be plain

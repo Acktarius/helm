@@ -115,6 +115,30 @@ pub enum CoreError {
     /// `hotlist.add` (or added under a different label).
     #[error("no hotlist entry named `{0}`")]
     UnknownHotlistEntry(String),
+    /// The hotlist TOML document is malformed or violates its schema.
+    #[error("hotlist file `{path}` could not be parsed: {reason}")]
+    HotlistSyntax {
+        /// File that failed parsing or validation.
+        path: String,
+        /// Parser or validation detail.
+        reason: String,
+    },
+    /// The hotlist file declares a schema version this build cannot read.
+    #[error("hotlist file declares unsupported version {found} (this build supports version {supported})")]
+    HotlistUnsupportedVersion {
+        /// Version found in the file.
+        found: u64,
+        /// Version supported by this build.
+        supported: u32,
+    },
+    /// Reading, writing, resolving, or attaching the hotlist store failed.
+    #[error("hotlist store I/O error at `{path}`: {reason}")]
+    HotlistIo {
+        /// Path or logical store target that failed.
+        path: String,
+        /// I/O or missing-store detail.
+        reason: String,
+    },
     /// `locations.open` named an id that is not in the current locations
     /// registry (drive cache mapping). The pane path is left unchanged.
     #[error("no location is registered under id `{0}`")]
@@ -461,6 +485,22 @@ impl From<crate::SessionError> for CoreError {
     }
 }
 
+/// Preserve each durable-hotlist failure as its own core error so the API
+/// boundary never has to parse [`crate::HotlistError`]'s display text.
+impl From<crate::HotlistError> for CoreError {
+    fn from(err: crate::HotlistError) -> Self {
+        match err {
+            crate::HotlistError::Syntax { path, reason } => {
+                CoreError::HotlistSyntax { path, reason }
+            }
+            crate::HotlistError::UnsupportedVersion { found, supported } => {
+                CoreError::HotlistUnsupportedVersion { found, supported }
+            }
+            crate::HotlistError::Io { path, reason } => CoreError::HotlistIo { path, reason },
+        }
+    }
+}
+
 /// Machine-readable classification for [`From<CoreError> for ApiError`] —
 /// every [`CoreError`] variant maps to its own [`helm_api::ApiErrorKind`],
 /// per the group-7 brief's "map them faithfully, do not collapse everything
@@ -553,6 +593,21 @@ fn classify(err: &CoreError) -> (helm_api::ApiErrorKind, Option<String>, Option<
             Kind::UnknownHotlistEntry,
             Some(name.clone()),
             Some("add the entry with hotlist.add first"),
+        ),
+        CoreError::HotlistSyntax { path, .. } => (
+            Kind::HotlistSyntax,
+            Some(path.clone()),
+            Some("fix the hotlist TOML and restart Helm"),
+        ),
+        CoreError::HotlistUnsupportedVersion { found, .. } => (
+            Kind::HotlistUnsupportedVersion,
+            Some(found.to_string()),
+            Some("upgrade Helm, or restore a supported hotlist file version"),
+        ),
+        CoreError::HotlistIo { path, .. } => (
+            Kind::HotlistIo,
+            Some(path.clone()),
+            Some("check the hotlist file path and permissions, and ensure a store is attached"),
         ),
         CoreError::UnknownLocation(id) => (
             Kind::UnknownLocation,
@@ -966,6 +1021,18 @@ mod tests {
                 count: 1,
             },
             CoreError::UnknownHotlistEntry("x".into()),
+            CoreError::HotlistSyntax {
+                path: "/tmp/hotlist.toml".into(),
+                reason: "bad".into(),
+            },
+            CoreError::HotlistUnsupportedVersion {
+                found: 99,
+                supported: 1,
+            },
+            CoreError::HotlistIo {
+                path: "/tmp/hotlist.toml".into(),
+                reason: "denied".into(),
+            },
             CoreError::UnknownLocation("x".into()),
             CoreError::CursorIndexOutOfRange { index: 1, total: 1 },
             CoreError::CursorGenerationMismatch {

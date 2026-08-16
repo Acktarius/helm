@@ -1,0 +1,10 @@
+# Helm directory hotlist (schema v1).
+version = 1
+
+[[entry]]
+name = "Projects"
+path = "/home/user/projects"
+
+[[entry]]
+name = "Downloads"
+path = "/home/user/downloads"
