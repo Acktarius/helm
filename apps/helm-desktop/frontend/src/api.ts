@@ -1,9 +1,10 @@
 /**
- * Read-only core queries and shell-owned status calls.
+ * Read-only core queries and shell-owned startup/status calls.
  *
  * Product commands deliberately do not live here: every Command/Execute must
  * enter the workspace-wide `CoreCommandGateway`. Keeping this module
- * query-only makes the exclusion boundary visible to imports and guardable.
+ * free of workspace commands makes the exclusion boundary visible to imports
+ * and guardable.
  */
 import { invoke } from "@tauri-apps/api/core";
 import type { Query, QueryResult } from "./generated/api";
@@ -33,6 +34,11 @@ export interface QueueStatus {
 
 export async function queueStatus(): Promise<QueueStatus> {
   return invoke<QueueStatus>("queue_status");
+}
+
+/** Populate the shared drive-capacity cache without delaying desktop startup. */
+export async function hydratePaneCapacity(): Promise<void> {
+  return invoke<void>("hydrate_pane_capacity");
 }
 
 /**

@@ -136,19 +136,24 @@ describe("capacity-only pane chrome refresh orchestration", () => {
     });
 
     const fullRun = value.orchestrator.initial(newRequest);
-    await Promise.all([value.refreshChrome(), value.refreshChrome()]);
+    let settledRefreshes = 0;
+    const refreshes = [value.refreshChrome(), value.refreshChrome()];
+    for (const refresh of refreshes) void refresh.then(() => { settledRefreshes += 1; });
+    await Promise.resolve();
     expect(chromeQueries).toBe(1);
+    expect(settledRefreshes).toBe(0);
     const rows = windowResult("full-row");
     fullChrome.resolve({ PaneChrome: { ...chrome("/full", 40, "full-filter"), capacity: null } });
     fullWindow.resolve({ Window: rows });
     await fullRun;
     expect(chromeQueries).toBe(2);
+    expect(settledRefreshes).toBe(0);
     expect(value.state.chrome()?.capacity).toBeNull();
 
     warmCapacity.resolve({ PaneChrome: chrome("/full", 25, "new-committed") });
-    await warmCapacity.promise;
-    await Promise.resolve();
+    await Promise.all(refreshes);
 
+    expect(settledRefreshes).toBe(2);
     expect(value.state.chrome()?.path).toBe("/full");
     expect(value.state.chrome()?.capacity?.available_bytes).toBe(25);
     expect(value.state.window()).toBe(rows);
@@ -176,11 +181,14 @@ describe("capacity-only pane chrome refresh orchestration", () => {
     });
 
     const failedRun = value.orchestrator.initial(newRequest);
-    await value.refreshChrome();
+    let refreshSettled = false;
+    const refreshRun = value.refreshChrome().then(() => { refreshSettled = true; });
+    await Promise.resolve();
     failedChrome.reject(new Error("full projection failed"));
     failedWindow.resolve({ Window: windowResult("failed-row") });
     await failedRun;
     expect(chromeQueries).toBe(1);
+    expect(refreshSettled).toBe(false);
 
     const recoveredRun = value.orchestrator.fetch(newRequest);
     const rows = windowResult("recovered-row");
@@ -188,10 +196,11 @@ describe("capacity-only pane chrome refresh orchestration", () => {
     recoveredWindow.resolve({ Window: rows });
     await recoveredRun;
     expect(chromeQueries).toBe(3);
+    expect(refreshSettled).toBe(false);
 
     warmCapacity.resolve({ PaneChrome: chrome("/recovered", 30, "new-committed") });
-    await warmCapacity.promise;
-    await Promise.resolve();
+    await refreshRun;
+    expect(refreshSettled).toBe(true);
     expect(value.state.chrome()?.capacity?.available_bytes).toBe(30);
     expect(value.state.window()).toBe(rows);
     expect(value.state.held()).toBe(newRequest);
@@ -200,30 +209,44 @@ describe("capacity-only pane chrome refresh orchestration", () => {
     value.dispose();
   });
 
-  it("discards a capacity result when a newer full projection starts", async () => {
+  it("retries a capacity refresh after a newer full projection publishes", async () => {
     const capacity = deferred<QueryResult>();
     const fullChrome = deferred<QueryResult>();
     const fullWindow = deferred<QueryResult>();
+    const retriedCapacity = deferred<QueryResult>();
+    const retryStarted = deferred<void>();
     let chromeQueries = 0;
     const value = fixture((query) => {
       if (typeof query !== "string" && "PaneChrome" in query) {
         chromeQueries += 1;
-        return chromeQueries === 1 ? capacity.promise : fullChrome.promise;
+        if (chromeQueries === 3) retryStarted.resolve();
+        return [capacity, fullChrome, retriedCapacity][chromeQueries - 1]!.promise;
       }
       return fullWindow.promise;
     });
 
     const capacityRun = value.refreshChrome();
+    let capacitySettled = false;
+    void capacityRun.then(() => { capacitySettled = true; });
     const fullRun = value.orchestrator.fetch(newRequest);
     fullChrome.resolve({ PaneChrome: chrome("/full", 40, "full-filter") });
     fullWindow.resolve({ Window: windowResult("full-row") });
     await fullRun;
     capacity.resolve({ PaneChrome: chrome("/stale-capacity", 1) });
+    await retryStarted.promise;
+
+    expect(chromeQueries).toBe(3);
+    expect(capacitySettled).toBe(false);
+    expect(value.state.chrome()?.path).toBe("/full");
+
+    retriedCapacity.resolve({ PaneChrome: chrome("/full", 25, "latest-capacity") });
     await capacityRun;
 
     expect(value.state.chrome()?.path).toBe("/full");
+    expect(value.state.chrome()?.capacity?.available_bytes).toBe(25);
     expect(value.state.window()?.rows[0]?.name).toBe("full-row");
     expect(value.state.held()).toEqual(newRequest);
+    expect(value.state.draft()).toBe("full-filter");
     expect(value.failures).toEqual([]);
     value.dispose();
   });
@@ -237,10 +260,12 @@ describe("capacity-only pane chrome refresh orchestration", () => {
 
     const firstRun = value.refreshChrome();
     const secondRun = value.refreshChrome();
-    second.resolve({ PaneChrome: chrome("/latest", 20) });
-    await secondRun;
     first.resolve({ PaneChrome: chrome("/stale", 80) });
     await firstRun;
+    expect(value.state.chrome()?.path).toBe("/cold");
+
+    second.resolve({ PaneChrome: chrome("/latest", 20) });
+    await secondRun;
     expect(value.state.chrome()?.path).toBe("/latest");
 
     const rejectedRun = value.refreshChrome();

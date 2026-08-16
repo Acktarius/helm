@@ -5,9 +5,9 @@
 
 ## 2. Desktop startup and pane presentation
 
-- [ ] 2.1 Add a gated desktop-shell RED/GREEN test proving startup hydration releases the workspace lock while the native probe is parked, then expose the bounded worker-backed hydration command through the actual Tauri handler.
-- [ ] 2.2 Add frontend RED/GREEN coverage for pending, known, and settled-unavailable pane capacity; show `Checking space…` only during startup hydration and reuse the existing chrome-only refresh path for both panes.
-- [ ] 2.3 Cover worker failure and overlapping full-projection/capacity-refresh ordering so startup hydration cannot replace rows, filter draft, cursor, held window, or a newer pane snapshot.
+- [x] 2.1 Add a gated desktop-shell RED/GREEN test proving startup hydration releases the workspace lock while the native probe is parked, then expose the bounded worker-backed hydration command through the actual Tauri handler.
+- [x] 2.2 Add frontend RED/GREEN coverage for pending, known, and settled-unavailable pane capacity; show `Checking space…` only during startup hydration and reuse the existing chrome-only refresh path for both panes.
+- [x] 2.3 Cover worker failure and overlapping full-projection/capacity-refresh ordering so startup hydration cannot replace rows, filter draft, cursor, held window, or a newer pane snapshot.
 
 ## 3. Product proof and verification
 

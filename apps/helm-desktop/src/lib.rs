@@ -17,6 +17,7 @@
 //! | Module | Role |
 //! | ------ | ---- |
 //! | [`state`] | the one `Workspace`, queue attach, and the lock around it |
+//! | [`capacity`] | startup drive-cache hydration outside the workspace lock |
 //! | [`queue_dir`] | durable queue path policy (`HELM_QUEUE_DIR` / platform default) |
 //! | [`settings_file`] | settings file path policy (`HELM_SETTINGS_FILE` / platform default) |
 //! | [`connections_file`] | connections file path policy (`HELM_CONNECTIONS_FILE` / platform default) |
@@ -30,6 +31,7 @@
 
 mod acceptance;
 mod bridge;
+mod capacity;
 mod connections_autorun;
 mod connections_file;
 mod e2e_bridge;
@@ -176,6 +178,7 @@ pub fn run(root: Option<PathBuf>) -> Result<(), ShellError> {
             bridge::run_query,
             bridge::queue_status,
             bridge::config_diagnostics,
+            capacity::hydrate_pane_capacity,
             acceptance::autorun_requested,
             acceptance::report_acceptance,
             acceptance::intro_autorun_requested,

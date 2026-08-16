@@ -31,29 +31,58 @@ export function createFilePanelSortOrchestrator(options: FilePanelSortOrchestrat
   let capacitySequence = 0;
   let settledSequence = 0;
   let publishedSequence = 0;
-  let capacityRefreshPending = false;
+  let capacityRefreshRunning = false;
+  const capacityWaiters: Array<{ revision: number; settle: () => void }> = [];
   const now = options.now ?? (() => performance.now());
   const current = (seq: number, tab: number) => seq === sequence && tab === options.tab();
-  const runCapacityRefresh = async (seq: number): Promise<void> => {
+  const latestCapacityRevision = () => capacityWaiters.at(-1)?.revision ?? 0;
+  const settleCapacityThrough = (revision: number) => {
+    const settled = capacityWaiters.filter((waiter) => waiter.revision <= revision);
+    const pending = capacityWaiters.filter((waiter) => waiter.revision > revision);
+    capacityWaiters.splice(0, capacityWaiters.length, ...pending);
+    for (const waiter of settled) waiter.settle();
+  };
+  const fullProjectionIsPublished = () => settledSequence === sequence && publishedSequence === sequence;
+  const runCapacityRefresh = async (revision: number): Promise<void> => {
     const fullSequence = sequence;
     const tab = options.tab();
     const started = now();
     try {
       const result = await fetchPaneChrome(options.queryCore, tab);
       options.recordRoundtrip?.(now() - started);
-      if (
-        seq === capacitySequence
-        && fullSequence === sequence
-        && settledSequence === sequence
-        && publishedSequence === sequence
-        && tab === options.tab()
-        && result.tab === options.tab()
-      ) {
-        options.publishChrome?.(tab, result.chrome);
+      if (tab !== options.tab() || result.tab !== options.tab()) {
+        settleCapacityThrough(revision);
+      } else if (fullSequence !== sequence || !fullProjectionIsPublished()) {
+        // A newer full projection owns the panel. Keep this request queued so
+        // its capacity is reread only after that projection publishes.
+        return;
+      } else {
+        // A newer capacity revision supersedes this result. Its queued query
+        // will publish the newer cache snapshot instead.
+        if (revision === latestCapacityRevision()) {
+          options.publishChrome?.(tab, result.chrome);
+        }
+        settleCapacityThrough(revision);
       }
     } catch {
-      // Capacity is optional pane chrome; keep the current listing honest and visible.
+      // Capacity is optional pane chrome. A failed attempt settles its callers
+      // without changing any listing or chrome state.
+      settleCapacityThrough(revision);
     }
+  };
+  const startCapacityRefresh = () => {
+    if (
+      capacityRefreshRunning
+      || capacityWaiters.length === 0
+      || options.publishChrome == null
+      || !fullProjectionIsPublished()
+    ) return;
+    const revision = latestCapacityRevision();
+    capacityRefreshRunning = true;
+    void runCapacityRefresh(revision).finally(() => {
+      capacityRefreshRunning = false;
+      startCapacityRefresh();
+    });
   };
   const fail = (seq: number, tab: number, error: unknown) => {
     if (current(seq, tab)) {
@@ -73,10 +102,7 @@ export function createFilePanelSortOrchestrator(options: FilePanelSortOrchestrat
     options.publish(projection, request, chromeFresh);
     if (!chromeFresh) return;
     publishedSequence = seq;
-    if (capacityRefreshPending) {
-      capacityRefreshPending = false;
-      void runCapacityRefresh(++capacitySequence);
-    }
+    startCapacityRefresh();
   };
 
   return {
@@ -164,13 +190,12 @@ export function createFilePanelSortOrchestrator(options: FilePanelSortOrchestrat
 
     /** Optional cached-capacity refresh: merge chrome without touching listing state. */
     async refreshChrome(): Promise<void> {
-      const seq = ++capacitySequence;
+      const revision = ++capacitySequence;
       if (options.publishChrome == null) return;
-      if (settledSequence !== sequence || publishedSequence !== sequence || capacityRefreshPending) {
-        capacityRefreshPending = true;
-        return;
-      }
-      await runCapacityRefresh(seq);
+      return new Promise((settle) => {
+        capacityWaiters.push({ revision, settle });
+        startCapacityRefresh();
+      });
     },
   };
 }

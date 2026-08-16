@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { paneCapacityPresentation } from "./paneCapacity";
+import { paneCapacityPresentation, runPaneCapacityHydration } from "./paneCapacity";
 
 const GIB = 1024 ** 3;
 
@@ -67,5 +67,58 @@ describe("paneCapacityPresentation", () => {
       narrowCopy: "Space unavailable",
       meterText: null,
     });
+  });
+
+  it("distinguishes pending space from settled unavailable space while known capacity wins", () => {
+    expect(paneCapacityPresentation(null, true)).toMatchObject({
+      state: "pending",
+      wideCopy: "Checking space…",
+      narrowCopy: "Checking space…",
+      usedRatio: null,
+    });
+    expect(paneCapacityPresentation(null, false)).toMatchObject({
+      state: "unavailable",
+      wideCopy: "Space unavailable",
+      narrowCopy: "Space unavailable",
+      usedRatio: null,
+    });
+    expect(
+      paneCapacityPresentation({ total_bytes: 200 * GIB, available_bytes: 75 * GIB }, true),
+    ).toMatchObject({ state: "known", freeCopy: "75 GiB free" });
+  });
+
+  it("settles once after successful startup hydration", async () => {
+    let resolveHydration: (() => void) | undefined;
+    const hydration = new Promise<void>((resolve) => {
+      resolveHydration = resolve;
+    });
+    const events: string[] = [];
+
+    const run = runPaneCapacityHydration({
+      hydrate: () => {
+        events.push("hydrate");
+        return hydration;
+      },
+      settle: () => events.push("settle"),
+      reportFailure: () => events.push("report"),
+    });
+
+    expect(events).toEqual(["hydrate"]);
+    resolveHydration!();
+    await run;
+    expect(events).toEqual(["hydrate", "settle"]);
+  });
+
+  it("reports a rejected startup hydration and still settles once", async () => {
+    const failure = new Error("worker unavailable");
+    const events: unknown[] = [];
+
+    await runPaneCapacityHydration({
+      hydrate: () => Promise.reject(failure),
+      settle: () => events.push("settle"),
+      reportFailure: (error) => events.push(error),
+    });
+
+    expect(events).toEqual([failure, "settle"]);
   });
 });

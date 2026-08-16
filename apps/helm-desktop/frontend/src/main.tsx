@@ -10,7 +10,7 @@ import { render } from "solid-js/web";
 import { createStore } from "solid-js/store";
 import { createEffect, createResource, createSignal, ErrorBoundary, For, onMount, Show } from "solid-js";
 
-import { query, queueStatus, CoreError } from "./api";
+import { hydratePaneCapacity, query, queueStatus, CoreError } from "./api";
 import { coreCommands, dispatch, execute } from "./coreCommandGateway";
 import { PHOSPHOR_VIEWBOX, phosphorPaths } from "./icons/phosphor";
 import { ContextMenu } from "./context-menu/ContextMenu";
@@ -98,6 +98,7 @@ import {
 } from "./connections-autorun";
 import { dismissViewer, focusPaneRows, VIEW_WINDOW_LEN } from "./overlays/viewer";
 import { FilePanel } from "./panel/FilePanel";
+import { runPaneCapacityHydration } from "./panel/paneCapacity";
 import { emptyDragState, type DragSource, type DropRequest } from "./panel/dragDrop";
 import {
   createDragDropOrchestrator,
@@ -284,6 +285,7 @@ function Pane(props: {
   active: boolean;
   revisionOf: (tab: number) => number;
   capacityRevision: number;
+  capacityPending: boolean;
   /** Drive-menu button in the pane chrome — opens this pane's locations dropdown. */
   onDriveMenu: () => void;
   /** Ctrl+Q: replace listing with quick-view in the inactive pane. */
@@ -422,6 +424,7 @@ function Pane(props: {
                 total={tab().total}
                 revision={props.revisionOf(tab().tab)}
                 capacityRevision={props.capacityRevision}
+                capacityPending={props.capacityPending}
                 side={props.pane.side}
                 onDriveMenu={props.onDriveMenu}
                 commandGateway={coreCommands}
@@ -531,6 +534,7 @@ function App(props: AppProps) {
   const [hotlistOpen, setHotlistOpen] = createSignal(false);
   const [historyOpen, setHistoryOpen] = createSignal(false);
   const [locationsOpen, setLocationsOpen] = createSignal(false);
+  const [paneCapacityPending, setPaneCapacityPending] = createSignal(true);
   const [paneCapacityRevision, setPaneCapacityRevision] = createSignal(0);
   // Config UI overlay (group 3 — empty shell; sections' contents are
   // groups 4-7's own tasks). Same mutual-exclusion / chord-suppression
@@ -2431,6 +2435,15 @@ function App(props: AppProps) {
       setPending([]);
     });
 
+    void runPaneCapacityHydration({
+      hydrate: hydratePaneCapacity,
+      settle: () => {
+        setPaneCapacityPending(false);
+        setPaneCapacityRevision((revision) => revision + 1);
+      },
+      reportFailure: (error) => console.error("could not hydrate pane capacity", error),
+    });
+
     void queueStatus()
       .then((status) => {
         setQueueError(status.queueError);
@@ -2635,6 +2648,7 @@ function App(props: AppProps) {
                   active={ws().left.side === ws().active_side}
                   revisionOf={(tab) => revisions[tab] ?? 0}
                   capacityRevision={paneCapacityRevision()}
+                  capacityPending={paneCapacityPending()}
                   onDriveMenu={() => void driveMenuFor("left")}
                   refreshWorkspace={refreshWorkspaceForChrome}
                   showQuickView={paneShowsQuickView(
@@ -2667,6 +2681,7 @@ function App(props: AppProps) {
                   active={ws().right.side === ws().active_side}
                   revisionOf={(tab) => revisions[tab] ?? 0}
                   capacityRevision={paneCapacityRevision()}
+                  capacityPending={paneCapacityPending()}
                   onDriveMenu={() => void driveMenuFor("right")}
                   refreshWorkspace={refreshWorkspaceForChrome}
                   showQuickView={paneShowsQuickView(

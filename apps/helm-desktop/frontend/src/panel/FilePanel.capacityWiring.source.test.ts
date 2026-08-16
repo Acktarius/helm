@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 
 const panel = readFileSync(new URL("./FilePanel.tsx", import.meta.url), "utf8");
 const main = readFileSync(new URL("../main.tsx", import.meta.url), "utf8");
+const api = readFileSync(new URL("../api.ts", import.meta.url), "utf8");
 const overlay = readFileSync(new URL("../overlays/LocationsOverlay.tsx", import.meta.url), "utf8");
 const orchestrator = readFileSync(new URL("./filePanelSortOrchestrator.ts", import.meta.url), "utf8");
 const styles = readFileSync(new URL("../styles/base.css", import.meta.url), "utf8");
@@ -55,7 +56,7 @@ describe("FilePanel capacity production wiring", () => {
 
     expect(strips).toHaveLength(1);
     expect(panel).toContain('import { paneCapacityPresentation } from "./paneCapacity";');
-    expect(panel).toContain("paneCapacityPresentation(chrome()?.capacity)");
+    expect(panel).toContain("paneCapacityPresentation(chrome()?.capacity, capacityPending())");
     expect(attrText(parsed.source, strips[0]!.openingElement, "data-testid")).toBe("{`pane-${props.side}-capacity`}");
     expect(attrText(parsed.source, strips[0]!.openingElement, "data-capacity-state")).toBe("{capacity().state}");
   });
@@ -89,20 +90,43 @@ describe("FilePanel capacity production wiring", () => {
     expect(panel).not.toContain('tabindex="0" class="panel__capacity');
   });
 
-  it("starts cold and refreshes pane chrome only after the explicit locations load succeeds", () => {
+  it("hydrates once at mount and refreshes both panes through the chrome-only path", () => {
+    const mount = main.indexOf("onMount(() => {");
+    const hydration = main.indexOf("void runPaneCapacityHydration({", mount);
+    const nextStartupCall = main.indexOf("void queueStatus()", hydration);
+    const hydrationBlock = main.slice(hydration, nextStartupCall);
+
     expect(main).not.toContain('await query("Locations")');
     expect(main).not.toContain("warmLocationsForPaneCapacity");
+    expect(api).toContain('invoke<void>("hydrate_pane_capacity")');
+    expect(api).not.toContain('invoke<void>("run_query", { query: "Locations" })');
+    expect(main).toContain('import { hydratePaneCapacity, query, queueStatus, CoreError } from "./api";');
+    expect(main.match(/hydrate: hydratePaneCapacity/g) ?? []).toHaveLength(1);
+    expect(mount).toBeGreaterThan(-1);
+    expect(hydration).toBeGreaterThan(mount);
+    expect(nextStartupCall).toBeGreaterThan(hydration);
+    expect(hydrationBlock).toContain("hydrate: hydratePaneCapacity");
+    expect(hydrationBlock).toContain("setPaneCapacityPending(false)");
+    expect(hydrationBlock.match(/setPaneCapacityRevision\(/g) ?? []).toHaveLength(1);
+    expect(hydrationBlock).toContain('console.error("could not hydrate pane capacity", error)');
     expect(main).toContain("const [workspace, { refetch }] = createResource(loadWorkspace)");
     expect(overlay).toContain("const loaded = await loadLocationMenu()");
     expect(overlay).toContain("props.onLoaded()");
     expect(overlay.indexOf("const loaded = await loadLocationMenu()")).toBeLessThan(overlay.indexOf("props.onLoaded()"));
+    expect(main).toContain("const [paneCapacityPending, setPaneCapacityPending] = createSignal(true)");
     expect(main).toContain("const [paneCapacityRevision, setPaneCapacityRevision] = createSignal(0)");
     expect(main.match(/capacityRevision=\{paneCapacityRevision\(\)\}/g) ?? []).toHaveLength(2);
+    expect(main.match(/capacityPending=\{paneCapacityPending\(\)\}/g) ?? []).toHaveLength(2);
     expect(main).toContain("onLoaded={() => setPaneCapacityRevision((revision) => revision + 1)}");
-    expect(panel).toContain("sortOrchestrator.refreshChrome()");
+    expect(panel).toContain("paneCapacityPresentation(chrome()?.capacity, capacityPending())");
+    expect(panel).toContain("const [settledCapacityRevision, setSettledCapacityRevision] = createSignal(capacityRevision())");
+    expect(panel).toContain("props.capacityPending || capacityRevision() !== settledCapacityRevision()");
+    expect(panel).toContain("if (capacityRevision() === revision) setSettledCapacityRevision(revision)");
+    expect(panel).toContain("await sortOrchestrator.refreshChrome()");
+    expect(panel).not.toMatch(/capacityRevision[\s\S]{0,160}fetchWindow\(true\)/);
     expect(panel).toContain("projectionState.publishChrome(tab, nextChrome)");
     expect(orchestrator).toContain("async refreshChrome(): Promise<void>");
-    expect(orchestrator).toContain("const seq = ++capacitySequence");
+    expect(orchestrator).toContain("const revision = ++capacitySequence");
     expect(orchestrator).not.toContain("async refreshChrome(request:");
     expect(orchestrator).toContain("fetchPaneChrome(options.queryCore, tab)");
   });

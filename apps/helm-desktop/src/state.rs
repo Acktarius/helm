@@ -17,6 +17,7 @@ use helm_core::{
     build_registry, default_keymap_with_user_overrides, EventSubscription, Keymap, KeymapSources,
     Registry, SettingsStore, UserKeymapStore, Workspace,
 };
+use helm_platform::drives::DriveCache;
 use helm_vfs::{MountTable, VPath};
 
 use crate::connections_file::resolve_connections_store;
@@ -148,6 +149,14 @@ impl ShellState {
     /// refusal no matter what the user asks for, and the Config UI's keymap
     /// editor cannot function (phase-7-ii-config-ui task 1.1).
     pub fn open(root: &Path) -> Result<Self, ShellError> {
+        Self::open_with_drives(root, DriveCache::native())
+    }
+
+    /// Open the shell with a specific shared drive cache.
+    ///
+    /// Kept crate-visible only for the deterministic desktop hydration test;
+    /// production always enters through [`Self::open`] with the native cache.
+    pub(crate) fn open_with_drives(root: &Path, drives: DriveCache) -> Result<Self, ShellError> {
         let canonical = std::fs::canonicalize(root)
             .map_err(|err| ShellError::Startup(format!("{}: {err}", root.display())))?;
         let vpath = VPath::from_os_path(&canonical)
@@ -173,19 +182,21 @@ impl ShellState {
         let (mut workspace, session_error, session_load_error) = match resolve_session_store() {
             Ok(store) => {
                 if store.path().is_file() {
-                    let ws = Workspace::open_from_session(
+                    let ws = Workspace::open_from_session_with_drives(
                         MountTable::platform_local(),
                         store,
                         vpath.clone(),
+                        drives.clone(),
                     )
                     .map_err(|err| ShellError::Startup(err.to_string()))?;
                     let load_err = ws.session_load_error().map(str::to_owned);
                     (ws, None, load_err)
                 } else {
-                    let mut ws = Workspace::new_with_settings(
+                    let mut ws = Workspace::new_with_drives_and_settings(
                         MountTable::platform_local(),
                         vpath.clone(),
                         vpath.clone(),
+                        drives.clone(),
                         settings_store.clone(),
                     )
                     .map_err(|err| ShellError::Startup(err.to_string()))?;
@@ -194,10 +205,11 @@ impl ShellState {
                 }
             }
             Err(reason) => {
-                let ws = Workspace::new_with_settings(
+                let ws = Workspace::new_with_drives_and_settings(
                     MountTable::platform_local(),
                     vpath.clone(),
                     vpath.clone(),
+                    drives,
                     settings_store.clone(),
                 )
                 .map_err(|err| ShellError::Startup(err.to_string()))?;
@@ -404,6 +416,14 @@ impl ShellState {
     /// True only when an operation engine is attached to the workspace.
     pub fn writes_available(&self) -> bool {
         self.with_workspace(|ws, _, _| ws.engine().is_some())
+    }
+
+    /// Clone the workspace's shared drive cache under a short lock.
+    ///
+    /// Native probing happens only after this method returns, so the desktop
+    /// stays available while a slow mount is being inspected.
+    pub(crate) fn drive_cache(&self) -> DriveCache {
+        lock(&self.inner).workspace.drives().clone()
     }
 
     /// Run `f` against the workspace mutably — the command path.

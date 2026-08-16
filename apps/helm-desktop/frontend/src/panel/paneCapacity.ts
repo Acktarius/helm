@@ -2,7 +2,7 @@ import type { PaneCapacity } from "../generated/api";
 import { formatBinaryBytes } from "./paneLocations";
 
 export interface PaneCapacityPresentation {
-  state: "known" | "unavailable";
+  state: "known" | "pending" | "unavailable";
   totalBytes: number | null;
   availableBytes: number | null;
   usedBytes: number | null;
@@ -14,18 +14,22 @@ export interface PaneCapacityPresentation {
   meterText: string | null;
 }
 
-export function paneCapacityPresentation(capacity?: PaneCapacity | null): PaneCapacityPresentation {
+export function paneCapacityPresentation(
+  capacity?: PaneCapacity | null,
+  pending = false,
+): PaneCapacityPresentation {
   if (capacity == null) {
+    const copy = pending ? "Checking space…" : "Space unavailable";
     return {
-      state: "unavailable",
+      state: pending ? "pending" : "unavailable",
       totalBytes: null,
       availableBytes: null,
       usedBytes: null,
       usedRatio: null,
       usedCopy: null,
       freeCopy: null,
-      wideCopy: "Space unavailable",
-      narrowCopy: "Space unavailable",
+      wideCopy: copy,
+      narrowCopy: copy,
       meterText: null,
     };
   }
@@ -50,4 +54,21 @@ export function paneCapacityPresentation(capacity?: PaneCapacity | null): PaneCa
     narrowCopy: `${freeCopy} free`,
     meterText: usedRatio == null ? null : `${usedCopy} used, ${freeCopy} free, ${totalCopy} total`,
   };
+}
+
+export interface PaneCapacityHydration {
+  hydrate: () => Promise<void>;
+  settle: () => void;
+  reportFailure: (error: unknown) => void;
+}
+
+/** Run the one startup probe without letting its failure abort desktop startup. */
+export async function runPaneCapacityHydration(options: PaneCapacityHydration): Promise<void> {
+  try {
+    await options.hydrate();
+  } catch (error) {
+    options.reportFailure(error);
+  } finally {
+    options.settle();
+  }
 }

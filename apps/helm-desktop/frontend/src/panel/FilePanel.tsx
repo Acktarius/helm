@@ -112,8 +112,10 @@ export interface FilePanelProps {
   total: number;
   /** Bumped by the owner to force a bounded window re-read after listing invalidation. */
   revision?: number;
-  /** Bumped after the explicit locations load warms cached pane capacity. */
+  /** Bumped after startup hydration or Locations refreshes cached pane capacity. */
   capacityRevision?: number;
+  /** The one startup drive-capacity hydration request has not settled yet. */
+  capacityPending?: boolean;
   /** Owning pane side — drives the stable `data-testid` on the row scroller. */
   side: PaneSide;
   /** Drive-menu button: open this pane's locations dropdown (shell routes it). */
@@ -143,6 +145,8 @@ export function FilePanel(props: FilePanelProps) {
   const draft = projectionState.draft;
   const [statusMessage, setStatusMessage] = createSignal("");
   const [announcementCount, setAnnouncementCount] = createSignal(0);
+  const capacityRevision = () => props.capacityRevision ?? 0;
+  const [settledCapacityRevision, setSettledCapacityRevision] = createSignal(capacityRevision());
 
   let scroller: HTMLDivElement | undefined;
   let filterInput: HTMLInputElement | undefined;
@@ -192,7 +196,13 @@ export function FilePanel(props: FilePanelProps) {
   createEffect(on(() => props.tab, () =>
     void sortOrchestrator.initial(windowFor(currentViewport(), props.total))));
   createEffect(on(() => [props.revision, props.total], () => void fetchWindow(true), { defer: true }));
-  createEffect(on(() => props.capacityRevision, () => void sortOrchestrator.refreshChrome(), { defer: true }));
+  createEffect(on(capacityRevision, async (revision) => {
+    try {
+      await sortOrchestrator.refreshChrome();
+    } finally {
+      if (capacityRevision() === revision) setSettledCapacityRevision(revision);
+    }
+  }, { defer: true }));
 
   // Keep the core-reported cursor on screen. Adjust scrollTop only when the
   // cursor leaves the viewport; then fetch if the held window no longer covers.
@@ -259,7 +269,8 @@ export function FilePanel(props: FilePanelProps) {
   const listingBusy = () => ["loading", "streaming", "slow"].includes(state().kind);
   const emptyCopy = () => panelEmptyCopy(chrome()?.filter ?? null);
   const paneLabel = () => `${props.side === "left" ? "Left" : "Right"} pane`;
-  const capacity = () => paneCapacityPresentation(chrome()?.capacity);
+  const capacityPending = () => props.capacityPending || capacityRevision() !== settledCapacityRevision();
+  const capacity = () => paneCapacityPresentation(chrome()?.capacity, capacityPending());
   const headers = () => {
     const snapshot = chrome();
     return snapshot == null ? [] : paneSortHeaders(snapshot);
