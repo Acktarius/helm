@@ -249,20 +249,19 @@ function.
 
 ### Requirement: Config-load failures are reported to the frontend
 
-The shell SHALL make available to the frontend the reason each of its configuration stores failed
-to load — queue, settings, session, and keymap. Today only the queue reason reaches the frontend,
-so a user whose settings or keymap file is malformed sees working defaults with no explanation
-anywhere in the window.
+The shell SHALL make available to the frontend the reason each of its configuration stores failed to load — queue, settings, session, keymap, and hotlist. A user whose configuration or hotlist file is malformed MUST see an explanation somewhere in the window rather than silent working defaults or an apparently fresh hotlist.
 
-These are shell facts — which file this process resolved and why it failed — so they SHALL be
-carried on the shell's own bridge surface rather than added to the core API. Forwarding them MUST
-NOT introduce any decision into the bridge, which forwards and decides nothing.
+These are shell facts — which file this process resolved and why it failed — so they SHALL be carried on the shell's own bridge surface rather than added to the core API. Forwarding them MUST NOT introduce any decision into the bridge, which forwards and decides nothing.
 
 #### Scenario: A malformed settings file is explained in the window
 
 - **WHEN** the shell starts with an unparseable settings file
-- **THEN** the shell opens with working defaults, and the reason — naming the file and the problem
-  — is available to the frontend
+- **THEN** the shell opens with working defaults, and the reason — naming the file and the problem — is available to the frontend
+
+#### Scenario: A malformed hotlist is explained in the window
+
+- **WHEN** the shell starts with an unparseable hotlist file
+- **THEN** browsing remains available and the reason — naming the hotlist file and the problem — is available to the frontend
 
 #### Scenario: A healthy start reports no reason
 
@@ -388,4 +387,15 @@ After successful `ui.help_open` execution, the desktop shell SHALL open Keyboard
 #### Scenario: Keyboard dismissal restores pane focus
 - **WHEN** Help opened from a focused pane and the user presses Escape
 - **THEN** the dialog closes and focus returns to that pane's file list
+
+### Requirement: The shell attaches the persistent hotlist store
+The desktop shell SHALL resolve `HELM_HOTLIST_FILE` as a complete path override or use the core default `data_dir()/hotlist.toml`, then load and attach that store before hotlist commands become available. A missing file SHALL start with an empty hotlist. A resolution or load failure MUST NOT prevent browsing and MUST be retained as a hotlist configuration diagnostic.
+
+#### Scenario: Override selects the complete store path
+- **WHEN** `HELM_HOTLIST_FILE` names an isolated file
+- **THEN** the shell loads and writes that file rather than the platform default
+
+#### Scenario: Broken store does not stop browsing
+- **WHEN** the configured hotlist file cannot be parsed or read
+- **THEN** ordinary panes remain usable, the hotlist store is not attached, and the shell retains the actionable reason
 

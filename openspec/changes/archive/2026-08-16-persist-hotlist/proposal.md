@@ -29,3 +29,8 @@ The directory hotlist is currently stored only inside one running `Workspace`, s
 ## Impact
 
 Affected code spans `helm-core` storage/workspace/error mapping, the snapshot-guarded `helm-api` error enum, CLI workspace scripting, desktop and TUI shell startup, store-isolation helpers, the real WebKit harness, examples, and user/runtime documentation. No new dependency is required. Existing `HotlistEntry` and `Query::Hotlist` wire shapes remain unchanged.
+
+## Decision record
+
+This change is recorded as ADR-0078
+([docs/adr/0078-hotlist-favorites-use-a-separate-immediate-write-store.md](../../../../docs/adr/0078-hotlist-favorites-use-a-separate-immediate-write-store.md)).

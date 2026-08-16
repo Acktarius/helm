@@ -86,7 +86,7 @@ The `helm-api` schema snapshot SHALL be updated in this same change to the v1 sh
 - **THEN** it passes, and any later unreviewed shape change fails it
 
 ### Requirement: Errors are representable on the wire
-`helm-api` SHALL define a serde- and schema-derived `ApiError` conveying what failed, which path or target it concerned, why it failed, and what the user can do next. Core error types MUST be convertible into it, so no failure reaches a frontend as an opaque string.
+`helm-api` SHALL define a serde- and schema-derived `ApiError` conveying what failed, which path or target it concerned, why it failed, and what the user can do next. Core error types MUST be convertible into it, so no failure reaches a frontend as an opaque string. Hotlist store syntax, unsupported-version, and I/O/no-store failures SHALL have distinct error kinds so a shell can explain whether the file must be fixed, upgraded, or made writable.
 
 #### Scenario: Core error converts to a wire error
 - **WHEN** a command fails with a typed core error
@@ -95,6 +95,10 @@ The `helm-api` schema snapshot SHALL be updated in this same change to the v1 sh
 #### Scenario: Error survives serialization
 - **WHEN** an `ApiError` is serialized and deserialized
 - **THEN** the round-tripped value is equal to the original
+
+#### Scenario: Hotlist store failures stay distinct
+- **WHEN** hotlist loading or saving fails because of syntax, unsupported version, or I/O/no attached store
+- **THEN** the consumer receives the matching dedicated error kind with an actionable recovery hint
 
 ### Requirement: Chord resolution reachable over the wire
 The API SHALL expose `Query::ResolveChord { sequence }`, resolving a chord sequence (one or more chord strings, fed in order) against the active keymap and answering with a `ChordResolution` modeling the same three outcomes the core resolver distinguishes: `Command { id, args }`, `Pending` (a proper prefix of a longer binding — more input could still complete it), and `Unbound` (no binding, complete or pending, matches). `Pending` MUST NOT be collapsed into `Unbound`: a frontend driving multi-key prefix chords needs to tell "no such binding" apart from "a real binding could still complete with one more key," and collapsing the two would make multi-key chords unusable over the wire even though the keymap layer itself supports them. Before this requirement, the keymap capability's "a frontend forwards keys; it MUST NOT map them to behavior itself" rule had no query to satisfy it with over a real transport.

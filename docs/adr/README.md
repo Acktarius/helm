@@ -81,3 +81,4 @@ Canonical index of ADRs for this project. See [decisions.md](../decisions.md) fo
 | 0075 | Unix drive capacity uses libc statvfs at the platform boundary | Accepted | 2026-08-15 |
 | 0076 | Pane capacity is a cached location projection | Accepted | 2026-08-16 |
 | 0077 | Desktop hydrates the drive cache off the workspace lock | Accepted | 2026-08-16 |
+| 0078 | Hotlist favorites use a separate immediate-write store | Accepted | 2026-08-16 |
