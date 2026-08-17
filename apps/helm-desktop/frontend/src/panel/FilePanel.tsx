@@ -218,7 +218,7 @@ export function FilePanel(props: FilePanelProps) {
     if (cursorIndex == null) return;
 
     const viewport = currentViewport();
-    const next = scrollTopToRevealCursor(cursorIndex, viewport, listingTotal());
+    const next = scrollTopToRevealCursor(cursorIndex, viewport, listingTotal(), decision.direction);
     if (next !== viewport.scrollTopPx) {
       scroller.scrollTop = next;
       void fetchWindow();

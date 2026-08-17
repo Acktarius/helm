@@ -4,7 +4,7 @@
   "steps": [
     {
       "name": "run directional cursor contracts and typecheck",
-      "cmd": "cd apps/helm-desktop/frontend && npx vitest run src/panel/cursorReveal.test.ts src/panel/window.test.ts src/panel/filePanelChromeWiringAudit.test.ts --maxWorkers=1 && npm run typecheck",
+      "cmd": "cd apps/helm-desktop/frontend && npx vitest run src/panel/cursorReveal.test.ts src/panel/window.test.ts src/panel/FilePanel.reviewRemediation.source.test.ts src/panel/filePanelChromeWiringAudit.test.ts --maxWorkers=1 && npm run typecheck",
       "expect": "Test Files.*passed",
       "timeoutMs": 300000
     },

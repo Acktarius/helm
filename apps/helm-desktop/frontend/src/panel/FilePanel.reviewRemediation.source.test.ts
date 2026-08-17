@@ -8,7 +8,9 @@ describe("FilePanel reviewed exact-window and virtual-list wiring", () => {
     expect(source).toContain("const listingTotal = () => window_()?.total ?? props.total;");
     expect(source).toContain("needsRefetch(viewport, listingTotal(), held())");
     expect(source).toContain("windowFor(viewport, listingTotal())");
-    expect(source).toContain("scrollTopToRevealCursor(cursorIndex, viewport, listingTotal())");
+    expect(source).toContain(
+      "scrollTopToRevealCursor(cursorIndex, viewport, listingTotal(), decision.direction)",
+    );
     expect(source).toContain("height: `${listingTotal() * rowHeight()}px`");
   });
 

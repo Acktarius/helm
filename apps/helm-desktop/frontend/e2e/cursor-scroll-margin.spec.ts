@@ -102,6 +102,13 @@ test.describe("cursor scroll margin in the real WebKit product", () => {
         () => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
       );
     };
+    const settleBurstCadence = async () => {
+      await scroller.evaluate(
+        () => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(
+          () => requestAnimationFrame(() => requestAnimationFrame(done)),
+        ))),
+      );
+    };
     const visualGeometry = async () =>
       scroller.evaluate((element) => {
         const cursorRow = element.querySelector(".row--cursor");
@@ -127,6 +134,169 @@ test.describe("cursor scroll margin in the real WebKit product", () => {
         timeout: ASSERT_TIMEOUT_MS,
       });
       await settlePaint();
+    };
+    type LandingSample = {
+      gapAbove: number;
+      gapBelow: number;
+      position: number;
+      rowHeight: number;
+      total: number;
+    };
+    type LandingRecorderSnapshot = {
+      missedAfterPaint: number[];
+      retained: number[];
+      samples: LandingSample[];
+    };
+    const startLandingRecorder = async () => {
+      await scroller.evaluate((element) => {
+        if (!(element instanceof HTMLElement)) throw new Error("cursor recorder scroller is missing");
+        type RecorderState = LandingRecorderSnapshot & {
+          observer: MutationObserver;
+          pending: number;
+        };
+        type RecorderElement = HTMLElement & { __e2eCursorLandingRecorder?: RecorderState };
+        const recorderElement = element as RecorderElement;
+        recorderElement.__e2eCursorLandingRecorder?.observer.disconnect();
+
+        const state: RecorderState = {
+          missedAfterPaint: [],
+          observer: undefined as unknown as MutationObserver,
+          pending: 0,
+          retained: [],
+          samples: [],
+        };
+        const retain = (activeId: string | null) => {
+          if (activeId == null) return;
+          const row = document.getElementById(activeId);
+          if (!(row instanceof HTMLElement)) {
+            throw new Error(`landed cursor option ${activeId} is not mounted`);
+          }
+          const position = Number(row.getAttribute("aria-posinset"));
+          if (!Number.isInteger(position) || position <= 0) {
+            throw new Error(`landed cursor option ${activeId} has no aria-posinset`);
+          }
+          if (state.retained.at(-1) === position) return;
+          state.retained.push(position);
+          state.pending += 1;
+          requestAnimationFrame(() => requestAnimationFrame(() => {
+            try {
+              if (element.getAttribute("aria-activedescendant") !== activeId) {
+                state.missedAfterPaint.push(position);
+                return;
+              }
+              const paintedRow = document.getElementById(activeId);
+              if (!(paintedRow instanceof HTMLElement)) {
+                state.missedAfterPaint.push(position);
+                return;
+              }
+              const scrollerRect = element.getBoundingClientRect();
+              const cursorRect = paintedRow.getBoundingClientRect();
+              const viewportTop = scrollerRect.top + element.clientTop;
+              const viewportBottom = viewportTop + element.clientHeight;
+              state.samples.push({
+                gapAbove: cursorRect.top - viewportTop,
+                gapBelow: viewportBottom - cursorRect.bottom,
+                position,
+                rowHeight: cursorRect.height,
+                total: Number(paintedRow.getAttribute("aria-setsize")),
+              });
+            } finally {
+              state.pending -= 1;
+            }
+          }));
+        };
+        state.observer = new MutationObserver((records) => {
+          const attributeRecords = records.filter(
+            (record) => record.attributeName === "aria-activedescendant",
+          );
+          // For a coalesced A→B→C callback, the second record's old value is B.
+          // Retain those intermediate destinations before retaining final C.
+          for (let index = 1; index < attributeRecords.length; index += 1) {
+            retain(attributeRecords[index]?.oldValue ?? null);
+          }
+          retain(element.getAttribute("aria-activedescendant"));
+        });
+        state.observer.observe(element, {
+          attributeFilter: ["aria-activedescendant"],
+          attributeOldValue: true,
+          attributes: true,
+        });
+        recorderElement.__e2eCursorLandingRecorder = state;
+      });
+    };
+    const stopLandingRecorder = async (): Promise<LandingRecorderSnapshot> =>
+      scroller.evaluate((element) => {
+        type RecorderState = LandingRecorderSnapshot & {
+          observer: MutationObserver;
+          pending: number;
+        };
+        type RecorderElement = HTMLElement & { __e2eCursorLandingRecorder?: RecorderState };
+        const state = (element as RecorderElement).__e2eCursorLandingRecorder;
+        if (state == null) throw new Error("cursor landing recorder was not started");
+        state.observer.disconnect();
+        if (state.pending !== 0) {
+          throw new Error(`cursor landing recorder still has ${state.pending} paint samples pending`);
+        }
+        return {
+          missedAfterPaint: [...state.missedAfterPaint],
+          retained: [...state.retained],
+          samples: state.samples.map((sample) => ({ ...sample })),
+        };
+      });
+    const runBurst = async (
+      key: "ArrowDown" | "ArrowUp",
+      start: Geometry,
+      moveCount: number,
+      reversed: boolean,
+    ): Promise<Geometry> => {
+      const delta = key === "ArrowDown" ? 1 : -1;
+      const expectedPositions = Array.from(
+        { length: moveCount },
+        (_, index) => start.cursorIndex + delta * (index + 1) + 1,
+      );
+      await startLandingRecorder();
+      // Queue the burst from the keyboard at paint cadence. This is fast
+      // repeated input and never waits for a core cursor round trip, while
+      // still giving each landed projection a chance to be painted.
+      for (let step = 0; step < moveCount; step += 1) {
+        await page.keyboard.press(key);
+        await settleBurstCadence();
+      }
+      const expectedFinalPosition = expectedPositions.at(-1);
+      if (expectedFinalPosition == null) throw new Error("cursor burst must contain a move");
+      await expect(cursor, `${key} burst must land its final core cursor`).toHaveAttribute(
+        "aria-posinset",
+        String(expectedFinalPosition),
+        { timeout: ASSERT_TIMEOUT_MS },
+      );
+      await settlePaint();
+      const recorded = await stopLandingRecorder();
+      expect(recorded.retained, `${key} recorder must retain every distinct landing`).toEqual(
+        expectedPositions,
+      );
+      expect(
+        recorded.missedAfterPaint,
+        `${key} landings must remain current long enough to sample after paint`,
+      ).toEqual([]);
+      expect(recorded.samples.map((sample) => sample.position)).toEqual(expectedPositions);
+      for (const [index, sample] of recorded.samples.entries()) {
+        const sampleTolerance = sample.rowHeight / 100;
+        expect(sample.position).toBeGreaterThan(CONTEXT_ROWS);
+        expect(sample.position).toBeLessThanOrEqual(sample.total - CONTEXT_ROWS);
+        const actualGap = key === "ArrowDown" ? sample.gapBelow : sample.gapAbove;
+        expect(
+          Math.abs(actualGap - CONTEXT_ROWS * sample.rowHeight),
+          `${key} landing ${sample.position} must sit on its directional four-row boundary`,
+        ).toBeLessThanOrEqual(sampleTolerance);
+        if (reversed && index === 0) {
+          expect(
+            Math.abs(actualGap - CONTEXT_ROWS * sample.rowHeight),
+            `first ${key} landing after reversal must switch boundaries immediately`,
+          ).toBeLessThanOrEqual(sampleTolerance);
+        }
+      }
+      console.log(`${key} landed cursor gaps ${JSON.stringify(recorded.samples)}`);
+      return geometry();
     };
 
     const initial = await geometry();
@@ -166,72 +336,31 @@ test.describe("cursor scroll margin in the real WebKit product", () => {
       "the first downward scroll must leave four full rows below the cursor",
     ).toBeGreaterThanOrEqual(CONTEXT_ROWS * downTriggered.rowHeight - tolerance);
 
-    const extraDownMoves = Math.max(
+    const burstMoves = Math.max(
       CONTEXT_ROWS + 1,
       Math.floor(downTriggered.viewportHeight / downTriggered.rowHeight / 2),
     );
-    for (let step = 1; step <= extraDownMoves; step += 1) {
-      await pressAndWait("ArrowDown", firstDownScrollIndex + step);
-    }
-
-    const upwardStart = await geometry();
-    const sustainedDownVisual = await visualGeometry();
-    expect(
-      sustainedDownVisual.gapBelow,
-      "sustained ArrowDown must keep the cursor near the bottom with four rows below",
-    ).toBeGreaterThanOrEqual(CONTEXT_ROWS * sustainedDownVisual.rowHeight - tolerance);
-    expect(
-      Math.abs(sustainedDownVisual.gapBelow - CONTEXT_ROWS * sustainedDownVisual.rowHeight),
-      "sustained ArrowDown cursor must sit tightly on the bottom four-row boundary",
-    ).toBeLessThanOrEqual(tolerance);
-    const firstUpScrollIndex = Math.ceil(
-      (upwardStart.scrollTop + CONTEXT_ROWS * upwardStart.rowHeight) / upwardStart.rowHeight,
-    ) - 1;
-    expect(firstUpScrollIndex).toBeGreaterThan(CONTEXT_ROWS - 1);
-    expect(firstUpScrollIndex).toBeLessThan(upwardStart.cursorIndex);
-
-    for (let index = upwardStart.cursorIndex - 1; index > firstUpScrollIndex; index -= 1) {
-      await pressAndWait("ArrowUp", index);
-    }
-    const upSafe = await geometry();
-    expect(
-      Math.abs(upSafe.scrollTop - upwardStart.scrollTop),
-      "scrollTop changed while the cursor still had four full rows above",
-    ).toBeLessThanOrEqual(tolerance);
-
-    await pressAndWait("ArrowUp", firstUpScrollIndex);
-    const upTriggered = await geometry();
-    const sustainedUpVisual = await visualGeometry();
-    const expectedUpScroll =
-      firstUpScrollIndex * upTriggered.rowHeight - CONTEXT_ROWS * upTriggered.rowHeight;
-    expect(
-      upTriggered.scrollTop,
-      "upward navigation must scroll before the cursor reaches the viewport edge",
-    ).toBeLessThan(upwardStart.scrollTop - tolerance);
-    expect(Math.abs(upTriggered.scrollTop - expectedUpScroll)).toBeLessThanOrEqual(tolerance);
-    expect(
-      upTriggered.cursorIndex * upTriggered.rowHeight - upTriggered.scrollTop,
-      "the first upward scroll must leave four full rows above the cursor",
-    ).toBeGreaterThanOrEqual(CONTEXT_ROWS * upTriggered.rowHeight - tolerance);
-    expect(
-      sustainedUpVisual.gapAbove,
-      "sustained ArrowUp must keep the cursor near the top with four rows above",
-    ).toBeGreaterThanOrEqual(CONTEXT_ROWS * sustainedUpVisual.rowHeight - tolerance);
-    expect(
-      Math.abs(sustainedUpVisual.gapAbove - CONTEXT_ROWS * sustainedUpVisual.rowHeight),
-      "sustained ArrowUp cursor must sit tightly on the top four-row boundary",
-    ).toBeLessThanOrEqual(tolerance);
+    const afterDownBurst = await runBurst("ArrowDown", downTriggered, burstMoves, false);
+    const afterUpBurst = await runBurst("ArrowUp", afterDownBurst, burstMoves, true);
+    const afterReversedDownBurst = await runBurst("ArrowDown", afterUpBurst, burstMoves, true);
 
     const rows = scroller.locator(".row");
     const heldStartPosition = Number(await rows.first().getAttribute("aria-posinset"));
     const heldRowCount = await rows.count();
-    const visibleWindowRows = Math.ceil(upTriggered.viewportHeight / upTriggered.rowHeight) + 1;
+    const visibleWindowRows =
+      Math.ceil(afterReversedDownBurst.viewportHeight / afterReversedDownBurst.rowHeight) + 1;
     const manualFirstVisibleIndex = heldStartPosition - 1 + heldRowCount - visibleWindowRows + 1;
     const manualCursorIndex = manualFirstVisibleIndex - (CONTEXT_ROWS * 2 + 1);
-    expect(manualCursorIndex).toBeGreaterThan(upTriggered.cursorIndex);
-    expect(manualFirstVisibleIndex + visibleWindowRows).toBeLessThan(upTriggered.total);
+    expect(manualCursorIndex).toBeGreaterThan(afterReversedDownBurst.cursorIndex);
+    expect(manualFirstVisibleIndex + visibleWindowRows).toBeLessThan(
+      afterReversedDownBurst.total,
+    );
 
-    for (let index = upTriggered.cursorIndex + 1; index <= manualCursorIndex; index += 1) {
+    for (
+      let index = afterReversedDownBurst.cursorIndex + 1;
+      index <= manualCursorIndex;
+      index += 1
+    ) {
       await pressAndWait("ArrowDown", index);
     }
     const beforeManualScroll = await geometry();

@@ -5,5 +5,5 @@
 
 ## 2. Runtime wiring and product proof
 
-- [ ] 2.1 Wire the projected movement direction through the shared `FilePanel` cursor effect while preserving same-cursor manual scrolling and neutral initial/listing-change reveal; run focused source/wiring tests.
-- [ ] 2.2 Extend the real Tauri/WebKit regression with rapid repeated Arrow bursts and reversal, record every landed cursor rectangle, prove constant directional gaps, and run the affected frontend/typecheck/build/release product loop.
+- [x] 2.1 Wire the projected movement direction through the shared `FilePanel` cursor effect while preserving same-cursor manual scrolling and neutral initial/listing-change reveal; run focused source/wiring tests.
+- [x] 2.2 Extend the real Tauri/WebKit regression with rapid repeated Arrow bursts and reversal, record every landed cursor rectangle, prove constant directional gaps, and run the affected frontend/typecheck/build/release product loop.
