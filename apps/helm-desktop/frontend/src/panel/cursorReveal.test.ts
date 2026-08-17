@@ -29,22 +29,44 @@ describe("cursor reveal projection identity", () => {
   it("suppresses a same-listing bounded refresh and preserves comparison across no-window gaps", () => {
     const initial = decideCursorReveal(undefined, 7, chrome(), windowResult(12));
     expect(initial.revealCursorIndex).toBe(12);
+    expect(initial.direction).toBe("neutral");
 
     const refresh = decideCursorReveal(initial.next, 7, chrome(), windowResult(12));
-    expect(refresh).toEqual({ next: initial.next, revealCursorIndex: null });
+    expect(refresh).toEqual({ direction: "neutral", next: initial.next, revealCursorIndex: null });
 
     const gap = decideCursorReveal(initial.next, 7, chrome(), null);
-    expect(gap).toEqual({ next: initial.next, revealCursorIndex: null });
+    expect(gap).toEqual({ direction: "neutral", next: initial.next, revealCursorIndex: null });
     expect(decideCursorReveal(gap.next, 7, chrome(), windowResult(12))).toEqual(refresh);
+  });
+
+  it("derives direction from any nonzero same-listing cursor delta", () => {
+    const initial = decideCursorReveal(undefined, 7, chrome(), windowResult(20));
+    const skippedDown = decideCursorReveal(initial.next, 7, chrome(), windowResult(27));
+    const skippedUp = decideCursorReveal(skippedDown.next, 7, chrome(), windowResult(18));
+
+    expect(skippedDown).toMatchObject({ direction: "down", revealCursorIndex: 27 });
+    expect(skippedUp).toMatchObject({ direction: "up", revealCursorIndex: 18 });
+  });
+
+  it("switches direction on the first landed projection after each reversal", () => {
+    const initial = decideCursorReveal(undefined, 7, chrome(), windowResult(20));
+    const down = decideCursorReveal(initial.next, 7, chrome(), windowResult(21));
+    const reversedUp = decideCursorReveal(down.next, 7, chrome(), windowResult(20));
+    const reversedDown = decideCursorReveal(reversedUp.next, 7, chrome(), windowResult(21));
+
+    expect(down.direction).toBe("down");
+    expect(reversedUp.direction).toBe("up");
+    expect(reversedDown.direction).toBe("down");
   });
 
   it("invalidates comparison on an actual null cursor so the same index reveals when restored", () => {
     const initial = decideCursorReveal(undefined, 7, chrome(), windowResult(12));
     const withoutCursor = decideCursorReveal(initial.next, 7, chrome({ filter: "no-match" }), windowResult(null));
-    expect(withoutCursor).toEqual({ next: undefined, revealCursorIndex: null });
+    expect(withoutCursor).toEqual({ direction: "neutral", next: undefined, revealCursorIndex: null });
 
     const restored = decideCursorReveal(withoutCursor.next, 7, chrome(), windowResult(12));
     expect(restored.revealCursorIndex).toBe(12);
+    expect(restored.direction).toBe("neutral");
     expect(restored.next).toBeDefined();
   });
 
@@ -59,6 +81,7 @@ describe("cursor reveal projection identity", () => {
     const initial = decideCursorReveal(undefined, 7, chrome(), windowResult(12));
     const changed = decideCursorReveal(initial.next, tab, nextChrome, windowResult(12));
     expect(changed.revealCursorIndex).toBe(12);
+    expect(changed.direction).toBe("neutral");
     expect(changed.next).not.toEqual(initial.next);
   });
 
@@ -79,6 +102,7 @@ describe("cursor reveal projection identity", () => {
     );
 
     expect(changed.revealCursorIndex).toBe(12);
+    expect(changed.direction).toBe("neutral");
     expect(changed.next).not.toEqual(initial.next);
   });
 
@@ -98,6 +122,6 @@ describe("cursor reveal projection identity", () => {
       windowResult(12),
     );
 
-    expect(streamed).toEqual({ next: initial.next, revealCursorIndex: null });
+    expect(streamed).toEqual({ direction: "neutral", next: initial.next, revealCursorIndex: null });
   });
 });

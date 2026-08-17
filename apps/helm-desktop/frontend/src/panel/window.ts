@@ -9,6 +9,8 @@
  * pass on a 10-row fixture proves nothing about 100,000.
  */
 
+import type { CursorMovementDirection } from "./cursorReveal";
+
 /** Everything about the scroller that decides which rows are needed. */
 export interface Viewport {
   /** Visible height of the scrolling element, in CSS pixels. */
@@ -150,16 +152,18 @@ export function placeRows<T>(
 }
 
 /**
- * Scroll offset that keeps `cursorIndex` inside a four-row safe margin.
+ * Scroll offset that reveals `cursorIndex` with the requested movement anchor.
  *
- * Returns the current `scrollTopPx` while the cursor stays inside that safe
- * region. A short viewport reduces both margins equally so the cursor still
- * fits between them. `total` clamps the result at listing boundaries.
+ * Neutral movement keeps the existing minimum-movement safe region. Up and
+ * Down place the cursor at their four-row boundary on every projection. A
+ * short viewport reduces both margins equally, and `total` clamps the result
+ * at listing boundaries.
  */
 export function scrollTopToRevealCursor(
   cursorIndex: number,
   viewport: Viewport,
   total: number,
+  direction: CursorMovementDirection = "neutral",
 ): number {
   if (viewport.rowHeightPx <= 0 || cursorIndex < 0 || total <= 0) {
     return viewport.scrollTopPx;
@@ -176,11 +180,17 @@ export function scrollTopToRevealCursor(
     ),
   );
 
-  let next = viewTop;
-  if (rowTop < viewTop + marginPx) {
+  let next: number;
+  if (direction === "up") {
+    next = rowTop - marginPx;
+  } else if (direction === "down") {
+    next = rowBottom + marginPx - viewport.heightPx;
+  } else if (rowTop < viewTop + marginPx) {
     next = rowTop - marginPx;
   } else if (rowBottom > viewBottom - marginPx) {
     next = rowBottom + marginPx - viewport.heightPx;
+  } else {
+    next = viewTop;
   }
 
   const maxScroll = Math.max(0, total * viewport.rowHeightPx - viewport.heightPx);

@@ -1,0 +1,15 @@
+{
+  "change": "total-commander-directional-scroll-anchor",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "file-panel directional cursor scroll anchor",
+      "library": "apps/helm-desktop/frontend/src/panel/cursorReveal.ts and window.ts",
+      "runtimeOwner": "helm-desktop FilePanel cursor projection effect in the production Tauri webview",
+      "writes": "active pane scroller.scrollTop presentation offset",
+      "reads": "consecutive core cursor indexes, stable listing identity, and live pane geometry",
+      "uiConsumer": "left and right desktop file panes",
+      "evidence": "apps/helm-desktop/frontend/e2e/cursor-scroll-margin.spec.ts"
+    }
+  ]
+}

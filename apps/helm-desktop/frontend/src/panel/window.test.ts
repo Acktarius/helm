@@ -197,6 +197,67 @@ describe("scroll follows the cursor", () => {
     expect(scrollTopToRevealCursor(cursorIndex, view, 1_000)).toBe(view.scrollTopPx);
   });
 
+  it("keeps every downward projection at the bottom four-row boundary", () => {
+    const visibleRows = CURSOR_SCROLL_MARGIN_ROWS * 2 + 6;
+    const heightPx = visibleRows * ROW;
+    let scrollTopPx = 8 * ROW;
+
+    for (const cursorIndex of [16, 17, 21]) {
+      const view = viewport(heightPx, scrollTopPx);
+      scrollTopPx = scrollTopToRevealCursor(cursorIndex, view, 1_000, "down");
+      const expected =
+        (cursorIndex + 1 + CURSOR_SCROLL_MARGIN_ROWS) * ROW - heightPx;
+
+      expect(scrollTopPx).toBe(expected);
+      expect(scrollTopPx + heightPx - (cursorIndex + 1) * ROW).toBe(
+        CURSOR_SCROLL_MARGIN_ROWS * ROW,
+      );
+    }
+  });
+
+  it("keeps every upward projection at the top four-row boundary", () => {
+    const heightPx = (CURSOR_SCROLL_MARGIN_ROWS * 2 + 6) * ROW;
+    let scrollTopPx = 30 * ROW;
+
+    for (const cursorIndex of [36, 35, 30]) {
+      const view = viewport(heightPx, scrollTopPx);
+      scrollTopPx = scrollTopToRevealCursor(cursorIndex, view, 1_000, "up");
+      const expected = (cursorIndex - CURSOR_SCROLL_MARGIN_ROWS) * ROW;
+
+      expect(scrollTopPx).toBe(expected);
+      expect(cursorIndex * ROW - scrollTopPx).toBe(CURSOR_SCROLL_MARGIN_ROWS * ROW);
+    }
+  });
+
+  it("reanchors at the opposite boundary on the first projection after reversal", () => {
+    const heightPx = (CURSOR_SCROLL_MARGIN_ROWS * 2 + 6) * ROW;
+    const downCursor = 30;
+    const down = scrollTopToRevealCursor(
+      downCursor,
+      viewport(heightPx, 20 * ROW),
+      1_000,
+      "down",
+    );
+    const upCursor = downCursor - 1;
+    const reversedUp = scrollTopToRevealCursor(
+      upCursor,
+      viewport(heightPx, down),
+      1_000,
+      "up",
+    );
+    const reversedDown = scrollTopToRevealCursor(
+      downCursor,
+      viewport(heightPx, reversedUp),
+      1_000,
+      "down",
+    );
+
+    expect(reversedUp).toBe((upCursor - CURSOR_SCROLL_MARGIN_ROWS) * ROW);
+    expect(reversedDown).toBe(
+      (downCursor + 1 + CURSOR_SCROLL_MARGIN_ROWS) * ROW - heightPx,
+    );
+  });
+
   it("clamps the top margin at the start of the listing", () => {
     const view = viewport((CURSOR_SCROLL_MARGIN_ROWS * 2 + 4) * ROW, 10 * ROW);
     const cursorIndex = CURSOR_SCROLL_MARGIN_ROWS - 1;
@@ -220,6 +281,28 @@ describe("scroll follows the cursor", () => {
     expect((cursorIndex + 1) * ROW).toBeLessThanOrEqual(next + view.heightPx);
   });
 
+  it("clamps directional anchors to the listing bounds", () => {
+    const visibleRows = CURSOR_SCROLL_MARGIN_ROWS * 2 + 6;
+    const total = visibleRows * 3;
+    const heightPx = visibleRows * ROW;
+    const maxScroll = total * ROW - heightPx;
+
+    for (const cursorIndex of [CURSOR_SCROLL_MARGIN_ROWS - 1, CURSOR_SCROLL_MARGIN_ROWS + 1]) {
+      expect(scrollTopToRevealCursor(cursorIndex, viewport(heightPx), total, "up")).toBe(
+        Math.max(0, (cursorIndex - CURSOR_SCROLL_MARGIN_ROWS) * ROW),
+      );
+    }
+    for (const cursorIndex of [total - CURSOR_SCROLL_MARGIN_ROWS - 2, total - 1]) {
+      const expected = Math.min(
+        (cursorIndex + 1 + CURSOR_SCROLL_MARGIN_ROWS) * ROW - heightPx,
+        maxScroll,
+      );
+      expect(scrollTopToRevealCursor(cursorIndex, viewport(heightPx, maxScroll), total, "down")).toBe(
+        expected,
+      );
+    }
+  });
+
   it("shrinks the top and bottom margins symmetrically in a short viewport", () => {
     const visibleRows = CURSOR_SCROLL_MARGIN_ROWS + 1;
     const effectiveMarginPx = (visibleRows * ROW - ROW) / 2;
@@ -232,6 +315,29 @@ describe("scroll follows the cursor", () => {
     const up = scrollTopToRevealCursor(upCursor, upView, 1_000);
 
     expect(down).toBe((downCursor + 1) * ROW + effectiveMarginPx - downView.heightPx);
+    expect(up).toBe(upCursor * ROW - effectiveMarginPx);
+  });
+
+  it("uses the reduced margin for both directional anchors in a short viewport", () => {
+    const visibleRows = CURSOR_SCROLL_MARGIN_ROWS + 1;
+    const heightPx = visibleRows * ROW;
+    const effectiveMarginPx = (heightPx - ROW) / 2;
+    const downCursor = 20;
+    const upCursor = downCursor - 1;
+    const down = scrollTopToRevealCursor(
+      downCursor,
+      viewport(heightPx, 15 * ROW),
+      1_000,
+      "down",
+    );
+    const up = scrollTopToRevealCursor(
+      upCursor,
+      viewport(heightPx, down),
+      1_000,
+      "up",
+    );
+
+    expect(down).toBe((downCursor + 1) * ROW + effectiveMarginPx - heightPx);
     expect(up).toBe(upCursor * ROW - effectiveMarginPx);
   });
 });
