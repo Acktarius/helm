@@ -22,3 +22,5 @@ None.
 ## Impact
 
 The change is limited to the desktop file-panel cursor projection decision, scroll arithmetic, existing caller, tests, and the file-panel specification. It changes no API, keymap, dependency, core cursor ownership, or row styling. The design is direct and has no high-risk surface; the proposal and focused spec capture the decision without a separate long-form design record.
+
+No ADR — non-architectural change

@@ -94,19 +94,19 @@ The polling loop it previously ran existed only because the event channel could 
 - **THEN** a command or query dispatched from the UI still runs without waiting for an event to arrive
 
 ### Requirement: The panel keeps the cursor in view
-When the core-reported cursor index moves, the file panel SHALL maintain a margin of four full rows above and below the cursor whenever the listing boundaries and viewport height allow it, without inventing a local cursor. The panel SHALL reduce the margin only where a listing boundary or short viewport makes four context rows impossible. A cursor move that remains inside the margin-adjusted safe region MUST NOT change scroll position, and manual scrolling without a cursor change MUST NOT snap back to the cursor.
+When the core-reported cursor index moves within the same listing, the file panel SHALL keep the cursor at the leading four-row boundary for its movement direction whenever listing boundaries and viewport height allow it, without inventing a local cursor. Downward movement SHALL leave four full rows visible below the cursor; upward movement SHALL leave four full rows visible above it. Every landed cursor projection during repeated movement SHALL keep the same directional distance, and the first landed projection after a direction reversal SHALL use the new direction's boundary. The panel SHALL reduce the margin only where a listing boundary or short viewport makes four context rows impossible. Initial or changed-listing projections SHALL use minimum-movement reveal, and manual scrolling without a cursor change MUST NOT snap back to the cursor.
 
-#### Scenario: Downward navigation scrolls before the bottom edge
-- **WHEN** the cursor moves down until fewer than four full rows would remain visible below it
-- **THEN** the scroller advances just enough to restore four rows below the cursor when the listing has them
+#### Scenario: Repeated downward navigation stays at the bottom boundary
+- **WHEN** consecutive cursor projections move downward where four later rows exist
+- **THEN** every landed cursor row remains exactly four full rows above the viewport bottom
 
-#### Scenario: Upward navigation scrolls before the top edge
-- **WHEN** the cursor moves up until fewer than four full rows would remain visible above it
-- **THEN** the scroller retreats just enough to restore four rows above the cursor when the listing has them
+#### Scenario: Repeated upward navigation stays at the top boundary
+- **WHEN** consecutive cursor projections move upward where four earlier rows exist
+- **THEN** every landed cursor row remains exactly four full rows below the viewport top
 
-#### Scenario: Cursor inside the safe region leaves scrollTop alone
-- **WHEN** the cursor moves between rows that retain at least four visible context rows in both directions
-- **THEN** scrollTop remains unchanged
+#### Scenario: Direction reversal reanchors immediately
+- **WHEN** the cursor reverses from downward to upward movement or from upward to downward movement
+- **THEN** the first landed cursor projection uses the new direction's four-row boundary when listing bounds allow it
 
 #### Scenario: Listing boundaries collapse the margin
 - **WHEN** the cursor approaches the first or last entry and four context rows do not exist beyond it
@@ -114,7 +114,15 @@ When the core-reported cursor index moves, the file panel SHALL maintain a margi
 
 #### Scenario: Short panes keep a valid cursor region
 - **WHEN** the viewport cannot fit the cursor row plus eight context rows
-- **THEN** the panel reduces the top and bottom margins symmetrically so the cursor row remains visible
+- **THEN** the panel reduces the top and bottom directional margins symmetrically so the cursor row remains visible
+
+#### Scenario: Non-directional projection uses minimum movement
+- **WHEN** an initial or changed-listing projection has no preceding cursor movement in the same listing
+- **THEN** the panel reveals the cursor without forcing it to either directional boundary when it is already safely visible
+
+#### Scenario: Manual scroll with unchanged cursor remains stable
+- **WHEN** a bounded window refresh reports the same cursor in the same listing after manual scrolling
+- **THEN** scrollTop remains at the manual position
 
 ### Requirement: Cursor-only updates do not remount the panel from a workspace refetch
 Moving the cursor or toggling selection SHALL update the rendered window without requiring a full workspace resource remount. Path-changing and listing-mutating commands MAY still refresh the workspace snapshot.
