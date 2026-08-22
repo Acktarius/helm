@@ -1460,7 +1460,7 @@ mod tests {
     /// the exact same pump `Workspace::new_with_clock` spawned at tab-open
     /// time, so it must carry that pump's `(side, tab)` tag.
     #[test]
-    fn rescan_against_a_live_workspace_tab_clears_selection_and_cursor() {
+    fn rescan_against_a_live_workspace_tab_clears_selection_and_rebinds_cursor() {
         let vfs = FakeVfs::builder().dir("/a").file("/a/f.txt", 1).build();
         let script = vfs.watch_script(&vp("/a"));
         let clock = LocalTestClock::new();
@@ -1518,18 +1518,25 @@ mod tests {
 
         // Reconciliation is lazy (see `cursor::Workspace::active_tab_mut`) —
         // it runs on the NEXT command that touches this tab. A pattern that
-        // matches nothing is a neutral trigger: it reconciles (clearing
-        // cursor/selection) without touching cursor and without re-adding
-        // anything to the now-empty selection, so the assertion below is
-        // clean evidence of reconciliation, not a side effect of the
-        // trigger command itself.
+        // matches nothing is a neutral trigger: it reconciles (rebinding the
+        // cursor by basename, clearing the selection) without touching the
+        // cursor and without re-adding anything to the now-empty selection,
+        // so the assertions below are clean evidence of reconciliation, not
+        // a side effect of the trigger command itself.
         ws.select_by_pattern("no-such-pattern-zzz")
             .expect("neutral trigger");
 
+        let restored = ws.column(PaneSide::Left).active().cursor();
+        assert_ne!(
+            restored, None,
+            "the cursor must survive a rescan by rebinding onto its basename"
+        );
         assert_eq!(
-            ws.column(PaneSide::Left).active().cursor(),
-            None,
-            "cursor must be cleared once the live tab reconciles after a rescan"
+            restored
+                .and_then(|id| ws.column(PaneSide::Left).active().session().entry(id))
+                .map(|row| row.name),
+            Some("f.txt".to_owned()),
+            "the restored cursor must name the same file under the fresh id space"
         );
         assert!(
             selected_names(&ws).is_empty(),

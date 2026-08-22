@@ -52,6 +52,13 @@ pub struct Tab {
     path: VPath,
     session: ListingSession,
     cursor: Option<EntryId>,
+    /// Basename of the entry [`Self::cursor`] names, captured when the
+    /// cursor is placed. A watch `Rescan` reassigns every `EntryId`, so the
+    /// id alone cannot survive it — the name is what the tab rebinds onto
+    /// when it reconciles (Total Commander's reread keeps the cursor on the
+    /// same file). Kept in lockstep with `cursor` by [`Self::record_cursor`]
+    /// and cleared wherever `cursor` is.
+    cursor_basename: Option<String>,
     selection: HashSet<EntryId>,
     history: History,
     /// Cached [`ListingSession::enumeration_epoch`] as of the last time this
@@ -104,6 +111,7 @@ impl Tab {
             path,
             session,
             cursor: None,
+            cursor_basename: None,
             selection: HashSet::new(),
             history: History::new(),
             enumeration_epoch,
@@ -177,7 +185,7 @@ impl Tab {
             if self.cursor.is_none() {
                 let (id, epoch) = self.session.resolve_id_at(0);
                 self.adopt_epoch_of(epoch);
-                self.cursor = id;
+                self.record_cursor(id);
             }
             if let Some(selected) = selected_names {
                 let (ids, epoch) = self.session.resolve_basenames(&selected);
@@ -208,7 +216,7 @@ impl Tab {
 
         let mut ids = ids.into_iter();
         if cursor_name.is_some() {
-            self.cursor = ids.next().flatten();
+            self.record_cursor(ids.next().flatten());
         }
         if selected_names.is_some() {
             self.selection = ids.flatten().collect();
@@ -282,6 +290,7 @@ impl Tab {
     pub(super) fn adopt_epoch_of(&mut self, epoch: u64) {
         if epoch != self.enumeration_epoch {
             self.cursor = None;
+            self.cursor_basename = None;
             self.selection.clear();
             self.enumeration_epoch = epoch;
         }
@@ -300,6 +309,7 @@ impl Tab {
         match ids.first().copied().flatten() {
             Some(id) => {
                 self.cursor = Some(id);
+                self.cursor_basename = Some(name.to_owned());
                 true
             }
             None => false,
@@ -366,14 +376,32 @@ impl Tab {
     /// or removed is a legal, "reported absent" cursor (Task 5.7), not a
     /// rejected one.
     pub fn set_cursor(&mut self, id: Option<EntryId>) {
+        self.record_cursor(id);
+    }
+
+    /// Write both halves of the cursor — the id and the basename a future
+    /// rescan can rebind onto — so they can never drift apart. Every write
+    /// of [`Self::cursor`] goes through here (or through
+    /// [`Self::set_cursor_to_basename`], which already knows the name).
+    fn record_cursor(&mut self, id: Option<EntryId>) {
         self.cursor = id;
+        self.cursor_basename = id.and_then(|id| self.session.entry(id)).map(|row| row.name);
     }
 
     /// The cursor's position in the CURRENT active view (post sort and
-    /// filter), or `None` when there is no cursor or its entry isn't in the
-    /// active view right now. Recomputed on demand — see
-    /// [`ListingSession::position_of`] for why this is never cached.
+    /// filter), or `None` when there is no cursor, its entry isn't in the
+    /// active view right now — or the tab has not yet reconciled against a
+    /// rescan. That last case is the selection-model spec's "a superseded id
+    /// is not resolvable between the rescan and the next cursor command":
+    /// `EntryId`s are bare slot indices, so resolving one across an
+    /// unreconciled rescan would silently alias whatever entry now occupies
+    /// the slot — rendering the highlight on a row the user never picked.
+    /// Recomputed on demand — see [`ListingSession::position_of`] for why
+    /// this is never cached.
     pub fn cursor_view_index(&self) -> Option<u64> {
+        if self.enumeration_epoch != self.session.enumeration_epoch() {
+            return None;
+        }
         self.cursor.and_then(|id| self.session.position_of(id))
     }
 
@@ -404,8 +432,12 @@ impl Tab {
     /// `selected` to the wrong row) this avoids by construction.
     pub fn query_window(&self, offset: u64, len: u32) -> WindowResult {
         let (mut window, ids) = self.session.query_window_with_ids(offset, len);
+        // Same rule as [`Self::cursor_view_index`]: between a rescan and the
+        // tab's next reconciliation, stale selection ids must not alias onto
+        // whatever entries now occupy their slots — decorate nothing.
+        let fresh = self.enumeration_epoch == self.session.enumeration_epoch();
         for (row, id) in window.rows.iter_mut().zip(ids.iter()) {
-            row.selected = self.selection.contains(id);
+            row.selected = fresh && self.selection.contains(id);
         }
         window.cursor_index = self.cursor_view_index();
         window
@@ -471,6 +503,7 @@ impl Tab {
         self.enumeration_epoch = new_session.enumeration_epoch();
         self.session = new_session;
         self.cursor = None;
+        self.cursor_basename = None;
         self.selection.clear();
         self.pending_cursor = None;
         self.pending_selected_names = None;
@@ -505,9 +538,27 @@ impl Tab {
     pub(super) fn sync_enumeration_epoch(&mut self) -> bool {
         let current = self.session.enumeration_epoch();
         if current != self.enumeration_epoch {
-            self.cursor = None;
-            self.selection.clear();
-            self.enumeration_epoch = current;
+            // Rebind onto the same NAME under the fresh id space — Total
+            // Commander's reread keeps the cursor on the file it was on. The
+            // saved basename is the only thing that survives the rescan: ids
+            // do not (the slot they named may hold a different entry now).
+            // `set_cursor_to_basename` adopts the new epoch through
+            // [`Self::adopt_epoch_of`] — clearing the stale cursor and
+            // selection — before filing the restored id, so a name that has
+            // vanished from the listing falls back to an absent cursor (the
+            // documented absent-cursor rules take over from there). A tab
+            // with no cursor to restore gets the old clear-in-place.
+            let saved = self.cursor_basename.take();
+            match saved {
+                Some(name) => {
+                    self.set_cursor_to_basename(&name);
+                }
+                None => {
+                    self.cursor = None;
+                    self.selection.clear();
+                    self.enumeration_epoch = current;
+                }
+            }
             true
         } else {
             false
@@ -695,11 +746,15 @@ mod tests {
     /// session in place (see `session.rs`'s free function `rescan`),
     /// reassigning every `EntryId` without replacing the session itself —
     /// unlike navigation, nothing about `Tab`'s own fields changes to
-    /// signal it. Before this group, nothing cleared cursor/selection on
-    /// this path at all, so a stale id would have silently aliased
-    /// whatever entry now occupies that same numeric slot.
+    /// signal it.
+    ///
+    /// The contract this pins: the SELECTION clears (spec: "Rescan clears
+    /// selection" — re-selecting silently under churn would act on entries
+    /// the user never picked), while the CURSOR rebinds onto its basename
+    /// under the fresh id space — Total Commander's reread keeps the
+    /// cursor on the file it was on rather than teleporting to row 0.
     #[test]
-    fn sync_enumeration_epoch_clears_cursor_and_selection_after_a_rescan() {
+    fn sync_enumeration_epoch_rebinds_the_cursor_by_basename_after_a_rescan() {
         let vfs = FakeVfs::builder().dir("/a").file("/a/f.txt", 1).build();
         let path = vp("/a");
         let script = vfs.watch_script(&path);
@@ -751,15 +806,197 @@ mod tests {
             "sync_enumeration_epoch must report that it reset something"
         );
 
+        let restored = tab.cursor();
+        assert_ne!(
+            restored, None,
+            "the cursor must survive a rescan by rebinding onto its basename"
+        );
         assert_eq!(
-            tab.cursor(),
-            None,
-            "cursor must be cleared once the tab reconciles after a rescan"
+            tab.cursor_view_index(),
+            Some(0),
+            "f.txt is still the only entry — the cursor lands back on its row"
+        );
+        assert_eq!(
+            restored
+                .and_then(|id| tab.session().entry(id))
+                .map(|row| row.name),
+            Some("f.txt".to_owned()),
+            "the restored cursor must name the same file, under the fresh id space"
+        );
+        let (_, adopted_epoch) = tab.cursor_with_epoch();
+        assert_eq!(
+            adopted_epoch,
+            tab.session().enumeration_epoch(),
+            "the restored id must be filed under the CURRENT enumeration"
         );
         assert!(
             tab.selection().is_empty(),
-            "selection must be cleared once the tab reconciles after a rescan"
+            "selection must still be cleared once the tab reconciles after a rescan"
         );
+    }
+
+    /// The display half of the superseded-id rule (selection-model spec:
+    /// "A superseded id is not resolvable between the rescan and the next
+    /// cursor command"): until the tab reconciles, `query_window` must NOT
+    /// decorate rows with the stale cursor or selection. `EntryId`s are bare
+    /// slot indices, so an unresolved read would highlight/select whichever
+    /// entry now occupies the slot — here `zzz.txt`, which the user never
+    /// picked.
+    #[test]
+    fn stale_cursor_and_selection_do_not_alias_between_rescan_and_reconcile() {
+        let path = vp("/a");
+        let initial = FakeVfs::builder().dir("/a").file("/a/f_old.txt", 1).build();
+        let current = FakeVfs::builder().dir("/a").file("/a/zzz.txt", 1).build();
+        let (provider, script) = two_phase(initial, current, &path);
+        let clock = LocalTestClock::new();
+
+        let session =
+            ListingSession::open_with_watch(provider, path.clone(), Arc::new(clock.clone()))
+                .expect("open_with_watch must succeed");
+        assert!(wait_for(|| session.is_complete(), Duration::from_secs(5)));
+
+        let mut tab = Tab::new(TabId::new(1), path.clone(), session);
+        let stale_id = tab.session().id_at(0).expect("f_old.txt at index 0");
+        tab.set_cursor(Some(stale_id));
+        tab.selection_mut().insert(stale_id);
+
+        script.emit(helm_vfs::WatchEvent {
+            path: path.clone(),
+            kind: helm_vfs::WatchEventKind::Rescan,
+        });
+        std::thread::sleep(Duration::from_millis(100));
+        clock.advance(Duration::from_millis(100));
+        assert!(wait_for(
+            || tab.session().enumeration_epoch() > 0,
+            Duration::from_secs(5)
+        ));
+
+        // Slot 0 now names zzz.txt — exactly the entry the stale ids must
+        // NOT be allowed to light up.
+        let window = tab.query_window(0, 10);
+        assert_eq!(window.rows.len(), 1);
+        assert_eq!(window.rows[0].name, "zzz.txt");
+        assert_eq!(
+            window.cursor_index, None,
+            "an unreconciled cursor must render absent, not aliased onto zzz.txt"
+        );
+        assert!(
+            window.rows.iter().all(|row| !row.selected),
+            "an unreconciled selection must not decorate any row"
+        );
+
+        // Reconciling without the entry present falls back to absent.
+        assert!(tab.sync_enumeration_epoch());
+        assert_eq!(tab.cursor(), None, "a vanished basename leaves no cursor");
+    }
+
+    /// Restore must land the cursor on the SAME FILE at its NEW position,
+    /// not at its old index: entries inserted ahead of it by the rescan
+    /// shift every later row down.
+    #[test]
+    fn sync_enumeration_epoch_restores_the_cursor_onto_its_new_position() {
+        let path = vp("/a");
+        let initial = FakeVfs::builder()
+            .dir("/a")
+            .file("/a/aaa.txt", 1)
+            .file("/a/bbb.txt", 1)
+            .file("/a/ccc.txt", 1)
+            .build();
+        let current = FakeVfs::builder()
+            .dir("/a")
+            .file("/a/000.txt", 1)
+            .file("/a/aaa.txt", 1)
+            .file("/a/bbb.txt", 1)
+            .file("/a/ccc.txt", 1)
+            .build();
+        let (provider, script) = two_phase(initial, current, &path);
+        let clock = LocalTestClock::new();
+
+        let session =
+            ListingSession::open_with_watch(provider, path.clone(), Arc::new(clock.clone()))
+                .expect("open_with_watch must succeed");
+        assert!(wait_for(|| session.is_complete(), Duration::from_secs(5)));
+
+        let mut tab = Tab::new(TabId::new(1), path.clone(), session);
+        let ccc_id = tab.session().id_at(2).expect("ccc.txt at index 2");
+        tab.set_cursor(Some(ccc_id));
+        assert_eq!(tab.cursor_view_index(), Some(2));
+
+        script.emit(helm_vfs::WatchEvent {
+            path: path.clone(),
+            kind: helm_vfs::WatchEventKind::Rescan,
+        });
+        std::thread::sleep(Duration::from_millis(100));
+        clock.advance(Duration::from_millis(100));
+        assert!(wait_for(
+            || tab.session().enumeration_epoch() > 0,
+            Duration::from_secs(5)
+        ));
+
+        assert!(tab.sync_enumeration_epoch());
+        assert_eq!(
+            tab.cursor_view_index(),
+            Some(3),
+            "000.txt sorts first now, so ccc.txt moved to row 3 — the cursor follows the FILE"
+        );
+        assert_eq!(
+            tab.cursor()
+                .and_then(|id| tab.session().entry(id))
+                .map(|row| row.name),
+            Some("ccc.txt".to_owned())
+        );
+    }
+
+    /// A two-phase provider for rescan tests: serves `initial`'s listing on
+    /// the FIRST call and `current`'s on every call after (`FakeVfs` is
+    /// immutable post-build, so "the directory changed" is modeled as a
+    /// second, already-different `FakeVfs`). Mirrors session.rs's private
+    /// helper of the same shape.
+    fn two_phase(
+        initial: FakeVfs,
+        current: FakeVfs,
+        watch_path: &VPath,
+    ) -> (
+        Arc<dyn helm_vfs::VfsProvider + Send + Sync>,
+        helm_testkit::WatchScript,
+    ) {
+        struct TwoPhase {
+            list_calls: std::sync::atomic::AtomicUsize,
+            initial: FakeVfs,
+            current: FakeVfs,
+        }
+        impl helm_vfs::VfsProvider for TwoPhase {
+            fn capabilities(&self) -> helm_vfs::Capabilities {
+                self.initial.capabilities()
+            }
+            fn list(
+                &self,
+                path: &VPath,
+                opts: helm_vfs::ListOptions,
+            ) -> helm_vfs::Result<helm_vfs::ListingStream> {
+                let call = self
+                    .list_calls
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                if call == 0 {
+                    self.initial.list(path, opts)
+                } else {
+                    self.current.list(path, opts)
+                }
+            }
+            fn metadata(&self, path: &VPath) -> helm_vfs::Result<helm_vfs::Metadata> {
+                self.current.metadata(path)
+            }
+            fn watch(&self, path: &VPath) -> helm_vfs::Result<helm_vfs::WatchStream> {
+                self.initial.watch(path)
+            }
+        }
+        let script = initial.watch_script(watch_path);
+        let provider = Arc::new(TwoPhase {
+            list_calls: std::sync::atomic::AtomicUsize::new(0),
+            initial,
+            current,
+        });
+        (provider, script)
     }
 
     /// The regression this guards: navigation must not silently keep stale
