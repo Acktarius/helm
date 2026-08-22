@@ -6,6 +6,7 @@ import {
   OVERSCAN_ROWS,
   pageRowCount,
   placeRows,
+  scrollTopAfterPage,
   scrollTopToRevealCursor,
   visibleRowCount,
   windowFor,
@@ -268,5 +269,33 @@ describe("scroll follows the cursor", () => {
     expect(up).toBe(upCursor * ROW - effectiveMarginPx);
     expect(down + downView.heightPx - (downCursor + 1) * ROW).toBe(effectiveMarginPx);
     expect(upCursor * ROW - up).toBe(effectiveMarginPx);
+  });
+});
+
+describe("paging moves the viewport a full page", () => {
+  const heightPx = 10 * ROW;
+
+  it("steps down by exactly the page, keeping the screen line", () => {
+    // Cursor and viewport move together: whatever row was at the top stays
+    // at the top of the new view offset by the page — the selection keeps
+    // its screen line instead of snapping to an edge.
+    expect(scrollTopAfterPage(0, heightPx, ROW, 1_000, 10, 1)).toBe(10 * ROW);
+    expect(scrollTopAfterPage(5 * ROW, heightPx, ROW, 1_000, 10, 1)).toBe(15 * ROW);
+  });
+
+  it("steps up by exactly the page", () => {
+    expect(scrollTopAfterPage(15 * ROW, heightPx, ROW, 1_000, 10, -1)).toBe(5 * ROW);
+  });
+
+  it("rests flush at the top and never scrolls past the last page", () => {
+    expect(scrollTopAfterPage(3 * ROW, heightPx, ROW, 1_000, 10, -1)).toBe(0);
+    const maxScroll = 1_000 * ROW - heightPx;
+    expect(scrollTopAfterPage(maxScroll - 2 * ROW, heightPx, ROW, 1_000, 10, 1)).toBe(maxScroll);
+  });
+
+  it("keeps degenerate geometry inert instead of producing NaN", () => {
+    expect(scrollTopAfterPage(5 * ROW, heightPx, 0, 1_000, 10, 1)).toBe(5 * ROW);
+    expect(scrollTopAfterPage(5 * ROW, 0, ROW, 1_000, 10, 1)).toBe(5 * ROW);
+    expect(scrollTopAfterPage(5 * ROW, heightPx, ROW, 1_000, 0, 1)).toBe(5 * ROW);
   });
 });

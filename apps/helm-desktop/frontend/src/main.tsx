@@ -114,7 +114,7 @@ import {
 } from "./panel/paneSplitPersistence";
 import { activateTabCommand, closeTabCommand } from "./panel/tabActions";
 import { pointerCommandPlan, type PointerModifiers } from "./panel/pointerRoute";
-import { pageRows } from "./panel/viewports";
+import { isPageCommand, pageRows, scrollPageViewport } from "./panel/viewports";
 import { focusQuickFilter } from "./panel/quickFilterFocus";
 import { ConflictCard } from "./queue/ConflictCard";
 import { JobPanel } from "./queue/JobPanel";
@@ -2101,6 +2101,18 @@ function App(props: AppProps) {
     options: { refresh?: boolean } = {},
   ) {
     setMessage(null);
+    // Total-Commander paging: after core moved the cursor by a page, step
+    // the active pane's VIEWPORT by the same amount so the highlighted row
+    // keeps its screen line (the cursor-reveal pass then finds it inside
+    // its safe region and leaves the view alone). The panel owning the
+    // scroller applies the geometry (`panel/viewports.ts`).
+    if (isPageCommand(id)) {
+      const side = resolveActiveSide();
+      const rows = pageRows(side);
+      if (rows != null) {
+        scrollPageViewport(side, rows, id === "cursor.page_down" ? 1 : -1);
+      }
+    }
     // Any executed command may have moved the cursor or the selection, and so
     // what a permanent delete would resolve to. The chord path witnesses this
     // in `keyboardRoute.ts` (where it is under test); this call covers the
