@@ -115,6 +115,7 @@ import {
 import { activateTabCommand, closeTabCommand } from "./panel/tabActions";
 import { pointerCommandPlan, type PointerModifiers } from "./panel/pointerRoute";
 import { isPageCommand, pageRows, scrollPageViewport } from "./panel/viewports";
+import { previewCursorStep } from "./panel/cursorPreview";
 import { focusQuickFilter } from "./panel/quickFilterFocus";
 import { ConflictCard } from "./queue/ConflictCard";
 import { JobPanel } from "./queue/JobPanel";
@@ -580,6 +581,15 @@ function App(props: AppProps) {
     // The active pane's visible row count is the page PgUp/PgDn move by;
     // the panel owning that pane measures it (`panel/viewports.ts`).
     pageRows: () => pageRows(resolveActiveSide()),
+    // Optimistic cursor preview (ADR-0079): relative steps shift the
+    // highlight before the round trip so held keys glide. Resolution just
+    // named the command; nothing has been dispatched yet, and a failed
+    // dispatch is reconciled away by the next authoritative window.
+    onWillExecute: (id) => {
+      const side = resolveActiveSide();
+      if (id === "cursor.up") void previewCursorStep(side, -1);
+      else if (id === "cursor.down") void previewCursorStep(side, 1);
+    },
   });
   // Raised by core's typed `ConfirmationRequired` refusal of a permanent
   // delete, and the only thing that re-issues one confirmed. `onDeleted`

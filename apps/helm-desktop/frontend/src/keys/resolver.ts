@@ -30,6 +30,14 @@ export interface ChordResolverOptions {
    * that core default.
    */
   pageRows?: () => number | undefined;
+  /**
+   * Invoked synchronously the moment resolution names a command, BEFORE its
+   * dispatch is awaited. This is the only point where the UI can react with
+   * zero latency — everything after is an IPC round trip. Used by the shell
+   * to preview relative cursor steps (ADR-0079); must stay cheap and
+   * side-effect-light, and receives no guarantee the dispatch will succeed.
+   */
+  onWillExecute?: (id: string) => void;
 }
 
 /** What happened to a key press, for a caller that wants to show something. */
@@ -64,9 +72,11 @@ export type FeedOutcome =
 export class ChordResolver {
   #sequence: string[] = [];
   #pageRows: (() => number | undefined) | undefined;
+  #onWillExecute: ((id: string) => void) | undefined;
 
   constructor(options: ChordResolverOptions = {}) {
     this.#pageRows = options.pageRows;
+    this.#onWillExecute = options.onWillExecute;
   }
 
   /** Chords fed so far and not yet resolved — for a "pending" indicator. */
@@ -128,6 +138,7 @@ export class ChordResolver {
     }
     try {
       const record = this.#withPageRows(id, isRecord(args) ? args : undefined);
+      this.#onWillExecute?.(id);
       await execute(id, record);
       const pane = paneFromArgs(record);
       return pane === undefined

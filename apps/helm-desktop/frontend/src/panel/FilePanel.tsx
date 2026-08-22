@@ -39,6 +39,7 @@ import { paneSortHeaders } from "./sortHeaders";
 import { createTabBoundPanelProjection } from "./tabBoundPanelProjection";
 import type { PointerModifiers } from "./pointerRoute";
 import { registerPageRows, registerPageScroller } from "./viewports";
+import { registerPreviewStepper, reconcilePreview, stepPreview } from "./cursorPreview";
 import { activeRowOptionId, virtualOptionMetadata } from "./virtualListAccessibility";
 import { decideCursorReveal, type CursorRevealIdentity } from "./cursorReveal";
 import {
@@ -230,7 +231,14 @@ export function FilePanel(props: FilePanelProps) {
   // Workspace total is only a bootstrap size. The first bounded response
   // replaces it for every rendered and requested listing decision.
   const listingTotal = () => window_()?.total ?? props.total;
-  const placed = () => placeRows(rows(), held()?.offset ?? 0, window_()?.cursor_index);
+  // Optimistic cursor preview (ADR-0079): while a relative cursor step is in
+  // flight, this holds the index to DISPLAY so held keys glide one row per
+  // press instead of repainting in round-trip bursts. Render sugar only —
+  // every action still resolves through core's authoritative cursor_index,
+  // and any landed window reconciles it away.
+  const [previewIndex, setPreviewIndex] = createSignal<number | null>(null);
+  const displayedCursorIndex = () => previewIndex() ?? window_()?.cursor_index ?? null;
+  const placed = () => placeRows(rows(), held()?.offset ?? 0, displayedCursorIndex());
   const state = () => panelState(failure(), window_());
   createEffect(() => {
     const changed = status.publish(panelStatus(state(), filterMatchStatus(chrome()?.filter ?? null, window_())));
@@ -244,6 +252,34 @@ export function FilePanel(props: FilePanelProps) {
     // PgUp/PgDn — see `panel/viewports.ts` for why a registry and not a
     // signal.
     onCleanup(registerPageRows(props.side, () => pageRowCount(currentViewport())));
+    onCleanup(
+      registerPreviewStepper(props.side, (delta) => {
+        if (scroller == null) return;
+        const next = stepPreview(previewIndex(), window_()?.cursor_index, listingTotal(), delta);
+        if (next === previewIndex()) return;
+        setPreviewIndex(next);
+        if (next == null) return;
+        // Glide with the previewed row under the same minimum-movement
+        // margins as an authoritative reveal; the overscan check keeps the
+        // held window covering where we are heading.
+        const viewport = currentViewport();
+        const target = scrollTopToRevealCursor(next, viewport, listingTotal());
+        if (target !== viewport.scrollTopPx) {
+          scroller.scrollTop = target;
+        }
+        void fetchWindow();
+      }),
+    );
+    // Reconciliation: the first authoritative answer after any previewed
+    // step wins — equal confirms it, different (churn moved rows, another
+    // source moved the cursor) replaces it. A listing identity change
+    // discards without waiting.
+    createEffect(() => {
+      if (window_()?.cursor_index != null && previewIndex() != null) {
+        setPreviewIndex(reconcilePreview());
+      }
+    });
+
     onCleanup(
       registerPageScroller(props.side, (rows, direction) => {
         if (scroller == null) return;
