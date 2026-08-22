@@ -10925,6 +10925,80 @@ auto_reconnect = true
     }
 
     #[test]
+    fn large_directory_scroll_is_stable_and_symmetric() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        for i in 0..500u32 {
+            std::fs::write(dir.path().join(format!("file-{i:03}.txt")), b"x").expect("write");
+        }
+        let mut app = open_app(dir.path());
+        let size = (100u16, 40);
+
+        // Stability: two consecutive renders with no command in between must
+        // show the same rows — a pure redraw may not move the active row.
+        render_buffer(&mut app, size.0, size.1);
+        let first = file_row_numbers(&render_buffer(&mut app, size.0, size.1), 50);
+        let second = file_row_numbers(&render_buffer(&mut app, size.0, size.1), 50);
+        assert_eq!(first, second, "redraw without input must not move rows");
+
+        // Walk down one row at a time; every intermediate frame must render
+        // the cursor row exactly once inside a contiguous band anchored at
+        // the persisted scroll_top.
+        for _ in 0..120u32 {
+            app.execute_command("cursor.down", serde_json::Value::Null)
+                .expect("cursor.down");
+            let buffer = render_buffer(&mut app, size.0, size.1);
+            let cursor = app
+                .shell
+                .with_workspace(active_cursor)
+                .expect("cursor index");
+            let top = app.left_scroll.top;
+            let nums = file_row_numbers(&buffer, 50);
+            assert_eq!(
+                nums.iter().filter(|&&n| n == cursor).count(),
+                1,
+                "cursor row {cursor} must be rendered exactly once (top={top}, band={nums:?})"
+            );
+            assert_eq!(
+                nums.first(),
+                Some(&top),
+                "band must start at scroll_top {top}; got {nums:?}"
+            );
+            assert!(
+                nums.windows(2).all(|w| w[1] == w[0] + 1),
+                "band must be contiguous; got {nums:?}"
+            );
+        }
+
+        // Walk back up the same distance; same per-frame guarantees.
+        for _ in 0..120u32 {
+            app.execute_command("cursor.up", serde_json::Value::Null)
+                .expect("cursor.up");
+            let buffer = render_buffer(&mut app, size.0, size.1);
+            let cursor = app
+                .shell
+                .with_workspace(active_cursor)
+                .expect("cursor index");
+            let top = app.left_scroll.top;
+            let nums = file_row_numbers(&buffer, 50);
+            assert_eq!(
+                nums.iter().filter(|&&n| n == cursor).count(),
+                1,
+                "cursor row {cursor} must be rendered exactly once on the way up (top={top})"
+            );
+            assert_eq!(
+                nums.first(),
+                Some(&top),
+                "band must start at scroll_top {top}"
+            );
+        }
+
+        // Symmetry: after returning to the top the pane must look like it
+        // did before the round trip.
+        let final_nums = file_row_numbers(&render_buffer(&mut app, size.0, size.1), 50);
+        assert_eq!(final_nums, second, "up-walk must restore the original view");
+    }
+
+    #[test]
     fn end_and_home_reveal_cursor_symmetrically() {
         let dir = tempfile::tempdir().expect("tempdir");
         for i in 0..60u32 {
