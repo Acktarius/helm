@@ -23,3 +23,5 @@ None.
 ## Impact
 
 The change is limited to the desktop file-panel cursor projection decision, shared scroll arithmetic, focused frontend tests, the existing real-WebKit regression, and the file-panel specification. It changes no API shape, keymap, dependency, Rust core cursor model, or row styling. The design is localized and has no separate architectural effect.
+
+No ADR — non-architectural change
