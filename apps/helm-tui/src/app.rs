@@ -85,6 +85,10 @@ pub enum FeedOutcome {
 #[derive(Debug, Clone, Copy, Default)]
 struct PaneScroll {
     top: u64,
+    /// Last observed listing total for this side. Lets the page keys clamp
+    /// their viewport step without a fresh workspace round-trip; a stale
+    /// value is safe because build_pane's reveal pass corrects any drift.
+    total: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -180,6 +184,11 @@ pub struct App {
     conflict_dismissed: HashSet<JobId>,
     left_scroll: PaneScroll,
     right_scroll: PaneScroll,
+    /// Last rendered active side — lets the page keys adjust the viewport
+    /// without a workspace round-trip before dispatching. Refreshed every
+    /// draw; a stale value only mis-targets one press and is corrected by
+    /// the reveal pass.
+    active_side: std::cell::Cell<PaneSide>,
     /// The last rendered pane's visible row count — the page size
     /// `cursor.page_up`/`cursor.page_down` need, which only the renderer
     /// knows (core's `PageArgs` doc: core has no viewport notion). `Cell`
@@ -247,6 +256,7 @@ impl App {
             conflict_dismissed: HashSet::new(),
             left_scroll: PaneScroll::default(),
             right_scroll: PaneScroll::default(),
+            active_side: std::cell::Cell::new(PaneSide::Left),
             page_rows: std::cell::Cell::new(1),
             viewer_rows: std::cell::Cell::new(1),
             search_rows: std::cell::Cell::new(0),
@@ -569,6 +579,30 @@ impl App {
             return self.record_outcome(FeedOutcome::NeedsName { id });
         }
         let args = self.with_page_rows(&id, args);
+        let paging = matches!(id.as_str(), "cursor.page_up" | "cursor.page_down");
+        if paging {
+            // Total Commander page semantics: PgUp/PgDn move the VIEWPORT by
+            // the same amount as the cursor, so the highlighted row keeps
+            // its screen line and the content scrolls underneath it — not
+            // the reveal-derived edge-pinning that makes the highlight leap
+            // to the bottom/top of the pane. Core owns the cursor half (the
+            // dispatched command); this is the viewport half, applied to the
+            // stored scroll before the next fetch. build_pane's reveal stays
+            // as the backstop for stale geometry: worst case it degrades to
+            // the old behavior at a boundary, never to an invisible cursor.
+            let rows = args.get("rows").and_then(serde_json::Value::as_u64);
+            if let Some(rows) = rows.filter(|&rows| rows > 0) {
+                let scroll = match self.active_side.get() {
+                    PaneSide::Left => &mut self.left_scroll,
+                    PaneSide::Right => &mut self.right_scroll,
+                };
+                let max_top = scroll.total.saturating_sub(rows);
+                scroll.top = match id.as_str() {
+                    "cursor.page_down" => scroll.top.saturating_add(rows).min(max_top),
+                    _ => scroll.top.saturating_sub(rows),
+                };
+            }
+        }
         self.execute_or_confirm(&id, args)
     }
 
@@ -2681,11 +2715,14 @@ impl App {
         self.draw_queue_strip(frame, layout.progress, &theme, &queue);
         self.draw_status(frame, layout.status, &theme, settings_error.as_deref());
 
+        self.left_scroll.total = left.window.total;
+        self.right_scroll.total = right.window.total;
         if active == PaneSide::Left {
             self.left_scroll.top = left.scroll_top;
         } else {
             self.right_scroll.top = right.scroll_top;
         }
+        self.active_side.set(active);
     }
 
     fn draw_viewer_shell(
@@ -3297,11 +3334,17 @@ impl App {
                 }
             };
             self.draw_pane(frame, active_list, active, &pane, theme);
-            if active == PaneSide::Left {
-                self.left_scroll.top = pane.scroll_top;
-            } else {
-                self.right_scroll.top = pane.scroll_top;
+            match active {
+                PaneSide::Left => {
+                    self.left_scroll.top = pane.scroll_top;
+                    self.left_scroll.total = pane.window.total;
+                }
+                PaneSide::Right => {
+                    self.right_scroll.top = pane.scroll_top;
+                    self.right_scroll.total = pane.window.total;
+                }
             }
+            self.active_side.set(active);
         }
 
         self.draw_quick_preview(frame, view_area, theme);
@@ -10922,6 +10965,62 @@ auto_reconnect = true
             nums.windows(2).all(|w| w[1] == w[0] + 1),
             "rendered rows must be contiguous; got {nums:?}"
         );
+    }
+
+    /// Total Commander paging: PgDn/PgUp move the viewport by the SAME
+    /// amount as the cursor, so the highlighted row keeps its screen line
+    /// instead of snapping to the pane edge — and a PgDn/PgUp round trip
+    /// restores the exact starting view.
+    #[test]
+    fn page_scrolling_keeps_the_cursor_screen_line_and_round_trips() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        for i in 0..300u32 {
+            std::fs::write(dir.path().join(format!("file-{i:03}.txt")), b"x").expect("write");
+        }
+        let mut app = open_app(dir.path());
+        let size = (100u16, 40);
+
+        render_buffer(&mut app, size.0, size.1);
+        let page = u64::from(app.page_rows.get().max(1));
+
+        app.execute_command("cursor.down", serde_json::Value::Null)
+            .expect("cursor.down");
+        render_buffer(&mut app, size.0, size.1);
+        assert_eq!(app.left_scroll.top, 0);
+        assert_eq!(
+            app.shell.with_workspace(active_cursor).expect("cursor"),
+            0,
+            "start from row 0"
+        );
+
+        // Two pages down through the REAL key path (keymap → route →
+        // dispatch): viewport and cursor move together, so the cursor's
+        // screen line never changes.
+        for expected_page in 1..=2u64 {
+            let outcome = app.handle_chord(Chord::from_str("PgDn").expect("PgDn"));
+            assert_eq!(
+                outcome,
+                FeedOutcome::Executed {
+                    id: "cursor.page_down".to_string()
+                }
+            );
+            render_buffer(&mut app, size.0, size.1);
+            let cursor = app.shell.with_workspace(active_cursor).expect("cursor");
+            assert_eq!(cursor, expected_page * page, "cursor moved one full page");
+            assert_eq!(
+                app.left_scroll.top, cursor,
+                "viewport moved one full page too — screen line stays 0"
+            );
+        }
+
+        // Two pages up restores the exact starting view.
+        for expected_page in (0..=1u64).rev() {
+            app.handle_chord(Chord::from_str("PgUp").expect("PgUp"));
+            render_buffer(&mut app, size.0, size.1);
+            let cursor = app.shell.with_workspace(active_cursor).expect("cursor");
+            assert_eq!(cursor, expected_page * page);
+            assert_eq!(app.left_scroll.top, expected_page * page);
+        }
     }
 
     #[test]
