@@ -9,9 +9,22 @@ describe("FilePanel reviewed exact-window and virtual-list wiring", () => {
     expect(source).toContain("needsRefetch(viewport, listingTotal(), held())");
     expect(source).toContain("windowFor(viewport, listingTotal())");
     expect(source).toContain(
-      "scrollTopToRevealCursor(cursorIndex, viewport, listingTotal(), decision.direction)",
+      "scrollTopToRevealCursor(cursorIndex, viewport, listingTotal())",
     );
     expect(source).toContain("height: `${listingTotal() * rowHeight()}px`");
+  });
+
+  it("applies reveal-only cursor projection immediately and keeps refetch bounded", () => {
+    expect(source).not.toContain("decision.direction");
+    expect(source).toContain(`const cursorIndex = decision.revealCursorIndex;
+    if (cursorIndex == null) return;
+
+    const viewport = currentViewport();
+    const next = scrollTopToRevealCursor(cursorIndex, viewport, listingTotal());
+    if (next !== viewport.scrollTopPx) {
+      scroller.scrollTop = next;
+      void fetchWindow();
+    }`);
   });
 
   it("ties filtered empty copy to the committed chrome filter", () => {

@@ -9,8 +9,6 @@
  * pass on a 10-row fixture proves nothing about 100,000.
  */
 
-import type { CursorMovementDirection } from "./cursorReveal";
-
 /** Everything about the scroller that decides which rows are needed. */
 export interface Viewport {
   /** Visible height of the scrolling element, in CSS pixels. */
@@ -38,7 +36,7 @@ export interface WindowRequest {
 export const OVERSCAN_ROWS = 40;
 
 /** Full rows kept between the core cursor and either viewport edge. */
-export const CURSOR_SCROLL_MARGIN_ROWS = 4;
+export const CURSOR_SCROLL_MARGIN_ROWS = 1;
 
 /**
  * How many rows a viewport of this height needs to be covered.
@@ -152,18 +150,17 @@ export function placeRows<T>(
 }
 
 /**
- * Scroll offset that reveals `cursorIndex` with the requested movement anchor.
+ * Scroll offset that reveals `cursorIndex` with minimum viewport movement.
  *
- * Neutral movement keeps the existing minimum-movement safe region. Up and
- * Down place the cursor at their four-row boundary on every projection. A
- * short viewport reduces both margins equally, and `total` clamps the result
- * at listing boundaries.
+ * The viewport stays fixed while the cursor is inside the symmetric safe
+ * region. Crossing either edge moves only far enough to restore a one-row
+ * margin. A short viewport reduces both margins equally, and `total` clamps
+ * the result at listing boundaries.
  */
 export function scrollTopToRevealCursor(
   cursorIndex: number,
   viewport: Viewport,
   total: number,
-  direction: CursorMovementDirection = "neutral",
 ): number {
   if (viewport.rowHeightPx <= 0 || cursorIndex < 0 || total <= 0) {
     return viewport.scrollTopPx;
@@ -181,11 +178,7 @@ export function scrollTopToRevealCursor(
   );
 
   let next: number;
-  if (direction === "up") {
-    next = rowTop - marginPx;
-  } else if (direction === "down") {
-    next = rowBottom + marginPx - viewport.heightPx;
-  } else if (rowTop < viewTop + marginPx) {
+  if (rowTop < viewTop + marginPx) {
     next = rowTop - marginPx;
   } else if (rowBottom > viewBottom - marginPx) {
     next = rowBottom + marginPx - viewport.heightPx;

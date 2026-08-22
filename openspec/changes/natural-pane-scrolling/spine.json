@@ -1,0 +1,15 @@
+{
+  "change": "natural-pane-scrolling",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "file-panel natural cursor scrolling",
+      "library": "apps/helm-desktop/frontend/src/panel/cursorReveal.ts and window.ts",
+      "runtimeOwner": "helm-desktop FilePanel cursor projection effect in the production Tauri webview",
+      "writes": "active pane scroller.scrollTop presentation offset",
+      "reads": "core cursor index, stable listing identity, and live pane geometry",
+      "uiConsumer": "left and right desktop file panes",
+      "evidence": "apps/helm-desktop/frontend/e2e/cursor-scroll-margin.spec.ts"
+    }
+  ]
+}

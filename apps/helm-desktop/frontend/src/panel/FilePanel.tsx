@@ -218,7 +218,7 @@ export function FilePanel(props: FilePanelProps) {
     if (cursorIndex == null) return;
 
     const viewport = currentViewport();
-    const next = scrollTopToRevealCursor(cursorIndex, viewport, listingTotal(), decision.direction);
+    const next = scrollTopToRevealCursor(cursorIndex, viewport, listingTotal());
     if (next !== viewport.scrollTopPx) {
       scroller.scrollTop = next;
       void fetchWindow();
@@ -245,7 +245,7 @@ export function FilePanel(props: FilePanelProps) {
     onCleanup(registerPageRows(props.side, () => pageRowCount(currentViewport())));
     onCleanup(registerQuickFilter(props.side, () => filterInput));
     // A density change re-picks the `--row-height` token; re-read it, restore
-    // the cursor's four-row safe margin at the new geometry, and re-fetch the
+    // the cursor's one-row safe margin at the new geometry, and re-fetch the
     // window the new row count implies.
     const densityObserver = new MutationObserver(() => {
       const next = readRowHeightToken();

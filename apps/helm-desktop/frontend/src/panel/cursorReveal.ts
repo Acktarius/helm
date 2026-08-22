@@ -13,12 +13,9 @@ export interface CursorRevealIdentity {
 }
 
 export interface CursorRevealDecision {
-  direction: CursorMovementDirection;
   next: CursorRevealIdentity | undefined;
   revealCursorIndex: number | null;
 }
-
-export type CursorMovementDirection = "neutral" | "up" | "down";
 
 function sameListingIdentity(left: CursorRevealIdentity, right: CursorRevealIdentity): boolean {
   return left.filter === right.filter
@@ -41,12 +38,12 @@ export function decideCursorReveal(
   // A tab transition briefly has no stored projection. Preserve comparison
   // until its next atomic chrome/window pair lands.
   if (chrome == null || window == null) {
-    return { direction: "neutral", next: previous, revealCursorIndex: null };
+    return { next: previous, revealCursorIndex: null };
   }
   // This is a real core answer, not a transient gap. If a filter hides the
   // cursor, the same numeric index must be treated as new when it reappears.
   if (window.cursor_index == null) {
-    return { direction: "neutral", next: undefined, revealCursorIndex: null };
+    return { next: undefined, revealCursorIndex: null };
   }
 
   const next: CursorRevealIdentity = {
@@ -62,13 +59,9 @@ export function decideCursorReveal(
   };
   if (previous != null && sameListingIdentity(previous, next)) {
     if (previous.cursorIndex === next.cursorIndex) {
-      return { direction: "neutral", next: previous, revealCursorIndex: null };
+      return { next: previous, revealCursorIndex: null };
     }
-    return {
-      direction: next.cursorIndex < previous.cursorIndex ? "up" : "down",
-      next,
-      revealCursorIndex: next.cursorIndex,
-    };
+    return { next, revealCursorIndex: next.cursorIndex };
   }
-  return { direction: "neutral", next, revealCursorIndex: next.cursorIndex };
+  return { next, revealCursorIndex: next.cursorIndex };
 }
