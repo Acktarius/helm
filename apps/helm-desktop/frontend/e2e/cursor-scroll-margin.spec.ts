@@ -6,7 +6,7 @@ import { createSmokeFixture, type SmokeFixture } from "./helpers/fixture.ts";
 import { expect, test } from "./fixtures.ts";
 
 const ASSERT_TIMEOUT_MS = 20_000;
-const CONTEXT_ROWS = 4;
+const SAFE_ROWS = 1;
 
 let desktop: RunningDesktop | undefined;
 let fixture: SmokeFixture | undefined;
@@ -38,7 +38,7 @@ test.afterAll(async () => {
 test.describe("cursor scroll margin in the real WebKit product", () => {
   test.use({ mode: "tauri" });
 
-  test("Arrow navigation keeps four full context rows below and above the core cursor", async ({
+  test("rapid Arrow bursts follow the cursor by at most one row and reverse naturally", async ({
     tauriPage,
   }) => {
     test.setTimeout(120_000);
@@ -85,9 +85,9 @@ test.describe("cursor scroll margin in the real WebKit product", () => {
       });
       expect(measured.cursorPosition).toBeGreaterThan(0);
       expect(measured.rowHeight).toBeGreaterThan(0);
-      expect(measured.viewportHeight).toBeGreaterThan(measured.rowHeight * (CONTEXT_ROWS * 2 + 1));
+      expect(measured.viewportHeight).toBeGreaterThan(measured.rowHeight * (SAFE_ROWS * 2 + 1));
       expect(measured.total).toBeGreaterThan(
-        Math.ceil(measured.viewportHeight / measured.rowHeight) + CONTEXT_ROWS,
+        Math.ceil(measured.viewportHeight / measured.rowHeight) + SAFE_ROWS,
       );
       return {
         cursorIndex: measured.cursorPosition - 1,
@@ -140,6 +140,7 @@ test.describe("cursor scroll margin in the real WebKit product", () => {
       gapBelow: number;
       position: number;
       rowHeight: number;
+      scrollTop: number;
       total: number;
     };
     type LandingRecorderSnapshot = {
@@ -198,6 +199,7 @@ test.describe("cursor scroll margin in the real WebKit product", () => {
                 gapBelow: viewportBottom - cursorRect.bottom,
                 position,
                 rowHeight: cursorRect.height,
+                scrollTop: element.scrollTop,
                 total: Number(paintedRow.getAttribute("aria-setsize")),
               });
             } finally {
@@ -279,22 +281,65 @@ test.describe("cursor scroll margin in the real WebKit product", () => {
         `${key} landings must remain current long enough to sample after paint`,
       ).toEqual([]);
       expect(recorded.samples.map((sample) => sample.position)).toEqual(expectedPositions);
+      let previousScrollTop = start.scrollTop;
+      let followedCursor = false;
       for (const [index, sample] of recorded.samples.entries()) {
         const sampleTolerance = sample.rowHeight / 100;
-        expect(sample.position).toBeGreaterThan(CONTEXT_ROWS);
-        expect(sample.position).toBeLessThanOrEqual(sample.total - CONTEXT_ROWS);
-        const actualGap = key === "ArrowDown" ? sample.gapBelow : sample.gapAbove;
-        expect(
-          Math.abs(actualGap - CONTEXT_ROWS * sample.rowHeight),
-          `${key} landing ${sample.position} must sit on its directional four-row boundary`,
-        ).toBeLessThanOrEqual(sampleTolerance);
-        if (reversed && index === 0) {
+        expect(sample.position).toBeGreaterThan(SAFE_ROWS);
+        expect(sample.position).toBeLessThanOrEqual(sample.total - SAFE_ROWS);
+        const scrollDelta = sample.scrollTop - previousScrollTop;
+        if (key === "ArrowDown") {
           expect(
-            Math.abs(actualGap - CONTEXT_ROWS * sample.rowHeight),
-            `first ${key} landing after reversal must switch boundaries immediately`,
+            scrollDelta,
+            `Down landing ${sample.position} must not move the viewport upward`,
+          ).toBeGreaterThanOrEqual(-sampleTolerance);
+          expect(
+            scrollDelta,
+            `Down landing ${sample.position} must not jump more than one row`,
+          ).toBeLessThanOrEqual(sample.rowHeight + sampleTolerance);
+        } else {
+          expect(
+            scrollDelta,
+            `Up landing ${sample.position} must not move the viewport downward`,
+          ).toBeLessThanOrEqual(sampleTolerance);
+          expect(
+            scrollDelta,
+            `Up landing ${sample.position} must not jump more than one row`,
+          ).toBeGreaterThanOrEqual(-sample.rowHeight - sampleTolerance);
+        }
+
+        const cursorIndex = sample.position - 1;
+        const gapBeforeReveal = key === "ArrowDown"
+          ? previousScrollTop + start.viewportHeight - (cursorIndex + 1) * sample.rowHeight
+          : cursorIndex * sample.rowHeight - previousScrollTop;
+        if (gapBeforeReveal >= SAFE_ROWS * sample.rowHeight - sampleTolerance) {
+          expect(
+            Math.abs(scrollDelta),
+            `${key} landing ${sample.position} inside the one-row safe region must not scroll`,
           ).toBeLessThanOrEqual(sampleTolerance);
         }
+
+        const actualGap = key === "ArrowDown" ? sample.gapBelow : sample.gapAbove;
+        if (Math.abs(scrollDelta) > sampleTolerance) {
+          followedCursor = true;
+          expect(
+            actualGap,
+            `${key} following must leave one full row beside landing ${sample.position}`,
+          ).toBeGreaterThanOrEqual(SAFE_ROWS * sample.rowHeight - sampleTolerance);
+          expect(
+            Math.abs(actualGap - SAFE_ROWS * sample.rowHeight),
+            `${key} following must use the minimum one-row boundary`,
+          ).toBeLessThanOrEqual(sampleTolerance);
+        }
+        if (reversed && index === 0) {
+          expect(
+            Math.abs(scrollDelta),
+            `first ${key} landing after reversal must leave scrollTop unchanged`,
+          ).toBeLessThanOrEqual(sampleTolerance);
+        }
+        previousScrollTop = sample.scrollTop;
       }
+      expect(followedCursor, `${key} burst must cross its one-row safe edge`).toBe(true);
       console.log(`${key} landed cursor gaps ${JSON.stringify(recorded.samples)}`);
       return geometry();
     };
@@ -303,12 +348,12 @@ test.describe("cursor scroll margin in the real WebKit product", () => {
     const tolerance = initial.rowHeight / 100;
     expect(initial.scrollTop).toBeLessThanOrEqual(tolerance);
 
-    const marginPx = CONTEXT_ROWS * initial.rowHeight;
+    const marginPx = SAFE_ROWS * initial.rowHeight;
     const firstDownScrollIndex = Math.floor(
       (initial.scrollTop + initial.viewportHeight - marginPx) / initial.rowHeight,
     );
     expect(firstDownScrollIndex).toBeGreaterThan(initial.cursorIndex);
-    expect(firstDownScrollIndex).toBeLessThan(initial.total - CONTEXT_ROWS);
+    expect(firstDownScrollIndex).toBeLessThan(initial.total - SAFE_ROWS);
 
     for (let index = initial.cursorIndex + 1; index < firstDownScrollIndex; index += 1) {
       await pressAndWait("ArrowDown", index);
@@ -316,30 +361,28 @@ test.describe("cursor scroll margin in the real WebKit product", () => {
     const downSafe = await geometry();
     expect(
       Math.abs(downSafe.scrollTop - initial.scrollTop),
-      "scrollTop changed while the cursor still had four full rows below",
+      "scrollTop changed while the cursor remained inside the one-row safe region",
     ).toBeLessThanOrEqual(tolerance);
 
     await pressAndWait("ArrowDown", firstDownScrollIndex);
     const downTriggered = await geometry();
     const expectedDownScroll =
       (firstDownScrollIndex + 1) * downTriggered.rowHeight +
-      CONTEXT_ROWS * downTriggered.rowHeight -
+      SAFE_ROWS * downTriggered.rowHeight -
       downTriggered.viewportHeight;
     expect(
       downTriggered.scrollTop,
-      "downward navigation must scroll before the cursor reaches the viewport edge",
+      "downward navigation must scroll after crossing the one-row safe edge",
     ).toBeGreaterThan(initial.scrollTop + tolerance);
     expect(Math.abs(downTriggered.scrollTop - expectedDownScroll)).toBeLessThanOrEqual(tolerance);
     expect(
       downTriggered.viewportHeight -
         ((downTriggered.cursorIndex + 1) * downTriggered.rowHeight - downTriggered.scrollTop),
-      "the first downward scroll must leave four full rows below the cursor",
-    ).toBeGreaterThanOrEqual(CONTEXT_ROWS * downTriggered.rowHeight - tolerance);
+      "the first downward scroll must leave one full row below the cursor",
+    ).toBeGreaterThanOrEqual(SAFE_ROWS * downTriggered.rowHeight - tolerance);
 
-    const burstMoves = Math.max(
-      CONTEXT_ROWS + 1,
-      Math.floor(downTriggered.viewportHeight / downTriggered.rowHeight / 2),
-    );
+    const burstMoves = Math.ceil(downTriggered.viewportHeight / downTriggered.rowHeight)
+      + SAFE_ROWS + 2;
     const afterDownBurst = await runBurst("ArrowDown", downTriggered, burstMoves, false);
     const afterUpBurst = await runBurst("ArrowUp", afterDownBurst, burstMoves, true);
     const afterReversedDownBurst = await runBurst("ArrowDown", afterUpBurst, burstMoves, true);
@@ -350,7 +393,7 @@ test.describe("cursor scroll margin in the real WebKit product", () => {
     const visibleWindowRows =
       Math.ceil(afterReversedDownBurst.viewportHeight / afterReversedDownBurst.rowHeight) + 1;
     const manualFirstVisibleIndex = heldStartPosition - 1 + heldRowCount - visibleWindowRows + 1;
-    const manualCursorIndex = manualFirstVisibleIndex - (CONTEXT_ROWS * 2 + 1);
+    const manualCursorIndex = manualFirstVisibleIndex - (SAFE_ROWS * 2 + 1);
     expect(manualCursorIndex).toBeGreaterThan(afterReversedDownBurst.cursorIndex);
     expect(manualFirstVisibleIndex + visibleWindowRows).toBeLessThan(
       afterReversedDownBurst.total,
@@ -389,7 +432,7 @@ test.describe("cursor scroll margin in the real WebKit product", () => {
       beforeManualScroll.cursorIndex,
     );
     expect(manualTarget.firstVisible - beforeManualScroll.cursorIndex).toBeGreaterThan(
-      CONTEXT_ROWS,
+      SAFE_ROWS,
     );
     expect(manualTarget.scrollTop).toBeGreaterThanOrEqual(0);
     expect(manualTarget.scrollTop).toBeLessThanOrEqual(manualTarget.maxScrollTop);
@@ -481,9 +524,9 @@ test.describe("cursor scroll margin in the real WebKit product", () => {
     ).toBeGreaterThan(tolerance);
     expect(
       afterFilterClearVisual.gapBelow,
-      `restored cursor must keep four visible rows below ` +
+      `restored cursor must keep one visible row below ` +
         `(gap=${afterFilterClearVisual.gapBelow}, row=${afterFilterClearVisual.rowHeight}, ` +
         `scroll=${afterFilterClear.scrollTop})`,
-    ).toBeGreaterThanOrEqual(CONTEXT_ROWS * afterFilterClearVisual.rowHeight - tolerance);
+    ).toBeGreaterThanOrEqual(SAFE_ROWS * afterFilterClearVisual.rowHeight - tolerance);
   });
 });

@@ -5,5 +5,5 @@
 
 ## 2. Product proof and verification
 
-- [ ] 2.1 Replace the directional-anchor real Tauri/WebKit assertions with rapid Down/Up burst and reversal geometry checks that reject opposite-direction or multi-row viewport jumps and prove the one-row safe edge.
-- [ ] 2.2 Run the focused frontend regressions, affected frontend suite, typecheck/build, row-motion check, and the release-shaped real-desktop product loop; record passing evidence.
+- [x] 2.1 Replace the directional-anchor real Tauri/WebKit assertions with rapid Down/Up burst and reversal geometry checks that reject opposite-direction or multi-row viewport jumps and prove the one-row safe edge.
+- [x] 2.2 Run the focused frontend regressions, affected frontend suite, typecheck/build, row-motion check, and the release-shaped real-desktop product loop; record passing evidence.
