@@ -39,7 +39,7 @@ use crate::theme::TuiTheme;
 use crate::viewer::{
     parse_goto_offset, project_view, GotoOffsetError, ProjectionState, ViewerOffsets,
 };
-use crate::window::{scroll_to_show_cursor, window_for, Viewport, WindowRequest};
+use crate::window::{scroll_to_show_cursor, window_for, Travel, Viewport, WindowRequest};
 
 const JOB_ERRORS_PAGE_LEN: u32 = 20;
 
@@ -89,6 +89,10 @@ struct PaneScroll {
     /// their viewport step without a fresh workspace round-trip; a stale
     /// value is safe because build_pane's reveal pass corrects any drift.
     total: u64,
+    /// Cursor view index as of the last rendered frame for this side — lets
+    /// build_pane derive cursor TRAVEL direction (reveal margins follow it)
+    /// without threading command ids through the render path.
+    cursor: Option<u64>,
 }
 
 #[derive(Debug, Clone)]
@@ -184,6 +188,11 @@ pub struct App {
     conflict_dismissed: HashSet<JobId>,
     left_scroll: PaneScroll,
     right_scroll: PaneScroll,
+    /// Travel hint for the next reveal: cursor commands declare how the
+    /// cursor moved (directional steps get context-row margins; page keys
+    /// and absolute jumps keep bare visibility so a kept screen line is
+    /// never yanked). Consumed by the active pane's next build_pane.
+    pending_travel: std::cell::Cell<Option<Travel>>,
     /// Last rendered active side — lets the page keys adjust the viewport
     /// without a workspace round-trip before dispatching. Refreshed every
     /// draw; a stale value only mis-targets one press and is corrected by
@@ -257,6 +266,7 @@ impl App {
             left_scroll: PaneScroll::default(),
             right_scroll: PaneScroll::default(),
             active_side: std::cell::Cell::new(PaneSide::Left),
+            pending_travel: std::cell::Cell::new(None),
             page_rows: std::cell::Cell::new(1),
             viewer_rows: std::cell::Cell::new(1),
             search_rows: std::cell::Cell::new(0),
@@ -579,6 +589,14 @@ impl App {
             return self.record_outcome(FeedOutcome::NeedsName { id });
         }
         let args = self.with_page_rows(&id, args);
+        match id.as_str() {
+            "cursor.up" => self.pending_travel.set(Some(Travel::Up)),
+            "cursor.down" => self.pending_travel.set(Some(Travel::Down)),
+            "cursor.page_up" | "cursor.page_down" | "cursor.first" | "cursor.last" => {
+                self.pending_travel.set(Some(Travel::Jump))
+            }
+            _ => {}
+        }
         let paging = matches!(id.as_str(), "cursor.page_up" | "cursor.page_down");
         if paging {
             // Total Commander page semantics: PgUp/PgDn move the VIEWPORT by
@@ -2716,7 +2734,9 @@ impl App {
         self.draw_status(frame, layout.status, &theme, settings_error.as_deref());
 
         self.left_scroll.total = left.window.total;
+        self.left_scroll.cursor = left.window.cursor_index;
         self.right_scroll.total = right.window.total;
+        self.right_scroll.cursor = right.window.cursor_index;
         if active == PaneSide::Left {
             self.left_scroll.top = left.scroll_top;
         } else {
@@ -3338,10 +3358,12 @@ impl App {
                 PaneSide::Left => {
                     self.left_scroll.top = pane.scroll_top;
                     self.left_scroll.total = pane.window.total;
+                    self.left_scroll.cursor = pane.window.cursor_index;
                 }
                 PaneSide::Right => {
                     self.right_scroll.top = pane.scroll_top;
                     self.right_scroll.total = pane.window.total;
+                    self.right_scroll.cursor = pane.window.cursor_index;
                 }
             }
             self.active_side.set(active);
@@ -3432,7 +3454,7 @@ impl App {
                 left_tab,
                 snapshot.active_side == PaneSide::Left,
                 body_height,
-                self.left_scroll.top,
+                &self.left_scroll,
                 snapshot.left.active_tab,
                 ws,
                 reg,
@@ -3442,7 +3464,7 @@ impl App {
                 right_tab,
                 snapshot.active_side == PaneSide::Right,
                 body_height,
-                self.right_scroll.top,
+                &self.right_scroll,
                 snapshot.right.active_tab,
                 ws,
                 reg,
@@ -3460,10 +3482,9 @@ impl App {
         #[cfg(test)]
         self.bump_query_count(|counts| counts.workspace += 1);
         let body_height = pane_body_hint.saturating_sub(2).max(1);
-        let scroll_top = if side == PaneSide::Left {
-            self.left_scroll.top
-        } else {
-            self.right_scroll.top
+        let pane_scroll = match side {
+            PaneSide::Left => &self.left_scroll,
+            PaneSide::Right => &self.right_scroll,
         };
         self.shell.with_workspace(|ws, reg, km| {
             let snapshot = query_workspace(ws, reg, km)?;
@@ -3475,7 +3496,7 @@ impl App {
                 tab,
                 true,
                 body_height,
-                scroll_top,
+                pane_scroll,
                 pane.active_tab,
                 ws,
                 reg,
@@ -3491,10 +3512,9 @@ impl App {
         tab: helm_api::TabId,
     ) -> Result<PaneRender, ApiError> {
         let body_height = pane_body_hint.saturating_sub(2).max(1);
-        let scroll_top = if side == PaneSide::Left {
-            self.left_scroll.top
-        } else {
-            self.right_scroll.top
+        let pane_scroll = match side {
+            PaneSide::Left => &self.left_scroll,
+            PaneSide::Right => &self.right_scroll,
         };
         self.shell.with_workspace(|ws, reg, km| {
             let snapshot = query_workspace(ws, reg, km)?;
@@ -3506,7 +3526,7 @@ impl App {
                 tab_snapshot,
                 false,
                 body_height,
-                scroll_top,
+                pane_scroll,
                 tab,
                 ws,
                 reg,
@@ -3521,7 +3541,7 @@ impl App {
         tab: &TabSnapshot,
         active: bool,
         body_height: u16,
-        scroll_top: u64,
+        scroll: &PaneScroll,
         tab_id: helm_api::TabId,
         ws: &mut helm_core::Workspace,
         reg: &helm_core::Registry<helm_core::Workspace>,
@@ -3529,7 +3549,7 @@ impl App {
     ) -> Result<PaneRender, ApiError> {
         let visible_rows = u32::from(body_height);
         self.page_rows.set(visible_rows.max(1));
-        let mut scroll_top = scroll_top;
+        let mut scroll_top = scroll.top;
         let mut request = window_for(
             Viewport {
                 visible_rows,
@@ -3542,12 +3562,35 @@ impl App {
         let mut window = query_list_window(ws, reg, km, tab_id, &request)?;
 
         if let Some(cursor) = window.cursor_index {
+            // Travel comes from the PREVIOUS rendered frame's cursor for
+            // this side: a step reveals which edge the cursor is heading
+            // for, so the reveal can park it with a context row beyond.
+            // Equal/absent (page keys keeping their screen line, Home/End,
+            // mouse clicks, restores) is treated as an absolute jump and
+            // gets bare-visibility handling only.
+            let derived = match scroll.cursor {
+                Some(prev) if cursor > prev => Travel::Down,
+                Some(prev) if cursor < prev => Travel::Up,
+                _ => Travel::Jump,
+            };
+            let travel = if active {
+                self.pending_travel.take().unwrap_or(derived)
+            } else {
+                derived
+            };
+            #[cfg(test)]
+            eprintln!(
+                "DBG bp active={active} cur={cursor} prev={:?} top={scroll_top} derived={derived:?} use={travel:?} h={visible_rows} total={} adj_hint",
+                scroll.cursor, tab.total,
+            );
             let adjusted = scroll_to_show_cursor(
                 cursor,
                 Viewport {
                     visible_rows,
                     scroll_top,
                 },
+                tab.total,
+                travel,
             );
             if adjusted != scroll_top {
                 scroll_top = adjusted;
@@ -10940,9 +10983,13 @@ auto_reconnect = true
         }
         let mut app = open_app(dir.path());
         render_buffer(&mut app, 100, 40);
+        // Render between steps exactly like the real event loop does: the
+        // reveal consumes per-frame state, so a walk without draws would
+        // exercise nothing.
         for _ in 0..41 {
             app.execute_command("cursor.down", serde_json::Value::Null)
                 .expect("cursor.down");
+            render_buffer(&mut app, 100, 40);
         }
         let buffer = render_buffer(&mut app, 100, 40);
         let cursor = app
@@ -10953,8 +11000,8 @@ auto_reconnect = true
         let nums = file_row_numbers(&buffer, buffer.area.width / 2);
         assert_eq!(
             nums.last(),
-            Some(&cursor),
-            "active row must be rendered after paging past one screen; got {nums:?}"
+            Some(&(cursor + 1)),
+            "active row must be rendered with its context row below after paging past one screen; got {nums:?}"
         );
         assert_eq!(
             nums.first(),
