@@ -4415,14 +4415,25 @@ fn non_empty(value: &str) -> Option<&str> {
 }
 
 fn pane_rows(pane: &PaneRender, theme: &TuiTheme) -> Vec<ListItem<'static>> {
-    let offset = pane.request.offset;
+    // The fetched window starts OVERSCAN_ROWS above the viewport (clamped
+    // against both listing ends), so the first window row is usually NOT
+    // scroll_top. Rendering must begin AT scroll_top: ratatui's List draws
+    // from item 0 of whatever it is handed, so without this skip every row
+    // shifts down by the overscan once scrolled — pushing the highlighted
+    // row off-screen in one direction while up-scrolling re-aligns it
+    // differently (asymmetric-looking scrolling).
+    let skipped = pane.scroll_top.saturating_sub(pane.request.offset);
+    let skip = usize::try_from(skipped).unwrap_or(usize::MAX);
     let cursor = pane.window.cursor_index;
     pane.window
         .rows
         .iter()
+        .skip(skip)
         .enumerate()
         .map(|(i, row)| {
-            let index = offset + u64::try_from(i).unwrap_or(0);
+            let index = pane
+                .scroll_top
+                .saturating_add(u64::try_from(i).unwrap_or(0));
             let is_cursor = cursor == Some(index);
             ListItem::new(format_row(row, is_cursor, theme))
         })
@@ -8735,6 +8746,29 @@ auto_reconnect = true
         buffer.content().iter().map(|c| c.symbol()).collect()
     }
 
+    /// Directory-entry numbers ("file-NN.txt") rendered within the first
+    /// `x_max` columns of the buffer, top to bottom — lets tests assert
+    /// which listing rows are actually on screen, and in what order.
+    fn file_row_numbers(buffer: &ratatui::buffer::Buffer, x_max: u16) -> Vec<u64> {
+        let mut nums = Vec::new();
+        for y in 0..buffer.area.height {
+            let mut line = String::new();
+            for x in 0..x_max.min(buffer.area.width) {
+                line.push_str(buffer[(x, y)].symbol());
+            }
+            if let Some(start) = line.find("file-") {
+                let digits: String = line[start + 5..]
+                    .chars()
+                    .take_while(char::is_ascii_digit)
+                    .collect();
+                if let Ok(num) = digits.parse::<u64>() {
+                    nums.push(num);
+                }
+            }
+        }
+        nums
+    }
+
     fn viewer_result(
         payload: helm_api::ViewPayload,
         mode: helm_api::ResolvedViewerMode,
@@ -10788,6 +10822,151 @@ auto_reconnect = true
         assert!(
             text.contains("alpha") && text.contains("beta"),
             "both entries must stay visible after cursor down from top; got: {text}"
+        );
+    }
+
+    #[test]
+    fn pane_rows_start_at_scroll_top_not_window_offset() {
+        let rows: Vec<Row> = (5..35)
+            .map(|i| Row {
+                name: format!("file-{i:02}.txt"),
+                size: 0,
+                is_dir: false,
+                is_symlink: false,
+                is_hidden: false,
+                mtime: None,
+                selected: false,
+            })
+            .collect();
+        let window = WindowResult {
+            rows,
+            total: 60,
+            generation: 0,
+            cursor_index: Some(10),
+            complete: true,
+            enumeration_phase: EnumerationPhase::Complete,
+            listing_error: None,
+        };
+        let pane = PaneRender {
+            tab: helm_api::TabId::new(1),
+            path: "/fixture".to_string(),
+            filter: None,
+            active: true,
+            request: WindowRequest { offset: 5, len: 30 },
+            scroll_top: 8,
+            body_height: 10,
+            window,
+        };
+        let theme = TuiTheme::from_choice(ThemeChoice::System);
+        let items = pane_rows(&pane, &theme);
+        let buffer = render_items_buffer(&items);
+        let nums = file_row_numbers(&buffer, u16::MAX);
+        assert_eq!(
+            nums,
+            (8u64..35).collect::<Vec<_>>(),
+            "rendering must start at scroll_top (8), skipping the 3 overscan rows above it"
+        );
+    }
+
+    /// Render `items` through a TestBackend list and return the buffer.
+    fn render_items_buffer(items: &[ListItem<'static>]) -> ratatui::buffer::Buffer {
+        let height = u16::try_from(items.len()).unwrap_or(u16::MAX);
+        let mut terminal = Terminal::new(TestBackend::new(30, height)).expect("terminal");
+        terminal
+            .draw(|frame| {
+                frame.render_widget(
+                    List::new(items.to_vec()),
+                    Rect {
+                        x: 0,
+                        y: 0,
+                        width: 30,
+                        height,
+                    },
+                );
+            })
+            .expect("draw")
+            .buffer
+            .clone()
+    }
+
+    #[test]
+    fn cursor_down_past_page_boundary_keeps_active_row_visible() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        for i in 0..60u32 {
+            std::fs::write(dir.path().join(format!("file-{i:02}.txt")), b"x").expect("write");
+        }
+        let mut app = open_app(dir.path());
+        render_buffer(&mut app, 100, 40);
+        for _ in 0..41 {
+            app.execute_command("cursor.down", serde_json::Value::Null)
+                .expect("cursor.down");
+        }
+        let buffer = render_buffer(&mut app, 100, 40);
+        let cursor = app
+            .shell
+            .with_workspace(active_cursor)
+            .expect("cursor index");
+        let top = app.left_scroll.top;
+        let nums = file_row_numbers(&buffer, buffer.area.width / 2);
+        assert_eq!(
+            nums.last(),
+            Some(&cursor),
+            "active row must be rendered after paging past one screen; got {nums:?}"
+        );
+        assert_eq!(
+            nums.first(),
+            Some(&top),
+            "first rendered row must be the scroll position {top}; got {nums:?}"
+        );
+        assert!(
+            nums.windows(2).all(|w| w[1] == w[0] + 1),
+            "rendered rows must be contiguous; got {nums:?}"
+        );
+    }
+
+    #[test]
+    fn end_and_home_reveal_cursor_symmetrically() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        for i in 0..60u32 {
+            std::fs::write(dir.path().join(format!("file-{i:02}.txt")), b"x").expect("write");
+        }
+        let mut app = open_app(dir.path());
+
+        app.execute_command("cursor.last", serde_json::Value::Null)
+            .expect("cursor.last");
+        let buffer = render_buffer(&mut app, 100, 40);
+        let top = app.left_scroll.top;
+        let nums = file_row_numbers(&buffer, buffer.area.width / 2);
+        assert!(top > 0, "End must scroll down; scroll_top stayed {top}");
+        assert_eq!(
+            nums.first(),
+            Some(&top),
+            "first rendered row after End must be the scroll position {top}; got {nums:?}"
+        );
+        assert_eq!(
+            nums.last(),
+            Some(&59),
+            "last row must be on screen after End; got {nums:?}"
+        );
+        assert!(
+            nums.windows(2).all(|w| w[1] == w[0] + 1),
+            "rendered rows must be contiguous after End; got {nums:?}"
+        );
+
+        app.execute_command("cursor.first", serde_json::Value::Null)
+            .expect("cursor.first");
+        let buffer = render_buffer(&mut app, 100, 40);
+        let top = app.left_scroll.top;
+        let nums = file_row_numbers(&buffer, buffer.area.width / 2);
+        assert_eq!(top, 0, "Home must scroll back to the top; got {top}");
+        assert_eq!(
+            nums.first(),
+            Some(&0),
+            "first row must be back at the top of the pane after Home; got {nums:?}"
+        );
+        assert!(
+            nums.windows(2).all(|w| w[1] == w[0] + 1),
+            "rendered rows must be contiguous after Home; got {nums:?}"
         );
     }
 
