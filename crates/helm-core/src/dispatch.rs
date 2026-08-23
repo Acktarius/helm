@@ -890,6 +890,7 @@ fn to_api_view_text_window(window: crate::viewer::TextWindow) -> helm_api::ViewT
             })
             .collect(),
         exhausted: window.exhausted,
+        indexed_lines: window.indexed_lines,
     }
 }
 

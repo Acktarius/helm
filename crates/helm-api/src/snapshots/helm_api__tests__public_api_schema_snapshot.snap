@@ -1,5 +1,6 @@
 ---
 source: crates/helm-api/src/lib.rs
+assertion_line: 3634
 expression: rendered
 ---
 {
@@ -3564,6 +3565,7 @@ expression: rendered
       "type": "object",
       "required": [
         "exhausted",
+        "indexed_lines",
         "lines",
         "spans"
       ],
@@ -3571,6 +3573,12 @@ expression: rendered
         "exhausted": {
           "description": "True when no further lines exist past this window.",
           "type": "boolean"
+        },
+        "indexed_lines": {
+          "description": "Lines the session has indexed so far — a scroll surface sizes itself over this prefix and grows as reads extend it; once `exhausted` is true this is the file's exact line count.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
         },
         "lines": {
           "type": "array",

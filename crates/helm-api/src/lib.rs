@@ -793,6 +793,10 @@ pub struct ViewTextWindow {
     pub spans: Vec<ViewSyntaxSpan>,
     /// True when no further lines exist past this window.
     pub exhausted: bool,
+    /// Lines the session has indexed so far — a scroll surface sizes itself
+    /// over this prefix and grows as reads extend it; once `exhausted` is
+    /// true this is the file's exact line count.
+    pub indexed_lines: u64,
 }
 
 /// One decoded text line in a [`ViewTextWindow`].
@@ -2779,6 +2783,7 @@ mod tests {
                     }],
                     spans: vec![],
                     exhausted: true,
+                    indexed_lines: 1,
                 }),
             }),
             query_result_find: QueryResult::Find(FindResult {

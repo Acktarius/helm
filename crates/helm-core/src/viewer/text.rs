@@ -32,6 +32,30 @@ pub struct TextWindow {
     pub spans: Vec<SyntaxSpan>,
     /// True when no further lines exist past this window.
     pub exhausted: bool,
+    /// Lines the session has indexed so far (>= the lines any window has
+    /// returned). Grows as reads extend the sparse index; once
+    /// [`Self::exhausted`] is true this is the file's exact line count. A
+    /// scroll surface sizes itself over this prefix and grows honestly.
+    pub indexed_lines: u64,
+}
+
+
+/// Real (renderable) lines in the index. A file ending in `\n` leaves one
+/// phantom start at EOF — the would-be line after the final newline. It is
+/// never materialized by a window read, so counting it made `exhausted`
+/// unreachable for the last real window (one extra empty page) and would
+/// oversize a scroll surface by a line. Only a COMPLETE index can carry the
+/// phantom: mid-scan, the last entry is a real line still being read.
+fn indexed_real_lines(session: &ViewerSession) -> u64 {
+    let len = session.line_index().len() as u64;
+    if len > 0 && session.line_index_complete() {
+        if let Some(&last) = session.line_index().last() {
+            if last >= session.file_size() {
+                return len - 1;
+            }
+        }
+    }
+    len
 }
 
 pub(super) fn query_window(
@@ -40,10 +64,12 @@ pub(super) fn query_window(
     len: u32,
 ) -> Result<TextWindow> {
     if len == 0 {
+        let indexed_lines = indexed_real_lines(session);
         return Ok(TextWindow {
             lines: Vec::new(),
             spans: Vec::new(),
             exhausted: false,
+            indexed_lines,
         });
     }
 
@@ -55,6 +81,7 @@ pub(super) fn query_window(
             lines: Vec::new(),
             spans: Vec::new(),
             exhausted: session.line_index_complete(),
+            indexed_lines: indexed_real_lines(session),
         });
     }
 
@@ -122,13 +149,15 @@ pub(super) fn query_window(
         session.set_encoding(DetectedEncoding::Utf8Lossy);
     }
 
+    let indexed_lines = indexed_real_lines(session);
     let exhausted = session.line_index_complete()
-        && (offset as usize).saturating_add(lines.len()) >= session.line_index().len();
+        && (offset as u64).saturating_add(lines.len() as u64) >= indexed_lines;
 
     Ok(TextWindow {
         lines,
         spans: Vec::new(),
         exhausted,
+        indexed_lines,
     })
 }
 

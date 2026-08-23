@@ -8258,6 +8258,7 @@ mod tests {
                 ],
                 spans: vec![],
                 exhausted: true,
+                indexed_lines: 2,
             }),
         };
         let out = format_view_result(&view).expect("text view formats");

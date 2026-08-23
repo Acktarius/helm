@@ -21,6 +21,7 @@ function textFixture(overrides: Partial<ViewResult> = {}): ViewResult {
     payload: {
       Text: {
         exhausted: false,
+        indexed_lines: 3,
         lines: [
           { byte_offset: 0, line_index: 0, text: "alpha" },
           { byte_offset: 6, line_index: 1, text: "beta" },
@@ -122,6 +123,7 @@ describe("createQuickViewController", () => {
       payload: {
         Text: {
           exhausted: true,
+          indexed_lines: 3,
           lines: [{ byte_offset: 0, line_index: 0, text: "content-of-a" }],
           spans: [],
         },
@@ -132,6 +134,7 @@ describe("createQuickViewController", () => {
       payload: {
         Text: {
           exhausted: true,
+          indexed_lines: 3,
           lines: [{ byte_offset: 0, line_index: 0, text: "content-of-b" }],
           spans: [],
         },

@@ -65,6 +65,46 @@ mod tests {
         assert_eq!(window.lines[1].text, "world");
     }
 
+    /// first-class-file-preview 1.1: every text window reports how many
+    /// lines the session has indexed so far, so a scroll surface can size
+    /// itself over the indexed prefix and grow honestly as reading extends
+    /// the index. Once exhausted, the count is the file's exact line count.
+    #[test]
+    fn text_window_reports_indexed_extent() {
+        let body: String = (0..100).map(|i| format!("line-{i}\n")).collect();
+        let vfs = FakeVfs::builder()
+            .dir("/")
+            .file_with_content("/big.txt", body.as_bytes())
+            .build();
+        let mut session =
+            ViewerSession::open(Arc::new(vfs), vp("/big.txt"), opts(ViewerMode::Text))
+                .expect("open");
+
+        let first = session.query_text_window(0, 10).expect("first window");
+        assert_eq!(first.lines.len(), 10);
+        assert!(
+            first.indexed_lines >= 10,
+            "the indexed extent covers at least the returned window: {}",
+            first.indexed_lines
+        );
+        assert!(!first.exhausted);
+
+        let deeper = session.query_text_window(50, 10).expect("deeper window");
+        assert!(
+            deeper.indexed_lines >= 60,
+            "reading deeper extends the reported index: {}",
+            deeper.indexed_lines
+        );
+        assert!(deeper.indexed_lines >= first.indexed_lines);
+
+        let last = session.query_text_window(95, 10).expect("tail window");
+        assert!(last.exhausted);
+        assert_eq!(
+            last.indexed_lines, 100,
+            "an exhausted index reports the exact line count"
+        );
+    }
+
     #[test]
     fn directory_open_is_refused_with_typed_error() {
         let vfs = FakeVfs::builder().dir("/").dir("/docs").build();
