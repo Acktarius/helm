@@ -161,7 +161,14 @@ export function FindOverlay(props: FindOverlayProps) {
       }
     };
     if (props.resumeOnMount) {
-      void run(() => controller.resume()).then(() => queueMicrotask(focusNameIfIdle));
+      // NOT run(): the mount probe is not a user action, and run()'s busy
+      // flag disables the whole form for the dialog's first beat — real
+      // fills/focus landing in that window were silently refused. The
+      // subscription repaints when the probe settles.
+      void controller
+        .resume()
+        .catch((err) => console.error("find resume probe failed", err))
+        .then(() => queueMicrotask(focusNameIfIdle));
     }
     queueMicrotask(focusNameIfIdle);
   });
